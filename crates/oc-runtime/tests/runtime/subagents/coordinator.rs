@@ -253,8 +253,6 @@ async fn key_health_filters_to_selectable_models_and_keeps_notes_and_favorites()
         json!({
             "agents": { "builder": { "model": "test/beta" } },
             "models": {
-                "chain": ["test/beta"],
-                "favorites": ["test/alpha"],
                 "hidden": ["test/hidden-one"],
                 "notes": { "test/beta": "use sparingly" }
             }
@@ -270,8 +268,6 @@ async fn key_health_filters_to_selectable_models_and_keeps_notes_and_favorites()
     assert!(!raw.contains('\n'), "compact JSON expected: {raw}");
     let kh: Value = serde_json::from_str(&raw).expect("parse json");
     assert_eq!(kh["agentModels"]["builder"], "test/beta");
-    assert_eq!(kh["favorites"], json!(["test/alpha"]));
-    assert_eq!(kh["chain"], json!(["test/beta"]));
 
     let providers = kh["providers"].as_array().expect("providers");
     let refs_of = |pid: &str| -> Vec<String> {
@@ -296,8 +292,197 @@ async fn key_health_filters_to_selectable_models_and_keeps_notes_and_favorites()
         .unwrap()["models"]
         .as_array()
         .unwrap();
-    assert_eq!(test_models[0]["favorite"], true);
     assert_eq!(test_models[1]["note"], "use sparingly");
+}
+
+async fn seed_curated_catalog_and_creds(harness: &Harness) {
+    let custom_catalog = json!({
+        "test": {
+            "id": "test",
+            "name": "Test Provider",
+            "env": ["TEST_API_KEY"],
+            "models": {
+                "alpha": chat_entry("alpha", "Alpha", None, true, 100_000),
+                "beta": chat_entry("beta", "Beta", None, true, 100_000),
+                "unlisted": chat_entry("unlisted", "Unlisted", None, true, 100_000),
+            }
+        },
+        "other": {
+            "id": "other",
+            "name": "Other Provider",
+            "env": ["OTHER_API_KEY"],
+            "models": {
+                "gamma": chat_entry("gamma", "Gamma", None, true, 100_000),
+                "noted-only": chat_entry("noted-only", "Noted Only", None, true, 100_000),
+            }
+        }
+    });
+    harness.config.catalog.replace(
+        oc_llm::Catalog::from_snapshot(&custom_catalog.to_string()).expect("custom catalog"),
+    );
+    for (id, int_id) in [("cred_test", "test"), ("cred_other", "other")] {
+        harness
+            .store
+            .create_credential(oc_store::NewCredential {
+                id: Some(id.to_owned()),
+                integration_id: int_id.to_owned(),
+                label: Some(int_id.to_owned()),
+                value: json!({"type": "key", "key": "sk-test"}),
+                active: Some(true),
+            })
+            .await
+            .expect("cred");
+    }
+}
+
+fn curated_test_config() -> Value {
+    json!({
+        "agents": {
+            "general": { "model": "test/beta" },
+            "organizer": { "model": "test/beta" }
+        },
+        "models": {
+            "chain": ["test/beta"],
+            "favorites": ["test/alpha"],
+            "notes": {
+                "test/beta": "primary curated",
+                "other/noted-only": "note alone does not whitelist"
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn curated_lists_restrict_key_health_models() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script("key_health", "call_kh", json!({"include_models": true})),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        curated_test_config(),
+        None,
+    )
+    .await;
+    seed_curated_catalog_and_creds(&harness).await;
+
+    harness.prompt("inspect").await;
+    let requests = harness.model.requests();
+    let kh: Value = serde_json::from_str(&request_tool_result(&requests[1], 0)).expect("json");
+    assert_eq!(kh["chain"], json!(["test/beta"]));
+    assert_eq!(kh["favorites"], json!(["test/alpha"]));
+
+    let providers = kh["providers"].as_array().expect("providers");
+    let test_provider = providers
+        .iter()
+        .find(|p| p["providerID"] == "test")
+        .expect("test provider");
+    let test_refs: Vec<&str> = test_provider["models"]
+        .as_array()
+        .expect("test models")
+        .iter()
+        .filter_map(|m| m["ref"].as_str())
+        .collect();
+    assert_eq!(
+        test_refs,
+        vec!["test/alpha", "test/beta"],
+        "unlisted test/unlisted must not leak when curated list exists"
+    );
+    let other_provider = providers
+        .iter()
+        .find(|p| p["providerID"] == "other")
+        .expect("other provider key health still visible");
+    assert!(
+        other_provider.get("models").is_none(),
+        "unlisted provider must have no models when curated list exists: {other_provider}"
+    );
+}
+
+#[tokio::test]
+async fn curated_lists_restrict_coordinator_spawns() {
+    let harness = Harness::new(
+        vec![
+            text_script("coord done"),
+            text_script("worker ok"),
+            text_script("worker ok 2"),
+            text_script("direct ok"),
+        ],
+        Arc::new(AllowAll),
+        curated_test_config(),
+        None,
+    )
+    .await;
+    seed_curated_catalog_and_creds(&harness).await;
+
+    let spawn = subagent_tool(&harness, "subagent");
+    let coord_out = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "coord",
+                "prompt": "ok",
+                "background": false
+            }),
+        )
+        .await
+        .expect("spawn coordinator");
+    let coord_id = coord_out.metadata.unwrap()["sessionID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let coord_ctx = tool_context(&harness, &coord_id);
+
+    for forbidden in ["other/gamma", "other/noted-only", "test/unlisted"] {
+        let err = spawn
+            .execute(
+                &coord_ctx,
+                json!({
+                    "agent": "general",
+                    "description": "unlisted forbidden",
+                    "prompt": "ok",
+                    "model": forbidden,
+                    "background": false
+                }),
+            )
+            .await
+            .expect_err("coordinator must reject unlisted model");
+        assert!(
+            err.to_string().contains("ModelPolicyError"),
+            "{forbidden}: {err}"
+        );
+    }
+
+    for allowed in ["test/alpha", "test/beta"] {
+        spawn
+            .execute(
+                &coord_ctx,
+                json!({
+                    "agent": "general",
+                    "description": "curated ok",
+                    "prompt": "ok",
+                    "model": allowed,
+                    "background": false
+                }),
+            )
+            .await
+            .expect("curated model allowed");
+    }
+
+    // Direct non-coordinator calls keep full catalog access without restriction.
+    spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "general",
+                "description": "direct call ok",
+                "prompt": "ok",
+                "model": "other/gamma",
+                "background": false
+            }),
+        )
+        .await
+        .expect("direct explicit model stays allowed");
 }
 
 async fn seed_google_oauth_without_hook(harness: &Harness) {

@@ -150,7 +150,7 @@ impl Tool for KeyHealthTool {
     }
 
     fn description(&self) -> &str {
-        "Show the provider credentials this runtime holds and which of them are cooling down after a quota, rate-limit or auth failure. Read-only: returns credential ids, labels and cooldown deadlines, never key material. Pass `include_models: true` (used by `organizer`) to also list selectable tool-capable chat models, cooldowns, quotas, favorites/notes, and configured agent model defaults for connected providers."
+        "Show the provider credentials this runtime holds and which of them are cooling down after a quota, rate-limit or auth failure. Read-only: returns credential ids, labels and cooldown deadlines, never key material. Pass `include_models: true` (used by `organizer`) to also list selectable tool-capable chat models (scoped to operator-curated `chain`/`chains`/`favorites`/`agentModels` when configured), cooldowns, quotas, favorites/notes, and configured agent model defaults for connected providers."
     }
 
     fn schema(&self) -> Value {

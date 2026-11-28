@@ -42,6 +42,8 @@ pub struct ModelsPolicy {
     pub(crate) chains: BTreeMap<String, Vec<String>>,
     /// `models.chain`.
     pub(crate) chain: Vec<String>,
+    /// `models.favorites`.
+    pub(crate) favorites: Vec<String>,
     /// `models.quota`; `None` reproduces the pre-quota behavior exactly.
     pub(crate) quota: Option<QuotaPolicy>,
     /// `models.fallback`.
@@ -60,12 +62,69 @@ impl ModelsPolicy {
             .map_or(self.chain.as_slice(), Vec::as_slice)
     }
 
+    /// Whether any curated preference list (`models.chain`, `models.chains`,
+    /// or `models.favorites`) is non-empty.
+    #[must_use]
+    pub(crate) fn has_any_curated_list(&self) -> bool {
+        !self.chain.is_empty()
+            || self.chains.values().any(|list| !list.is_empty())
+            || !self.favorites.is_empty()
+    }
+
+    /// Curated models allowed when a coordinator spawns `agent`, or `None`
+    /// when neither `chain_for(agent)` nor `favorites` is configured.
+    #[must_use]
+    pub(crate) fn coordinator_allowlist_for(
+        &self,
+        agent: &str,
+        defaults: &ModelDefaults,
+    ) -> Option<Vec<String>> {
+        let chain = self.chain_for(agent);
+        if chain.is_empty() && self.favorites.is_empty() {
+            return None;
+        }
+        let mut allowed = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut push = |reference: &str| {
+            let trimmed = reference.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            if seen.insert(normalize_model_ref(trimmed)) {
+                allowed.push(trimmed.to_owned());
+            }
+        };
+        for reference in self.favorites.iter().chain(chain.iter()) {
+            push(reference);
+        }
+        if let Some(reference) = defaults.agent_models.get(agent) {
+            push(reference);
+        }
+        if let Some(reference) = defaults.policy_models.get(agent) {
+            push(reference);
+        }
+        if let Some(reference) = defaults.default_model.as_deref() {
+            push(reference);
+        }
+        Some(allowed)
+    }
+
     /// `models.fallback` as parsed, for callers that need the hop budget or the
     /// raw configured list.
     #[must_use]
     pub fn fallback(&self) -> &FallbackPolicy {
         &self.fallback
     }
+}
+
+/// Normalize a model reference (stripping `#variant`, lowercasing, folding `.` to `-`)
+/// for case/punctuation-insensitive matching across config and catalog entries.
+#[must_use]
+pub(crate) fn normalize_model_ref(reference: &str) -> String {
+    model_key(reference)
+        .trim()
+        .to_ascii_lowercase()
+        .replace('.', "-")
 }
 
 /// `models.fallback`: which failure classes advance the chain and how far.
@@ -404,11 +463,40 @@ fn parse_models_policy_inner(
                 .insert(agent.clone(), parse_chain(entries, &key)?);
         }
     }
+    policy.favorites = parse_favorites(object.get("favorites"));
     policy.fallback = parse_fallback(object.get("fallback"))?;
     if let Some(value) = object.get("quota").filter(|value| !value.is_null()) {
         policy.quota = Some(parse_quota(value)?);
     }
     Ok(())
+}
+
+fn parse_favorites(value: Option<&Value>) -> Vec<String> {
+    let mut ordered = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    match value {
+        Some(Value::Array(items)) => {
+            for item in items {
+                if let Some(reference) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                    && seen.insert(normalize_model_ref(reference))
+                {
+                    ordered.push(reference.to_owned());
+                }
+            }
+        }
+        Some(Value::Object(map)) => {
+            for (reference, flag) in map {
+                if flag.as_bool() == Some(true) {
+                    let trimmed = reference.trim();
+                    if !trimmed.is_empty() && seen.insert(normalize_model_ref(trimmed)) {
+                        ordered.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    ordered
 }
 
 /// `models.chain` / `models.chains.<agent>`: an array of model references.

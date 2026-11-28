@@ -21,7 +21,7 @@ use oc_tools::key_health::{
 };
 
 use crate::runtime::Runtime;
-use crate::subagent::settings::model_key;
+use crate::subagent::settings::normalize_model_ref;
 
 /// Longest `<key-health>` line that is injected; an aggregate that would exceed
 /// it falls back to the short form so the system prompt stays compact.
@@ -80,13 +80,6 @@ impl KeyHealthSource for RuntimeKeyHealth {
     }
 }
 
-fn normalize_model_ref(reference: &str) -> String {
-    model_key(reference)
-        .trim()
-        .to_ascii_lowercase()
-        .replace('.', "-")
-}
-
 fn hidden_model_refs(models_section: &serde_json::Value) -> HashSet<String> {
     let mut hidden = HashSet::new();
     match models_section.get("hidden") {
@@ -107,35 +100,6 @@ fn hidden_model_refs(models_section: &serde_json::Value) -> HashSet<String> {
         _ => {}
     }
     hidden
-}
-
-fn favorite_model_entries(models_section: &serde_json::Value) -> (Vec<String>, HashSet<String>) {
-    let mut ordered = Vec::new();
-    let mut set = HashSet::new();
-    match models_section.get("favorites") {
-        Some(serde_json::Value::Array(items)) => {
-            for item in items {
-                if let Some(reference) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    let norm = normalize_model_ref(reference);
-                    if set.insert(norm) {
-                        ordered.push(reference.to_owned());
-                    }
-                }
-            }
-        }
-        Some(serde_json::Value::Object(map)) => {
-            for (reference, flag) in map {
-                if flag.as_bool() == Some(true) {
-                    let trimmed = reference.trim();
-                    if !trimmed.is_empty() && set.insert(normalize_model_ref(trimmed)) {
-                        ordered.push(trimmed.to_owned());
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    (ordered, set)
 }
 
 fn model_notes_map(models_section: &serde_json::Value) -> BTreeMap<String, String> {
@@ -310,7 +274,11 @@ async fn collect_model_inventory(
     let settings = crate::subagent::load_settings(config);
     let models_section = config.models_section();
     let hidden = hidden_model_refs(&models_section);
-    let (favorite_list, favorites) = favorite_model_entries(&models_section);
+    let favorite_list = settings.models.favorites.clone();
+    let favorites: HashSet<String> = favorite_list
+        .iter()
+        .map(|reference| normalize_model_ref(reference))
+        .collect();
     let notes = model_notes_map(&models_section);
     let chain_order: BTreeMap<String, usize> = settings
         .models
@@ -391,8 +359,10 @@ async fn collect_model_inventory(
             });
     }
     sort_provider_models(&mut by_provider, &chain_order);
+    let agent_models = collect_agent_models(config, &settings);
+    scope_to_curated_models(&mut by_provider, &settings, &agent_models);
     build_curated_inventory(
-        config,
+        agent_models,
         &settings,
         &selectable_refs,
         by_provider,
@@ -400,8 +370,31 @@ async fn collect_model_inventory(
     )
 }
 
+fn scope_to_curated_models(
+    by_provider: &mut BTreeMap<String, Vec<KeyHealthModel>>,
+    settings: &crate::subagent::settings::SubagentSettings,
+    agent_models: &BTreeMap<String, String>,
+) {
+    if !settings.models.has_any_curated_list() {
+        return;
+    }
+    let allowed: HashSet<String> = settings
+        .models
+        .chain
+        .iter()
+        .chain(settings.models.chains.values().flat_map(|list| list.iter()))
+        .chain(settings.models.favorites.iter())
+        .chain(agent_models.values())
+        .map(|reference| normalize_model_ref(reference))
+        .collect();
+    by_provider.retain(|_, models| {
+        models.retain(|model| allowed.contains(&normalize_model_ref(&model.reference)));
+        !models.is_empty()
+    });
+}
+
 fn build_curated_inventory(
-    config: &oc_config::ConfigService,
+    raw_agent_models: BTreeMap<String, String>,
     settings: &crate::subagent::settings::SubagentSettings,
     selectable_refs: &HashSet<String>,
     by_provider: BTreeMap<String, Vec<KeyHealthModel>>,
@@ -435,7 +428,7 @@ fn build_curated_inventory(
         .into_iter()
         .filter(|reference| is_listed_usable(reference))
         .collect();
-    let agent_models = collect_agent_models(config, settings)
+    let agent_models = raw_agent_models
         .into_iter()
         .filter(|(_, reference)| is_listed_usable(reference))
         .collect();

@@ -426,6 +426,22 @@ pub(super) async fn prepare_spawn_context(
     );
     let call_model = optional_str(input, "model");
 
+    if caller_node.role == oc_subagents::Role::Coordinator
+        && let Some(requested) = call_model.as_deref()
+        && let Some(allowed) = models.coordinator_allowlist_for(agent, &defaults)
+    {
+        let requested_norm = crate::subagent::settings::normalize_model_ref(requested);
+        let permitted = allowed.iter().any(|candidate| {
+            crate::subagent::settings::normalize_model_ref(candidate) == requested_norm
+        });
+        if !permitted {
+            return Err(ToolError::new(format!(
+                "ModelPolicyError: coordinator cannot select unlisted model `{requested}` for `{agent}`; choose from the curated list: {}",
+                allowed.join(", ")
+            )));
+        }
+    }
+
     // Candidate resolution without model fallback:
     // - An explicit `model:` call argument is strict: only that single reference
     //   is evaluated, and any error/denial fails the spawn instead of falling back.

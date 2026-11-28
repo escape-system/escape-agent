@@ -283,8 +283,12 @@ guessing.
   `ModelStatus::Deprecated`, `!tools`, non-chat kinds, and `models.hidden`),
   ranked by `favorite` -> `models.chain` -> `ref` alongside top-level
   curated preference lists (`favorites`, `chain`, `chains`, and `agentModels`,
-  filtered to currently selectable connected models) so `organizer` picks from
-  operator-listed models first instead of uncurated catalog entries. Every key
+  filtered to currently selectable connected models). Whenever any curated
+  list (`models.chain`, `models.chains`, or `models.favorites`) is configured,
+  `providers[*].models` is scoped strictly to those curated models and
+  `agentModels`, and coordinator worker spawns (`Role::Coordinator`) reject
+  unlisted explicit `model:` requests with `ModelPolicyError` so `organizer`
+  cannot spill onto unlisted providers or models. Every key
   of every usable provider (omitting consumer `google` OAuth rows when Antigravity
   is detached, and failing `subagent` spawns fast with `NoUsableCredentialError` or
   `KeyCooldownError` when a target provider holds only unusable consumer OAuth
