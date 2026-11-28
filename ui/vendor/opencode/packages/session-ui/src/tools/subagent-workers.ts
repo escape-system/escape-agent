@@ -21,6 +21,30 @@ export function selectCoordinatedWorkers(
     .sort((a, b) => (a.time.created ?? 0) - (b.time.created ?? 0))
 }
 
+export function sessionPeerID(metadata: unknown): string | undefined {
+  if (!metadata || typeof metadata !== "object") return undefined
+  const peer = (metadata as { peerID?: unknown }).peerID
+
+  return typeof peer === "string" && peer.trim() ? peer.trim() : undefined
+}
+
+export function resolveTaskSessionID(
+  description: string | undefined,
+  parentID: string | undefined,
+  sessions: readonly SessionSummary[] | undefined,
+): string | undefined {
+  if (!parentID) return undefined
+
+  return (sessions ?? [])
+    .filter(
+      (session) =>
+        (session.parentID === parentID || sessionPeerID(session.metadata) === parentID) &&
+        !(session as { time?: { archived?: number } }).time?.archived,
+    )
+    .filter((session) => (description ? session.title?.startsWith(description) : true))
+    .sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0))[0]?.id
+}
+
 export function workerShortModel(model: SessionSummary["model"]): string | undefined {
   const id = model?.id?.trim()
   if (!id) return undefined

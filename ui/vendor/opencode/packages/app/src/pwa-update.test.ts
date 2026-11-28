@@ -86,6 +86,15 @@ describe("takeOverWaitingBuild", () => {
     expect(fake.reloads).toBe(1)
   })
 
+  test("allows another takeover on the same sw.js URL after the reload cooldown elapses", async () => {
+    original.storage.set(`opencode.pwa.reload-for:${worker.scriptURL}`, String(Date.now() - 31_000))
+
+    expect(await takeOverWaitingBuild(worker)).toBe(true)
+    expect(fake.deleted.sort()).toEqual(["other", "workbox-precache-v2"])
+    expect(fake.unregistered).toBe(1)
+    expect(fake.reloads).toBe(1)
+  })
+
   test("still reloads when cache or registration access throws", async () => {
     Object.defineProperty(globalThis, "caches", {
       configurable: true,

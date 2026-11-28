@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { selectCoordinatedWorkers, workerShortModel } from "./subagent-workers"
+import { resolveTaskSessionID, selectCoordinatedWorkers, workerShortModel } from "./subagent-workers"
 import type { SessionSummary } from "../context"
 
 const baseTime = { created: 1_000, updated: 1_000 }
@@ -54,6 +54,17 @@ describe("selectCoordinatedWorkers", () => {
     expect(workerShortModel({ id: "deepseek/deepseek-v4-pro", providerID: "nous" })).toBe("deepseek-v4-pro")
     expect(workerShortModel({ id: "deepseek-v4.1-flash", providerID: "opencode-go" })).toBe("deepseek-v4.1-flash")
     expect(workerShortModel(undefined)).toBeUndefined()
+  })
+
+  test("resolves peer coordinator session ids when parentID matches metadata.peerID", () => {
+    const sessions: SessionSummary[] = [
+      { id: "ses_org", title: "Verify yimalloc audit claims", time: { created: 900, updated: 900 }, metadata: { peerID: "ses_root" } },
+      { id: "ses_child", parentID: "ses_root", title: "Explore codebase", time: { created: 950, updated: 950 } },
+    ]
+
+    expect(resolveTaskSessionID("Verify yimalloc", "ses_root", sessions)).toBe("ses_org")
+    expect(resolveTaskSessionID("Explore", "ses_root", sessions)).toBe("ses_child")
+    expect(resolveTaskSessionID("Verify", "ses_other", sessions)).toBeUndefined()
   })
 })
 

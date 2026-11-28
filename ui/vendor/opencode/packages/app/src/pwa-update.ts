@@ -9,6 +9,7 @@
 // second guard for the case where the browser hands the page back to a worker again.
 
 const RELOAD_FLAG = "opencode.pwa.reload-for"
+const RELOAD_COOLDOWN_MS = 30_000
 
 /** Clears the precache and reloads once per build. Returns whether a reload was started. */
 export async function takeOverWaitingBuild(worker: ServiceWorker) {
@@ -19,8 +20,11 @@ export async function takeOverWaitingBuild(worker: ServiceWorker) {
     previous = window.sessionStorage.getItem(flag) ?? undefined
   } catch {}
 
-  // A build already took over in this tab; the next one waits for the user's next visit rather than looping.
-  if (previous) return false
+  const previousAt = previous ? Number(previous) : Number.NaN
+
+  // A build already took over recently in this tab; skip inside the cooldown so a broken state cannot loop,
+  // while still letting later deploys on the same `/sw.js` URL take over in a long-lived tab.
+  if (previous && (!Number.isFinite(previousAt) || Date.now() - previousAt < RELOAD_COOLDOWN_MS)) return false
 
   try {
     window.sessionStorage.setItem(flag, Date.now().toString())
