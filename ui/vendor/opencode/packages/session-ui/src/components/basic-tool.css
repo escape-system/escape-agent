@@ -412,6 +412,95 @@
   }
 }
 
+[data-component="subagent-tool-stack"] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+[data-component="subagent-worker-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  margin-inline-start: 10px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--v2-border-border-base) 75%, transparent);
+}
+
+[data-component="subagent-worker-row"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--v2-background-bg-layer-02) 72%, transparent);
+  color: var(--v2-text-text-base);
+  text-decoration: none;
+  font-family: var(--v2-font-family-sans, "Inter", sans-serif);
+  font-size: 12px;
+  line-height: var(--line-height-compact);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--v2-background-bg-layer-02);
+  }
+
+  [data-slot="subagent-worker-dot"] {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background: color-mix(in srgb, var(--v2-text-text-faint) 65%, transparent);
+
+    &[data-state="failed"] {
+      background: var(--v2-state-fg-danger);
+    }
+  }
+
+  [data-slot="subagent-worker-agent"] {
+    flex-shrink: 0;
+    font-weight: 530;
+    text-transform: capitalize;
+    color: var(--v2-text-text-base);
+  }
+
+  [data-slot="subagent-worker-title"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--v2-text-text-muted);
+  }
+
+  [data-slot="subagent-worker-model"] {
+    flex-shrink: 0;
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-family-mono, monospace);
+    font-size: 11px;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="subagent-worker-chevron"] {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: var(--v2-text-text-faint);
+    opacity: 0.7;
+  }
+}
+
 .webfetch-link,
 [data-slot="basic-tool-tool-subtitle"].webfetch-link,
 [data-slot="exa-tool-link"].webfetch-link,

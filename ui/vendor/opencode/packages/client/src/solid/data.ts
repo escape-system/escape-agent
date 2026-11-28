@@ -730,7 +730,7 @@ export function createData(config: CreateDataInput) {
 
     if (page.data.length < CHILD_PAGE || !page.cursor.next) return page.data
 
-    return [...page.data, ...(await listChildren({ cursor: page.cursor.next, limit: CHILD_PAGE }))]
+    return [...page.data, ...(await listChildren({ ...input, cursor: page.cursor.next, limit: CHILD_PAGE }))]
   }
 
   // Walk parentID upward through loaded session info to the family root. When a

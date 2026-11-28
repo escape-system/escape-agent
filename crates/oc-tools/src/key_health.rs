@@ -72,12 +72,15 @@ pub struct KeyHealthModel {
     pub quota_limited: Option<bool>,
 }
 
-/// Combined provider-key, verified-model, and configured agent-default snapshot.
+/// Combined provider-key, verified-model, and configured preference snapshot.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyHealthReport {
     pub providers: Vec<KeyHealthProvider>,
     pub provider_models: BTreeMap<String, Vec<KeyHealthModel>>,
     pub agent_models: BTreeMap<String, String>,
+    pub chain: Vec<String>,
+    pub chains: BTreeMap<String, Vec<String>>,
+    pub favorites: Vec<String>,
 }
 
 /// Host-supplied credential state for `key_health`.
@@ -109,8 +112,7 @@ pub trait KeyHealthSource: Send + Sync {
         let providers = self.providers(provider, now_ms).await?;
         Ok(KeyHealthReport {
             providers,
-            provider_models: BTreeMap::new(),
-            agent_models: BTreeMap::new(),
+            ..KeyHealthReport::default()
         })
     }
 }
@@ -219,12 +221,23 @@ impl Tool for KeyHealthTool {
         let mut payload = Map::new();
         payload.insert("summary".to_owned(), Value::String(summary));
         payload.insert("providers".to_owned(), Value::Array(providers_json));
-        if include_models && !report.agent_models.is_empty() {
-            let mut agent_map = Map::new();
-            for (agent, reference) in &report.agent_models {
-                agent_map.insert(agent.clone(), Value::String(reference.clone()));
+        if include_models {
+            if !report.favorites.is_empty() {
+                payload.insert("favorites".to_owned(), json!(report.favorites));
             }
-            payload.insert("agentModels".to_owned(), Value::Object(agent_map));
+            if !report.chain.is_empty() {
+                payload.insert("chain".to_owned(), json!(report.chain));
+            }
+            if !report.chains.is_empty() {
+                payload.insert("chains".to_owned(), json!(report.chains));
+            }
+            if !report.agent_models.is_empty() {
+                let mut agent_map = Map::new();
+                for (agent, reference) in &report.agent_models {
+                    agent_map.insert(agent.clone(), Value::String(reference.clone()));
+                }
+                payload.insert("agentModels".to_owned(), Value::Object(agent_map));
+            }
         }
         let payload = Value::Object(payload);
         let text = payload.to_string();
@@ -619,75 +632,80 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn include_models_surfaces_models_and_agent_defaults_only_when_requested() {
-        #[derive(Debug)]
-        struct ModelSource;
+    #[derive(Debug)]
+    struct TestModelSource;
 
-        #[async_trait]
-        impl KeyHealthSource for ModelSource {
-            async fn providers(
-                &self,
-                _provider: Option<&str>,
-                _now_ms: i64,
-            ) -> Result<Vec<KeyHealthProvider>, String> {
-                Ok(vec![KeyHealthProvider {
-                    provider_id: "opencode-go".to_owned(),
-                    keys: vec![healthy("cred_a", "OpenCode Go", true)],
-                }])
-            }
-
-            async fn report(
-                &self,
-                provider: Option<&str>,
-                include_models: bool,
-                now_ms: i64,
-            ) -> Result<KeyHealthReport, String> {
-                let providers = self.providers(provider, now_ms).await?;
-                if !include_models {
-                    return Ok(KeyHealthReport {
-                        providers,
-                        ..KeyHealthReport::default()
-                    });
-                }
-                let mut provider_models = BTreeMap::new();
-                provider_models.insert(
-                    "opencode-go".to_owned(),
-                    vec![
-                        KeyHealthModel {
-                            model_id: "fast-1".to_owned(),
-                            reference: "opencode-go/fast-1".to_owned(),
-                            name: "Fast 1".to_owned(),
-                            context_limit: Some(128_000),
-                            output_limit: Some(16_384),
-                            tools: true,
-                            favorite: true,
-                            note: Some("fast coding default".to_owned()),
-                            ..KeyHealthModel::default()
-                        },
-                        KeyHealthModel {
-                            model_id: "fast-2".to_owned(),
-                            reference: "opencode-go/fast-2".to_owned(),
-                            name: "Fast 2".to_owned(),
-                            context_limit: Some(128_000),
-                            output_limit: Some(16_384),
-                            tools: true,
-                            ..KeyHealthModel::default()
-                        },
-                    ],
-                );
-                let mut agent_models = BTreeMap::new();
-                agent_models.insert("organizer".to_owned(), "opencode-go/fast-1".to_owned());
-                Ok(KeyHealthReport {
-                    providers,
-                    provider_models,
-                    agent_models,
-                })
-            }
+    #[async_trait]
+    impl KeyHealthSource for TestModelSource {
+        async fn providers(
+            &self,
+            _provider: Option<&str>,
+            _now_ms: i64,
+        ) -> Result<Vec<KeyHealthProvider>, String> {
+            Ok(vec![KeyHealthProvider {
+                provider_id: "opencode-go".to_owned(),
+                keys: vec![healthy("cred_a", "OpenCode Go", true)],
+            }])
         }
 
+        async fn report(
+            &self,
+            provider: Option<&str>,
+            include_models: bool,
+            now_ms: i64,
+        ) -> Result<KeyHealthReport, String> {
+            let providers = self.providers(provider, now_ms).await?;
+            if !include_models {
+                return Ok(KeyHealthReport {
+                    providers,
+                    ..KeyHealthReport::default()
+                });
+            }
+            let mut provider_models = BTreeMap::new();
+            provider_models.insert(
+                "opencode-go".to_owned(),
+                vec![
+                    KeyHealthModel {
+                        model_id: "fast-1".to_owned(),
+                        reference: "opencode-go/fast-1".to_owned(),
+                        name: "Fast 1".to_owned(),
+                        context_limit: Some(128_000),
+                        output_limit: Some(16_384),
+                        tools: true,
+                        favorite: true,
+                        note: Some("fast coding default".to_owned()),
+                        ..KeyHealthModel::default()
+                    },
+                    KeyHealthModel {
+                        model_id: "fast-2".to_owned(),
+                        reference: "opencode-go/fast-2".to_owned(),
+                        name: "Fast 2".to_owned(),
+                        context_limit: Some(128_000),
+                        output_limit: Some(16_384),
+                        tools: true,
+                        ..KeyHealthModel::default()
+                    },
+                ],
+            );
+            let mut agent_models = BTreeMap::new();
+            agent_models.insert("organizer".to_owned(), "opencode-go/fast-1".to_owned());
+            let mut chains = BTreeMap::new();
+            chains.insert("explore".to_owned(), vec!["opencode-go/fast-2".to_owned()]);
+            Ok(KeyHealthReport {
+                providers,
+                provider_models,
+                agent_models,
+                chain: vec!["opencode-go/fast-1".to_owned()],
+                chains,
+                favorites: vec!["opencode-go/fast-1".to_owned()],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn include_models_surfaces_models_and_agent_defaults_only_when_requested() {
         let without = with_key_health_source(
-            Some(Arc::new(ModelSource)),
+            Some(Arc::new(TestModelSource)),
             KeyHealthTool.execute(&ctx(), json!({})),
         )
         .await
@@ -696,9 +714,11 @@ mod tests {
         .expect("metadata");
         assert!(without["providers"][0].get("models").is_none());
         assert!(without.get("agentModels").is_none());
+        assert!(without.get("chain").is_none());
+        assert!(without.get("favorites").is_none());
 
         let with_res = with_key_health_source(
-            Some(Arc::new(ModelSource)),
+            Some(Arc::new(TestModelSource)),
             KeyHealthTool.execute(&ctx(), json!({"include_models": true})),
         )
         .await
@@ -724,5 +744,8 @@ mod tests {
             with["agentModels"]["organizer"],
             json!("opencode-go/fast-1")
         );
+        assert_eq!(with["chain"], json!(["opencode-go/fast-1"]));
+        assert_eq!(with["chains"]["explore"], json!(["opencode-go/fast-2"]));
+        assert_eq!(with["favorites"], json!(["opencode-go/fast-1"]));
     }
 }

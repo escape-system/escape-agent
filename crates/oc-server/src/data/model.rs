@@ -195,10 +195,16 @@ pub(crate) fn available_provider_ids_with_credentials(
         }
     }
 
+    let antigravity_attached = state.antigravity().is_some();
     for entry in credentials {
-        if let Some(id) = entry.get("integrationID").and_then(Value::as_str) {
-            add(catalog, &mut available, id);
+        let Some(id) = entry.get("integrationID").and_then(Value::as_str) else {
+            continue;
+        };
+        let is_oauth = entry.pointer("/value/type").and_then(Value::as_str) == Some("oauth");
+        if id == ANTIGRAVITY_PROVIDER_ID && is_oauth && !antigravity_attached {
+            continue;
         }
+        add(catalog, &mut available, id);
     }
 
     for provider in state.model_cache().provider_env_list(catalog) {
@@ -258,11 +264,18 @@ pub(crate) fn active_provider_ids_with_credentials(
         }
         active_integrations.insert(id.to_owned());
         let is_oauth = entry.pointer("/value/type").and_then(Value::as_str) == Some("oauth");
-        if id == ANTIGRAVITY_PROVIDER_ID && antigravity_attached {
-            if !is_oauth {
-                google_direct_key = true;
+        if id == ANTIGRAVITY_PROVIDER_ID {
+            if antigravity_attached {
+                if !is_oauth {
+                    google_direct_key = true;
+                }
+                continue;
             }
-            continue;
+            if is_oauth {
+                // Consumer Antigravity OAuth tokens must not mark `google` connected
+                // when Antigravity OAuth attachment is disabled (`docs/30-tos-safe-harness.md`).
+                continue;
+            }
         }
         add(catalog, &mut active, id);
     }
@@ -320,9 +333,7 @@ pub(crate) fn has_direct_google_access_with_credentials(
     catalog: &Catalog,
     credentials: &[Value],
 ) -> bool {
-    if state.antigravity().is_none() {
-        return true;
-    }
+    let antigravity_attached = state.antigravity().is_some();
     if let Some(config) = state.config()
         && config
             .merged()
@@ -339,9 +350,19 @@ pub(crate) fn has_direct_google_access_with_credentials(
     }) {
         return true;
     }
-    catalog
+    if catalog
         .provider(ANTIGRAVITY_PROVIDER_ID)
         .is_some_and(|provider| has_non_empty_env(&provider.env, |name| std::env::var_os(name)))
+    {
+        return true;
+    }
+    // When Antigravity is detached, an isolated OAuth blob for `google` is not a
+    // direct AI Studio key; keep `true` only when no `google` OAuth row exists.
+    !antigravity_attached
+        && !credentials.iter().any(|entry| {
+            entry.get("integrationID").and_then(Value::as_str) == Some(ANTIGRAVITY_PROVIDER_ID)
+                && entry.pointer("/value/type").and_then(Value::as_str) == Some("oauth")
+        })
 }
 
 pub(crate) fn filtered_catalog_models(

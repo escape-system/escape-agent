@@ -224,6 +224,18 @@ fn balanced_healthy_key(
         .map(|picked| picked.unwrap_or_else(|| "env".to_owned()))
 }
 
+fn usable_credential_row(
+    provider: &str,
+    row: &oc_store::CredentialRow,
+    has_transport_hook: bool,
+) -> bool {
+    // Consumer Antigravity OAuth tokens must never be sent as direct Gemini
+    // Developer API keys when Antigravity OAuth attachment is disabled.
+    has_transport_hook
+        || !provider.eq_ignore_ascii_case("google")
+        || row.value.get("type").and_then(Value::as_str) != Some("oauth")
+}
+
 impl Runtime {
     /// Resolve a child spawn's credential selection from an explicit `key`
     /// argument (credential id, label, normalized label, `"auto"`/`"rotate"`,
@@ -237,25 +249,56 @@ impl Runtime {
         inherit_parent: bool,
     ) -> Result<Option<String>, String> {
         let now_ms = oc_types::now_millis();
-        let pool_rows = self
+        let has_hook = self.inner.config.client.hook().is_some();
+        let raw_rows = self
             .inner
             .config
             .store
             .credential_pool(provider)
             .await
             .unwrap_or_default();
+        let pool_rows: Vec<oc_store::CredentialRow> = raw_rows
+            .iter()
+            .filter(|row| usable_credential_row(provider, row, has_hook))
+            .cloned()
+            .collect();
         let has_env = self.env_credential_key(provider).is_some();
+
+        if pool_rows.is_empty() && !has_env && !raw_rows.is_empty() {
+            let has_provider_config = self
+                .inner
+                .config
+                .config
+                .merged()
+                .get("providers")
+                .and_then(Value::as_object)
+                .is_some_and(|p| p.contains_key(provider));
+            if !has_provider_config {
+                return Err(format!(
+                    "NoUsableCredentialError: provider `{provider}` has no usable active API credential (consumer OAuth is disabled without Antigravity attachment); choose another connected provider or configure an API key"
+                ));
+            }
+        }
 
         if let Some(raw) = requested_key.map(str::trim).filter(|s| !s.is_empty()) {
             let norm = normalize_key_token(raw);
             if matches!(norm.as_str(), "auto" | "rotate" | "pool" | "balanced") {
-                return Ok(balanced_healthy_key(
-                    self.key_pool(),
-                    provider,
-                    &pool_rows,
-                    has_env,
-                    now_ms,
-                ));
+                if !pool_rows.is_empty() || has_env {
+                    let picked = balanced_healthy_key(
+                        self.key_pool(),
+                        provider,
+                        &pool_rows,
+                        has_env,
+                        now_ms,
+                    )
+                    .ok_or_else(|| {
+                        format!(
+                            "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
+                        )
+                    })?;
+                    return Ok(Some(picked));
+                }
+                return Ok(None);
             }
             if let Some(matched) = match_credential_key(provider, raw, &pool_rows, has_env)? {
                 return Ok(Some(matched));
@@ -276,18 +319,23 @@ impl Runtime {
             {
                 return Ok(Some(alt));
             }
-            return Ok(Some(cid.to_owned()));
+            return Err(format!(
+                "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
+            ));
         }
 
         let total_candidates = pool_rows.len() + usize::from(has_env);
-        if total_candidates > 1 {
-            return Ok(balanced_healthy_key(
-                self.key_pool(),
-                provider,
-                &pool_rows,
-                has_env,
-                now_ms,
-            ));
+        if total_candidates > 0 {
+            let picked =
+                balanced_healthy_key(self.key_pool(), provider, &pool_rows, has_env, now_ms)
+                    .ok_or_else(|| {
+                        format!(
+                            "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
+                        )
+                    })?;
+            if total_candidates > 1 {
+                return Ok(Some(picked));
+            }
         }
         Ok(None)
     }

@@ -67,8 +67,10 @@ pub async fn tree(
         if nodes.len() >= MAX_NODES {
             break;
         }
-        let mut children = store.children(&node.id).await?;
-        children.extend(store.peers(&node.id).await?);
+        // Walk logical peer coordinators first so a depth-0 coordinator appears
+        // directly beneath the root instead of behind a long worker wave.
+        let mut children = store.peers(&node.id).await?;
+        children.extend(store.children(&node.id).await?);
         nodes.push(node_value(&node));
         for child in children.into_iter().rev() {
             if !seen.insert(child.id.clone()) {

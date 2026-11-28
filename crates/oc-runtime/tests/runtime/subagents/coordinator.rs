@@ -270,6 +270,8 @@ async fn key_health_filters_to_selectable_models_and_keeps_notes_and_favorites()
     assert!(!raw.contains('\n'), "compact JSON expected: {raw}");
     let kh: Value = serde_json::from_str(&raw).expect("parse json");
     assert_eq!(kh["agentModels"]["builder"], "test/beta");
+    assert_eq!(kh["favorites"], json!(["test/alpha"]));
+    assert_eq!(kh["chain"], json!(["test/beta"]));
 
     let providers = kh["providers"].as_array().expect("providers");
     let refs_of = |pid: &str| -> Vec<String> {
@@ -296,6 +298,128 @@ async fn key_health_filters_to_selectable_models_and_keeps_notes_and_favorites()
         .unwrap();
     assert_eq!(test_models[0]["favorite"], true);
     assert_eq!(test_models[1]["note"], "use sparingly");
+}
+
+async fn seed_google_oauth_without_hook(harness: &Harness) {
+    let custom_catalog = json!({
+        "test": {
+            "id": "test",
+            "name": "Test Provider",
+            "env": ["TEST_API_KEY"],
+            "models": {
+                "alpha": chat_entry("alpha", "Alpha", None, true, 100_000)
+            }
+        },
+        "google": {
+            "id": "google",
+            "name": "Google",
+            "env": ["GOOGLE_API_KEY"],
+            "models": {
+                "gemini-3.1-pro-preview": chat_entry("gemini-3.1-pro-preview", "Direct Gemini 3.1 Pro", None, true, 1_000_000)
+            }
+        }
+    });
+    harness.config.catalog.replace(
+        oc_llm::Catalog::from_snapshot(&custom_catalog.to_string()).expect("custom catalog"),
+    );
+    for (id, int_id, val) in [
+        (
+            "cred_test",
+            "test",
+            json!({"type": "key", "key": "sk-test"}),
+        ),
+        (
+            "cred_google_oauth",
+            "google",
+            json!({"type": "oauth", "access": "ya29.consumer-oauth"}),
+        ),
+    ] {
+        harness
+            .store
+            .create_credential(oc_store::NewCredential {
+                id: Some(id.to_owned()),
+                integration_id: int_id.to_owned(),
+                label: Some(int_id.to_owned()),
+                value: val,
+                active: Some(true),
+            })
+            .await
+            .expect("cred");
+    }
+}
+
+#[tokio::test]
+async fn key_health_and_spawn_reject_google_oauth_without_antigravity_hook_and_cooling_pool() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script("key_health", "call_kh", json!({"include_models": true})),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    seed_google_oauth_without_hook(&harness).await;
+
+    // Without an attached Antigravity hook, consumer Google OAuth must not appear
+    // as a healthy direct provider or leak direct AI Studio models.
+    harness.prompt("inspect").await;
+    let requests = harness.model.requests();
+    let kh: Value = serde_json::from_str(&request_tool_result(&requests[1], 0)).expect("json");
+    let providers = kh["providers"].as_array().expect("providers");
+    assert!(
+        providers.iter().all(|p| p["providerID"] != "google"),
+        "disabled consumer OAuth google row must stay absent: {kh}"
+    );
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0]["providerID"], "test");
+
+    // Spawning onto google/gemini-3.1-pro-preview must fail fast cleanly rather
+    // than firing an unauthenticated 403 request.
+    let spawn = subagent_tool(&harness, "subagent");
+    let ctx = tool_context(&harness, &harness.session);
+    let google_err = spawn
+        .execute(
+            &ctx,
+            json!({
+                "agent": "general",
+                "description": "unusable google oauth",
+                "prompt": "hi",
+                "model": "google/gemini-3.1-pro-preview"
+            }),
+        )
+        .await
+        .expect_err("google oauth without hook must fail spawn");
+    assert!(
+        google_err.to_string().contains("NoUsableCredentialError"),
+        "{google_err}"
+    );
+
+    // Cooling the single usable `test` credential must cause spawn to fail
+    // with KeyCooldownError rather than firing an unauthenticated 401 turn.
+    harness.runtime.key_pool().mark(
+        "test",
+        Some("cred_test"),
+        oc_llm::FailureKind::RateLimit,
+        oc_types::now_millis(),
+    );
+    let cooldown_err = spawn
+        .execute(
+            &ctx,
+            json!({
+                "agent": "general",
+                "description": "all keys cooling",
+                "prompt": "hi",
+                "model": "test/alpha"
+            }),
+        )
+        .await
+        .expect_err("all-cooling provider must fail spawn");
+    assert!(
+        cooldown_err.to_string().contains("KeyCooldownError"),
+        "{cooldown_err}"
+    );
 }
 
 #[allow(clippy::too_many_lines)]

@@ -282,13 +282,17 @@ guessing.
   key is configured; excluding `!enabled`, `Protocol::Unsupported`,
   `ModelStatus::Deprecated`, `!tools`, non-chat kinds, and `models.hidden`),
   ranked by `favorite` -> `models.chain` -> `ref` alongside top-level
-  `agentModels` so `organizer` sees usable models, operator notes, cooldowns,
-  and quotas cleanly without catalog bloat. Every key
-  of every provider (or of the filtered one) is listed, including a provider whose
-  keys are all healthy, so the agent can answer "2 keys for opencode-go, both
-  healthy". The environment key is `source: "env"` with no `credentialID`;
-  cooldown fields are omitted unless `limited` is true. Key material has no
-  field in the result type, so it cannot leak through `output` or `metadata`.
+  curated preference lists (`favorites`, `chain`, `chains`, and `agentModels`,
+  filtered to currently selectable connected models) so `organizer` picks from
+  operator-listed models first instead of uncurated catalog entries. Every key
+  of every usable provider (omitting consumer `google` OAuth rows when Antigravity
+  is detached, and failing `subagent` spawns fast with `NoUsableCredentialError` or
+  `KeyCooldownError` when a target provider holds only unusable consumer OAuth
+  rows or all-cooling keys) is listed, including a provider whose keys are all
+  healthy, so the agent can answer "2 keys for opencode-go, both healthy". The
+  environment key is `source: "env"` with no `credentialID`; cooldown fields are
+  omitted unless `limited` is true. Key material has no field in the result type,
+  so it cannot leak through `output` or `metadata`.
 - **Automatic healthy key distribution for subagents**: `KeyPool::pick_balanced_credential`
   maintains a per-provider round-robin cursor across unexpired non-cooling
   credentials (`!limited`). When spawning a subagent with `key: "auto" | "rotate" | "pool"`,

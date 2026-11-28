@@ -42,12 +42,14 @@ impl KeyHealthSource for RuntimeKeyHealth {
     ) -> Result<Vec<KeyHealthProvider>, String> {
         let runtime = &self.runtime;
         let env = |id: &str| env_key_present(runtime, id);
-        collect_key_health(
+        let has_hook = runtime.inner.config.client.hook().is_some();
+        collect_key_health_with_hook(
             &runtime.inner.config.store,
             runtime.key_pool(),
             &env,
             provider,
             now_ms,
+            has_hook,
         )
         .await
         .map_err(|error| format!("could not read the credential pool: {error}"))
@@ -63,16 +65,17 @@ impl KeyHealthSource for RuntimeKeyHealth {
         if !include_models {
             return Ok(KeyHealthReport {
                 providers,
-                provider_models: BTreeMap::new(),
-                agent_models: BTreeMap::new(),
+                ..KeyHealthReport::default()
             });
         }
-        let (provider_models, agent_models) =
-            collect_model_inventory(&self.runtime, &providers, now_ms).await;
+        let inventory = collect_model_inventory(&self.runtime, &providers, now_ms).await;
         Ok(KeyHealthReport {
             providers,
-            provider_models,
-            agent_models,
+            provider_models: inventory.by_provider,
+            agent_models: inventory.agent_models,
+            chain: inventory.chain,
+            chains: inventory.chains,
+            favorites: inventory.favorites,
         })
     }
 }
@@ -106,26 +109,33 @@ fn hidden_model_refs(models_section: &serde_json::Value) -> HashSet<String> {
     hidden
 }
 
-fn favorite_model_refs(models_section: &serde_json::Value) -> HashSet<String> {
-    let mut favorites = HashSet::new();
+fn favorite_model_entries(models_section: &serde_json::Value) -> (Vec<String>, HashSet<String>) {
+    let mut ordered = Vec::new();
+    let mut set = HashSet::new();
     match models_section.get("favorites") {
         Some(serde_json::Value::Array(items)) => {
             for item in items {
-                if let Some(reference) = item.as_str() {
-                    favorites.insert(normalize_model_ref(reference));
+                if let Some(reference) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let norm = normalize_model_ref(reference);
+                    if set.insert(norm) {
+                        ordered.push(reference.to_owned());
+                    }
                 }
             }
         }
         Some(serde_json::Value::Object(map)) => {
             for (reference, flag) in map {
                 if flag.as_bool() == Some(true) {
-                    favorites.insert(normalize_model_ref(reference));
+                    let trimmed = reference.trim();
+                    if !trimmed.is_empty() && set.insert(normalize_model_ref(trimmed)) {
+                        ordered.push(trimmed.to_owned());
+                    }
                 }
             }
         }
         _ => {}
     }
-    favorites
+    (ordered, set)
 }
 
 fn model_notes_map(models_section: &serde_json::Value) -> BTreeMap<String, String> {
@@ -144,9 +154,6 @@ fn model_notes_map(models_section: &serde_json::Value) -> BTreeMap<String, Strin
 }
 
 fn has_direct_google_access(runtime: &Runtime, credentials: &[serde_json::Value]) -> bool {
-    if runtime.inner.config.client.hook().is_none() {
-        return true;
-    }
     if runtime
         .inner
         .config
@@ -176,10 +183,7 @@ fn has_direct_google_access(runtime: &Runtime, credentials: &[serde_json::Value]
 
 fn merged_catalog_models(runtime: &Runtime, credentials: &[serde_json::Value]) -> Vec<ModelInfo> {
     let dynamic = runtime.inner.config.client.dynamic_models();
-    let has_ag_google = dynamic
-        .iter()
-        .any(|m| same_provider(&m.provider_id, "google"));
-    let direct_google = !has_ag_google || has_direct_google_access(runtime, credentials);
+    let direct_google = has_direct_google_access(runtime, credentials);
     let mut all = runtime.inner.config.catalog.current().models();
     if !direct_google {
         all.retain(|m| !same_provider(&m.provider_id, "google"));
@@ -288,20 +292,25 @@ fn sort_provider_models(
     }
 }
 
+struct ModelInventory {
+    by_provider: BTreeMap<String, Vec<KeyHealthModel>>,
+    agent_models: BTreeMap<String, String>,
+    chain: Vec<String>,
+    chains: BTreeMap<String, Vec<String>>,
+    favorites: Vec<String>,
+}
+
 async fn collect_model_inventory(
     runtime: &Runtime,
     providers: &[KeyHealthProvider],
     now_ms: i64,
-) -> (
-    BTreeMap<String, Vec<KeyHealthModel>>,
-    BTreeMap<String, String>,
-) {
+) -> ModelInventory {
     let config = &runtime.inner.config.config;
     let catalog = runtime.inner.config.catalog.current();
     let settings = crate::subagent::load_settings(config);
     let models_section = config.models_section();
     let hidden = hidden_model_refs(&models_section);
-    let favorites = favorite_model_refs(&models_section);
+    let (favorite_list, favorites) = favorite_model_entries(&models_section);
     let notes = model_notes_map(&models_section);
     let chain_order: BTreeMap<String, usize> = settings
         .models
@@ -334,6 +343,7 @@ async fn collect_model_inventory(
     };
 
     let mut by_provider: BTreeMap<String, Vec<KeyHealthModel>> = BTreeMap::new();
+    let mut selectable_refs: HashSet<String> = HashSet::new();
     for model in merged_catalog_models(runtime, &credentials) {
         if !is_selectable_model(&model, &catalog) {
             continue;
@@ -350,6 +360,7 @@ async fn collect_model_inventory(
         if hidden.contains(&norm) {
             continue;
         }
+        selectable_refs.insert(norm.clone());
         let unavail = unavail_map.get(&norm);
         let remaining_pct = model_remaining_percent(
             settings.models.quota.as_ref(),
@@ -380,8 +391,62 @@ async fn collect_model_inventory(
             });
     }
     sort_provider_models(&mut by_provider, &chain_order);
+    build_curated_inventory(
+        config,
+        &settings,
+        &selectable_refs,
+        by_provider,
+        favorite_list,
+    )
+}
 
-    (by_provider, collect_agent_models(config, &settings))
+fn build_curated_inventory(
+    config: &oc_config::ConfigService,
+    settings: &crate::subagent::settings::SubagentSettings,
+    selectable_refs: &HashSet<String>,
+    by_provider: BTreeMap<String, Vec<KeyHealthModel>>,
+    favorite_list: Vec<String>,
+) -> ModelInventory {
+    let is_listed_usable =
+        |reference: &str| selectable_refs.contains(&normalize_model_ref(reference));
+    let chain = settings
+        .models
+        .chain
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && is_listed_usable(s))
+        .map(str::to_owned)
+        .collect();
+    let chains = settings
+        .models
+        .chains
+        .iter()
+        .filter_map(|(agent, list)| {
+            let kept: Vec<String> = list
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty() && is_listed_usable(s))
+                .map(str::to_owned)
+                .collect();
+            (!kept.is_empty()).then_some((agent.clone(), kept))
+        })
+        .collect();
+    let favorites = favorite_list
+        .into_iter()
+        .filter(|reference| is_listed_usable(reference))
+        .collect();
+    let agent_models = collect_agent_models(config, settings)
+        .into_iter()
+        .filter(|(_, reference)| is_listed_usable(reference))
+        .collect();
+
+    ModelInventory {
+        by_provider,
+        agent_models,
+        chain,
+        chains,
+        favorites,
+    }
 }
 
 impl Runtime {
@@ -407,12 +472,30 @@ impl Runtime {
 /// requested id. Keys keep the store's rotation order (active first, ids
 /// ascending) with the environment slot last. A provider with no key at all is
 /// dropped, so an unknown filter yields an empty list rather than a fake entry.
+#[cfg(test)]
 pub(crate) async fn collect_key_health(
     store: &Store,
     pool: &KeyPool,
     env: &(dyn Fn(&str) -> bool + Sync),
     filter: Option<&str>,
     now_ms: i64,
+) -> Result<Vec<KeyHealthProvider>, StoreError> {
+    collect_key_health_with_hook(store, pool, env, filter, now_ms, false).await
+}
+
+fn usable_health_row(provider: &str, row: &CredentialRow, has_hook: bool) -> bool {
+    has_hook
+        || !same_provider(provider, "google")
+        || row.value.get("type").and_then(serde_json::Value::as_str) != Some("oauth")
+}
+
+pub(crate) async fn collect_key_health_with_hook(
+    store: &Store,
+    pool: &KeyPool,
+    env: &(dyn Fn(&str) -> bool + Sync),
+    filter: Option<&str>,
+    now_ms: i64,
+    has_hook: bool,
 ) -> Result<Vec<KeyHealthProvider>, StoreError> {
     let cooling = pool.entries(now_ms);
     let mut providers: Vec<String> = Vec::new();
@@ -426,6 +509,15 @@ pub(crate) async fn collect_key_health(
             else {
                 continue;
             };
+            if !has_hook
+                && same_provider(id, "google")
+                && entry
+                    .pointer("/value/type")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("oauth")
+            {
+                continue;
+            }
             if !providers.iter().any(|known| same_provider(known, id)) {
                 providers.push(id.to_owned());
             }
@@ -444,6 +536,9 @@ pub(crate) async fn collect_key_health(
     for requested in providers {
         let mut keys = Vec::new();
         for row in store.credential_pool(&requested).await? {
+            if !usable_health_row(&requested, &row, has_hook) {
+                continue;
+            }
             keys.push(stored_key(&row, &cooling, &requested));
         }
         if env(&requested) {

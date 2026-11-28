@@ -42,6 +42,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { AnimatedNumber } from "@opencode/ui/animated-number"
 import { changedFileDiff, patchFileGroups } from "../components/apply-patch-file"
+import { selectCoordinatedWorkers, workerShortModel } from "./subagent-workers"
 import { animate } from "@kitlangton/solid-motion"
 import { SessionProgressIndicatorV2 } from "../v2/components/session-progress-indicator-v2"
 import type {
@@ -1788,6 +1789,8 @@ ToolRegistry.register({
   },
 })
 
+export { selectCoordinatedWorkers }
+
 ToolRegistry.register({
   name: "subagent",
   render(props) {
@@ -1800,6 +1803,10 @@ ToolRegistry.register({
 
     const childSessionId = createMemo(
       () => metadata().sessionID || taskSession(input().description, data.sessionID, data.store.session),
+    )
+
+    const coordinatedWorkers = createMemo(() =>
+      selectCoordinatedWorkers(data.store.session, data.sessionID, childSessionId()),
     )
 
     const title = createMemo(() => taskAgentName(input().agent, data.store.agent) ?? i18n.t("ui.tool.agent.default"))
@@ -1832,19 +1839,17 @@ ToolRegistry.register({
     const href = createMemo(() => sessionLink(childSessionId(), data.sessionHref))
     const clickable = createMemo(() => !!(childSessionId() && (data.navigateToSession || href())))
 
-    const open = () => {
-      const id = childSessionId()
-
-      if (!id) return
-      data.navigateToSession?.(id)
+    const open = (targetID = childSessionId()) => {
+      if (!targetID) return
+      data.navigateToSession?.(targetID)
     }
 
-    const navigate = (event: MouseEvent) => {
+    const navigate = (event: MouseEvent, targetID = childSessionId()) => {
       if (!data.navigateToSession) return
 
       if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       event.preventDefault()
-      open()
+      open(targetID)
     }
 
     const navigateKey = (event: KeyboardEvent) => {
@@ -1878,21 +1883,109 @@ ToolRegistry.register({
       </div>
     )
 
+    const workerRunning = (worker: SessionSummary) => {
+      const liveStatus = data.store.session_status[worker.id]
+      if (liveStatus) return liveStatus.type !== "idle"
+      return !worker.outcome && worker.time.idle === undefined && worker.time.busy !== undefined
+    }
+
+    const workerFailed = (worker: SessionSummary) =>
+      worker.outcome === "failed" || worker.outcome === "interrupted"
+
     return (
       <Show
         when={delegating()}
         fallback={
-          <BasicTool
-            icon="task"
-            status={props.status}
-            trigger={trigger()}
-            hideDetails
-            triggerAsLink
-            triggerHref={href()}
-            clickable={clickable()}
-            onTriggerClick={navigate}
-            onTriggerKeyDown={navigateKey}
-          />
+          <div data-component="subagent-tool-stack">
+            <BasicTool
+              icon="task"
+              status={props.status}
+              trigger={trigger()}
+              hideDetails
+              triggerAsLink
+              triggerHref={href()}
+              clickable={clickable()}
+              onTriggerClick={(event) => navigate(event)}
+              onTriggerKeyDown={navigateKey}
+            />
+            <Show when={coordinatedWorkers().length > 0}>
+              <div data-component="subagent-worker-list">
+                <For each={coordinatedWorkers()}>
+                  {(worker) => {
+                    const workerHref = () => sessionLink(worker.id, data.sessionHref)
+                    const workerAgent = () =>
+                      taskAgentName(worker.agent, data.store.agent) ??
+                      worker.agent ??
+                      i18n.t("ui.tool.agent.default")
+                    const workerModel = () => workerShortModel(worker.model)
+                    const busy = () => workerRunning(worker)
+                    const failed = () => !busy() && workerFailed(worker)
+                    const canOpen = () => !!(data.navigateToSession || workerHref())
+
+                    const rowContent = () => (
+                      <>
+                        <Show
+                          when={busy()}
+                          fallback={
+                            <span
+                              data-slot="subagent-worker-dot"
+                              data-state={failed() ? "failed" : "completed"}
+                            />
+                          }
+                        >
+                          <SessionProgressIndicatorV2 />
+                        </Show>
+                        <span data-slot="subagent-worker-agent">{workerAgent()}</span>
+                        <span data-slot="subagent-worker-title" dir="auto">
+                          {worker.title || worker.id}
+                        </span>
+                        <Show when={workerModel()}>
+                          {(model) => (
+                            <span data-slot="subagent-worker-model" title={worker.model?.id}>
+                              {model()}
+                            </span>
+                          )}
+                        </Show>
+                        <Show when={canOpen()}>
+                          <span data-slot="subagent-worker-chevron">
+                            <Icon name="chevron-right" size="small" />
+                          </span>
+                        </Show>
+                      </>
+                    )
+
+                    return (
+                      <Show
+                        when={workerHref()}
+                        fallback={
+                          <button
+                            type="button"
+                            data-component="subagent-worker-row"
+                            data-session-id={worker.id}
+                            disabled={!canOpen()}
+                            onClick={() => open(worker.id)}
+                          >
+                            {rowContent()}
+                          </button>
+                        }
+                      >
+                        {(url) => (
+                          <a
+                            data-component="subagent-worker-row"
+                            data-session-id={worker.id}
+                            href={url()}
+                            onClick={(event) => navigate(event, worker.id)}
+                          >
+                            {rowContent()}
+                          </a>
+                        )}
+                      </Show>
+                    )
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
         }
       >
         <div

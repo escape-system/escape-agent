@@ -886,6 +886,31 @@ async fn subagent_tree_includes_peer_coordinator() {
         .await
         .expect("peer organizer");
 
+    harness
+        .store
+        .create_session_with_tree(
+            oc_store::NewSession {
+                id: "ses_worker".to_owned(),
+                parent_id: Some(harness.root.clone()),
+                project_id: "prj_test".to_owned(),
+                directory: "/tmp/one".to_owned(),
+                title: Some("Worker".to_owned()),
+                agent: Some("general".to_owned()),
+                model: Some(json!({"providerID": "test", "id": "alpha"})),
+                metadata: Some(json!({"coordinatorID": "ses_org"})),
+                permissions: None,
+                time_created: now_millis() + 10,
+            },
+            oc_store::NewSessionTree {
+                root_id: harness.root.clone(),
+                depth: 1,
+                role: "subagent".to_owned(),
+                spawn_allowed: false,
+            },
+        )
+        .await
+        .expect("worker");
+
     let (status, body) = call(
         &harness.app,
         Method::GET,
@@ -897,10 +922,19 @@ async fn subagent_tree_includes_peer_coordinator() {
     let tree = data(body);
     assert_eq!(tree["root"], harness.root);
     let nodes = tree["nodes"].as_array().unwrap();
-    let org = nodes
+    let org_idx = nodes
         .iter()
-        .find(|n| n["id"] == "ses_org")
+        .position(|n| n["id"] == "ses_org")
         .expect("organizer node in tree");
+    let worker_idx = nodes
+        .iter()
+        .position(|n| n["id"] == "ses_worker")
+        .expect("worker node in tree");
+    assert!(
+        org_idx < worker_idx,
+        "peer organizer should precede child workers beneath root: {nodes:?}"
+    );
+    let org = &nodes[org_idx];
     assert!(org.get("parentID").is_none());
     assert_eq!(org["peerID"], harness.root);
     assert_eq!(org["depth"], 0);
