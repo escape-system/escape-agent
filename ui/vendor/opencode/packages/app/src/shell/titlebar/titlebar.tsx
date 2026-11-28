@@ -32,7 +32,7 @@ import { SessionTabAvatar } from "@/shell/layout/session-tab-avatar"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
 import { useSettingsDialog } from "@/settings/command"
-import { rootSession } from "@/shell/routes/session"
+import { rootSession, sessionParentID } from "@/shell/routes/session"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/plugin/titlebar-items"
 
 export const newTabCommand = { id: "tab.new", keybind: "mod+t,mod+n" }
@@ -277,10 +277,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
                 if (main) return main
                 const s = session()
+                const sParent = sessionParentID(s)
 
-                if (s?.parentID) {
+                if (sParent) {
                   const resolved = resolvedSession()
-                  const parentID = resolved?.info.id === s.id ? resolved.rootID : s.parentID
+                  const parentID = resolved?.info.id === s?.id ? resolved.rootID : sParent
 
                   const parent = tabsStore.find(
                     (item) => item.type === "session" && item.server === route.server && item.sessionId === parentID,
@@ -307,7 +308,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   tab.type === "session" &&
                   (route.sessionId === tab.sessionId || current?.id === route.sessionId)
                 ) {
-                  tabs.rememberSessionRoute(tab, route.sessionId, current?.parentID)
+                  tabs.rememberSessionRoute(tab, route.sessionId, sessionParentID(current))
                 }
 
                 tabs.remember(tab)
@@ -327,7 +328,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 if (!s) return
                 const resolved = resolvedSession()
 
-                if (s.parentID && resolved?.info.id !== s.id) return
+                if (sessionParentID(s) && resolved?.info.id !== s.id) return
                 const sessionId = resolved?.info.id === s.id ? resolved.rootID : s.id
                 const next = { server: route.server, sessionId }
                 tabsStoreActions.addSessionTab(next)

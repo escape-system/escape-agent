@@ -1,53 +1,52 @@
-# 19 — Agentic integration plan (memory, observer, subagents)
+# 19 — Agentic integration plan (context boxes, observer, subagents)
 
 This is the bridge from landed crates to a working agentic loop. It is the
-source of truth for the next wave; update it when the wiring lands.
+source of truth for this layer; keep it aligned with code changes.
 
 ## Landed pieces
 
 | Piece | API |
 |---|---|
 | `oc-config` | `instructions()`, `skills()`, `skill(id)`, `commands()`, `command(name)`, `agents()`, `evaluate()` |
-| `oc-memory` | `MemoryService::{retrieve,write,forget,list}`, `MemoryTools::registry()`, `scribe_prompt/parse/run_scribe` |
+| `oc-store` (context boxes) | `write_box`, `edit_box`, `patch_box_meta`, `get_box_with_project`, `list_boxes`, `search_boxes`, `delete_box_with_project`, `expire_temporary_boxes` |
 | `oc-observer` | `ExpectationRegistry`, `ObserverEngine::{observe_start,observe_settle,note_host_event,tick,check_now}`, `GoalSnapshot/GoalPolicy`, `ObserverModel`, `RepairExecutor`, `ObserverNotifier`, `GoalStore`, `RepairLog` |
 | `oc-subagents` | `Policy::{spawn,can_message,can_write,resolve_model}`, `SpawnBudget`, `SiblingBudget`, `TreeLookup` |
-| `oc-runtime` | `Runtime::{notify,interrupt,wait_idle,active}`, turn loop, `EventSink`, `PermissionHandler`, `ModelClient` |
+| `oc-runtime` | `Runtime::{notify,interrupt,wait_idle,active}`, `ScribeModel`, `BoxTools`, turn loop, `EventSink`, `PermissionHandler`, `ModelClient` |
 
-## 1. Memory in the runtime
+## 1. Context boxes & scribe in the runtime
 
-`RuntimeConfig` gains:
+`RuntimeConfig` carries:
 
 ```rust
-pub memory: Option<Arc<oc_memory::MemoryService>>,
-pub scribe: Option<Arc<dyn oc_memory::ScribeModel>>,
+pub scribe: Option<Arc<dyn ScribeModel>>, // used by subagent `digest` (not auto-memory)
 ```
 
-Prompt build (`prompt.rs`):
+Prompt build (`prompt/` & `instructions.rs`):
 
-1. Query scopes: `global`, `project` (session `project_id`), `agent` (agent id),
-   plus `session` for a subagent's own notes. Never cross-project.
-2. Query text: last user text (trim 400) + active goal objective + loaded skill
-   ids.
-3. `MemoryService::retrieve` → `MemoryBlock`; add
-   `InstructionSource::new(SourceKind::Memory, "oc/memory", block.text)`.
-4. `ConfigService::instructions()` → one source per file
+1. Project boxes (`scope = "project"`): queried by the session's `project_id`
+   (or project worktree) ONLY at initial actor epoch start for root sessions
+   (`depth == 0`) via `SourceKind::ProjectBoxes` (`oc/project-boxes`). Never
+   auto-injected into subagents (`depth > 0`), never inlining `content`, and
+   never emitting per-step `<system-reminder>` tail supplements (`epoch_supplement`
+   covers `oc/boxes` and `oc/goal` only).
+2. Tree/session boxes (`scope = "tree" | "session"`): rendered via
+   `SourceKind::Boxes` (`oc/boxes`) with key, kind, size, and description.
+3. `ConfigService::instructions()` → one source per file
    (`SourceKind::Discovery`, key `discovery:<path>`), outermost first.
-5. `ConfigService::skills()` → filter `description.is_some()`,
+4. `ConfigService::skills()` → filter `description.is_some()`,
    `autoinvoke != Some(false)`, permission `skill:<id> != deny`; render
    `<available_skills>` sorted by id (`SourceKind::Skills`, key
    `core/skill-guidance`).
-6. `InstructionSet` already computes deltas; publish
-   `session.instructions.updated` on change, before the next provider call.
-7. At turn settle: `memory.touch(&block.ids)` once; if
-   `scribe` is configured and the turn had tools or a goal, run
-   `run_scribe` off the turn and persist candidates with `source:"scribe"`.
+5. `InstructionSet` computes deltas and publishes
+   `session.instructions.updated` on change before the next provider call;
+   mid-turn box/goal tool mutations, steer promotions, and compactions refresh
+   the active turn's `system` + `epoch_supplement` before the next step.
 
-Tools: merge `MemoryTools::registry()` into the per-session registry. Permission
-action `memory:write` for write/forget; `memory_search`/`memory_list` use
-`read`.
-
-Invariants: memory is cache-stable per result set; no per-step splices; a
-retrieval failure is logged and the turn continues without a memory block.
+Tools: merge `BoxTools::registry()` (`box_list`, `box_read`, `box_write`,
+`box_edit`, `box_meta`, `box_search`, `box_delete`, `compact_context`) into the
+per-session registry (`oc/subagents` merged alongside). Permissions map to
+`box:read` (`box_list`/`box_read`/`box_search`) and `box:write`
+(`box_write`/`box_edit`/`box_meta`/`box_delete`) with the box key as resource.
 
 ## 2. Observer in the runtime
 
@@ -85,8 +84,7 @@ Lifecycle:
 
 1. On tool dispatch: `ExpectationRegistry::open(FlightStrip)` with the
    expectation from the tool input (`why`, clocks), `tool_call_id`, session,
-   agent, depth, `parent_call: None`, `retryable` for read/glob/grep/lsp/
-   digest/roster/memory_search.
+   `retryable` for read/glob/grep/lsp/digest/roster/box_list/box_read/box_search.
 2. On tool settle: `observe_settle(id, state, outcome)` (`ok`, the tool error
    message, `cancelled`).
 3. On execution failure or interrupt: `note_host_event`.
@@ -150,7 +148,7 @@ pub async fn increment_child_count(parent, delta);
 ```
 
 Tools (implemented in `oc_runtime::subagent`, built per session in the turn
-loop and merged after the memory tools):
+loop alongside the context-box tools):
 
 - `subagent {agent, description, prompt, model?, sessionID?, background?,
   role?, spawn?}`: `Policy::spawn` → `SpawnBudget::try_spawn` →
@@ -184,20 +182,19 @@ Lane service:
 
 `observer.repaired`, `observer.escalated`, `observer.unavailable`,
 `observer.advised` (durable, v1, from the host-side compaction adviser),
-`goal.updated`, `memory.updated`, `subagent.peer.message`,
+`goal.updated`, `subagent.peer.message`,
 `lane.queued|started|finished|cancelled`. Payloads are documented in
 `docs/02-protocol.md` (extensions).
 
 ## 6. Order of work
 
-1. `RuntimeMemory` (prompt sources + memory tools + touch/scribe). No schema
-   change.
+1. Context Boxes (`tree`, `session`, `project` scopes + prompt sources + tools).
 2. `StoreGoals` (goal/observation/repair tables API) + `RuntimeObserver`.
 3. `StoreSubagents` (node/children/child_count) + subagent tools + sibling
    delivery.
 4. `LaneService` + `shell` interception + `steward` agent template + UI lane
    pill.
-5. UI pages for memory/goals/observer/subagents/lanes.
+5. UI pages for project boxes/goals/observer/subagents/lanes.
 
 Each step ends with a real HTTP/turn test: no step is "done" because the crate
 compiles.

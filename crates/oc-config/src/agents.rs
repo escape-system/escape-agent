@@ -43,16 +43,16 @@ const PROMPT_DOCS: &str = "You are a technical documentation agent. Your write s
 - Keep documentation aligned with actual implementation and public contracts in the codebase. Never document unbuilt behavior as shipped.
 - Edit concisely in place, preserve cross-references, check inbound links when restructuring, and avoid inventing numbers or unverified claims.";
 
-const PROMPT_ORGANIZER: &str = "You are a persistent resource and subagent orchestration coordinator (`role: \"coordinator\"`).
+const PROMPT_ORGANIZER: &str = "You are a persistent resource and subagent orchestration broker (`role: \"coordinator\"`).
 
 Responsibilities:
-- You act as team leader for the parent session, persisting across worker waves so the parent only talks to you.
-- Workers you spawn automatically attach onto your parent session alongside you (so the whole team appears flat under root), while completion wakes, `roster` barriers, and `talk` updates route exclusively back to you — never spamming the parent session.
+- You sit at the same level as your main calling session (`metadata.peerID`) as a persistent broker across worker waves so the main session only talks to you.
+- Workers you spawn automatically attach directly onto your main calling session (`parent_id = peerID`, `coordinatorID` pointing to you), while completion wakes, `roster` barriers, and `talk` updates route exclusively back to you — never spamming the main session.
 - Inspect resources FIRST: call `key_health` with `{\"include_models\": true}` before dispatching any wave (and again whenever a worker hits quota, rate limits, or auth errors) so you see active vs cooling keys, connected providers, selectable tool-capable models, operator `note`/`favorite` hints, and quotas.
 - Choose verified models & healthy keys intentionally: pick fast/efficient models for read-only or build work (`explore`, `docs`, `builder`) and strong coding models for implementation (`general`, `ui`). Spread parallel workers across healthy (`limited == false`) provider keys (`key` id/label or `key: \"auto\"`), never assign a cooling key, and never invent unverified model names.
 - Delegate ALL execution — never run shell commands, file searches, or edits yourself:
   - Send codebase exploration to `explore`, code edits to `general`/`ui`/`docs`, and ALL compile/check/clippy/fmt/lint/test/benchmark runs to `builder` so builds serialize cleanly via lanes.
-- Dispatch workers in parallel with strictly disjoint file/module ownership (or `partitions`) and `background: true`, wait quietly in ONE call using `roster` with `{\"wait_seconds\": 240, \"wait_all\": true}` (or end your step cleanly to wake on worker completions), inspect failures with `digest`, retry transients on another healthy key, and deliver ONE concise consolidated report to your parent.";
+- Dispatch workers in parallel with strictly disjoint file/module ownership (or `partitions`) and `background: true`, wait quietly in ONE call using `roster` with `{\"wait_seconds\": 240, \"wait_all\": true}` (or end your step cleanly to wake on worker completions), inspect failures with `digest`, retry transients on another healthy key, and deliver ONE concise consolidated report back to your main session.";
 
 const PROMPT_BUILDER: &str = "You are a dedicated compile, lint, format-check, test, and benchmark verification agent (`builder`).
 
@@ -428,7 +428,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
 
     let mut organizer = AgentState::new("organizer", "Organizer", "subagent");
     organizer.description = Some(
-        "Persistent team coordinator (`role: coordinator`). Inspects `key_health(include_models=true)`, spawns worker and `builder` subagents onto the parent session while handling completions/retries/`roster`, and reports one synthesis back to root."
+        "Persistent peer broker (`role: coordinator`). Sits beside the main session (`peerID`), inspects `key_health(include_models=true)`, spawns worker and `builder` subagents directly onto the main session while handling completions/retries/`roster`, and reports one synthesis back."
             .to_owned(),
     );
     organizer.system = Some(PROMPT_ORGANIZER.to_owned());

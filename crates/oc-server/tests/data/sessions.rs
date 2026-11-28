@@ -62,6 +62,12 @@ async fn parent_filter_selects_roots_and_children() {
     let root_id = session_id(&root);
     let child = create_session(&app, json!({"title": "child", "parentID": root_id})).await;
     assert_eq!(child["parentID"], root_id);
+    let peer = create_session(
+        &app,
+        json!({"title": "organizer", "agent": "organizer", "metadata": {"peerID": root_id}}),
+    )
+    .await;
+    assert!(peer.get("parentID").is_none());
 
     let (_, body) = call(&app, Method::GET, "/api/session?parentID=null", None).await;
     let body = body.unwrap();
@@ -76,8 +82,15 @@ async fn parent_filter_selects_roots_and_children() {
     )
     .await;
     let body = body.unwrap();
-    assert_eq!(body["data"].as_array().unwrap().len(), 1);
-    assert_eq!(body["data"][0]["id"], child["id"]);
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&child["id"].as_str().unwrap()));
+    assert!(ids.contains(&peer["id"].as_str().unwrap()));
 }
 
 #[tokio::test]

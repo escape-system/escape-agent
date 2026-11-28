@@ -136,7 +136,7 @@ impl Runtime {
             .ok_or_else(|| RuntimeError::SessionNotFound(session.to_owned()))?;
         let info = Runtime::parse_session(&info_value)?;
         let directory = info.location.directory.clone();
-        let mut turn = self.resolve_turn(&info, &directory).await?;
+        let mut turn = self.resolve_turn(&info, &directory)?;
         if let Some(handle) = self
             .inner
             .actors
@@ -150,12 +150,12 @@ impl Runtime {
                 .expect("instruction set")
                 .as_ref()
         {
-            let has_memory = set.source("oc/memory").is_some();
+            let has_project_boxes = set.source("oc/project-boxes").is_some();
             turn.system = crate::prompt::system_prefix(
                 turn.agent_system.as_deref(),
                 &turn.tool_names,
                 &turn.directory,
-                has_memory,
+                has_project_boxes,
                 set.initial(),
             );
         }

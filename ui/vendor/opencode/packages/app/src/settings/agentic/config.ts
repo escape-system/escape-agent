@@ -5,9 +5,9 @@ import { useServerSDK } from "@/runtime/server/client"
 
 export type ConfigObject = Record<string, unknown>
 
-export type AgenticSection = "memory" | "goal" | "observer" | "subagents" | "lanes"
+export type AgenticSection = "goal" | "observer" | "subagents" | "lanes"
 
-const SECTIONS: readonly AgenticSection[] = ["memory", "goal", "observer", "subagents", "lanes"]
+const SECTIONS: readonly AgenticSection[] = ["goal", "observer", "subagents", "lanes"]
 
 type SavedSections = Partial<Record<AgenticSection, ConfigObject>>
 
@@ -142,8 +142,8 @@ function contains(base: ConfigObject, overlay: ConfigObject): boolean {
 }
 
 /**
- * The additive config sections (`memory`, `goal`, `observer`, `subagents`,
- * `lanes`) read from the config documents and written one section at a time.
+ * The additive config sections (`goal`, `observer`, `subagents`, `lanes`)
+ * read from the config documents and written one section at a time.
  *
  * The server replaces a whole top-level key, so a save merges the section's
  * current value first. The loaded snapshot only changes after a restart, which

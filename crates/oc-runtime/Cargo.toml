@@ -15,7 +15,6 @@ hex.workspace = true
 oc-config.workspace = true
 oc-lanes = { path = "../oc-lanes" }
 oc-llm.workspace = true
-oc-memory.workspace = true
 oc-observer.workspace = true
 oc-store.workspace = true
 oc-subagents.workspace = true

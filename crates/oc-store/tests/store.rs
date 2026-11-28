@@ -142,6 +142,35 @@ async fn session_crud_filters_and_pagination() {
         .expect("list children");
     assert_eq!(ids(&children.items), vec!["ses_child"]);
 
+    // Peer coordinators sit at root level (`parent_id = None`, `metadata.peerID = ses_parent`):
+    // `parent_id = Some(None)` excludes them from root lists while `parent_id = Some(Some(ses_parent))` returns them.
+    let mut peer = new_session("ses_peer", "prj_1", "/tmp/one", 4_000);
+    peer.metadata = Some(json!({ "peerID": "ses_parent" }));
+    store.create_session(peer).await.expect("peer");
+
+    let roots_after_peer = store
+        .list_sessions(SessionQuery {
+            parent_id: Some(None),
+            ..Default::default()
+        })
+        .await
+        .expect("list roots after peer");
+    assert_eq!(
+        ids(&roots_after_peer.items),
+        vec!["ses_other", "ses_parent"]
+    );
+    let children_with_peer = store
+        .list_sessions(SessionQuery {
+            parent_id: Some(Some("ses_parent".to_owned())),
+            ..Default::default()
+        })
+        .await
+        .expect("list children with peer");
+    assert_eq!(
+        ids(&children_with_peer.items),
+        vec!["ses_peer", "ses_child"]
+    );
+
     let by_directory = store
         .list_sessions(SessionQuery {
             directory: Some("/tmp/one".to_owned()),

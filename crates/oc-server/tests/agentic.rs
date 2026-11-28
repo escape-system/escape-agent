@@ -1,4 +1,4 @@
-//! Scenario tests for the experimental agentic routes: memory, goals,
+//! Scenario tests for the experimental agentic routes: context boxes, goals,
 //! observer audit, subagent tree/messages and the lane 503.
 
 use std::sync::Arc;
@@ -6,7 +6,6 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, Request, StatusCode};
-use oc_memory::MemoryService;
 use oc_server::{AppState, router};
 use oc_store::{NewRepair, NewSession, Store};
 use oc_types::{ServerInfo, ServerPaths, now_millis};
@@ -59,8 +58,7 @@ async fn harness() -> Harness {
         None,
         db.path().to_path_buf(),
     )
-    .with_store(Arc::clone(&store))
-    .with_memory(Arc::new(MemoryService::new(Arc::clone(&store))));
+    .with_store(Arc::clone(&store));
     let app = router(state);
 
     Harness {
@@ -70,26 +68,6 @@ async fn harness() -> Harness {
         root,
         child,
     }
-}
-
-fn store_only_app(store: Arc<Store>, directory: &std::path::Path) -> axum::Router {
-    router(
-        AppState::new(
-            ServerInfo {
-                version: "0.0.0-test".to_owned(),
-                pid: 4242,
-                hostname: None,
-                urls: vec![],
-                paths: ServerPaths {
-                    tmp: std::env::temp_dir().to_string_lossy().into_owned(),
-                },
-                capabilities: None,
-            },
-            None,
-            directory.to_path_buf(),
-        )
-        .with_store(store),
-    )
 }
 
 async fn call(
@@ -126,35 +104,34 @@ fn data(value: Option<Value>) -> Value {
 }
 
 #[tokio::test]
-async fn memory_crud_search_and_errors() {
+async fn boxes_crud_search_and_errors() {
     let harness = harness().await;
     let (status, body) = call(
         &harness.app,
         Method::POST,
-        "/api/experimental/memory",
+        "/api/experimental/boxes",
         Some(json!({
             "sessionID": harness.root,
-            "text": "Use pnpm for installs",
-            "kind": "decision",
+            "scope": "project",
+            "key": "tooling",
+            "description": "Package manager choice",
+            "content": "Use pnpm for installs",
             "tags": ["tooling"],
-            "importance": 4,
-            "confidence": 0.9
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "write failed: {body:?}");
     let item = data(body);
     let id = item["id"].as_str().unwrap().to_owned();
-    assert!(id.starts_with("mem_"));
+    assert!(id.starts_with("box_"));
     assert_eq!(item["scope"], "project");
-    assert_eq!(item["scopeID"], "prj_test");
-    assert_eq!(item["kind"], "decision");
-    assert_eq!(item["importance"], 4);
+    assert_eq!(item["projectID"], "prj_test");
+    assert_eq!(item["description"], "Package manager choice");
 
     let (status, body) = call(
         &harness.app,
         Method::GET,
-        "/api/experimental/memory?sessionID=ses_root",
+        "/api/experimental/boxes?scope=project&sessionID=ses_root",
         None,
     )
     .await;
@@ -164,7 +141,7 @@ async fn memory_crud_search_and_errors() {
     let (status, body) = call(
         &harness.app,
         Method::GET,
-        "/api/experimental/memory?sessionID=ses_root&query=pnpm",
+        "/api/experimental/boxes?scope=project&sessionID=ses_root&query=pnpm",
         None,
     )
     .await;
@@ -172,13 +149,12 @@ async fn memory_crud_search_and_errors() {
     let hits = data(body);
     let hit = &hits.as_array().unwrap()[0];
     assert_eq!(hit["id"], id.as_str());
-    assert!(hit["score"].is_number());
-    assert_eq!(hit["text"], "Use pnpm for installs");
+    assert_eq!(hit["content"], "Use pnpm for installs");
 
     let (status, _) = call(
         &harness.app,
         Method::DELETE,
-        &format!("/api/experimental/memory/{id}"),
+        &format!("/api/experimental/boxes/{id}"),
         None,
     )
     .await;
@@ -186,48 +162,90 @@ async fn memory_crud_search_and_errors() {
     let (status, body) = call(
         &harness.app,
         Method::DELETE,
-        &format!("/api/experimental/memory/{id}"),
+        &format!("/api/experimental/boxes/{id}"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "second delete: {body:?}");
+}
 
+#[tokio::test]
+async fn boxes_reject_invalid_description_secret_and_oversized_content() {
+    let harness = harness().await;
+
+    // Missing description on project scope rejected.
     let (status, body) = call(
         &harness.app,
         Method::POST,
-        "/api/experimental/memory",
-        Some(json!({"sessionID": harness.root, "text": "api_key=abc123"})),
+        "/api/experimental/boxes",
+        Some(json!({
+            "sessionID": harness.root,
+            "scope": "project",
+            "key": "no-desc",
+            "content": "missing description"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "missing description: {body:?}"
+    );
+
+    // Credential secrets rejected on project scope.
+    let (status, body) = call(
+        &harness.app,
+        Method::POST,
+        "/api/experimental/boxes",
+        Some(json!({
+            "sessionID": harness.root,
+            "scope": "project",
+            "key": "secret-leak",
+            "description": "Leaked token",
+            "content": "api_key=abc123"
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "secret: {body:?}");
 
-    let long = "x".repeat(oc_memory::TEXT_CAP + 1);
+    let long = "x".repeat(oc_store::MAX_BOX_CHARS + 1);
     let (status, body) = call(
         &harness.app,
         Method::POST,
-        "/api/experimental/memory",
-        Some(json!({"sessionID": harness.root, "text": long})),
+        "/api/experimental/boxes",
+        Some(json!({
+            "sessionID": harness.root,
+            "scope": "project",
+            "key": "too-long",
+            "description": "Too long",
+            "content": long
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "too long: {body:?}");
 }
 
 #[tokio::test]
-async fn memory_route_is_503_without_service() {
+async fn boxes_route_is_503_without_store() {
     let db = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(db.path().join("data.sqlite")).await.unwrap());
-    let app = store_only_app(Arc::clone(&store), db.path());
-    let (status, body) = call(
-        &app,
-        Method::GET,
-        "/api/experimental/memory?scope=global",
+    let app = router(AppState::new(
+        ServerInfo {
+            version: "0.0.0-test".to_owned(),
+            pid: 4242,
+            hostname: None,
+            urls: vec![],
+            paths: ServerPaths {
+                tmp: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            capabilities: None,
+        },
         None,
-    )
-    .await;
+        db.path().to_path_buf(),
+    ));
+    let (status, body) = call(&app, Method::GET, "/api/experimental/boxes", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let body = body.unwrap();
     assert_eq!(body["_tag"], "ServiceUnavailableError");
-    assert_eq!(body["message"], "memory service not attached");
 }
 
 #[tokio::test]
@@ -838,4 +856,53 @@ impl oc_runtime::ModelClient for NoopModel {
             ))
         })
     }
+}
+
+#[tokio::test]
+async fn subagent_tree_includes_peer_coordinator() {
+    let harness = harness().await;
+    harness
+        .store
+        .create_session_with_tree(
+            oc_store::NewSession {
+                id: "ses_org".to_owned(),
+                parent_id: None,
+                project_id: "prj_test".to_owned(),
+                directory: "/tmp/one".to_owned(),
+                title: Some("Organizer".to_owned()),
+                agent: Some("organizer".to_owned()),
+                model: Some(json!({"providerID": "test", "id": "alpha"})),
+                metadata: Some(json!({"peerID": harness.root})),
+                permissions: None,
+                time_created: now_millis(),
+            },
+            oc_store::NewSessionTree {
+                root_id: harness.root.clone(),
+                depth: 0,
+                role: "coordinator".to_owned(),
+                spawn_allowed: true,
+            },
+        )
+        .await
+        .expect("peer organizer");
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        "/api/experimental/subagent/tree?sessionID=ses_org",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree failed: {body:?}");
+    let tree = data(body);
+    assert_eq!(tree["root"], harness.root);
+    let nodes = tree["nodes"].as_array().unwrap();
+    let org = nodes
+        .iter()
+        .find(|n| n["id"] == "ses_org")
+        .expect("organizer node in tree");
+    assert!(org.get("parentID").is_none());
+    assert_eq!(org["peerID"], harness.root);
+    assert_eq!(org["depth"], 0);
+    assert_eq!(org["role"], "coordinator");
 }

@@ -13,15 +13,17 @@ use serde_json::{Map, Value, json};
 
 use crate::db::{Store, in_tx, now_ms};
 use crate::error::StoreError;
+use crate::secret::ensure_no_secret;
 
 /// Accepted lifetimes. `stable` survives compactions, `temporary` expires on
 /// each successful one.
 pub const BOX_KINDS: [&str; 2] = ["stable", "temporary"];
 
-/// Accepted visibility scopes within one session tree.
+/// Accepted visibility scopes for context boxes.
 /// `tree` boxes are shared across all sessions under `root_id`;
-/// `session` boxes are private to `owner_session`.
-pub const BOX_SCOPES: [&str; 2] = ["tree", "session"];
+/// `session` boxes are private to `owner_session`;
+/// `project` boxes persist across sessions within one `project_id`.
+pub const BOX_SCOPES: [&str; 3] = ["tree", "session", "project"];
 
 /// Hard content cap accepted by the store. A box above this cannot be loaded
 /// in a bounded number of reads, so the write fails instead of truncating.
@@ -40,8 +42,8 @@ const SEARCH_CAP: usize = 50;
 /// statement small.
 const OWNER_CHUNK: usize = 500;
 
-pub(crate) const BOX_COLUMNS: &str = "id, root_id, owner_session, scope, key, title, description, \
-kind, tags, content, revision, time_created, time_updated, time_expired";
+pub(crate) const BOX_COLUMNS: &str = "id, project_id, root_id, owner_session, scope, key, title, \
+description, kind, tags, content, revision, time_created, time_updated, time_expired";
 
 /// A box to create or update in the shared tree scope. Create-or-update is
 /// keyed by `(root_id, scope='tree', key)`: an existing box is rewritten and
@@ -71,21 +73,25 @@ pub struct NewBox {
 /// update or append, plus optional optimistic concurrency (`expected_revision`).
 #[derive(Debug, Clone, Default)]
 pub struct WriteBox {
-    /// Owning session tree root (`ses_…`).
+    /// Owning project id (`prj_…`), required when `scope = "project"` unless
+    /// resolved from `root_id`.
+    pub project_id: Option<String>,
+    /// Owning session tree root (`ses_…`), required for `tree` / `session`.
     pub root_id: String,
     /// Session that writes the row (and owns `session`-scoped rows).
     pub owner_session: String,
-    /// `tree` (default) or `session`.
+    /// `tree` (default), `session`, or `project`.
     pub scope: Option<String>,
     /// Box key (`[a-z0-9._-]{1,64}`).
     pub key: String,
     /// Display title; keeps existing value on live update when omitted,
     /// cleared when recreating a deleted key.
     pub title: Option<String>,
-    /// One-line description rendered in the index.
+    /// One-line description rendered in the index (required for `project` boxes).
     pub description: Option<String>,
     /// `stable` or `temporary`. On live updates/appends, `None` preserves the
-    /// existing box kind; on new creates it defaults to `stable`.
+    /// existing box kind; on new creates it defaults to `stable`. `project`
+    /// boxes must be `stable`.
     pub kind: Option<String>,
     /// Free-form tags. On live updates/appends, `None` preserves existing tags.
     pub tags: Option<Vec<String>>,
@@ -96,13 +102,15 @@ pub struct WriteBox {
 }
 
 /// Targeted find-and-replace inside an existing live, unexpired box.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EditBox {
+    /// Owning project id (`prj_…`) when targeting or resolving `project` scope.
+    pub project_id: Option<String>,
     /// Owning session tree root.
     pub root_id: String,
     /// Session performing the edit.
     pub owner_session: String,
-    /// Explicit `tree` / `session`, or `None` to prefer caller `session` then `tree`.
+    /// Explicit `tree` / `session` / `project`, or `None` for caller `session` -> `tree` -> `project`.
     pub scope: Option<String>,
     /// Box key.
     pub key: String,
@@ -119,17 +127,19 @@ pub struct EditBox {
 /// Metadata/lifecycle/scope update without rewriting box content.
 #[derive(Debug, Clone, Default)]
 pub struct BoxMetaPatch {
+    /// Owning project id (`prj_…`) when targeting or promoting to `project` scope.
+    pub project_id: Option<String>,
     /// Owning session tree root.
     pub root_id: String,
     /// Calling session id.
     pub owner_session: String,
-    /// Current scope filter (`tree`/`session`) or `None` for session-first fallback.
+    /// Current scope filter (`tree`/`session`/`project`) or `None` for precedence lookup.
     pub scope: Option<String>,
     /// Current box key.
     pub key: String,
     /// Optional renamed key.
     pub new_key: Option<String>,
-    /// Optional target scope (`tree` <-> `session`).
+    /// Optional target scope (`tree` <-> `session` <-> `project`).
     pub new_scope: Option<String>,
     /// Optional target kind (`stable` <-> `temporary`).
     pub kind: Option<String>,
@@ -148,9 +158,11 @@ pub struct BoxMetaPatch {
 /// Filters for [`Store::list_boxes`].
 #[derive(Debug, Clone, Default)]
 pub struct BoxQuery {
+    /// Project id used when querying `project` scope or combining visible scopes.
+    pub project_id: Option<String>,
     /// Session tree root.
     pub root_id: String,
-    /// Restrict to one scope (`tree`/`session`).
+    /// Restrict to one scope (`tree`/`session`/`project`).
     pub scope: Option<String>,
     /// When set, `session` boxes belong only to this `owner_session`.
     pub session_id: Option<String>,
@@ -171,9 +183,11 @@ pub struct BoxQuery {
 /// Filters for [`Store::search_boxes`].
 #[derive(Debug, Clone, Default)]
 pub struct BoxSearchQuery {
+    /// Project id used when searching `project` scope or combining visible scopes.
+    pub project_id: Option<String>,
     /// Session tree root.
     pub root_id: String,
-    /// Restrict to one scope (`tree`/`session`).
+    /// Restrict to one scope (`tree`/`session`/`project`).
     pub scope: Option<String>,
     /// Caller session id (isolates `session` scope boxes).
     pub session_id: Option<String>,
@@ -212,6 +226,7 @@ impl Store {
     pub async fn write_box(&self, new: NewBox, append: bool) -> Result<Value, StoreError> {
         self.write_box_scoped(
             WriteBox {
+                project_id: None,
                 root_id: new.root_id,
                 owner_session: new.owner_session,
                 scope: Some("tree".to_owned()),
@@ -228,8 +243,8 @@ impl Store {
         .await
     }
 
-    /// Creates or updates a `tree` or `session`-scoped box with optional kind/tag
-    /// preservation and optimistic revision locking.
+    /// Creates, updates, or appends to a `tree`, `session`, or `project`-scoped
+    /// box with optional kind/tag preservation and optimistic revision locking.
     #[allow(clippy::too_many_lines)] // One transaction: validate, check revision, revive/append, return committed row.
     pub async fn write_box_scoped(&self, new: WriteBox, append: bool) -> Result<Value, StoreError> {
         validate_key(&new.key)?;
@@ -237,6 +252,11 @@ impl Store {
         let requested_kind = match new.kind {
             Some(kind) => {
                 validate_kind(&kind)?;
+                if scope == "project" && kind == "temporary" {
+                    return Err(StoreError::Invalid(
+                        "project boxes must use kind = \"stable\"".to_owned(),
+                    ));
+                }
                 Some(kind)
             }
             None => None,
@@ -246,71 +266,107 @@ impl Store {
                 "box content exceeds {MAX_BOX_CHARS} characters"
             )));
         }
+        let explicit_empty_desc = new
+            .description
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty());
+        if scope == "project" && explicit_empty_desc {
+            return Err(StoreError::Invalid(
+                "project boxes require a non-empty `description`".to_owned(),
+            ));
+        }
         let title = clean(new.title);
         let description = clean(new.description);
+        let raw_tags = new.tags.clone();
         let requested_tags = match new.tags {
             Some(tags) => Some(encode_tags(&tags)?),
             None => None,
         };
+        if scope == "project" {
+            ensure_box_metadata_no_secret(
+                title.as_deref(),
+                description.as_deref(),
+                raw_tags.as_deref(),
+            )?;
+        }
         let content = new.content;
         let id = oc_types::ContextBoxId::new().into_inner();
         let created = now_ms();
+        let requested_project = clean(new.project_id);
         let root = new.root_id;
         let owner = new.owner_session;
         let key = new.key;
         let expected_revision = new.expected_revision;
 
         self.write(move |connection| {
-            type ExistingRow = (String, String, i64, i64, String, String, i64);
+            type ExistingRow = (
+                String,
+                String,
+                i64,
+                i64,
+                String,
+                String,
+                i64,
+                Option<String>,
+            );
             in_tx(connection, |transaction| {
-                let root_exists: Option<i64> = transaction
-                    .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&root], |row| {
-                        row.get(0)
-                    })
-                    .optional()?;
-                if root_exists.is_none() {
-                    return Err(StoreError::NotFound(format!("session {root}")));
-                }
-                let existing: Option<ExistingRow> = if scope == "session" {
-                    transaction
+                let (effective_project, effective_root, effective_owner): (
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ) = if scope == "project" {
+                    let project_id = resolve_project_id(
+                        transaction,
+                        requested_project.as_deref(),
+                        clean_ref(&root),
+                    )?;
+                    (Some(project_id), None, clean_ref(&owner).map(str::to_owned))
+                } else {
+                    ensure_session_exists(transaction, &root)?;
+                    (None, Some(root.clone()), Some(owner.clone()))
+                };
+
+                let parse_existing = |row: &Row<'_>| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                };
+
+                let existing: Option<ExistingRow> = match scope.as_str() {
+                    "session" => transaction
                         .query_row(
-                            "SELECT id, content, deleted, time_created, kind, tags, revision
+                            "SELECT id, content, deleted, time_created, kind, tags, revision, description
                              FROM context_box
                              WHERE root_id = ?1 AND scope = 'session' AND owner_session = ?2 AND key = ?3",
                             params![&root, &owner, &key],
-                            |row| {
-                                Ok((
-                                    row.get(0)?,
-                                    row.get(1)?,
-                                    row.get(2)?,
-                                    row.get(3)?,
-                                    row.get(4)?,
-                                    row.get(5)?,
-                                    row.get(6)?,
-                                ))
-                            },
+                            parse_existing,
                         )
-                        .optional()?
-                } else {
-                    transaction
+                        .optional()?,
+                    "project" => transaction
                         .query_row(
-                            "SELECT id, content, deleted, time_created, kind, tags, revision
+                            "SELECT id, content, deleted, time_created, kind, tags, revision, description
+                             FROM context_box
+                             WHERE project_id = ?1 AND scope = 'project' AND key = ?2",
+                            params![effective_project.as_deref(), &key],
+                            parse_existing,
+                        )
+                        .optional()?,
+                    _ => transaction
+                        .query_row(
+                            "SELECT id, content, deleted, time_created, kind, tags, revision, description
                              FROM context_box
                              WHERE root_id = ?1 AND scope = 'tree' AND key = ?2",
                             params![&root, &key],
-                            |row| {
-                                Ok((
-                                    row.get(0)?,
-                                    row.get(1)?,
-                                    row.get(2)?,
-                                    row.get(3)?,
-                                    row.get(4)?,
-                                    row.get(5)?,
-                                    row.get(6)?,
-                                ))
-                            },
+                            parse_existing,
                         )
-                        .optional()?
+                        .optional()?,
                 };
 
                 if let Some((
@@ -321,6 +377,7 @@ impl Store {
                     existing_kind,
                     existing_tags,
                     current_rev,
+                    existing_description,
                 )) = existing
                 {
                     let recreated = deleted != 0;
@@ -352,9 +409,22 @@ impl Store {
                             "box content exceeds {MAX_BOX_CHARS} characters"
                         )));
                     }
+                    let next_description = if recreated {
+                        description
+                    } else {
+                        description.or(existing_description)
+                    };
+                    if scope == "project" {
+                        if next_description.is_none() {
+                            return Err(StoreError::Invalid(
+                                "project boxes require a non-empty `description`".to_owned(),
+                            ));
+                        }
+                        ensure_no_secret(&next)?;
+                    }
                     let kind = match &requested_kind {
                         Some(kind) => kind.clone(),
-                        None if !recreated => existing_kind,
+                        None if !recreated && scope != "project" => existing_kind,
                         None => "stable".to_owned(),
                     };
                     let tags = match &requested_tags {
@@ -385,10 +455,10 @@ impl Store {
                             &existing_id,
                             &next,
                             title,
-                            description,
+                            next_description,
                             &tags,
                             created,
-                            &owner,
+                            effective_owner.as_deref(),
                             &kind,
                             i64::from(recreated),
                             revision,
@@ -403,17 +473,26 @@ impl Store {
                         "revision conflict on box `{key}`: box does not exist yet (expected revision {expected})"
                     )));
                 }
+                if scope == "project" {
+                    if description.is_none() {
+                        return Err(StoreError::Invalid(
+                            "project boxes require a non-empty `description`".to_owned(),
+                        ));
+                    }
+                    ensure_no_secret(&content)?;
+                }
                 let kind = requested_kind.unwrap_or_else(|| "stable".to_owned());
                 let tags = requested_tags.unwrap_or_else(|| "[]".to_owned());
                 transaction.execute(
                     "INSERT INTO context_box
-                        (id, root_id, owner_session, scope, key, title, description, kind, tags,
-                         content, revision, time_created, time_updated, time_expired, deleted)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11, NULL, 0)",
+                        (id, project_id, root_id, owner_session, scope, key, title, description,
+                         kind, tags, content, revision, time_created, time_updated, time_expired, deleted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12, NULL, 0)",
                     params![
                         &id,
-                        &root,
-                        &owner,
+                        effective_project.as_deref(),
+                        effective_root.as_deref(),
+                        effective_owner.as_deref(),
                         &scope,
                         &key,
                         title,
@@ -444,17 +523,22 @@ impl Store {
         let time = now_ms();
         self.write(move |connection| {
             in_tx(connection, |transaction| {
+                let resolved_project = match clean_opt(edit.project_id.as_deref()) {
+                    Some(project_id) => Some(project_id.to_owned()),
+                    None => project_for_session(transaction, clean_ref(&edit.root_id))?,
+                };
                 let Some(target) = resolve_live_box_for_write(
                     transaction,
-                    &edit.root_id,
+                    clean_ref(&edit.root_id),
+                    resolved_project.as_deref(),
                     scope.as_deref(),
-                    &edit.owner_session,
+                    clean_ref(&edit.owner_session),
                     &edit.key,
                 )?
                 else {
                     return Err(StoreError::NotFound(format!(
-                        "box `{}` in root {}",
-                        edit.key, edit.root_id
+                        "box `{}`",
+                        edit.key
                     )));
                 };
                 if target.time_expired.is_some() {
@@ -499,12 +583,18 @@ impl Store {
                         "box content exceeds {MAX_BOX_CHARS} characters"
                     )));
                 }
+                if target.scope == "project" {
+                    ensure_no_secret(&next)?;
+                }
+                let next_owner = clean_ref(&edit.owner_session)
+                    .map(str::to_owned)
+                    .or(target.owner_session);
                 transaction.execute(
                     "UPDATE context_box
                      SET content = ?2, revision = revision + 1, time_updated = ?3,
                          owner_session = ?4
                      WHERE id = ?1",
-                    params![&target.id, &next, time, &edit.owner_session],
+                    params![&target.id, &next, time, next_owner.as_deref()],
                 )?;
                 query_box(transaction, &target.id)
             })
@@ -532,8 +622,13 @@ impl Store {
         if let Some(kind) = patch.kind.as_deref() {
             validate_kind(kind)?;
         }
+        let explicit_empty_desc = patch
+            .description
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty());
         let title = clean(patch.title);
         let description = clean(patch.description);
+        let raw_tags = patch.tags.clone();
         let tags = match patch.tags {
             Some(tags) => Some(encode_tags(&tags)?),
             None => None,
@@ -551,21 +646,24 @@ impl Store {
             ));
         }
 
+        let requested_project = clean(patch.project_id);
         let time = now_ms();
         self.write(move |connection| {
             in_tx(connection, |transaction| {
+                let resolved_project = match requested_project.as_deref() {
+                    Some(project_id) => Some(project_id.to_owned()),
+                    None => project_for_session(transaction, clean_ref(&patch.root_id))?,
+                };
                 let Some(target) = resolve_live_box_for_write(
                     transaction,
-                    &patch.root_id,
+                    clean_ref(&patch.root_id),
+                    resolved_project.as_deref(),
                     scope.as_deref(),
-                    &patch.owner_session,
+                    clean_ref(&patch.owner_session),
                     &patch.key,
                 )?
                 else {
-                    return Err(StoreError::NotFound(format!(
-                        "box `{}` in root {}",
-                        patch.key, patch.root_id
-                    )));
+                    return Err(StoreError::NotFound(format!("box `{}`", patch.key)));
                 };
                 if target.time_expired.is_some() && !patch.revive {
                     return Err(StoreError::Invalid(format!(
@@ -584,33 +682,116 @@ impl Store {
 
                 let target_scope = new_scope.unwrap_or_else(|| target.scope.clone());
                 let target_key = patch.new_key.clone().unwrap_or_else(|| target.key.clone());
-                let next_owner = if target_scope == "session" && target.scope == "session" {
-                    target.owner_session.clone()
+
+                if target_scope == "project" {
+                    if patch.kind.as_deref() == Some("temporary") {
+                        return Err(StoreError::Invalid(
+                            "project boxes must use kind = \"stable\"".to_owned(),
+                        ));
+                    }
+                    if explicit_empty_desc
+                        || description
+                            .as_deref()
+                            .or(target.description.as_deref())
+                            .is_none()
+                    {
+                        return Err(StoreError::Invalid(
+                            "project boxes require a non-empty `description`".to_owned(),
+                        ));
+                    }
+                    ensure_no_secret(&target.content)?;
+                    let effective_tags = match raw_tags.as_deref() {
+                        Some(tags) => Some(tags.to_vec()),
+                        None => Some(decode_tags(&target.tags)?),
+                    };
+                    ensure_box_metadata_no_secret(
+                        title.as_deref().or(target.title.as_deref()),
+                        description.as_deref().or(target.description.as_deref()),
+                        effective_tags.as_deref(),
+                    )?;
+                }
+
+                let (next_project, next_root, next_owner): (
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ) = if target_scope == "project" {
+                    let project_id = resolve_project_id(
+                        transaction,
+                        requested_project
+                            .as_deref()
+                            .or(target.project_id.as_deref())
+                            .or(resolved_project.as_deref()),
+                        target
+                            .root_id
+                            .as_deref()
+                            .or_else(|| clean_ref(&patch.root_id)),
+                    )?;
+                    let owner = clean_ref(&patch.owner_session)
+                        .map(str::to_owned)
+                        .or(target.owner_session);
+                    (Some(project_id), None, owner)
                 } else {
-                    patch.owner_session.clone()
+                    let root_id = target
+                        .root_id
+                        .clone()
+                        .or_else(|| clean_ref(&patch.root_id).map(str::to_owned))
+                        .ok_or_else(|| {
+                            StoreError::Invalid(
+                                "`root_id` is required when moving a box to tree/session scope"
+                                    .to_owned(),
+                            )
+                        })?;
+                    ensure_session_exists(transaction, &root_id)?;
+                    let owner = if target_scope == "session" && target.scope == "session" {
+                        target.owner_session.clone()
+                    } else {
+                        clean_ref(&patch.owner_session)
+                            .map(str::to_owned)
+                            .or(target.owner_session)
+                    }
+                    .ok_or_else(|| {
+                        StoreError::Invalid(
+                            "`owner_session` is required for tree/session boxes".to_owned(),
+                        )
+                    })?;
+                    (None, Some(root_id), Some(owner))
                 };
 
                 if target_scope != target.scope || target_key != target.key {
-                    let collision: Option<(String, i64)> = if target_scope == "session" {
-                        transaction
+                    let collision: Option<(String, i64)> = match target_scope.as_str() {
+                        "session" => transaction
                             .query_row(
                                 "SELECT id, deleted FROM context_box
                                  WHERE root_id = ?1 AND scope = 'session'
                                    AND owner_session = ?2 AND key = ?3 AND id != ?4",
-                                params![&patch.root_id, &next_owner, &target_key, &target.id],
+                                params![
+                                    next_root.as_deref(),
+                                    next_owner.as_deref(),
+                                    &target_key,
+                                    &target.id
+                                ],
                                 |row| Ok((row.get(0)?, row.get(1)?)),
                             )
-                            .optional()?
-                    } else {
-                        transaction
+                            .optional()?,
+                        "project" => transaction
+                            .query_row(
+                                "SELECT id, deleted FROM context_box
+                                 WHERE project_id = ?1 AND scope = 'project'
+                                   AND key = ?2 AND id != ?3",
+                                params![next_project.as_deref(), &target_key, &target.id],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                            .optional()?,
+                        _ => transaction
                             .query_row(
                                 "SELECT id, deleted FROM context_box
                                  WHERE root_id = ?1 AND scope = 'tree'
                                    AND key = ?2 AND id != ?3",
-                                params![&patch.root_id, &target_key, &target.id],
+                                params![next_root.as_deref(), &target_key, &target.id],
                                 |row| Ok((row.get(0)?, row.get(1)?)),
                             )
-                            .optional()?
+                            .optional()?,
                     };
                     if let Some((other_id, deleted)) = collision {
                         if deleted == 0 {
@@ -624,29 +805,40 @@ impl Store {
                     }
                 }
 
+                let next_kind = if target_scope == "project" {
+                    Some("stable".to_owned())
+                } else {
+                    patch.kind
+                };
+                let clear_expired = patch.revive || target_scope == "project";
+
                 transaction.execute(
                     "UPDATE context_box
-                     SET scope = ?2,
-                         key = ?3,
-                         owner_session = ?4,
-                         kind = coalesce(?5, kind),
-                         title = coalesce(?6, title),
-                         description = coalesce(?7, description),
-                         tags = coalesce(?8, tags),
-                         time_expired = CASE WHEN ?9 = 1 THEN NULL ELSE time_expired END,
+                     SET project_id = ?2,
+                         root_id = ?3,
+                         scope = ?4,
+                         key = ?5,
+                         owner_session = ?6,
+                         kind = coalesce(?7, kind),
+                         title = coalesce(?8, title),
+                         description = coalesce(?9, description),
+                         tags = coalesce(?10, tags),
+                         time_expired = CASE WHEN ?11 = 1 THEN NULL ELSE time_expired END,
                          revision = revision + 1,
-                         time_updated = ?10
+                         time_updated = ?12
                      WHERE id = ?1",
                     params![
                         &target.id,
+                        next_project.as_deref(),
+                        next_root.as_deref(),
                         &target_scope,
                         &target_key,
-                        &next_owner,
-                        patch.kind,
+                        next_owner.as_deref(),
+                        next_kind,
                         title,
                         description,
                         tags,
-                        i64::from(patch.revive),
+                        i64::from(clear_expired),
                         time,
                     ],
                 )?;
@@ -678,12 +870,24 @@ impl Store {
         key: &str,
         include_expired: bool,
     ) -> Result<Option<Value>, StoreError> {
+        self.get_box_with_project(Some(root_id), None, scope, session_id, key, include_expired)
+            .await
+    }
+
+    /// One live box resolved across `session` -> `tree` -> `project` scopes.
+    pub async fn get_box_with_project(
+        &self,
+        root_id: Option<&str>,
+        project_id: Option<&str>,
+        scope: Option<&str>,
+        session_id: Option<&str>,
+        key: &str,
+        include_expired: bool,
+    ) -> Result<Option<Value>, StoreError> {
         let scope = scope.map(|value| validate_scope(Some(value))).transpose()?;
-        let root_id = root_id.to_owned();
-        let session_id = session_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+        let root_id = clean_opt(root_id).map(str::to_owned);
+        let project_id = clean_opt(project_id).map(str::to_owned);
+        let session_id = clean_opt(session_id).map(str::to_owned);
         let key = key.to_owned();
         let expired = if include_expired {
             ""
@@ -694,31 +898,61 @@ impl Store {
         self.read(move |connection| {
             let check_session =
                 scope.as_deref() == Some("session") || (scope.is_none() && session_id.is_some());
-            if check_session && let Some(sid) = session_id.as_deref() {
+            if check_session
+                && let (Some(root), Some(sid)) = (root_id.as_deref(), session_id.as_deref())
+            {
                 let sql = format!(
                     "SELECT {BOX_COLUMNS} FROM context_box
                      WHERE root_id = ?1 AND scope = 'session' AND owner_session = ?2
                        AND key = ?3 AND deleted = 0 {expired}"
                 );
-                if let Some(found) = query_optional(connection, &sql, params![&root_id, sid, &key])?
-                {
+                if let Some(found) = query_optional(connection, &sql, params![root, sid, &key])? {
                     return Ok(Some(found));
                 }
             }
             if scope.as_deref() == Some("session") {
                 return Ok(None);
             }
-            let sql = format!(
-                "SELECT {BOX_COLUMNS} FROM context_box
-                 WHERE root_id = ?1 AND scope = 'tree' AND key = ?2 AND deleted = 0 {expired}"
-            );
-            query_optional(connection, &sql, params![&root_id, &key])
+
+            if scope.as_deref() == Some("tree") || scope.is_none() {
+                if let Some(root) = root_id.as_deref() {
+                    let sql = format!(
+                        "SELECT {BOX_COLUMNS} FROM context_box
+                         WHERE root_id = ?1 AND scope = 'tree' AND key = ?2 AND deleted = 0 {expired}"
+                    );
+                    if let Some(found) = query_optional(connection, &sql, params![root, &key])? {
+                        return Ok(Some(found));
+                    }
+                }
+                if scope.as_deref() == Some("tree") {
+                    return Ok(None);
+                }
+            }
+
+            if (scope.as_deref() == Some("project") || scope.is_none())
+                && let Some(pid) = project_id.as_deref()
+            {
+                let sql = format!(
+                    "SELECT {BOX_COLUMNS} FROM context_box
+                     WHERE project_id = ?1 AND scope = 'project' AND key = ?2 AND deleted = 0 {expired}"
+                );
+                return query_optional(connection, &sql, params![pid, &key]);
+            }
+            Ok(None)
         })
         .await
     }
 
-    /// Boxes of one tree ordered by key. `temporary` rows expired by a
-    /// compaction are hidden unless requested.
+    /// Reads one non-deleted box by its primary `id` (`box_…`).
+    pub async fn get_box_by_id(&self, id: &str) -> Result<Option<Value>, StoreError> {
+        let id = id.to_owned();
+        let sql = format!("SELECT {BOX_COLUMNS} FROM context_box WHERE id = ?1 AND deleted = 0");
+        self.read(move |connection| query_optional(connection, &sql, [&id]))
+            .await
+    }
+
+    /// Boxes of one tree and/or project ordered by key. `temporary` rows
+    /// expired by a compaction are hidden unless requested.
     pub async fn list_boxes(&self, query: BoxQuery) -> Result<BoxPage, StoreError> {
         let scope = query
             .scope
@@ -737,32 +971,22 @@ impl Store {
         } else {
             query.limit.min(LIST_CAP)
         };
-        let mut sql = format!(
-            "SELECT {BOX_COLUMNS} FROM context_box
-             WHERE root_id = ? AND deleted = 0"
-        );
-        let mut values: Vec<SqlValue> = vec![SqlValue::Text(query.root_id)];
-        append_visibility_filter(
+        let mut sql = format!("SELECT {BOX_COLUMNS} FROM context_box WHERE deleted = 0");
+        let mut values: Vec<SqlValue> = Vec::new();
+        append_filter_clauses(
             &mut sql,
             &mut values,
-            scope.as_deref(),
-            query.session_id.as_deref(),
-        );
-        if let Some(kind) = query.kind {
-            sql.push_str(" AND kind = ?");
-            values.push(SqlValue::Text(kind));
-        }
-        if !query.include_expired {
-            sql.push_str(" AND time_expired IS NULL");
-        }
-        if let Some(prefix) = clean(query.prefix) {
-            sql.push_str(" AND key LIKE ? ESCAPE '\\'");
-            values.push(SqlValue::Text(format!("{}%", escape_like(&prefix))));
-        }
-        if let Some(tag) = clean(query.tag) {
-            sql.push_str(" AND EXISTS (SELECT 1 FROM json_each(context_box.tags) WHERE value = ?)");
-            values.push(SqlValue::Text(tag));
-        }
+            BoxFilterArgs {
+                root_id: clean_ref(&query.root_id),
+                project_id: query.project_id.as_deref().and_then(clean_opt_str),
+                scope: scope.as_deref(),
+                session_id: query.session_id.as_deref(),
+                kind: query.kind.as_deref(),
+                include_expired: query.include_expired,
+                prefix: query.prefix.as_deref(),
+                tag: query.tag.as_deref(),
+            },
+        )?;
         if let Some((cursor_key, cursor_id)) = cursor {
             sql.push_str(" AND (key > ? OR (key = ? AND id > ?))");
             values.push(SqlValue::Text(cursor_key.clone()));
@@ -822,32 +1046,22 @@ impl Store {
         } else {
             query.limit.min(SEARCH_CAP)
         };
-        let mut sql = format!(
-            "SELECT {BOX_COLUMNS} FROM context_box
-             WHERE root_id = ? AND deleted = 0"
-        );
-        let mut values: Vec<SqlValue> = vec![SqlValue::Text(query.root_id)];
-        append_visibility_filter(
+        let mut sql = format!("SELECT {BOX_COLUMNS} FROM context_box WHERE deleted = 0");
+        let mut values: Vec<SqlValue> = Vec::new();
+        append_filter_clauses(
             &mut sql,
             &mut values,
-            scope.as_deref(),
-            query.session_id.as_deref(),
-        );
-        if let Some(kind) = query.kind {
-            sql.push_str(" AND kind = ?");
-            values.push(SqlValue::Text(kind));
-        }
-        if !query.include_expired {
-            sql.push_str(" AND time_expired IS NULL");
-        }
-        if let Some(prefix) = clean(query.prefix) {
-            sql.push_str(" AND key LIKE ? ESCAPE '\\'");
-            values.push(SqlValue::Text(format!("{}%", escape_like(&prefix))));
-        }
-        if let Some(tag) = clean(query.tag) {
-            sql.push_str(" AND EXISTS (SELECT 1 FROM json_each(context_box.tags) WHERE value = ?)");
-            values.push(SqlValue::Text(tag));
-        }
+            BoxFilterArgs {
+                root_id: clean_ref(&query.root_id),
+                project_id: query.project_id.as_deref().and_then(clean_opt_str),
+                scope: scope.as_deref(),
+                session_id: query.session_id.as_deref(),
+                kind: query.kind.as_deref(),
+                include_expired: query.include_expired,
+                prefix: query.prefix.as_deref(),
+                tag: query.tag.as_deref(),
+            },
+        )?;
         sql.push_str(" ORDER BY time_updated DESC, key ASC");
 
         let needle_lower = needle.to_lowercase();
@@ -884,24 +1098,37 @@ impl Store {
         session_id: Option<&str>,
         key: &str,
     ) -> Result<bool, StoreError> {
+        self.delete_box_with_project(Some(root_id), None, scope, session_id, key)
+            .await
+    }
+
+    /// Soft-deletes a box across `session` -> `tree` -> `project` scopes.
+    pub async fn delete_box_with_project(
+        &self,
+        root_id: Option<&str>,
+        project_id: Option<&str>,
+        scope: Option<&str>,
+        session_id: Option<&str>,
+        key: &str,
+    ) -> Result<bool, StoreError> {
         let scope = scope.map(|value| validate_scope(Some(value))).transpose()?;
-        let root_id = root_id.to_owned();
-        let session_id = session_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+        let root_id = clean_opt(root_id).map(str::to_owned);
+        let project_id = clean_opt(project_id).map(str::to_owned);
+        let session_id = clean_opt(session_id).map(str::to_owned);
         let key = key.to_owned();
         let time = now_ms();
         self.write(move |connection| {
             in_tx(connection, |transaction| {
                 let check_session = scope.as_deref() == Some("session")
                     || (scope.is_none() && session_id.is_some());
-                if check_session && let Some(sid) = session_id.as_deref() {
+                if check_session
+                    && let (Some(root), Some(sid)) = (root_id.as_deref(), session_id.as_deref())
+                {
                     let changed = transaction.execute(
                         "UPDATE context_box SET deleted = 1, time_updated = ?4
                          WHERE root_id = ?1 AND scope = 'session' AND owner_session = ?2
                            AND key = ?3 AND deleted = 0",
-                        params![&root_id, sid, &key, time],
+                        params![root, sid, &key, time],
                     )?;
                     if changed > 0 {
                         return Ok(true);
@@ -910,10 +1137,49 @@ impl Store {
                 if scope.as_deref() == Some("session") {
                     return Ok(false);
                 }
+
+                if scope.as_deref() == Some("tree") || scope.is_none() {
+                    if let Some(root) = root_id.as_deref() {
+                        let changed = transaction.execute(
+                            "UPDATE context_box SET deleted = 1, time_updated = ?3
+                             WHERE root_id = ?1 AND scope = 'tree' AND key = ?2 AND deleted = 0",
+                            params![root, &key, time],
+                        )?;
+                        if changed > 0 {
+                            return Ok(true);
+                        }
+                    }
+                    if scope.as_deref() == Some("tree") {
+                        return Ok(false);
+                    }
+                }
+
+                if (scope.as_deref() == Some("project") || scope.is_none())
+                    && let Some(pid) = project_id.as_deref()
+                {
+                    let changed = transaction.execute(
+                        "UPDATE context_box SET deleted = 1, time_updated = ?3
+                         WHERE project_id = ?1 AND scope = 'project' AND key = ?2 AND deleted = 0",
+                        params![pid, &key, time],
+                    )?;
+                    return Ok(changed > 0);
+                }
+                Ok(false)
+            })
+        })
+        .await
+    }
+
+    /// Soft-deletes one context box by its primary `id`.
+    pub async fn delete_box_by_id(&self, id: &str) -> Result<bool, StoreError> {
+        let id = id.to_owned();
+        let time = now_ms();
+        self.write(move |connection| {
+            in_tx(connection, |transaction| {
                 let changed = transaction.execute(
-                    "UPDATE context_box SET deleted = 1, time_updated = ?3
-                     WHERE root_id = ?1 AND scope = 'tree' AND key = ?2 AND deleted = 0",
-                    params![&root_id, &key, time],
+                    "UPDATE context_box SET deleted = 1, time_updated = ?2
+                     WHERE id = ?1 AND deleted = 0",
+                    params![&id, time],
                 )?;
                 Ok(changed > 0)
             })
@@ -1022,13 +1288,37 @@ impl Store {
         })
         .await
     }
+
+    /// Every distinct live `project`-scoped box key of `project_id`.
+    pub async fn project_box_keys(&self, project_id: &str) -> Result<BTreeSet<String>, StoreError> {
+        let project_id = project_id.to_owned();
+        self.read(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT key FROM context_box
+                 WHERE project_id = ?1 AND scope = 'project' AND deleted = 0
+                 ORDER BY key ASC",
+            )?;
+            let mut rows = statement.query([&project_id])?;
+            let mut keys = BTreeSet::new();
+            while let Some(row) = rows.next()? {
+                keys.insert(row.get::<_, String>(0)?);
+            }
+            Ok(keys)
+        })
+        .await
+    }
 }
 
 struct LiveBoxTarget {
     id: String,
+    project_id: Option<String>,
+    root_id: Option<String>,
     scope: String,
-    owner_session: String,
+    owner_session: Option<String>,
     key: String,
+    title: Option<String>,
+    description: Option<String>,
+    tags: String,
     content: String,
     revision: i64,
     time_expired: Option<i64>,
@@ -1036,30 +1326,40 @@ struct LiveBoxTarget {
 
 fn resolve_live_box_for_write(
     transaction: &rusqlite::Transaction<'_>,
-    root_id: &str,
+    root_id: Option<&str>,
+    project_id: Option<&str>,
     scope: Option<&str>,
-    owner_session: &str,
+    owner_session: Option<&str>,
     key: &str,
 ) -> Result<Option<LiveBoxTarget>, StoreError> {
+    const COLS: &str = "id, project_id, root_id, scope, owner_session, key, title, description, tags, content, revision, time_expired";
     let parse_row = |row: &Row<'_>| {
         Ok(LiveBoxTarget {
             id: row.get(0)?,
-            scope: row.get(1)?,
-            owner_session: row.get(2)?,
-            key: row.get(3)?,
-            content: row.get(4)?,
-            revision: row.get(5)?,
-            time_expired: row.get(6)?,
+            project_id: row.get(1)?,
+            root_id: row.get(2)?,
+            scope: row.get(3)?,
+            owner_session: row.get(4)?,
+            key: row.get(5)?,
+            title: row.get(6)?,
+            description: row.get(7)?,
+            tags: row.get(8)?,
+            content: row.get(9)?,
+            revision: row.get(10)?,
+            time_expired: row.get(11)?,
         })
     };
-    if scope == Some("session") || scope.is_none() {
+    if (scope == Some("session") || scope.is_none())
+        && let (Some(root), Some(owner)) = (root_id, owner_session)
+    {
         let found = transaction
             .query_row(
-                "SELECT id, scope, owner_session, key, content, revision, time_expired
-                 FROM context_box
-                 WHERE root_id = ?1 AND scope = 'session' AND owner_session = ?2
-                   AND key = ?3 AND deleted = 0",
-                params![root_id, owner_session, key],
+                &format!(
+                    "SELECT {COLS} FROM context_box
+                     WHERE root_id = ?1 AND scope = 'session' AND owner_session = ?2
+                       AND key = ?3 AND deleted = 0"
+                ),
+                params![root, owner, key],
                 parse_row,
             )
             .optional()?;
@@ -1067,42 +1367,223 @@ fn resolve_live_box_for_write(
             return Ok(found);
         }
     }
+    if scope == Some("session") {
+        return Ok(None);
+    }
+    if (scope == Some("tree") || scope.is_none())
+        && let Some(root) = root_id
+    {
+        let found = transaction
+            .query_row(
+                &format!(
+                    "SELECT {COLS} FROM context_box
+                     WHERE root_id = ?1 AND scope = 'tree' AND key = ?2 AND deleted = 0"
+                ),
+                params![root, key],
+                parse_row,
+            )
+            .optional()?;
+        if found.is_some() || scope == Some("tree") {
+            return Ok(found);
+        }
+    }
+    if scope == Some("tree") {
+        return Ok(None);
+    }
+    if (scope == Some("project") || scope.is_none())
+        && let Some(pid) = project_id
+    {
+        return transaction
+            .query_row(
+                &format!(
+                    "SELECT {COLS} FROM context_box
+                     WHERE project_id = ?1 AND scope = 'project' AND key = ?2 AND deleted = 0"
+                ),
+                params![pid, key],
+                parse_row,
+            )
+            .optional()
+            .map_err(Into::into);
+    }
+    Ok(None)
+}
+
+fn ensure_session_exists(
+    transaction: &rusqlite::Transaction<'_>,
+    root: &str,
+) -> Result<(), StoreError> {
+    if root.trim().is_empty() {
+        return Err(StoreError::Invalid("`root_id` is required".to_owned()));
+    }
+    let root_exists: Option<i64> = transaction
+        .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [root], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if root_exists.is_none() {
+        return Err(StoreError::NotFound(format!("session {root}")));
+    }
+    Ok(())
+}
+
+fn project_for_session(
+    transaction: &rusqlite::Transaction<'_>,
+    session_id: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    let Some(sid) = session_id else {
+        return Ok(None);
+    };
     transaction
         .query_row(
-            "SELECT id, scope, owner_session, key, content, revision, time_expired
-             FROM context_box
-             WHERE root_id = ?1 AND scope = 'tree' AND key = ?2 AND deleted = 0",
-            params![root_id, key],
-            parse_row,
+            "SELECT project_id FROM session_v2 WHERE id = ?1",
+            [sid],
+            |row| row.get(0),
         )
         .optional()
         .map_err(Into::into)
 }
 
-fn append_visibility_filter(
+fn resolve_project_id(
+    transaction: &rusqlite::Transaction<'_>,
+    explicit: Option<&str>,
+    fallback_session: Option<&str>,
+) -> Result<String, StoreError> {
+    let project_id = match explicit.and_then(clean_opt_str) {
+        Some(pid) => pid.to_owned(),
+        None => project_for_session(transaction, fallback_session)?.ok_or_else(|| {
+            StoreError::Invalid("`project_id` is required for `project`-scoped boxes".to_owned())
+        })?,
+    };
+    let exists: Option<i64> = transaction
+        .query_row(
+            "SELECT 1 FROM project WHERE id = ?1",
+            [&project_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(StoreError::NotFound(format!("project {project_id}")));
+    }
+    Ok(project_id)
+}
+
+fn ensure_box_metadata_no_secret(
+    title: Option<&str>,
+    description: Option<&str>,
+    tags: Option<&[String]>,
+) -> Result<(), StoreError> {
+    if let Some(title) = title {
+        ensure_no_secret(title)?;
+    }
+    if let Some(description) = description {
+        ensure_no_secret(description)?;
+    }
+    if let Some(tags) = tags {
+        for tag in tags {
+            ensure_no_secret(tag)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct BoxFilterArgs<'a> {
+    root_id: Option<&'a str>,
+    project_id: Option<&'a str>,
+    scope: Option<&'a str>,
+    session_id: Option<&'a str>,
+    kind: Option<&'a str>,
+    include_expired: bool,
+    prefix: Option<&'a str>,
+    tag: Option<&'a str>,
+}
+
+fn append_filter_clauses(
     sql: &mut String,
     values: &mut Vec<SqlValue>,
-    scope: Option<&str>,
-    session_id: Option<&str>,
-) {
-    let sid = session_id.map(str::trim).filter(|value| !value.is_empty());
-    match (scope, sid) {
-        (None, Some(sid)) => {
-            sql.push_str(" AND (scope = 'tree' OR (scope = 'session' AND owner_session = ?))");
-            values.push(SqlValue::Text(sid.to_owned()));
+    args: BoxFilterArgs<'_>,
+) -> Result<(), StoreError> {
+    let sid = args.session_id.and_then(clean_opt_str);
+    match args.scope {
+        Some("project") => {
+            let pid = args.project_id.ok_or_else(|| {
+                StoreError::Invalid("`project_id` is required when `scope=\"project\"`".to_owned())
+            })?;
+            sql.push_str(" AND scope = 'project' AND project_id = ?");
+            values.push(SqlValue::Text(pid.to_owned()));
         }
-        (Some("tree"), _) => {
-            sql.push_str(" AND scope = 'tree'");
+        Some("tree") => {
+            let root = args.root_id.ok_or_else(|| {
+                StoreError::Invalid("`root_id` is required when `scope=\"tree\"`".to_owned())
+            })?;
+            sql.push_str(" AND root_id = ? AND scope = 'tree'");
+            values.push(SqlValue::Text(root.to_owned()));
         }
-        (Some("session"), Some(sid)) => {
-            sql.push_str(" AND scope = 'session' AND owner_session = ?");
-            values.push(SqlValue::Text(sid.to_owned()));
+        Some("session") => {
+            let root = args.root_id.ok_or_else(|| {
+                StoreError::Invalid("`root_id` is required when `scope=\"session\"`".to_owned())
+            })?;
+            sql.push_str(" AND root_id = ? AND scope = 'session'");
+            values.push(SqlValue::Text(root.to_owned()));
+            if let Some(sid) = sid {
+                sql.push_str(" AND owner_session = ?");
+                values.push(SqlValue::Text(sid.to_owned()));
+            }
         }
-        (Some("session"), None) => {
-            sql.push_str(" AND scope = 'session'");
-        }
-        (None, None) | (Some(_), _) => {}
+        Some(_) | None => match (args.root_id, args.project_id) {
+            (Some(root), Some(pid)) => {
+                if let Some(sid) = sid {
+                    sql.push_str(
+                        " AND ((root_id = ? AND (scope = 'tree' OR (scope = 'session' AND owner_session = ?))) OR (scope = 'project' AND project_id = ?))",
+                    );
+                    values.push(SqlValue::Text(root.to_owned()));
+                    values.push(SqlValue::Text(sid.to_owned()));
+                    values.push(SqlValue::Text(pid.to_owned()));
+                } else {
+                    sql.push_str(
+                        " AND ((root_id = ? AND scope IN ('tree', 'session')) OR (scope = 'project' AND project_id = ?))",
+                    );
+                    values.push(SqlValue::Text(root.to_owned()));
+                    values.push(SqlValue::Text(pid.to_owned()));
+                }
+            }
+            (Some(root), None) => {
+                sql.push_str(" AND root_id = ?");
+                values.push(SqlValue::Text(root.to_owned()));
+                if let Some(sid) = sid {
+                    sql.push_str(
+                        " AND (scope = 'tree' OR (scope = 'session' AND owner_session = ?))",
+                    );
+                    values.push(SqlValue::Text(sid.to_owned()));
+                }
+            }
+            (None, Some(pid)) => {
+                sql.push_str(" AND scope = 'project' AND project_id = ?");
+                values.push(SqlValue::Text(pid.to_owned()));
+            }
+            (None, None) => {
+                return Err(StoreError::Invalid(
+                    "`root_id` or `project_id` is required to query boxes".to_owned(),
+                ));
+            }
+        },
     }
+    if let Some(kind) = args.kind {
+        sql.push_str(" AND kind = ?");
+        values.push(SqlValue::Text(kind.to_owned()));
+    }
+    if !args.include_expired {
+        sql.push_str(" AND time_expired IS NULL");
+    }
+    if let Some(prefix) = args.prefix.and_then(clean_opt_str) {
+        sql.push_str(" AND key LIKE ? ESCAPE '\\'");
+        values.push(SqlValue::Text(format!("{}%", escape_like(prefix))));
+    }
+    if let Some(tag) = args.tag.and_then(clean_opt_str) {
+        sql.push_str(" AND EXISTS (SELECT 1 FROM json_each(context_box.tags) WHERE value = ?)");
+        values.push(SqlValue::Text(tag.to_owned()));
+    }
+    Ok(())
 }
 
 fn validate_kind(kind: &str) -> Result<(), StoreError> {
@@ -1121,7 +1602,7 @@ fn validate_scope(scope: Option<&str>) -> Result<String, StoreError> {
         .unwrap_or("tree");
     if !BOX_SCOPES.contains(&scope) {
         return Err(StoreError::Invalid(format!(
-            "unknown box scope {scope:?}; expected `tree` or `session`"
+            "unknown box scope {scope:?}; expected `tree`, `session`, or `project`"
         )));
     }
     Ok(scope.to_owned())
@@ -1272,24 +1753,32 @@ fn query_box(transaction: &rusqlite::Transaction<'_>, id: &str) -> Result<Value,
 
 fn box_value(row: &Row<'_>) -> Result<Value, StoreError> {
     let id: String = row.get(0)?;
-    let root_id: String = row.get(1)?;
-    let owner_session: String = row.get(2)?;
-    let scope: String = row.get(3)?;
-    let key: String = row.get(4)?;
-    let title: Option<String> = row.get(5)?;
-    let description: Option<String> = row.get(6)?;
-    let kind: String = row.get(7)?;
-    let tags: String = row.get(8)?;
-    let content: String = row.get(9)?;
-    let revision: i64 = row.get(10)?;
-    let time_created: i64 = row.get(11)?;
-    let time_updated: i64 = row.get(12)?;
-    let time_expired: Option<i64> = row.get(13)?;
+    let project_id: Option<String> = row.get(1)?;
+    let root_id: Option<String> = row.get(2)?;
+    let owner_session: Option<String> = row.get(3)?;
+    let scope: String = row.get(4)?;
+    let key: String = row.get(5)?;
+    let title: Option<String> = row.get(6)?;
+    let description: Option<String> = row.get(7)?;
+    let kind: String = row.get(8)?;
+    let tags: String = row.get(9)?;
+    let content: String = row.get(10)?;
+    let revision: i64 = row.get(11)?;
+    let time_created: i64 = row.get(12)?;
+    let time_updated: i64 = row.get(13)?;
+    let time_expired: Option<i64> = row.get(14)?;
 
     let mut map = Map::new();
     map.insert("id".to_owned(), Value::String(id));
-    map.insert("rootID".to_owned(), Value::String(root_id));
-    map.insert("ownerSession".to_owned(), Value::String(owner_session));
+    if let Some(project_id) = project_id {
+        map.insert("projectID".to_owned(), Value::String(project_id));
+    }
+    if let Some(root_id) = root_id {
+        map.insert("rootID".to_owned(), Value::String(root_id));
+    }
+    if let Some(owner_session) = owner_session {
+        map.insert("ownerSession".to_owned(), Value::String(owner_session));
+    }
     map.insert("scope".to_owned(), Value::String(scope));
     map.insert("key".to_owned(), Value::String(key));
     if let Some(title) = title {
@@ -1312,6 +1801,19 @@ fn box_value(row: &Row<'_>) -> Result<Value, StoreError> {
         map.insert("timeExpired".to_owned(), json!(time_expired));
     }
     Ok(Value::Object(map))
+}
+
+fn clean_opt(value: Option<&str>) -> Option<&str> {
+    value.and_then(clean_opt_str)
+}
+
+fn clean_ref(value: &str) -> Option<&str> {
+    clean_opt_str(value)
+}
+
+fn clean_opt_str(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 fn validate_key(key: &str) -> Result<(), StoreError> {

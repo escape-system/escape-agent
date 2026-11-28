@@ -25,8 +25,8 @@
 use oc_llm::{ContentPart, LlmMessage, Role};
 use oc_types::payload::RequestInjection;
 
-/// Kind of the memory supplement splice.
-pub(super) const KIND_MEMORY_SUPPLEMENT: &str = "memory-supplement";
+/// Kind of the mid-epoch boxes/goal supplement splice.
+pub(super) const KIND_EPOCH_SUPPLEMENT: &str = "epoch-supplement";
 /// Kind of the output-limit continuation splice.
 pub(super) const KIND_OUTPUT_CONTINUATION: &str = "output-continuation";
 /// Kind of the verification nudge splice.

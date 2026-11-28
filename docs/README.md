@@ -19,7 +19,7 @@ scope; the TUI must keep working against our server.
 | 03 | [storage](03-storage.md) | SQLite schema, invariants, replay, crash recovery |
 | 04 | [agent runtime](04-agent-runtime.md) | Turn loop, prompt assembly, compaction, retries |
 | 05 | [subagents](05-subagents.md) | Models, siblings, spawning, writable sessions, lanes |
-| 06 | [memory](06-memory.md) | Permanent memory, retrieval, auto-scribe, self-skills |
+| 06 | [memory (retired)](06-memory.md) | Legacy memory crate removal; superseded by [25](25-context-boxes.md) |
 | 07 | [skills](07-skills.md) | On-disk format, discovery, self-authored skills |
 | 08 | [goals & observer](08-goals-observer.md) | Expectation contract, observer loop, repair |
 | 09 | [MCP](09-mcp.md) | stdio/HTTP/WS transports, OAuth, tool mapping |
@@ -32,13 +32,13 @@ scope; the TUI must keep working against our server.
 | 16 | [roadmap](16-roadmap.md) | Phases, parallel workstreams, acceptance |
 | 17 | [interfaces](17-interfaces.md) | Landed public APIs, ownership, agent coordination |
 | 18 | [status](18-status.md) | Live implementation snapshot and verification matrix |
-| 19 | [agentic integration](19-agentic-integration.md) | Memory/observer/subagents/lanes wiring plan |
+| 19 | [agentic integration](19-agentic-integration.md) | Context-box/observer/subagents/lanes wiring plan |
 | 20 | [engineering guide](20-handoff.md) | Architecture state, configuration, and verification |
 | 21 | [grouping](21-grouping.md) | `metadata.group` label convention, rejected alternatives |
 | 22 | [audit report](22-audit-report.md) | Verification audit, defect resolutions and regression tests |
 | 23 | [release](23-release.md) | Tag-triggered builds, archive layout, version-must-match rule |
 | 24 | [UI performance](24-ui-performance.md) | Served web client audit, budgets, measured hot paths |
-| 25 | [context boxes](25-context-boxes.md) | Durable root-shared context, tool surface, expiry |
+| 25 | [context boxes](25-context-boxes.md) | Durable `tree`/`session`/`project` context boxes, tool surface, expiry |
 | 26 | [Antigravity auth](26-antigravity-auth.md) | Native Google Antigravity OAuth, multi-account pool, Cloud Code gateway |
 | 27 | [key pool](27-key-pool.md) | Backup keys per provider, pool ordering, cooldowns, rotation seam |
 | 28 | [dsh alignment](28-dsh-alignment.md) | DeepSeek Harness invariant we adopted, mechanisms studied, what we declined |

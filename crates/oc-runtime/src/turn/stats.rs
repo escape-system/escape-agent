@@ -4,13 +4,10 @@ use serde_json::Value;
 use super::assistant::AssistantState;
 use super::verify;
 
-/// Everything the turn observed that the scribe digest needs.
+/// Verification and code-mutation tracking collected across steps of one turn.
 #[derive(Debug, Default)]
 pub(super) struct TurnStats {
     pub(super) tool_calls: usize,
-    pub(super) user_text: String,
-    pub(super) assistant_text: String,
-    pub(super) tool_lines: Vec<String>,
     pub(super) changed_code_files: Vec<String>,
     pub(super) last_code_mutation_step: Option<usize>,
     pub(super) last_verification_step: Option<usize>,
@@ -39,96 +36,85 @@ pub(super) fn collect_tool_lines(
         let AssistantPart::Tool(tool) = part else {
             continue;
         };
-        let line = match &tool.state {
-            ToolState::Completed {
-                input,
-                content,
-                metadata,
-                ..
-            } => {
-                let text = tool_text(content);
-                let shell_failure = if tool.name == "shell" {
-                    verify::shell_failure_reason(metadata.as_ref())
-                } else {
-                    None
-                };
-                match tool.name.as_str() {
-                    "write" | "edit" => {
-                        if let Some(path) = input.get("path").and_then(Value::as_str)
-                            && verify::is_code_file(path)
-                        {
-                            stats.record_code_mutation(path, step_number);
-                        }
-                    }
-                    "patch" => {
-                        if let Some(patch_text) = input.get("patchText").and_then(Value::as_str) {
-                            for target in oc_tools::patch::patch_targets(patch_text) {
-                                if verify::is_code_file(&target) {
-                                    stats.record_code_mutation(&target, step_number);
-                                }
-                            }
-                        }
-                    }
-                    "symbol_edit" => {
-                        let input_val = Value::Object(input.clone());
-                        if !crate::snapshot::is_symbol_edit_preview(&input_val) {
-                            let mut recorded = false;
-                            if let Some(files) = metadata
-                                .as_ref()
-                                .and_then(|m| m.get("files"))
-                                .and_then(Value::as_array)
-                            {
-                                for entry in files {
-                                    if let Some(file) = entry.get("file").and_then(Value::as_str) {
-                                        recorded = true;
-                                        if verify::is_code_file(file) {
-                                            stats.record_code_mutation(file, step_number);
-                                        }
-                                    }
-                                }
-                            }
-                            if !recorded
-                                && let Some(path) =
-                                    crate::snapshot::symbol_edit_target_path(&input_val)
-                                && verify::is_code_file(&path)
-                            {
-                                stats.record_code_mutation(&path, step_number);
-                            }
-                        }
-                    }
-                    "shell" => {
-                        if shell_failure.is_none()
-                            && let Some(command) = input.get("command").and_then(Value::as_str)
-                            && verify::is_verification_command(command)
-                        {
-                            stats.record_verification(step_number);
-                        }
-                    }
-                    "lane" => {
-                        if lane_verified_command(metadata.as_ref()) {
-                            stats.record_verification(step_number);
-                        }
-                    }
-                    "subagent"
-                        if input.get("agent").and_then(Value::as_str) == Some("steward")
-                            && steward_verified_command(&text) =>
-                    {
-                        stats.record_verification(step_number);
-                    }
-                    _ => {}
-                }
-                if let Some(reason) = shell_failure {
-                    format!("- {}: error: {reason}{}", tool.name, tool_summary(&text))
-                } else {
-                    format!("- {}: ok{}", tool.name, tool_summary(&text))
-                }
-            }
-            ToolState::Error { error, .. } => {
-                format!("- {}: error: {}", tool.name, error.message)
-            }
-            ToolState::Streaming { .. } | ToolState::Running { .. } => continue,
+        let ToolState::Completed {
+            input,
+            content,
+            metadata,
+            ..
+        } = &tool.state
+        else {
+            continue;
         };
-        stats.tool_lines.push(line);
+        let text = tool_text(content);
+        let shell_failure = if tool.name == "shell" {
+            verify::shell_failure_reason(metadata.as_ref())
+        } else {
+            None
+        };
+        match tool.name.as_str() {
+            "write" | "edit" => {
+                if let Some(path) = input.get("path").and_then(Value::as_str)
+                    && verify::is_code_file(path)
+                {
+                    stats.record_code_mutation(path, step_number);
+                }
+            }
+            "patch" => {
+                if let Some(patch_text) = input.get("patchText").and_then(Value::as_str) {
+                    for target in oc_tools::patch::patch_targets(patch_text) {
+                        if verify::is_code_file(&target) {
+                            stats.record_code_mutation(&target, step_number);
+                        }
+                    }
+                }
+            }
+            "symbol_edit" => {
+                let input_val = Value::Object(input.clone());
+                if !crate::snapshot::is_symbol_edit_preview(&input_val) {
+                    let mut recorded = false;
+                    if let Some(files) = metadata
+                        .as_ref()
+                        .and_then(|m| m.get("files"))
+                        .and_then(Value::as_array)
+                    {
+                        for entry in files {
+                            if let Some(file) = entry.get("file").and_then(Value::as_str) {
+                                recorded = true;
+                                if verify::is_code_file(file) {
+                                    stats.record_code_mutation(file, step_number);
+                                }
+                            }
+                        }
+                    }
+                    if !recorded
+                        && let Some(path) = crate::snapshot::symbol_edit_target_path(&input_val)
+                        && verify::is_code_file(&path)
+                    {
+                        stats.record_code_mutation(&path, step_number);
+                    }
+                }
+            }
+            "shell" => {
+                if shell_failure.is_none()
+                    && let Some(command) = input.get("command").and_then(Value::as_str)
+                    && verify::is_verification_command(command)
+                {
+                    stats.record_verification(step_number);
+                }
+            }
+            "lane" => {
+                if lane_verified_command(metadata.as_ref()) {
+                    stats.record_verification(step_number);
+                }
+            }
+            "subagent"
+                if input.get("agent").and_then(Value::as_str) == Some("steward")
+                    && steward_verified_command(&text) =>
+            {
+                stats.record_verification(step_number);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -154,15 +140,6 @@ pub(super) fn tool_text(content: &[ToolContent]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-pub(super) fn tool_summary(text: &str) -> String {
-    let first = text.lines().next().unwrap_or_default().trim();
-    if first.is_empty() {
-        return String::new();
-    }
-    let summary: String = first.chars().take(160).collect();
-    format!(" ({summary})")
 }
 
 fn lane_verified_command(metadata: Option<&serde_json::Map<String, Value>>) -> bool {
@@ -195,21 +172,6 @@ fn steward_verified_command(text: &str) -> bool {
             .is_some_and(verify::is_verification_command)
     });
     has_ok && has_no_failures && has_cmd
-}
-
-pub(super) fn scribe_digest(stats: &TurnStats) -> String {
-    let user: String = stats.user_text.trim().chars().take(1500).collect();
-    let assistant: String = stats.assistant_text.trim().chars().take(2000).collect();
-    let tools = if stats.tool_lines.is_empty() {
-        "(none)".to_owned()
-    } else {
-        stats.tool_lines.join("\n")
-    };
-    format!(
-        "User intent:\n{user}\n\n\
-         Assistant final text:\n{assistant}\n\n\
-         Tool outcomes:\n{tools}"
-    )
 }
 
 #[cfg(test)]
@@ -264,14 +226,6 @@ mod tests {
 
         collect_tool_lines(&mut stats, &shell_step("cargo test", Some(fail_meta)), 1);
         assert_eq!(stats.last_verification_step, None);
-        assert!(
-            stats
-                .tool_lines
-                .iter()
-                .any(|line| line.contains("exited with code 101")),
-            "{:?}",
-            stats.tool_lines
-        );
 
         let mut ok_meta = Map::new();
         ok_meta.insert("status".to_owned(), json!("completed"));

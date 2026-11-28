@@ -74,6 +74,10 @@ async fn organizer_defaults_to_coordinator_resolves_configured_model_and_sees_ke
         .expect("present");
     assert_eq!(node.agent, "organizer");
     assert_eq!(node.role, "coordinator");
+    assert_eq!(node.parent_id, None);
+    assert_eq!(node.depth, 0);
+    assert_eq!(node.root_id, harness.session);
+    assert_eq!(node.peer_id.as_deref(), Some(harness.session.as_str()));
 }
 
 #[derive(Debug)]
@@ -356,9 +360,43 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         .wait_idle(&org_id, IDLE_WAIT)
         .await
         .expect("org idle");
+    let org_node = harness
+        .store
+        .session_node(&org_id)
+        .await
+        .expect("org node")
+        .expect("present");
+    assert_eq!(org_node.parent_id, None, "organizer sits at root level");
+    assert_eq!(org_node.depth, 0);
+    assert_eq!(org_node.root_id, harness.session);
+    assert_eq!(org_node.peer_id.as_deref(), Some(harness.session.as_str()));
+    let org_info = harness
+        .store
+        .get_session(&org_id)
+        .await
+        .expect("org info")
+        .expect("present");
+    assert!(org_info.get("parentID").is_none());
+    assert_eq!(org_info["metadata"]["peerID"], harness.session);
 
-    // 2. Organizer spawns a worker: automatically attaches onto Root (`depth = 1`)
-    // even under `/basic`, carrying `coordinatorID = org_id`.
+    let root_roster = roster
+        .execute(&tool_context(&harness, &harness.session), json!({}))
+        .await
+        .expect("root roster");
+    let root_children = root_roster.metadata.expect("root roster meta")["children"]
+        .as_array()
+        .expect("children")
+        .clone();
+    let org_entry = root_children
+        .iter()
+        .find(|entry| entry["id"] == org_id)
+        .expect("root roster lists peer organizer");
+    assert!(org_entry.get("parentID").is_none());
+    assert_eq!(org_entry["peerID"], harness.session);
+    assert_eq!(org_entry["depth"], 0);
+
+    // 2. Organizer spawns a worker: automatically attaches onto the main session
+    // (`depth = 1`) even under `/basic`, carrying `coordinatorID = org_id`.
     let worker_res = spawn
         .execute(
             &tool_context(&harness, &org_id),
@@ -395,7 +433,7 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         .expect("present");
     assert_eq!(worker_info["metadata"]["coordinatorID"], org_id);
 
-    // Non-coordinator worker cannot attach siblings to its parent session.
+    // Non-coordinator worker cannot attach siblings to its parent session or as peers.
     let worker_err = spawn
         .execute(
             &tool_context(&harness, &worker_id),
@@ -411,6 +449,22 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
     assert!(
         worker_err.to_string().contains("SpawnForbiddenError"),
         "{worker_err}"
+    );
+    let peer_err = spawn
+        .execute(
+            &tool_context(&harness, &worker_id),
+            json!({
+                "agent": "explore",
+                "description": "illegal peer",
+                "prompt": "nope",
+                "spawn": { "attach": "peer" }
+            }),
+        )
+        .await
+        .expect_err("non-coordinator child cannot attach as peer");
+    assert!(
+        peer_err.to_string().contains("SpawnForbiddenError"),
+        "{peer_err}"
     );
 
     // 3. Coordinated worker talks upward: omitted `to` routes to organizer, while
@@ -490,7 +544,9 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         "root session was NOT spammed with worker completion"
     );
 
-    // 5. Organizer may summarize coordinated sibling via `digest`.
+    // 5. Organizer may summarize coordinated sibling via `digest`, report
+    // back to its main peer via `talk` (omitted `to`), and root can `digest`
+    // and continue the peer organizer across waves.
     let digest_res = digest
         .execute(
             &tool_context(&harness, &org_id),
@@ -499,6 +555,50 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         .await
         .expect("coordinator can digest coordinated sibling");
     assert!(!digest_res.output.unwrap_or_default().is_empty());
+
+    talk.execute(
+        &tool_context(&harness, &org_id),
+        json!({"kind": "note", "text": "synthesis ready"}),
+    )
+    .await
+    .expect("peer organizer talks back to main session");
+    let root_inbox = harness
+        .store
+        .list_inbox(&harness.session)
+        .await
+        .expect("root inbox");
+    assert!(
+        root_inbox.iter().any(|row| {
+            row.pointer("/payload/text").and_then(Value::as_str) == Some("synthesis ready")
+        }),
+        "organizer talk delivered to main session: {root_inbox:?}"
+    );
+
+    let root_digest_org = digest
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({"session_id": org_id, "question": "what did organizer report?"}),
+        )
+        .await
+        .expect("main session can digest peer organizer");
+    assert!(!root_digest_org.output.unwrap_or_default().is_empty());
+
+    spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "sessionID": org_id,
+                "description": "next wave",
+                "prompt": "continue coordination",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("main session can continue peer organizer");
+    runtime
+        .wait_idle(&org_id, IDLE_WAIT)
+        .await
+        .expect("org idle wave 2");
 
     // 6. Verify organizer & builder permission matrices through ConfigService.
     for action in ["shell", "bash", "glob", "grep", "edit", "write", "patch"] {
@@ -525,4 +625,210 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
             "builder must allow {action}"
         );
     }
+
+    // 7. Deleting the main session cascades to its peer organizer too.
+    harness
+        .store
+        .delete_session(&harness.session)
+        .await
+        .expect("delete root");
+    assert!(
+        harness
+            .store
+            .get_session(&org_id)
+            .await
+            .expect("get org")
+            .is_none(),
+        "deleting root deletes its peer organizer"
+    );
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn organizer_peer_keeps_tools_and_coordinator_prompt_in_complex_mode_and_recovers() {
+    let harness = Harness::new(
+        vec![text_script("organizer ok"), text_script("nested ok")],
+        Arc::new(AllowAll),
+        json!({
+            "subagents": { "background_default": true }
+        }),
+        None,
+    )
+    .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                metadata: Some(json!({"subagentMode": "complex"})),
+                ..oc_store::SessionPatch::default()
+            },
+        )
+        .await
+        .expect("patch complex mode");
+
+    let registry = SubagentTools::new(harness.runtime.clone()).registry();
+    let spawn = registry.get("subagent").expect("subagent");
+
+    // Default peer placement keeps depth=0 + peerID=root, keeps `read`, and
+    // receives coordinator placement instructions rather than root primary ones.
+    let org_res = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "complex broker",
+                "prompt": "inspect setup",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn peer organizer in complex mode");
+    let org_id = org_res.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+    harness
+        .runtime
+        .wait_idle(&org_id, IDLE_WAIT)
+        .await
+        .expect("org idle");
+    let reqs = harness.model.requests();
+    let captured_request = reqs
+        .iter()
+        .find(|r| {
+            r.messages.iter().any(|m| {
+                m.content
+                    .iter()
+                    .filter_map(oc_llm::ContentPart::as_text)
+                    .any(|t| t.contains("inspect setup"))
+            })
+        })
+        .expect("organizer request recorded");
+    let system_text = captured_request.system.join("\n");
+    assert!(
+        !system_text.contains("You are the Root Primary Orchestrator"),
+        "peer organizer must not be given root primary orchestrator prompt: {system_text}"
+    );
+    assert!(
+        system_text.contains("[Coordinator Placement]")
+            && system_text.contains(&format!("peerID: \"{}\"", harness.session)),
+        "peer organizer prompt should describe peer placement: {system_text}"
+    );
+    assert!(
+        captured_request.tools.iter().any(|t| t.name == "read"),
+        "peer organizer retains read in /complex mode"
+    );
+
+    // Explicit `spawn.attach: "child"` preserves nested child placement when asked.
+    let nested_res = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "nested coordinator",
+                "prompt": "stay nested",
+                "background": true,
+                "spawn": { "attach": "child" },
+            }),
+        )
+        .await
+        .expect("explicit child attach still works");
+    let nested_id = nested_res.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("nested id")
+        .to_owned();
+    harness
+        .runtime
+        .wait_idle(&nested_id, IDLE_WAIT)
+        .await
+        .expect("nested idle");
+    let nested_node = harness
+        .store
+        .session_node(&nested_id)
+        .await
+        .expect("node")
+        .expect("present");
+    assert_eq!(
+        nested_node.parent_id.as_deref(),
+        Some(harness.session.as_str())
+    );
+    assert_eq!(nested_node.peer_id, None);
+    assert_eq!(nested_node.depth, 1);
+
+    // Boot recovery: simulate a crashed busy peer organizer launched via root's `subagent` tool.
+    let now = oc_types::now_millis();
+    harness
+        .store
+        .append_message(oc_store::NewMessage {
+            id: "msg_root_spawn_org".to_owned(),
+            session_id: harness.session.clone(),
+            kind: "assistant".to_owned(),
+            data: json!({
+                "time": {"created": now},
+                "agent": "engineer",
+                "model": {"providerID": "test", "id": "alpha"},
+                "content": [{
+                    "type": "tool",
+                    "id": "call_org_bg",
+                    "name": "subagent",
+                    "state": {
+                        "status": "completed",
+                        "input": {
+                            "agent": "organizer",
+                            "description": "complex broker",
+                            "prompt": "inspect setup",
+                            "background": true
+                        },
+                        "metadata": {"sessionID": org_id, "status": "running"}
+                    },
+                    "time": {"created": now, "completed": now + 1}
+                }]
+            }),
+            time_created: now,
+        })
+        .await
+        .expect("root tool msg");
+    harness
+        .store
+        .append_event(oc_store::NewEvent {
+            id: "evt_org_crash_start".to_owned(),
+            aggregate_id: org_id.clone(),
+            kind: "session.execution.started".to_owned(),
+            data: json!({ "sessionID": org_id }),
+            durable: true,
+            version: 1,
+            created: now + 5,
+        })
+        .await
+        .expect("org crash start");
+    harness
+        .store
+        .mark_session_busy(&org_id, now + 10)
+        .await
+        .expect("mark org busy");
+
+    let restarted = harness.restart();
+    restarted.start().await.expect("boot recovery");
+    restarted
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after recovery");
+    let root_msgs = session_messages(&harness.store, &harness.session).await;
+    let root_inbox = harness
+        .store
+        .list_inbox(&harness.session)
+        .await
+        .expect("root inbox");
+    assert!(
+        root_msgs.iter().any(|m| {
+            m.get("type").and_then(Value::as_str) == Some("synthetic")
+                && m.pointer("/metadata/childID").and_then(Value::as_str) == Some(&org_id)
+        }) || root_inbox.iter().any(|item| {
+            item.pointer("/payload/metadata/childID")
+                .and_then(Value::as_str)
+                == Some(&org_id)
+        }),
+        "boot recovery settled crashed peer organizer back to main session via peerID: msgs={root_msgs:?} inbox={root_inbox:?}"
+    );
 }

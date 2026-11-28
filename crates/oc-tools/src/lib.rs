@@ -350,18 +350,18 @@ mod tests {
     }
 
     #[test]
-    fn extend_and_merge_memory_registry_without_duplicates() {
+    fn extend_and_merge_box_registry_without_duplicates() {
         let mut base = ToolRegistry::with_defaults();
-        let mut memory = ToolRegistry::new();
-        memory.register(Arc::new(FakeTool("memory_write")));
+        let mut extra = ToolRegistry::new();
+        extra.register(Arc::new(FakeTool("box_write")));
 
-        base.extend(&memory);
+        base.extend(&extra);
         assert_eq!(base.len(), 14);
-        assert!(base.contains("memory_write"));
+        assert!(base.contains("box_write"));
         assert_eq!(
             base.names()
                 .iter()
-                .filter(|name| **name == "memory_write")
+                .filter(|name| **name == "box_write")
                 .count(),
             1
         );
@@ -371,14 +371,14 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(names, sorted, "registry names stay sorted");
 
-        let merged = ToolRegistry::with_defaults().merged(&memory);
+        let merged = ToolRegistry::with_defaults().merged(&extra);
         assert_eq!(merged.len(), 14);
-        assert!(merged.contains("memory_write"));
+        assert!(merged.contains("box_write"));
         assert_eq!(
             merged
                 .names()
                 .iter()
-                .filter(|name| **name == "memory_write")
+                .filter(|name| **name == "box_write")
                 .count(),
             1
         );

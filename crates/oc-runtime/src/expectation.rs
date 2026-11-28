@@ -72,10 +72,8 @@ impl Expectation {
                 "wait for a running child to settle or a peer message before returning",
             ),
             "skill" | "skill_lint" => (10, "inspect a skill and return its content"),
-            "write" | "edit" | "patch" | "symbol_edit" | "memory_write" | "box_write"
-            | "box_edit" | "box_meta" | "box_delete" => {
-                (20, "apply a deterministic file or memory change")
-            }
+            "write" | "edit" | "patch" | "symbol_edit" | "box_write" | "box_edit" | "box_meta"
+            | "box_delete" => (20, "apply a deterministic file or context box change"),
             "skill_write" => (30, "persist a skill change on disk"),
             "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
                 (30, "read or update the session goal state")

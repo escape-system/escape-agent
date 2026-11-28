@@ -11,7 +11,6 @@ members = [
     "crates/oc-observer",
     "crates/oc-subagents",
     "crates/oc-lanes",
-    "crates/oc-memory",
     "crates/oc-mcp",
     "crates/oc-lsp",
     "crates/oc-plugin",
@@ -39,7 +38,6 @@ oc-llm = { path = "crates/oc-llm" }
 oc-runtime = { path = "crates/oc-runtime" }
 oc-tools = { path = "crates/oc-tools" }
 oc-observer = { path = "crates/oc-observer" }
-oc-memory = { path = "crates/oc-memory" }
 oc-subagents = { path = "crates/oc-subagents" }
 oc-mcp = { path = "crates/oc-mcp" }
 oc-lsp = { path = "crates/oc-lsp" }

@@ -97,17 +97,15 @@ describe("settings search index", () => {
     const items = index()
     const tabs = (query: string) => rankSettings(query, items).map((item) => item.view.tab)
 
-    expect(rankSettings("auto scribe", items)[0].view).toMatchObject({
-      tab: "memory",
-      target: "settings-memory-auto-scribe",
+    expect(rankSettings("project box", items)[0].view).toMatchObject({
+      tab: "boxes",
     })
     expect(rankSettings("supervisor", items)[0].view).toMatchObject({ tab: "observer" })
     expect(rankSettings("spawn depth", items)[0].view).toMatchObject({ tab: "subagents" })
     expect(rankSettings("cargo queue", items)[0].view).toMatchObject({ tab: "lanes" })
     expect(tabs("goal rounds")).toContain("goals")
-    // Rows of the memory page stay inside it.
-    expect(rankSettings("embedding", items).map((item) => item.view.target)).toContain(
-      "settings-memory-embedding-model",
+    expect(rankSettings("create write project box", items).map((item) => item.view.target)).toContain(
+      "settings-boxes-add",
     )
     expect(rankSettings("observer enabled", items).map((item) => item.view.target)).toContain(
       "settings-observer-enabled",

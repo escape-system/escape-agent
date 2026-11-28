@@ -38,7 +38,7 @@ pub(super) async fn execute_partitioned(
 
     reserve_spawn_slots(
         &ctx_spawn.runtime,
-        &ctx_spawn.parent_id,
+        ctx_spawn.budget_owner(),
         &ctx_spawn.limits,
         ctx_spawn.active_children,
         count_u32,

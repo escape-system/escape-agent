@@ -63,7 +63,13 @@ pub(super) fn is_untitled(title: Option<&str>) -> bool {
 
 #[must_use]
 pub(super) fn should_generate_title(info: &SessionInfo) -> bool {
-    info.parent_id.is_none() && is_untitled(info.title.as_deref())
+    let has_peer = info
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("peerID"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    info.parent_id.is_none() && !has_peer && is_untitled(info.title.as_deref())
 }
 
 pub(super) async fn maybe_generate(

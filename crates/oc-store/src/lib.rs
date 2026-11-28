@@ -52,12 +52,12 @@ mod form;
 mod inbox;
 mod instructions;
 mod lane;
-mod memory;
 mod message;
 mod permissions;
 mod project;
 mod schedule;
 mod schema;
+mod secret;
 mod session;
 mod session_ext;
 mod snapshot;
@@ -76,13 +76,13 @@ pub use error::StoreError;
 pub use event::{NewEvent, StoredEvent};
 pub use form::NewForm;
 pub use inbox::{Delivery, InboxRow, NewInbox};
-pub use memory::{MemoryHit, MemoryQuery, NewMemory};
 pub use message::{MessagePage, MessageQuery, NewMessage};
 pub use project::ProjectPatch;
 pub use schedule::{
     NewSchedule, ScheduleAction, ScheduleEnds, ScheduleOutcome, SchedulePatch, ScheduleWhen,
     duration_ms,
 };
+pub use secret::{SecretRule, detect_secret, ensure_no_secret};
 pub use session::{NewSession, NewSessionTree, SessionPage, SessionPatch, SessionQuery};
 pub use snapshot::{NewSnapshot, SnapshotRow};
 pub use usage::{

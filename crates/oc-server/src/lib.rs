@@ -33,7 +33,6 @@ use oc_config::ConfigService;
 use oc_lanes::LaneService;
 use oc_llm::{Catalog, CatalogCell, LlmError, SharedLlmClient};
 use oc_lsp::LspSupervisor;
-use oc_memory::MemoryService;
 use oc_observer::ObserverEngine;
 use oc_plugin::PluginRegistry;
 use oc_pty::PtyManager;
@@ -71,7 +70,6 @@ pub struct AppState {
     config: Option<Arc<ConfigService>>,
     catalog: Option<Arc<CatalogCell>>,
     runtime: Option<Arc<Runtime>>,
-    memory: Option<Arc<MemoryService>>,
     observer: Option<Arc<ObserverEngine>>,
     permissions: Option<Arc<PermissionBroker>>,
     pty: Option<Arc<PtyManager>>,
@@ -128,7 +126,6 @@ impl AppState {
             config: None,
             catalog: None,
             runtime: None,
-            memory: None,
             observer: None,
             permissions: None,
             pty: None,
@@ -269,18 +266,6 @@ impl AppState {
     #[must_use]
     pub fn key_pool(&self) -> Option<Arc<oc_llm::KeyPool>> {
         self.runtime().map(|runtime| Arc::clone(runtime.key_pool()))
-    }
-
-    /// Attach the memory service used by the experimental memory routes.
-    #[must_use]
-    pub fn with_memory(mut self, memory: Arc<MemoryService>) -> Self {
-        self.memory = Some(memory);
-        self
-    }
-
-    #[must_use]
-    pub fn memory(&self) -> Option<&Arc<MemoryService>> {
-        self.memory.as_ref()
     }
 
     /// Attach the observer engine used by the experimental audit routes.
@@ -656,12 +641,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/fs/list", get(data::fs::list))
         .route("/api/fs/find", get(data::fs::find))
         .route(
-            "/api/experimental/memory",
-            get(data::memory::list).post(data::memory::write),
+            "/api/experimental/boxes",
+            get(data::boxes::list).post(data::boxes::write),
         )
         .route(
-            "/api/experimental/memory/{id}",
-            axum::routing::delete(data::memory::forget),
+            "/api/experimental/boxes/{id}",
+            axum::routing::delete(data::boxes::remove),
         )
         .route(
             "/api/experimental/goal",

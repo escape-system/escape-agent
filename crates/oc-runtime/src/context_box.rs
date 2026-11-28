@@ -86,17 +86,35 @@ impl BoxTools {
     }
 }
 
-/// Render the cache-stable `<boxes>` index. Content is never included: the
-/// model reads it through `box_read` when it needs it.
-///
-/// The block only depends on the live box set (key, kind, size, description),
-/// so it changes when a box is added, rewritten with a different size/kind, or
-/// expired — not on every turn.
+/// Render the cache-stable `<boxes root="...">` index for in-session (`tree`
+/// and `session`) boxes. Content is never included: the model reads it through
+/// `box_read` when it needs it.
 #[must_use]
 pub fn render_box_index(root_id: &str, boxes: &[Value], limit: usize) -> String {
+    let header = format!("<boxes root=\"{}\">", escape_attr(root_id));
+    render_index_block(&header, boxes, limit, false)
+}
+
+/// Render the initial-epoch `<boxes scope="project" project="...">` index for
+/// cross-session project boxes. Only box keys, character sizes, and descriptions
+/// are rendered so the model decides whether to read a box via `box_read`.
+#[must_use]
+pub fn render_project_box_index(project_id: &str, boxes: &[Value], limit: usize) -> String {
+    let header = format!(
+        "<boxes scope=\"project\" project=\"{}\">",
+        escape_attr(project_id)
+    );
+    render_index_block(&header, boxes, limit, true)
+}
+
+fn render_index_block(header: &str, boxes: &[Value], limit: usize, project_only: bool) -> String {
     let mut live: Vec<&Value> = boxes
         .iter()
         .filter(|value| value.get("timeExpired").is_none())
+        .filter(|value| {
+            let is_project = value.get("scope").and_then(Value::as_str) == Some("project");
+            is_project == project_only
+        })
         .collect();
     if live.is_empty() {
         return String::new();
@@ -107,11 +125,11 @@ pub fn render_box_index(root_id: &str, boxes: &[Value], limit: usize) -> String 
             .cmp(&right.get("key").and_then(Value::as_str))
     });
     let mut out = String::with_capacity(128 + live.len() * 64);
-    let _ = writeln!(out, "<boxes root=\"{}\">", escape_attr(root_id));
+    let _ = writeln!(out, "{header}");
     for (index, value) in live.iter().enumerate() {
         if index >= limit {
             // The caller fetches one row past `limit`, so the extra row proves
-            // more exist; the true total may be higher, hence "at least".
+            // more exist; the true total may be higher.
             let _ = writeln!(
                 out,
                 "- … {} more boxes; call box_list",
@@ -125,11 +143,7 @@ pub fn render_box_index(root_id: &str, boxes: &[Value], limit: usize) -> String 
             .and_then(Value::as_str)
             .unwrap_or("stable");
         let scope = value.get("scope").and_then(Value::as_str).unwrap_or("tree");
-        let badge = if scope == "session" {
-            format!("[{kind}, session]")
-        } else {
-            format!("[{kind}]")
-        };
+        let badge = box_badge(scope, kind);
         let size = value.get("size").and_then(Value::as_u64).unwrap_or(0);
         let note = value
             .get("description")
@@ -148,6 +162,14 @@ pub fn render_box_index(root_id: &str, boxes: &[Value], limit: usize) -> String 
     }
     out.push_str("</boxes>");
     out
+}
+
+fn box_badge(scope: &str, kind: &str) -> String {
+    match scope {
+        "session" => format!("[{kind}, session]"),
+        "project" => "[project]".to_owned(),
+        _ => format!("[{kind}]"),
+    }
 }
 
 /// One-line, length-bounded description for the index.
@@ -172,7 +194,7 @@ fn escape_attr(value: &str) -> String {
 /// `size`, `revision`, `timeCreated`, `timeUpdated`, `rootID`, `ownerSession`
 /// and `tags` verbatim. `content` and `timeExpired` are intentionally absent.
 fn box_summary(value: &Value) -> Value {
-    const FIELDS: [&str; 12] = [
+    const FIELDS: [&str; 13] = [
         "id",
         "key",
         "scope",
@@ -183,6 +205,7 @@ fn box_summary(value: &Value) -> Value {
         "revision",
         "timeCreated",
         "timeUpdated",
+        "projectID",
         "rootID",
         "ownerSession",
     ];
@@ -209,7 +232,7 @@ impl Runtime {
         }
     }
 
-    /// Live boxes visible to `session_id` (`tree` + caller `session` boxes).
+    /// Live `tree` and caller `session` boxes visible to `session_id`.
     pub(crate) async fn box_index_rows_for(
         &self,
         root_id: &str,
@@ -221,6 +244,25 @@ impl Runtime {
             .list_boxes(BoxQuery {
                 root_id: root_id.to_owned(),
                 session_id: Some(session_id.to_owned()),
+                limit: BOX_INDEX_QUERY_MAX,
+                ..BoxQuery::default()
+            })
+            .await
+            .map(|page| page.items)
+            .map_err(|error| store_error(&error))
+    }
+
+    /// Live cross-session `project` boxes belonging to `project_id`.
+    pub(crate) async fn project_box_index_rows(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<Value>, ToolError> {
+        self.inner
+            .config
+            .store
+            .list_boxes(BoxQuery {
+                project_id: Some(project_id.to_owned()),
+                scope: Some("project".to_owned()),
                 limit: BOX_INDEX_QUERY_MAX,
                 ..BoxQuery::default()
             })
@@ -241,7 +283,7 @@ impl Tool for BoxListTool {
     }
 
     fn description(&self) -> &'static str {
-        "List session-scoped context boxes visible to this session (`tree` shared across the tree, or `session` private to this session). Boxes belong only to the current session tree and never carry over to future projects (`memory_*` handles cross-session knowledge). Content is omitted; call box_read or box_search."
+        "List context boxes visible to this session (`tree` shared across the tree, `session` private scratchpad, or `project` durable across sessions in this project). Content is omitted; call box_read or box_search."
     }
 
     fn schema(&self) -> Value {
@@ -250,8 +292,8 @@ impl Tool for BoxListTool {
             "properties": {
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Filter by visibility scope (`tree` shared across tree, `session` private to this session)."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Filter by visibility scope (`tree`, `session`, or `project`)."
                 },
                 "kind": {
                     "type": "string",
@@ -289,7 +331,7 @@ impl Tool for BoxListTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
         let kind = optional_enum(
             &input,
@@ -308,9 +350,6 @@ impl Tool for BoxListTool {
                 usize::try_from(value).unwrap_or(BOX_INDEX_MAX)
             })
             .clamp(1, 200);
-        // Every box is tree-anchored, `session`-scoped rows belong solely to
-        // `ctx.session_id`, and `box:read` visibility is evaluated per key so
-        // denied boxes never leak through listings.
         let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let page = self
@@ -319,8 +358,9 @@ impl Tool for BoxListTool {
             .config
             .store
             .list_boxes(BoxQuery {
+                project_id: Some(session.project_id.to_string()),
                 root_id: root.clone(),
-                scope,
+                scope: scope.clone(),
                 session_id: Some(ctx.session_id.clone()),
                 kind,
                 prefix,
@@ -342,8 +382,17 @@ impl Tool for BoxListTool {
             })
             .collect();
         let summaries: Vec<Value> = visible.iter().map(|item| box_summary(item)).collect();
-        let out =
-            format_box_list_output(&root, &visible, page.has_more, page.next_cursor.as_deref());
+        let header_scope = if scope.as_deref() == Some("project") {
+            format!("project {}", session.project_id)
+        } else {
+            format!("root {root}")
+        };
+        let out = format_box_list_output(
+            &header_scope,
+            &visible,
+            page.has_more,
+            page.next_cursor.as_deref(),
+        );
         let mut metadata = json!({
             "boxes": summaries,
             "hasMore": page.has_more,
@@ -356,13 +405,13 @@ impl Tool for BoxListTool {
 }
 
 fn format_box_list_output(
-    root: &str,
+    header_scope: &str,
     visible: &[&Value],
     has_more: bool,
     next_cursor: Option<&str>,
 ) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "root {root}: {} box(es)", visible.len());
+    let _ = writeln!(out, "{header_scope}: {} box(es)", visible.len());
     if has_more {
         if let Some(next_cursor) = next_cursor {
             let _ = writeln!(
@@ -377,11 +426,7 @@ fn format_box_list_output(
         let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("stable");
         let item_scope = item.get("scope").and_then(Value::as_str).unwrap_or("tree");
-        let badge = if item_scope == "session" {
-            format!("[{kind}, session]")
-        } else {
-            format!("[{kind}]")
-        };
+        let badge = box_badge(item_scope, kind);
         let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
         let revision = item.get("revision").and_then(Value::as_i64).unwrap_or(1);
         let expired = item
@@ -414,7 +459,7 @@ impl Tool for BoxReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a context box by key. Checks caller `session` scope before shared `tree` scope unless `scope` is specified. Returns chunks of at most 20000 characters; use `offset`/`limit` or `tail=true` for larger boxes. Expired temporary boxes are hidden unless include_expired is set."
+        "Read a context box by key. Checks caller `session` scope, then shared `tree` scope, then cross-session `project` scope unless `scope` is specified. Returns chunks of at most 20000 characters; use `offset`/`limit` or `tail=true` for larger boxes. Expired temporary boxes are hidden unless include_expired is set."
     }
 
     fn schema(&self) -> Value {
@@ -423,12 +468,12 @@ impl Tool for BoxReadTool {
             "properties": {
                 "key": {
                     "type": "string",
-                    "description": "Box key inside this session tree."
+                    "description": "Box key inside this session or project."
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Read specifically from `tree` or caller `session` scope."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Read specifically from `tree`, caller `session`, or `project` scope."
                 },
                 "offset": {
                     "type": "integer",
@@ -459,7 +504,7 @@ impl Tool for BoxReadTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
         let include_expired = optional_bool(&input, "include_expired")?.unwrap_or(false);
         let tail = optional_bool(&input, "tail")?.unwrap_or(false);
@@ -474,14 +519,13 @@ impl Tool for BoxReadTool {
                 usize::try_from(value).unwrap_or(BOX_READ_CHUNK)
             })
             .clamp(1, BOX_READ_CHUNK);
+        let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
-        let Some(box_value) = self
-            .runtime
-            .inner
-            .config
-            .store
-            .get_box_scoped(
-                &root,
+        let store = &self.runtime.inner.config.store;
+        let Some(box_value) = store
+            .get_box_with_project(
+                Some(&root),
+                Some(session.project_id.as_ref()),
                 scope.as_deref(),
                 Some(&ctx.session_id),
                 &key,
@@ -490,12 +534,15 @@ impl Tool for BoxReadTool {
             .await
             .map_err(|error| store_error(&error))?
         else {
-            let expired = self
-                .runtime
-                .inner
-                .config
-                .store
-                .get_box_scoped(&root, scope.as_deref(), Some(&ctx.session_id), &key, true)
+            let expired = store
+                .get_box_with_project(
+                    Some(&root),
+                    Some(session.project_id.as_ref()),
+                    scope.as_deref(),
+                    Some(&ctx.session_id),
+                    &key,
+                    true,
+                )
                 .await
                 .map_err(|error| store_error(&error))?
                 .is_some();
@@ -504,7 +551,10 @@ impl Tool for BoxReadTool {
                     "box `{key}` was expired by a compaction; set include_expired or revive with box_meta"
                 )
             } else {
-                format!("no box `{key}` in root {root}; call box_list")
+                format!(
+                    "no box `{key}` in root {root} or project {}; call box_list",
+                    session.project_id
+                )
             }));
         };
         let content = box_value
@@ -527,11 +577,7 @@ impl Tool for BoxReadTool {
             .get("scope")
             .and_then(Value::as_str)
             .unwrap_or("tree");
-        let badge = if box_scope == "session" {
-            format!("[{kind}, session]")
-        } else {
-            format!("[{kind}]")
-        };
+        let badge = box_badge(box_scope, kind);
         let mut out =
             format!("box `{key}` {badge} {total} chars, showing {start}..{end}\n\n{chunk}");
         if end < total {
@@ -564,7 +610,7 @@ impl Tool for BoxWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create, overwrite, or append to a session-only context box (working notes, plans, findings, compaction handoffs). Use `scope=\"tree\"` (default) to share across this session tree or `scope=\"session\"` for private scratchpad state that will not collide with sibling agents. For durable cross-session project facts, use `memory_write` instead. Omitting `kind` or `tags` on an update/append preserves existing values; `stable` survives compaction and `temporary` expires at the next one."
+        "Create, overwrite, or append to a context box across `tree` (default, shared within this session tree), `session` (private scratchpad in this session), or `project` (durable cross-session project knowledge; requires a non-empty `description`, `kind=\"stable\"`, and no credentials). Omitting `kind` or `tags` on an update/append preserves existing values; in-session `temporary` boxes expire at the next compaction."
     }
 
     fn schema(&self) -> Value {
@@ -581,13 +627,13 @@ impl Tool for BoxWriteTool {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Visibility: `tree` (default, shared with parent/subagents) or `session` (private to this session)."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Visibility: `tree` (default, shared with parent/subagents), `session` (private to this session), or `project` (durable across all sessions in this project)."
                 },
                 "kind": {
                     "type": "string",
                     "enum": ["stable", "temporary"],
-                    "description": "Lifetime; defaults to `stable` when creating, preserved on update/append when omitted."
+                    "description": "Lifetime; defaults to `stable` when creating, preserved on update/append when omitted. `project` boxes must be `stable`."
                 },
                 "title": {
                     "type": "string",
@@ -595,7 +641,7 @@ impl Tool for BoxWriteTool {
                 },
                 "description": {
                     "type": "string",
-                    "description": "One-line description shown in the prompt index."
+                    "description": "One-line description shown in the prompt index (required when creating `scope=\"project\"`)."
                 },
                 "tags": {
                     "type": "array",
@@ -636,7 +682,7 @@ impl Tool for BoxWriteTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
         let kind = optional_enum(
             &input,
@@ -647,6 +693,7 @@ impl Tool for BoxWriteTool {
         let append = optional_bool(&input, "append")?.unwrap_or(false);
         let tags = optional_string_array(&input, "tags")?;
         let expected_revision = optional_i64(&input, "expected_revision")?;
+        let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let written = self
             .runtime
@@ -655,6 +702,7 @@ impl Tool for BoxWriteTool {
             .store
             .write_box_scoped(
                 WriteBox {
+                    project_id: Some(session.project_id.to_string()),
                     root_id: root,
                     owner_session: ctx.session_id.clone(),
                     scope,
@@ -726,8 +774,8 @@ impl Tool for BoxEditTool {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Optional explicit scope (`tree` or `session`); omits checks caller `session` then `tree`."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Optional explicit scope (`tree`, `session`, or `project`); omits checks caller `session`, then `tree`, then `project`."
                 },
                 "expected_revision": {
                     "type": "integer",
@@ -755,9 +803,10 @@ impl Tool for BoxEditTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
         let expected_revision = optional_i64(&input, "expected_revision")?;
+        let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let updated = self
             .runtime
@@ -765,6 +814,7 @@ impl Tool for BoxEditTool {
             .config
             .store
             .edit_box(EditBox {
+                project_id: Some(session.project_id.to_string()),
                 root_id: root,
                 owner_session: ctx.session_id.clone(),
                 scope,
@@ -805,7 +855,7 @@ impl Tool for BoxSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search context boxes visible to this session (`tree` + caller `session`) by case-insensitive substring across key, title, description, tags, and content. Returns matching keys, line/charOffset (for `box_read`), and bounded snippets."
+        "Search context boxes visible to this session (`tree` + caller `session` + `project`) by case-insensitive substring across key, title, description, tags, and content. Returns matching keys, line/charOffset (for `box_read`), and bounded snippets."
     }
 
     fn schema(&self) -> Value {
@@ -818,8 +868,8 @@ impl Tool for BoxSearchTool {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Restrict search to `tree` or `session`."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Restrict search to `tree`, `session`, or `project`."
                 },
                 "kind": {
                     "type": "string",
@@ -855,7 +905,7 @@ impl Tool for BoxSearchTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
         let kind = optional_enum(
             &input,
@@ -880,8 +930,9 @@ impl Tool for BoxSearchTool {
             .config
             .store
             .search_boxes(BoxSearchQuery {
+                project_id: Some(session.project_id.to_string()),
                 root_id: root.clone(),
-                scope,
+                scope: scope.clone(),
                 session_id: Some(ctx.session_id.clone()),
                 kind,
                 prefix,
@@ -907,11 +958,7 @@ impl Tool for BoxSearchTool {
             summaries.push(summary);
             let kind = hit.get("kind").and_then(Value::as_str).unwrap_or("stable");
             let box_scope = hit.get("scope").and_then(Value::as_str).unwrap_or("tree");
-            let badge = if box_scope == "session" {
-                format!("[{kind}, session]")
-            } else {
-                format!("[{kind}]")
-            };
+            let badge = box_badge(box_scope, kind);
             let count = hit.get("matchCount").and_then(Value::as_u64).unwrap_or(1);
             let match_in = hit
                 .get("matchIn")
@@ -964,7 +1011,7 @@ impl Tool for BoxMetaTool {
     }
 
     fn description(&self) -> &'static str {
-        "Update a context box's metadata or lifecycle without rewriting content: switch `kind` (`stable` <-> `temporary`), promote or demote `scope` (`session` <-> `tree`), rename (`new_key`), edit `title`/`description`/`tags`, or `revive` an expired temporary box."
+        "Update a context box's metadata or lifecycle without rewriting content: switch `kind` (`stable` <-> `temporary`), move `scope` (`session` <-> `tree` <-> `project`), rename (`new_key`), edit `title`/`description`/`tags`, or `revive` an expired temporary box."
     }
 
     fn schema(&self) -> Value {
@@ -977,13 +1024,13 @@ impl Tool for BoxMetaTool {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Current scope when disambiguating; defaults to caller `session` then `tree`."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Current scope when disambiguating; defaults to caller `session`, then `tree`, then `project`."
                 },
                 "new_scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Move the box between private `session` and shared `tree`."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Move the box between private `session`, shared `tree`, and cross-session `project`."
                 },
                 "new_key": {
                     "type": "string",
@@ -1027,26 +1074,25 @@ impl Tool for BoxMetaTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
         let new_scope = optional_enum(
             &input,
             "new_scope",
             &BOX_SCOPES,
-            "`new_scope` must be `tree` or `session`",
+            "`new_scope` must be `tree`, `session`, or `project`",
         )?;
+        let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let new_key = optional_str(&input, "new_key");
-        if let Some(target_key) = new_key.as_deref() {
-            let session = load_session_info(&self.runtime, &ctx.session_id).await?;
-            if self
+        if let Some(target_key) = new_key.as_deref()
+            && self
                 .runtime
                 .stored_session_effect(&session, "box:write", target_key)
                 == ConfigEffect::Deny
-            {
-                return Err(ToolError::new(format!(
-                    "box:write permission denied for target key `{target_key}`"
-                )));
-            }
+        {
+            return Err(ToolError::new(format!(
+                "box:write permission denied for target key `{target_key}`"
+            )));
         }
         let kind = optional_enum(
             &input,
@@ -1064,6 +1110,7 @@ impl Tool for BoxMetaTool {
             .config
             .store
             .update_box_meta(BoxMetaPatch {
+                project_id: Some(session.project_id.to_string()),
                 root_id: root,
                 owner_session: ctx.session_id.clone(),
                 scope,
@@ -1115,7 +1162,7 @@ impl Tool for BoxDeleteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Soft-delete a context box. Checks caller `session` scope before `tree` unless `scope` is specified. The key becomes reusable; the deleted row stays for audit and is hidden from box_list, box_read and the prompt index."
+        "Soft-delete a context box. Checks caller `session`, then `tree`, then `project` unless `scope` is specified. The key becomes reusable; the deleted row stays for audit and is hidden from box_list, box_read, and the prompt index."
     }
 
     fn schema(&self) -> Value {
@@ -1128,8 +1175,8 @@ impl Tool for BoxDeleteTool {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["tree", "session"],
-                    "description": "Optional explicit scope (`tree` or `session`)."
+                    "enum": ["tree", "session", "project"],
+                    "description": "Optional explicit scope (`tree`, `session`, or `project`)."
                 }
             },
             "required": ["key"]
@@ -1142,24 +1189,32 @@ impl Tool for BoxDeleteTool {
             &input,
             "scope",
             &BOX_SCOPES,
-            "`scope` must be `tree` or `session`",
+            "`scope` must be `tree`, `session`, or `project`",
         )?;
+        let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let deleted = self
             .runtime
             .inner
             .config
             .store
-            .delete_box_scoped(&root, scope.as_deref(), Some(&ctx.session_id), &key)
+            .delete_box_with_project(
+                Some(&root),
+                Some(session.project_id.as_ref()),
+                scope.as_deref(),
+                Some(&ctx.session_id),
+                &key,
+            )
             .await
             .map_err(|error| store_error(&error))?;
         if !deleted {
             return Err(ToolError::new(format!(
-                "no live box `{key}` in root {root}"
+                "no live box `{key}` in root {root} or project {}",
+                session.project_id
             )));
         }
         Ok(ToolResult::text(format!(
-            "Box `{key}` deleted. The prompt index updates on the next turn."
+            "Box `{key}` deleted. The prompt index updates immediately."
         )))
     }
 }
@@ -1390,5 +1445,40 @@ mod tests {
         assert!(text.contains("k0") && text.contains("k1"), "{text}");
         assert!(!text.contains("k2 "), "{text}");
         assert!(text.contains("1 more boxes"), "{text}");
+    }
+
+    #[test]
+    fn project_index_renders_key_size_and_description_only() {
+        let boxes = vec![
+            json!({
+                "scope": "tree",
+                "key": "session-only",
+                "kind": "stable",
+                "size": 10,
+                "content": "skip me",
+                "description": "session note"
+            }),
+            json!({
+                "scope": "project",
+                "key": "db-invariants",
+                "kind": "stable",
+                "size": 42,
+                "content": "SECRET PROJECT BODY",
+                "description": "SQLite WAL and schema rules"
+            }),
+        ];
+        let text = render_project_box_index("prj_1", &boxes, 100);
+        assert!(
+            text.contains("<boxes scope=\"project\" project=\"prj_1\">"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- [project] db-invariants (42 chars) — SQLite WAL and schema rules"),
+            "{text}"
+        );
+        assert!(!text.contains("session-only"), "{text}");
+        assert!(!text.contains("SECRET PROJECT BODY"), "{text}");
+        assert!(render_box_index("ses_r", &boxes, 100).contains("session-only"));
+        assert!(!render_box_index("ses_r", &boxes, 100).contains("db-invariants"));
     }
 }

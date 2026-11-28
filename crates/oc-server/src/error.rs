@@ -42,33 +42,6 @@ impl From<oc_store::StoreError> for ErrorResponse {
     }
 }
 
-impl From<oc_memory::MemoryError> for ErrorResponse {
-    fn from(error: oc_memory::MemoryError) -> Self {
-        use oc_memory::MemoryError;
-        let mapped = match error {
-            MemoryError::Store(error) => return Self::from(error),
-            MemoryError::Secret { rule } => ApiError::bad_request(format!(
-                "Memory rejected: the text contains what looks like a {rule}"
-            )),
-            MemoryError::Invalid(message) => ApiError::bad_request(message),
-            MemoryError::TextTooLong { chars, cap } => ApiError::bad_request(format!(
-                "memory text is {chars} characters; the cap is {cap} characters"
-            )),
-            MemoryError::ModelJson(message) => ApiError::new(
-                502,
-                "ProviderError",
-                format!("Memory model JSON: {message}"),
-            ),
-            MemoryError::Model(message) => ApiError::new(
-                502,
-                "ProviderError",
-                format!("Memory model call: {message}"),
-            ),
-        };
-        Self(mapped)
-    }
-}
-
 impl IntoResponse for ErrorResponse {
     fn into_response(self) -> Response {
         let status =

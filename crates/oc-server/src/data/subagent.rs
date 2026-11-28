@@ -60,14 +60,20 @@ pub async fn tree(
 
     let mut nodes = Vec::new();
     let mut stack: Vec<SessionNodeRow> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    seen.insert(root_node.id.clone());
     stack.push(root_node);
     while let Some(node) = stack.pop() {
         if nodes.len() >= MAX_NODES {
             break;
         }
-        let children = store.children(&node.id).await?;
+        let mut children = store.children(&node.id).await?;
+        children.extend(store.peers(&node.id).await?);
         nodes.push(node_value(&node));
         for child in children.into_iter().rev() {
+            if !seen.insert(child.id.clone()) {
+                continue;
+            }
             if nodes.len() + stack.len() >= MAX_NODES {
                 break;
             }
@@ -151,6 +157,9 @@ fn node_value(node: &SessionNodeRow) -> Value {
     map.insert("id".to_owned(), Value::String(node.id.clone()));
     if let Some(parent_id) = &node.parent_id {
         map.insert("parentID".to_owned(), Value::String(parent_id.clone()));
+    }
+    if let Some(peer_id) = &node.peer_id {
+        map.insert("peerID".to_owned(), Value::String(peer_id.clone()));
     }
     map.insert("agent".to_owned(), Value::String(node.agent.clone()));
     if let Some(model) = &node.model {

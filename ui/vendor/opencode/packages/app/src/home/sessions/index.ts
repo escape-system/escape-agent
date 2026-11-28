@@ -1,6 +1,7 @@
 import type { SessionInfo, SessionsResponse } from "@opencode/client/promise"
 import { pathKey } from "@/workspaces/path-key"
 import { SESSION_RECENT_LIMIT, SESSION_RECENT_WINDOW } from "@/runtime/server/global-sync/types"
+import { sessionParentID } from "@/shell/routes/session"
 
 export const HOME_V2_SESSION_PAGE_LIMIT = 5_000
 
@@ -52,7 +53,7 @@ export async function loadHomeSessionIndex(
 
 // Keep this filter for locally known sessions merged into the fetched index.
 export function parseHomeSessionIndex(sessions: SessionInfo[]) {
-  return sessions.filter((session) => !session.parentID && typeof session.time.archived !== "number")
+  return sessions.filter((session) => !sessionParentID(session) && typeof session.time.archived !== "number")
 }
 
 export function mergeHomeSessionIndex(fetched: SessionInfo[], known: SessionInfo[]) {

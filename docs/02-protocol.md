@@ -397,7 +397,7 @@ unusable ticket.
 | POST `/api/experimental/goal` | `{sessionID,objective,criteria?,model?}` | D | 409 one active goal |
 | PATCH `/api/experimental/goal/:id` | `{status?,rounds?,stalls?,lastProgress?,evidence?}` | D | 409 reactivation |
 | GET `/api/experimental/goal/history` | `sessionID` | D |
-| GET/POST `/api/experimental/memory`, DELETE `/api/experimental/memory/:id` | scoped query / body | D |
+| GET/POST `/api/experimental/boxes`, DELETE `/api/experimental/boxes/:id` | project-scoped box query / body | D |
 | GET `/api/experimental/subagent/tree?sessionID=` | — | D | `{root,nodes}` |
 | POST `/api/experimental/subagent/:SID/message` | `{text,delivery?}` | D |
 | GET `/api/experimental/lane` | `lane?` | D | 503 without lane service |
@@ -555,7 +555,7 @@ Ephemeral extension events: `form.created` (`{form:Form.Info}`),
 
 New config is served through `GET /api/config` documents and written through
 `PATCH /api/experimental/config` (allowlisted keys: `shell`, `subagents`,
-`observer`, `goal`, `memory`, `lanes`, `lsp_install`, `events`, `models`), never
+`observer`, `goal`, `lanes`, `lsp_install`, `events`, `models` (`memory` ignored for legacy compatibility), never
 through ad-hoc per-feature writes; `models` also has its own typed, validating
 write (`PUT /api/config/models`). See [14](14-config-permissions.md).
 

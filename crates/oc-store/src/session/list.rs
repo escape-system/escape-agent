@@ -65,9 +65,14 @@ impl Store {
         match &anchor.filters.parent {
             Some(Some(parent)) => {
                 let bound = placeholder(&mut values, SqlValue::Text(parent.clone()));
-                conditions.push(format!("parent_id = {bound}"));
+                conditions.push(format!(
+                    "(parent_id = {bound} OR json_extract(metadata, '$.peerID') = {bound})"
+                ));
             }
-            Some(None) => conditions.push("parent_id IS NULL".to_owned()),
+            Some(None) => conditions.push(
+                "parent_id IS NULL AND nullif(trim(coalesce(json_extract(metadata, '$.peerID'), '')), '') IS NULL"
+                    .to_owned(),
+            ),
             None => {}
         }
         if let Some(archived) = anchor.filters.archived {

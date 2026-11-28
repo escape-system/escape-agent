@@ -14,6 +14,7 @@ import type { createNotificationCoordinator } from "@/shell/notifications/coordi
 import { ServerConnection } from "@/runtime/server/registry"
 import { sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
+import { sessionParentID } from "@/shell/routes/session"
 
 type NotificationTabs = Pick<ReturnType<typeof useTabs>, "addSessionTab" | "rememberSessionRoute" | "select">
 
@@ -33,7 +34,7 @@ function hasRunningChild(data: Data, sessionID: string) {
     .some(
       (child) =>
         child !== sessionID &&
-        data.session.get(child)?.parentID === sessionID &&
+        sessionParentID(data.session.get(child)) === sessionID &&
         data.session.status(child) === "running",
     )
 }
@@ -184,7 +185,7 @@ export function createServerNotificationState(input: {
       .list()
       .filter(
         (session) =>
-          !session.parentID && session.time.archived === undefined && session.location.directory === directory,
+          !sessionParentID(session) && session.time.archived === undefined && session.location.directory === directory,
       )
 
   const view = (sessionID: string) => {
@@ -238,7 +239,7 @@ export function createServerNotificationState(input: {
 
       if (!session) return
 
-      if (session.parentID) return
+      if (sessionParentID(session)) return
 
       const hasOpenTab = sessionIDHasOpenTab(tabs.store, input.key, sessionID)
 
@@ -260,7 +261,7 @@ export function createServerNotificationState(input: {
     void lookup(sessionID).then((session) => {
       if (disposed.value) return
 
-      if (session?.parentID) return
+      if (sessionParentID(session)) return
 
       const hasOpenTab = sessionIDHasOpenTab(tabs.store, input.key, sessionID)
 

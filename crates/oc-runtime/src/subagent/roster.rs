@@ -102,10 +102,7 @@ impl Tool for RosterTool {
         };
         let store = &runtime.inner.config.store;
         let node = load_node(runtime, &caller).await?;
-        let mut children = store
-            .children(&caller)
-            .await
-            .map_err(|error| store_error(&error))?;
+        let children = direct_and_peer_children(store, &caller).await?;
         let parent = match &node.parent_id {
             Some(parent) => store
                 .session_node(parent)
@@ -114,18 +111,9 @@ impl Tool for RosterTool {
             None => None,
         };
         let siblings = match &node.parent_id {
-            Some(parent) => store
-                .children(parent)
-                .await
-                .map_err(|error| store_error(&error))?
-                .into_iter()
-                .filter(|child| child.id != caller)
-                .collect(),
+            Some(parent) => siblings_of(store, parent, &caller).await?,
             None => Vec::new(),
         };
-        children.sort_by(|left, right| left.id.cmp(&right.id));
-        let mut siblings: Vec<SessionNodeRow> = siblings;
-        siblings.sort_by(|left, right| left.id.cmp(&right.id));
 
         // Optional JSON fields are omitted, never null (AGENTS.md). A root
         // caller has no parent, so the key is absent rather than `null`;
@@ -213,6 +201,9 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
     value.insert("id".to_owned(), Value::String(node.id.clone()));
     if let Some(parent_id) = &node.parent_id {
         value.insert("parentID".to_owned(), Value::String(parent_id.clone()));
+    }
+    if let Some(peer_id) = &node.peer_id {
+        value.insert("peerID".to_owned(), Value::String(peer_id.clone()));
     }
     value.insert("depth".to_owned(), Value::from(node.depth));
     value.insert("role".to_owned(), Value::String(node.role.clone()));
@@ -460,6 +451,42 @@ fn active_watcher_children(runtime: &Runtime, caller: &str) -> HashSet<String> {
         .collect()
 }
 
+async fn direct_and_peer_children(
+    store: &oc_store::Store,
+    session_id: &str,
+) -> Result<Vec<SessionNodeRow>, ToolError> {
+    let mut rows = store
+        .children(session_id)
+        .await
+        .map_err(|error| store_error(&error))?;
+    let peers = store
+        .peers(session_id)
+        .await
+        .map_err(|error| store_error(&error))?;
+    let mut seen: HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();
+    for peer in peers {
+        if seen.insert(peer.id.clone()) {
+            rows.push(peer);
+        }
+    }
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(rows)
+}
+
+async fn siblings_of(
+    store: &oc_store::Store,
+    parent_id: &str,
+    caller: &str,
+) -> Result<Vec<SessionNodeRow>, ToolError> {
+    let mut rows: Vec<SessionNodeRow> = direct_and_peer_children(store, parent_id)
+        .await?
+        .into_iter()
+        .filter(|row| row.id != caller && row.peer_id.as_deref() != Some(caller))
+        .collect();
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(rows)
+}
+
 async fn evaluate_roster_children(
     runtime: &Runtime,
     caller: &str,
@@ -468,19 +495,13 @@ async fn evaluate_roster_children(
     wait_all: bool,
 ) -> Result<(Vec<String>, Option<WakeReason>), ToolError> {
     let store = &runtime.inner.config.store;
-    let mut tracked = store
-        .children(caller)
-        .await
-        .map_err(|error| store_error(&error))?;
+    let mut tracked = direct_and_peer_children(store, caller).await?;
     if let Some(parent_id) = coordinator_parent {
-        let siblings = store
-            .children(parent_id)
-            .await
-            .map_err(|error| store_error(&error))?;
+        let siblings = siblings_of(store, parent_id, caller).await?;
         tracked.extend(
             siblings
                 .into_iter()
-                .filter(|row| row.id != caller && busy_ids.contains(&row.id)),
+                .filter(|row| busy_ids.contains(&row.id)),
         );
     }
     let watched = active_watcher_children(runtime, caller);
@@ -513,10 +534,7 @@ async fn snapshot_initial_busy_ids(
     target_ids: Option<&HashSet<String>>,
 ) -> Result<HashSet<String>, ToolError> {
     let store = &runtime.inner.config.store;
-    let initial_children = store
-        .children(caller)
-        .await
-        .map_err(|error| store_error(&error))?;
+    let initial_children = direct_and_peer_children(store, caller).await?;
     let watched = active_watcher_children(runtime, caller);
     let mut busy_ids: HashSet<String> = initial_children
         .into_iter()
@@ -529,12 +547,9 @@ async fn snapshot_initial_busy_ids(
     let Some(parent_id) = coordinator_parent else {
         return Ok(busy_ids);
     };
-    let siblings = store
-        .children(parent_id)
-        .await
-        .map_err(|error| store_error(&error))?;
+    let siblings = siblings_of(store, parent_id, caller).await?;
     for sibling in siblings {
-        if sibling.id == caller || !target_ids.is_none_or(|wanted| wanted.contains(&sibling.id)) {
+        if !target_ids.is_none_or(|wanted| wanted.contains(&sibling.id)) {
             continue;
         }
         let is_busy_or_watched = sibling.status == "busy" || watched.contains(&sibling.id);

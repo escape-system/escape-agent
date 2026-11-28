@@ -4,6 +4,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
 import { formatElapsed } from "@/session/composer/activity-chips"
 import { useOpenSessionRoute } from "@/session/session-identity-header"
+import { sessionParentID } from "@/shell/routes/session"
 import { useSubagentTreeQuery } from "./agent-queries"
 import type { SubagentNode } from "./agent-wire"
 import {
@@ -63,28 +64,36 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
   // A refused read (401/403/503) or a failed one explains itself instead of rendering nothing.
   const notice = createMemo(() => subagentTreeNotice({ isError: tree.isError, error: tree.error, data: tree.data }))
 
+  const visualParent = (node: SubagentNode) => node.parentID ?? node.peerID
+  const visualDepth = (node: SubagentNode) => (node.peerID ? Math.max(node.depth, 1) : node.depth)
+
   // Direct children count and total descendant count for each branch node.
   const childCountByParent = createMemo(() => {
     const counts = new Map<string, number>()
     for (const node of nodes()) {
-      if (node.parentID) {
-        counts.set(node.parentID, (counts.get(node.parentID) ?? 0) + 1)
+      const parent = visualParent(node)
+      if (parent) {
+        counts.set(parent, (counts.get(parent) ?? 0) + 1)
       }
     }
     return counts
   })
 
-  const hasGrandchildren = createMemo(() => nodes().some((n) => n.depth >= 2))
+  const hasGrandchildren = createMemo(() => nodes().some((n) => visualDepth(n) >= 2))
 
   // Ancestors of the routed session, from the same tree, so the panel can label
   // each row without a second request.
   const ancestors = createMemo(() => {
     const map = byID()
     const path = new Set<string>()
-    let id = server.ctx.data.session.get(props.sessionID)?.parentID ?? map.get(props.sessionID)?.parentID
+    const currentNode = map.get(props.sessionID)
+    let id =
+      sessionParentID(server.ctx.data.session.get(props.sessionID)) ??
+      (currentNode ? visualParent(currentNode) : undefined)
     for (let depth = 0; id && depth < 64 && !path.has(id); depth++) {
       path.add(id)
-      id = map.get(id)?.parentID
+      const parent = map.get(id)
+      id = parent ? visualParent(parent) : undefined
     }
 
     return path
@@ -111,25 +120,27 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
   }
 
   const isVisibleInTree = (node: SubagentNode) => {
-    if (node.depth <= 1) return true
+    if (visualDepth(node) <= 1) return true
     const map = byID()
-    let parentId = node.parentID
+    let parentId = visualParent(node)
     for (let step = 0; parentId && step < 64; step++) {
       const parent = map.get(parentId)
-      if (!parent || parent.depth === 0) break
+      if (!parent || visualDepth(parent) === 0) break
       if (!isBranchExpanded(parent.id)) return false
-      parentId = parent.parentID
+      parentId = visualParent(parent)
     }
     return true
   }
 
   const relation = (node: SubagentNode): Relation => {
     if (node.id === props.sessionID) return "current"
-    if (ancestors().has(node.id)) return node.parentID === props.sessionID ? "parent" : "ancestor"
-    if (node.parentID === props.sessionID) return "child"
-
-    const parent = server.ctx.data.session.get(props.sessionID)?.parentID
-    if (parent && node.parentID === parent) return "sibling"
+    const current = byID().get(props.sessionID)
+    const selfParent =
+      sessionParentID(server.ctx.data.session.get(props.sessionID)) ??
+      (current ? visualParent(current) : undefined)
+    if (ancestors().has(node.id)) return selfParent === node.id ? "parent" : "ancestor"
+    if (visualParent(node) === props.sessionID) return "child"
+    if (selfParent && visualParent(node) === selfParent) return "sibling"
 
     return "descendant"
   }
@@ -366,7 +377,8 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                           const kind = () => relation(item())
                           const current = () => kind() === "current"
                           const childCount = () => childCountByParent().get(item().id) ?? 0
-                          const isExpandableBranch = () => item().depth >= 1 && childCount() > 0
+                          const rowDepth = () => visualDepth(item())
+                          const isExpandableBranch = () => rowDepth() >= 1 && childCount() > 0
                           const branchOpen = () => isBranchExpanded(item().id)
 
                           return (
@@ -382,9 +394,9 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                                 "font-[530] text-v2-text-text-base bg-v2-overlay-simple-overlay-active/50": current(),
                                 "text-v2-text-text-muted": !current(),
                               }}
-                              style={{ "padding-inline-start": `${16 + Math.min(item().depth, 6) * 18}px` }}
+                              style={{ "padding-inline-start": `${16 + Math.min(rowDepth(), 6) * 18}px` }}
                             >
-                              <Show when={item().depth > 0}>
+                              <Show when={rowDepth() > 0}>
                                 <span
                                   class="shrink-0 select-none font-mono text-[11px] text-v2-text-text-faint/60"
                                   aria-hidden="true"
@@ -449,7 +461,7 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                                 >
                                   {language.t(`session.agentPanels.relation.${kind()}`)}
                                 </span>
-                                <Show when={item().depth > 0}>
+                                <Show when={rowDepth() > 0}>
                                   <span class="shrink-0 rounded bg-v2-surface-surface-muted px-1 font-mono text-[10px] tabular-nums text-v2-text-text-faint">
                                     {language.t("session.agentPanels.tree.depth", { depth: String(item().depth) })}
                                   </span>

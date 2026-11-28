@@ -17,7 +17,7 @@ layer.
 
 ## Hard requirements (from the product owner)
 
-1. Fully agentic: permanent memory; the agent can author its own skills.
+1. Fully agentic: durable project/tree/session Context Boxes; the agent can author its own skills.
 2. A goal system supervised by an **observer loop** (an LLM) that also
    supervises every agentic step, gets only terse summaries, and can repair
    sessions.
@@ -45,7 +45,7 @@ layer.
 
 | Requirement | Consequence |
 |---|---|
-| Permanent memory | SQLite + FTS5, not vector DB; memory injected as a cache-stable instruction source |
+| Durable context | 3-scope SQLite Context Boxes (`tree`, `session`, `project`), not vector DB; root sessions get a key+description catalog of project boxes only at epoch start |
 | Observer supervises everything | One observer actor per root session, fed by an expectation registry, not by transcripts |
 | Terse observer input | Every tool call carries a mandatory `expectation` object; raw args/output are never sent to the observer |
 | Sibling-only chat | Session tree authorization enforced in one place (`SessionPolicy`), not per tool |

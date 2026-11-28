@@ -83,10 +83,16 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   message, inbox row removed, original `seq`/`time_created` kept. Returns the
   message; `None` for absent/control items.
 - `create_session` auto-creates the owning `project` row.
-- Memory API: `write_memory`, `search_memories`, `list_memories`,
-  `forget_memory`, `touch_memories` (FTS5 backfill + triggers).
+- Legacy memory (`memory`, `memory_fts`, `write_memory`, etc.) was removed in
+  migration `0015`; cross-session knowledge uses `project`-scoped Context Boxes
+  (`docs/25-context-boxes.md`) with secret validation (`ensure_no_secret`).
 - Tree/subagent: `create_session_with_tree`, `set_session_policy`,
-  `session_node`, `children`, `increment_child_count`.
+  `session_node`, `children`, `peers`, `session_tree`, `increment_child_count`.
+  `SessionNodeRow.peer_id` is extracted from `metadata.peerID` without a schema
+  migration; `session_tree` and `delete_session` traverse both `parent_id` and
+  `metadata.peerID` links. `list_sessions` excludes `metadata.peerID` rows when
+  filtering roots (`parent_id = Some(None)`) and includes them under
+  `parent_id = Some(Some(id))`.
 - Agentic: `set_goal`/`get_goal`/`update_goal`/`list_goals`,
   `record_observation`/`settle_observation`/`list_observations`,
   `record_repair`/`list_repairs`.
@@ -264,8 +270,8 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   wait_idle,active,shutdown}`, `RuntimeConfig`, `EventSink`,
   `PermissionHandler`, `PermissionAsk/Decision`, `ModelClient`,
   `LlmClientAdapter`, `prompt::{default_system_prompt,MAX_STEPS_PROMPT}`.
-- Observer/memory/subagent extensions: `ObserverBinding` + `RepairChannel` +
-  `StoreGoalStore`, `MemoryService` attachment, `SubagentTools`, digest.
+- Observer/scribe/subagent extensions: `ObserverBinding` + `RepairChannel` +
+  `StoreGoalStore`, `ScribeModel` (`digest`), `SubagentTools`, `BoxTools`.
 - Host tool source: `Runtime::add_tool_provider(Arc<dyn ToolProvider>)`; the
   turn loop calls every provider once per execution and merges the result
   after `RuntimeConfig::tools` and before the runtime's own tool sets, so a
@@ -344,12 +350,17 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   for a step-limited child keeps `state: "completed"` but adds
   `metadata.stepLimit = true`, `metadata.steps = N` and one trailing line
   `[step budget exhausted after N steps; result may be incomplete]`.
-- `InstructionContext.boxes: Option<&[Value]>` feeds `SourceKind::Boxes`
-  (`oc/boxes`), ordered after `oc/memory` and before `oc/goal`. Like `oc/goal`
-  it is pinned per actor epoch, so a mid-epoch box change is delivered by
-  `InstructionSet::epoch_supplement` and only a new epoch rewrites the prefix.
-- `Renderers`: `context_box::render_box_index(root_id, rows, limit)` renders
-  key/kind/size/description only (never content); `BOX_INDEX_MAX = 100`,
+- `InstructionContext.project_boxes: Option<&[Value]>` feeds
+  `SourceKind::ProjectBoxes` (`oc/project-boxes`) **only** at initial epoch start
+  for root sessions (`depth == 0`), never auto-injected into subagents and never
+  emitting per-step `<system-reminder>` tail supplements (`InstructionSet::epoch_supplement`
+  covers `oc/boxes` and `oc/goal` only). `InstructionContext.boxes: Option<&[Value]>`
+  feeds `SourceKind::Boxes` (`oc/boxes`, `tree` + `session` scopes) before `oc/goal`.
+  Mid-turn box/goal mutations, `promote_steers`, and compactions refresh `turn.system`
+  and `turn.epoch_supplement` before the next step.
+- `Renderers`: `context_box::render_box_index(root_id, rows, limit)` and
+  `context_box::render_project_box_index(project_id, rows, limit)` render
+  key/kind/scope/size/description only (never content); `BOX_INDEX_MAX = 100`,
   `MAX_BOX_WRITE_CHARS = 60_000`, `BOX_READ_CHUNK = 20_000`.
 - `Runtime::with_lanes(Arc<LaneService>)` attaches the scheduler; `lanes()`
   returns it.
@@ -381,8 +392,13 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   The runtime reads `subagents.siblings.max_writes_per_min` (default 20) and
   refuses with `BudgetError: rate limit reached (max {N}/min); retry after
   {ms} ms` before any enqueue or interrupt.
-- Coordinator scope = parent + siblings + their descendants; siblings can talk
-  only when enabled; writes are descendants/self/scope.
+- Coordinator scope = logical parent (`peer_id` or `parent_id`) + siblings +
+  their descendants; siblings can talk only when enabled; writes are
+  descendants/self/scope. Non-coordinator callers default `Role::Coordinator`
+  spawns to `spawn.attach = "peer"` (`parent_id = caller.parent_id`,
+  `depth = caller.depth`, `metadata.peerID = caller`), while coordinators default
+  worker spawns to `spawn.attach = "parent"` onto that logical parent with
+  `metadata.coordinatorID`.
 
 ### `oc-lanes`
 - `classify(command,cwd) -> Option<LaneRequest>` for cargo/rustc/node/go/
@@ -471,7 +487,7 @@ diff/view/environment, export/import/stats/instructions/skill activation,
 shell manager + session terminals + persistent PTY, fs + experimental
 write/watch, MCP (list/resource/connect/disconnect/PUT/DELETE config),
 LSP (status/diagnostics/reload), plugin (inventory/check/update/RPC),
-experimental memory/goal/observer/subagent/lane/schedule, credentials +
+experimental boxes/goal/observer/subagent/lane/schedule, credentials +
 integrations, worktrees, PTY, WebSocket upgrades.
 
 `GET /api/fs/list` and `GET /api/fs/find` serve an additive superset of the
@@ -488,7 +504,7 @@ entry whose link target is missing (or is not a file/directory) is skipped.
 ### `AppState` (server)
 - One cloneable struct; every heavy field is `Option<Arc<…>>` and has a
   `with_*` builder plus accessor: `store`, `config`, `catalog`, `runtime`,
-  `memory`, `observer`, `permissions`, `pty`, `mcp`, `lsp`, `plugins`,
+  `observer`, `permissions`, `pty`, `mcp`, `lsp`, `plugins`,
   `lanes`, `tickets`, `antigravity` (`with_antigravity`/`antigravity`), `llm`
   (`with_llm`/`llm`, the shared `SharedLlmClient` whose HTTP pool and captured
   rate-limit headers feed `/api/quotas`). `quota_cache` is not optional: it is
@@ -696,7 +712,7 @@ Log-only durable event publishing the exact model request of one step. It
 exists because the request was **not** a pure function of the session log:
 `crates/oc-runtime/src/runtime/state.rs:209-215` derives base messages from
 `session_message` rows, but `crates/oc-runtime/src/turn/run.rs:275-353` then
-appends six model-visible splices that were unlogged before this wave (memory
+appends six model-visible splices that were unlogged before this wave (epoch
 supplement, output-limit continuation, verify nudge, stall notice,
 context-pressure notice, step-budget warning / final call). Each splice now has
 a `RequestInjection` kind at the push site, so the uncomputable half of the
@@ -720,7 +736,7 @@ pub struct SessionRequestEnvelope {
 }
 
 pub struct RequestInjection {
-    pub kind: String,   // memory-supplement | output-continuation | verify-nudge
+    pub kind: String,   // epoch-supplement | output-continuation | verify-nudge
                         // | stall-notice | context-pressure | step-budget
                         // | max-steps | final-call
     pub text: String,   // the exact appended text
@@ -735,7 +751,7 @@ persisting the splices as message rows would (a) inflate
 `estimate_turn_tokens` and cause premature compaction, (b) make each splice a
 `keepID` candidate so its text is replayed every turn, (c) corrupt
 `last_user_text` (`crates/oc-runtime/src/prompt/transcript.rs:256`) and hence
-`stats.user_text` and memory recall, and (d) perturb the length-based gates
+`stats.user_text`, and (d) perturb the length-based gates
 `context.len() >= 6` and `last_compacted_len`. Recording the request beside the
 transcript instead of in it makes the request reconstructable by replay (the
 splices, which are not recomputable) plus recomputation (the base messages,
@@ -948,38 +964,35 @@ impl Store {
     pub async fn events_after(&self, session_id: &str, after: i64, limit: usize)
         -> Result<Vec<StoredEvent>, StoreError>;
 
-    // Context boxes (`docs/25-context-boxes.md`), migration 0011.
-    pub async fn write_box(&self, new: NewBox, append: bool) -> Result<Value, StoreError>;
+    // Context boxes (`docs/25-context-boxes.md`), migrations 0011, 0013, 0015.
+    // Scopes: `BOX_SCOPES` = ["tree", "session", "project"].
+    pub async fn write_box(&self, write: WriteBox, append: bool) -> Result<Value, StoreError>;
+    pub async fn edit_box(&self, edit: EditBox) -> Result<Value, StoreError>;
+    pub async fn patch_box_meta(&self, patch: BoxMetaPatch) -> Result<Value, StoreError>;
     pub async fn get_box(&self, root_id: &str, key: &str, include_expired: bool)
         -> Result<Option<Value>, StoreError>;
+    pub async fn get_box_with_project(&self, /* ... */) -> Result<Option<Value>, StoreError>;
+    pub async fn get_box_by_id(&self, id: &str, include_expired: bool)
+        -> Result<Option<Value>, StoreError>;
     pub async fn list_boxes(&self, query: BoxQuery) -> Result<BoxPage, StoreError>;
+    pub async fn search_boxes(&self, query: BoxSearchQuery) -> Result<Vec<Value>, StoreError>;
     pub async fn delete_box(&self, root_id: &str, key: &str) -> Result<bool, StoreError>;
+    pub async fn delete_box_with_project(&self, /* ... */) -> Result<bool, StoreError>;
+    pub async fn delete_box_by_id(&self, id: &str) -> Result<bool, StoreError>;
     pub async fn expire_temporary_boxes(&self, root_id: &str) -> Result<usize, StoreError>;
     pub async fn box_keys(&self, root_id: &str) -> Result<BTreeSet<String>, StoreError>;
+    pub async fn project_box_keys(&self, project_id: &str) -> Result<BTreeSet<String>, StoreError>;
 }
-
-pub struct NewBox {
-    pub root_id: String, pub owner_session: String, pub key: String,
-    pub title: Option<String>, pub description: Option<String>,
-    pub kind: String,            // "stable" | "temporary"
-    pub tags: Vec<String>, pub content: String,
-}
-pub struct BoxQuery {
-    pub root_id: String, pub kind: Option<String>,
-    pub include_expired: bool, pub limit: usize,
-}
-pub struct BoxPage { pub items: Vec<Value>, pub has_more: bool }
-pub const BOX_KINDS: [&str; 2] = ["stable", "temporary"];
-pub const MAX_BOX_CHARS: usize = 262_144;
-pub const MAX_BOX_KEY_CHARS: usize = 64;
 ```
 
-`context_box` is keyed `(root_id, key)` with a soft delete, so every session in
-one tree shares the same boxes. Writes are create-or-update inside the writer
-transaction (an append cannot lose a line), a soft-deleted row is recreated with
-`revision = 1` and fresh timestamps, and an expired row is revived with
-`time_expired` cleared and the revision bumped. `expire_temporary_boxes` stamps
-only live `temporary` rows of the root and returns how many changed.
+`context_box` supports three scopes (`tree` keyed by `(root_id, key)`,
+`session` keyed by `(root_id, owner_session, key)`, and `project` keyed by
+`(project_id, key)` with `root_id = NULL`, `kind = "stable"`, required non-empty
+`description`, and `oc_store::ensure_no_secret` validation). Deleting a session
+removes `session`-scoped boxes while leaving `project`-scoped boxes intact.
+Writes and edits run inside the writer transaction, soft-deleted rows recreate
+with `revision = 1`, and `expire_temporary_boxes` stamps live `temporary` rows
+in `tree`/`session` scope. See `docs/25-context-boxes.md` and `crates/oc-store/src/boxes.rs`.
 
 Implementation requirements:
 

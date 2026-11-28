@@ -180,7 +180,7 @@ writing; each splice now also pushes a `RequestInjection`):
 
 | Lines | Splice | Source |
 |---|---|---|
-| 282-288 | memory supplement | `turn.memory_supplement`, a diff against the in-memory pinned set |
+| 282-288 | epoch supplement | `turn.epoch_supplement`, a diff against the in-memory pinned `oc/boxes` & `oc/goal` set |
 | 289-295 | output-limit continuation | `prompt::CONTINUE_AFTER_OUTPUT_LIMIT_PROMPT` |
 | 296-302 | verify nudge | `pending_verify_nudge`, built by `verify::build_verification_nudge_with_radar` (`run.rs:454`), scans the live filesystem/radar |
 | 303-309 | stall notice | `pending_stall_notice`, turn-local (`run.rs:400`) |
@@ -197,7 +197,7 @@ database could not say what the model was actually sent.
 Three of the six are **not recomputable** after the fact (recorded in the frozen
 contract box `contract.request-envelope` from the design exploration):
 
-- the memory supplement is a diff against an in-memory pinned set that no longer
+- the epoch supplement (`oc/boxes`, `oc/goal`) is a diff against an in-memory pinned set that no longer
   exists after a restart;
 - the verify nudge scans the live filesystem, which has moved on;
 - the stall notice is turn-local state that was never written down.
@@ -219,11 +219,10 @@ wrong, and four concrete failures were proven before we rejected it:
    (`crates/oc-runtime/src/turn/compaction.rs:696`) picks the retained tail by
    message. A persisted splice becomes a keep candidate and its text is replayed
    on every subsequent turn, duplicating the same instruction indefinitely.
-3. **`last_user_text` corruption → wrong memory recall.** `last_user_text`
+3. **`last_user_text` corruption → wrong prompt stats.** `last_user_text`
    (`crates/oc-runtime/src/prompt/transcript.rs:256`) returns the last
    user-role message. If that becomes a step-budget reminder, then
-   `stats.user_text` is wrong and the memory-recall query is built from
-   "<system-reminder>…" instead of what the user asked.
+   `stats.user_text` becomes `"<system-reminder>…"` instead of what the user asked.
 4. **Length-based gates perturbed.** `context.len() >= 6` and
    `last_compacted_len` are raw message counts; six synthetic rows per step
    change when guards fire.
@@ -341,7 +340,7 @@ Stated as open, because they are:
    of storing it" optimisation is therefore wrong unless it also records its
    inputs. Worth a comment at the emit site so the next optimiser cannot miss it.
 3. **Injection kinds will drift.** The kind list
-   (`memory-supplement | output-continuation | verify-nudge | stall-notice |
+   (`epoch-supplement | output-continuation | verify-nudge | stall-notice |
    context-pressure | step-budget | max-steps | final-call`) duplicates string
    literals that live in the turn loop. A new splice added at `run.rs:275-353`
    without a matching kind is a silent hole in the invariant. The reconstruct

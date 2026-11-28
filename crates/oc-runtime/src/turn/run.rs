@@ -88,7 +88,6 @@ impl Runtime {
         stats: &mut TurnStats,
     ) -> Result<ExecutionOutcome, RuntimeError> {
         let mut context = self.load_context(session).await?;
-        stats.user_text = prompt::last_user_text(&context);
         // Re-trigger key of the last automatic compaction: the token estimate
         // observed immediately after it finished. A compaction that fails to
         // shrink the prompt must not run again for the same pressure, so the
@@ -213,6 +212,7 @@ impl Runtime {
             // arrived during the turn are promoted mid-turn.
             if step_number > 0 && self.promote_steers(session, &turn.directory).await? {
                 context = self.load_context(session).await?;
+                self.refresh_turn_instructions(session, turn).await?;
             }
             let mut step_estimate: Option<u64> = None;
             if auto_compactions < MAX_AUTO_COMPACTIONS_PER_TURN && guard_armed {
@@ -241,6 +241,7 @@ impl Runtime {
                     match self.compact(session, turn, &context, cancel, request).await {
                         Ok(()) => {
                             context = self.load_context(session).await?;
+                            self.refresh_turn_instructions(session, turn).await?;
                             step_estimate = None;
                             auto_compactions += 1;
                             compacted_at_estimate = Some(estimate);
@@ -333,10 +334,10 @@ impl Runtime {
             let base = context.clone();
             let mut injected: Vec<RequestInjection> = Vec::new();
             let mut messages = context.clone();
-            if let Some(supplement) = &turn.memory_supplement {
+            if let Some(supplement) = &turn.epoch_supplement {
                 messages.push(LlmMessage::user(supplement.clone()));
                 injected.push(RequestInjection::new(
-                    request_envelope::KIND_MEMORY_SUPPLEMENT,
+                    request_envelope::KIND_EPOCH_SUPPLEMENT,
                     supplement.clone(),
                 ));
             }
@@ -447,6 +448,7 @@ impl Runtime {
                         Ok(()) => {
                             auto_compactions += 1;
                             context = self.load_context(session).await?;
+                            self.refresh_turn_instructions(session, turn).await?;
                             compacted_at_estimate = None;
                             continue;
                         }
@@ -483,7 +485,15 @@ impl Runtime {
                     )
                     .await
                 {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        if step
+                            .calls
+                            .iter()
+                            .any(|call| is_instruction_mutating_tool(&call.name))
+                        {
+                            self.refresh_turn_instructions(session, turn).await?;
+                        }
+                    }
                     Err(RuntimeError::Cancelled) => {
                         return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
                     }
@@ -558,7 +568,6 @@ impl Runtime {
                 }
             }
             if final_call || step.calls.is_empty() {
-                stats.assistant_text = assistant_text(&step.state);
                 if final_call && step_number > 0 {
                     // Any eligible automatic or observer extension already ran at the
                     // top of this step before `final_call` disabled tools; reaching
@@ -573,4 +582,17 @@ impl Runtime {
             context = self.load_context(session).await?;
         }
     }
+}
+
+fn is_instruction_mutating_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "box_write"
+            | "box_edit"
+            | "box_meta"
+            | "box_delete"
+            | "goal_set"
+            | "goal_update"
+            | "goal_complete"
+    )
 }

@@ -46,9 +46,8 @@ Sidecars (each optional, each with its own lifecycle and RAM budget):
 | `oc-llm` | Provider registry, models.dev catalog, streaming, retries, token estimate | tools/store |
 | `oc-antigravity` | Antigravity Google OAuth, multi-account pool, Cloud Code Assist gateway, transforms, quota & grounding search | runtime internals/server |
 | `oc-runtime` | Session actors, turn loop, prompt assembly, compaction, instructions | server/UI |
-| `oc-tools` | Tool registry, built-ins, lanes, subagent/session/memory/goal tools | server |
+| `oc-tools` | Tool registry, built-ins, lanes, subagent/session/goal tools | server |
 | `oc-observer` | Expectation registry, observer actor, goal judge, repair executor | server |
-| `oc-memory` | Memory store, FTS retrieval, scribe | server |
 | `oc-mcp` | MCP client, transports, OAuth, tool mapping | server |
 | `oc-lsp` | LSP client manager, diagnostics cache, tools | server |
 | `oc-plugin` | Native plugin host + JS sidecar bridge, transforms/hooks | server |

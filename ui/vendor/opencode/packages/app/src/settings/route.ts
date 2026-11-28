@@ -9,7 +9,7 @@ export type SettingsRootTab =
   | "quotas"
   | "models"
   | "extensions"
-  | "memory"
+  | "boxes"
   | "goals"
   | "observer"
   | "subagents"
@@ -31,7 +31,7 @@ export type SettingsServerTab =
   | "quotas"
   | "models"
   | "extensions"
-  | "memory"
+  | "boxes"
   | "goals"
   | "observer"
   | "subagents"
@@ -71,7 +71,7 @@ const rootTabs: Record<SettingsRootTab, true> = {
   quotas: true,
   models: true,
   extensions: true,
-  memory: true,
+  boxes: true,
   goals: true,
   observer: true,
   subagents: true,
@@ -115,6 +115,9 @@ export function parseSettingsView(
   // The desktop's Plugins page is now the Plugins tab of Extensions, so links to it and `layout.settings("plugins")`
   // land there.
   if (!project && tab === "plugins") return { type: "root", tab: "extensions", server, subtab: "plugins", ...transient }
+
+  // Legacy memory tab links land on the Project Boxes page.
+  if (!project && tab === "memory") return { type: "root", tab: "boxes", server, ...transient }
 
   if (!project && isRootTab(tab))
     return { type: "root", tab, server, subtab: nested === "lsps" ? undefined : nested, ...transient }

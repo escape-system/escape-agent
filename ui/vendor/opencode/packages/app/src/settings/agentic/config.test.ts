@@ -121,7 +121,7 @@ describe("mergeDocuments", () => {
 
 describe("save", () => {
   test("patches the merged section, layers it over the fetched document, and drains the body", async () => {
-    documents = [{ type: "document", info: { observer: { tick_ms: 1000, model: "test/alpha" }, memory: { on: true } } }]
+    documents = [{ type: "document", info: { observer: { tick_ms: 1000, model: "test/alpha" }, goal: { max_rounds: 6 } } }]
     let response: Response | undefined
     const fetch = stubFetch(() => {
       response = new Response("ignored", { status: 200, headers: { "x-opencode-restart": "required" } })
@@ -150,7 +150,7 @@ describe("save", () => {
       expect(config.saving()).toBe(false)
 
       // Display still shows the server snapshot; the section shows the pending write layered over it.
-      expect(config.display()).toEqual({ observer: { tick_ms: 1000, model: "test/alpha" }, memory: { on: true } })
+      expect(config.display()).toEqual({ observer: { tick_ms: 1000, model: "test/alpha" }, goal: { max_rounds: 6 } })
       expect(config.section("observer")).toEqual({ tick_ms: 500, model: "test/alpha" })
       expect(invalidated).toEqual([{ queryKey: [scope, "settings-agentic-config"] }])
     } finally {

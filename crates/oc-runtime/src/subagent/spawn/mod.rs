@@ -95,7 +95,7 @@ impl Tool for SubagentTool {
                     "properties": {
                         "allow": { "type": "boolean", "description": "Allow the child to spawn its own children." },
                         "max_depth": { "type": "integer", "minimum": 0, "description": "Absolute tree depth cap for this subtree (must be >= this child's depth, i.e. parent.depth + 1). Omit to use the configured default." },
-                        "attach": { "type": "string", "enum": ["parent", "child"], "description": "Optional placement: 'parent' attaches the spawned worker directly under this coordinator's parent session (routing completions/talk back to the coordinator); 'child' nests beneath the caller. Coordinators with a parent session default to 'parent'." }
+                        "attach": { "type": "string", "enum": ["peer", "parent", "child"], "description": "Optional placement: 'peer' places a coordinator at the caller's depth/parent with metadata.peerID pointing to the caller; 'parent' attaches a coordinator's worker directly onto its logical parent/peer session (routing completions/talk back to the coordinator); 'child' nests beneath the caller. Non-coordinator callers default coordinators to 'peer'; coordinators default worker spawns to 'parent'." }
                     },
                     "additionalProperties": false
                 },
@@ -186,7 +186,7 @@ impl Tool for SubagentTool {
 
         reserve_spawn_slots(
             runtime,
-            &ctx_spawn.parent_id,
+            ctx_spawn.budget_owner(),
             &ctx_spawn.limits,
             ctx_spawn.active_children,
             1,
@@ -341,9 +341,12 @@ impl QuotaSnapshot {
 struct SpawnContext {
     runtime: Runtime,
     caller: String,
-    /// Parent row id in `session_v2` (equals `caller` for nested children, or
-    /// the coordinator's parent session when attaching team workers flatly).
-    parent_id: String,
+    /// Physical parent row id in `session_v2` (`None` when placed as a peer of
+    /// a root session, `Some(caller)` for nested children, or the coordinator's
+    /// logical parent when attaching workers onto the main session).
+    parent_id: Option<String>,
+    /// Logical peer session id when placed beside the caller (`metadata.peerID`).
+    peer_id: Option<String>,
     /// Owning coordinator id when `parent_id != caller` (`metadata.coordinatorID`).
     coordinator_id: Option<String>,
     agent: String,
@@ -369,7 +372,15 @@ struct SpawnContext {
 impl SpawnContext {
     /// Session that receives child completion/failure deliveries and watches.
     pub(super) fn reports_to(&self) -> &str {
-        self.coordinator_id.as_deref().unwrap_or(&self.caller)
+        self.coordinator_id
+            .as_deref()
+            .or(self.peer_id.as_deref())
+            .unwrap_or(&self.caller)
+    }
+
+    /// Session whose spawn rate window and active-child cap govern this spawn.
+    pub(super) fn budget_owner(&self) -> &str {
+        self.parent_id.as_deref().unwrap_or(&self.caller)
     }
 }
 

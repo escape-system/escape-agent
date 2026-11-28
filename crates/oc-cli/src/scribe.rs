@@ -1,10 +1,8 @@
-//! LLM-backed memory scribe for the served CLI.
+//! LLM-backed digest scribe for the served CLI.
 //!
-//! The runtime owns the scribe lifecycle but not the model call: the host
-//! adapts its provider client to [`oc_memory::ScribeModel`] and hands it over
-//! with [`oc_runtime::Runtime::with_scribe`]. One model serves both the
-//! `digest` tool and the turn-end memory scribe, so this module resolves the
-//! configured digest model once at startup and reuses it per call.
+//! The runtime owns the `digest` tool lifecycle: the host adapts its provider
+//! client to [`oc_runtime::ScribeModel`] and hands it over with
+//! [`oc_runtime::Runtime::with_scribe`].
 
 use std::sync::Arc;
 
@@ -13,11 +11,11 @@ use oc_config::ConfigService;
 use oc_llm::{
     Catalog, LlmEvent, LlmMessage, LlmOptions, LlmRequest, Protocol, ResolvedModel, SharedLlmClient,
 };
-use oc_memory::{BoxFuture, MemoryError, ScribeModel};
+use oc_runtime::{ScribeError, ScribeFuture, ScribeModel};
 use oc_store::Store;
 use serde_json::Value;
 
-/// Output ceiling for one scribe completion; a JSON candidate array is short.
+/// Output ceiling for one scribe completion.
 const SCRIBE_MAX_TOKENS: u64 = 4096;
 
 /// A [`ScribeModel`] backed by the configured digest model.
@@ -40,7 +38,7 @@ impl LlmScribe {
 }
 
 impl ScribeModel for LlmScribe {
-    fn complete<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<String, MemoryError>> {
+    fn complete<'a>(&'a self, prompt: &'a str) -> ScribeFuture<'a, Result<String, ScribeError>> {
         Box::pin(async move {
             let api_key = stored_credential_key(&self.store, &self.model.provider.id).await;
             let messages = vec![LlmMessage::user(prompt)];
@@ -65,7 +63,7 @@ impl ScribeModel for LlmScribe {
             }
             let text = text.trim();
             if text.is_empty() {
-                return Err(MemoryError::Model(
+                return Err(ScribeError::Model(
                     "scribe model returned no text".to_owned(),
                 ));
             }
@@ -79,7 +77,7 @@ async fn stream_scribe(
     model: ResolvedModel,
     messages: Vec<LlmMessage>,
     options: LlmOptions,
-) -> Result<String, MemoryError> {
+) -> Result<String, ScribeError> {
     let request = LlmRequest {
         model,
         system: Vec::new(),
@@ -91,14 +89,14 @@ async fn stream_scribe(
         .0
         .stream(request)
         .await
-        .map_err(|error| MemoryError::Model(error.to_string()))?;
+        .map_err(|error| ScribeError::Model(error.to_string()))?;
     let mut text = String::new();
     while let Some(event) = stream.next().await {
         match event {
             LlmEvent::TextDelta { delta } => text.push_str(&delta),
             LlmEvent::TextEnd { text: full } => text = full,
             LlmEvent::ProviderError { message } => {
-                return Err(MemoryError::Model(message));
+                return Err(ScribeError::Model(message));
             }
             _ => {}
         }
@@ -127,7 +125,7 @@ pub fn attach(
             tracing::warn!(
                 model = %reference,
                 error = %error,
-                "memory scribe disabled: the digest model does not resolve"
+                "digest scribe disabled: the digest model does not resolve"
             );
             return None;
         }
@@ -135,13 +133,13 @@ pub fn attach(
     if model.protocol == Protocol::Unsupported {
         tracing::warn!(
             model = %reference,
-            "memory scribe disabled: unsupported provider protocol"
+            "digest scribe disabled: unsupported provider protocol"
         );
         return None;
     }
     tracing::info!(
         model = %model.reference,
-        "memory scribe attached (digest and turn-end memory extraction)"
+        "digest scribe attached"
     );
     Some(LlmScribe::new(client, model, store))
 }
@@ -186,7 +184,7 @@ fn digest_reference(config: &ConfigService) -> Option<String> {
     });
     let Some(reference) = reference else {
         tracing::warn!(
-            "memory scribe disabled: no digest model configured \
+            "digest scribe disabled: no digest model configured \
              (models.chains.scribe, models.chain, subagents.digest_model, \
              observer.digest_model, observer.model)"
         );

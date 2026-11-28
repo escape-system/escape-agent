@@ -70,7 +70,7 @@ fn system_prefix_injects_dynamic_capability_routing_for_custom_agent_prompts() {
         "{sys}"
     );
     assert!(sys.contains("box_*"), "{sys}");
-    assert!(sys.contains("<memory>"), "{sys}");
+    assert!(sys.contains("<boxes scope=\"project\">"), "{sys}");
     assert!(sys.contains("`lane`"), "{sys}");
     assert!(sys.contains("`code_map`"), "{sys}");
     assert!(sys.contains("`compact_context`"), "{sys}");

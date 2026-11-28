@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/solid-query"
 import { serverMessage, useAgenticRequest } from "@/settings/agentic/config"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
+import { sessionParentID, sessionPeerID } from "@/shell/routes/session"
 import {
   parseGoal,
   parseLaneStatuses,
@@ -107,7 +108,7 @@ export function useSubagentTreeQuery(sessionID: () => string | undefined) {
     while (cursor && !visited.has(cursor)) {
       if (cursor === current || knownNodes().has(cursor)) return true
       visited.add(cursor)
-      cursor = server.ctx.data.session.get(cursor)?.parentID
+      cursor = sessionParentID(server.ctx.data.session.get(cursor))
     }
     return false
   }
@@ -119,7 +120,8 @@ export function useSubagentTreeQuery(sessionID: () => string | undefined) {
     if (family.includes(source)) return true
     if (belongsToCurrent(source, current)) return true
     if (raw.data && typeof raw.data === "object") {
-      const parentID = (raw.data as { parentID?: unknown }).parentID
+      const data = raw.data as { parentID?: unknown; metadata?: unknown }
+      const parentID = typeof data.parentID === "string" ? data.parentID : sessionPeerID(data)
       if (
         typeof parentID === "string" &&
         (parentID === current ||

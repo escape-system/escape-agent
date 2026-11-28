@@ -26,7 +26,6 @@ oc-lanes = { path = "../oc-lanes" }
 oc-llm.workspace = true
 oc-lsp.workspace = true
 oc-mcp.workspace = true
-oc-memory.workspace = true
 oc-observer.workspace = true
 oc-plugin.workspace = true
 oc-pty.workspace = true

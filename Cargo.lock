@@ -1470,7 +1470,6 @@ dependencies = [
  "oc-llm",
  "oc-lsp",
  "oc-mcp",
- "oc-memory",
  "oc-plugin",
  "oc-pty",
  "oc-runtime",
@@ -1572,21 +1571,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oc-memory"
-version = "0.3.29"
-dependencies = [
- "async-trait",
- "oc-store",
- "oc-tools",
- "oc-types",
- "regex",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "oc-observer"
 version = "0.3.29"
 dependencies = [
@@ -1630,7 +1614,6 @@ dependencies = [
  "oc-config",
  "oc-lanes",
  "oc-llm",
- "oc-memory",
  "oc-observer",
  "oc-store",
  "oc-subagents",
@@ -1668,7 +1651,6 @@ dependencies = [
  "oc-llm",
  "oc-lsp",
  "oc-mcp",
- "oc-memory",
  "oc-observer",
  "oc-plugin",
  "oc-pty",
@@ -1700,6 +1682,7 @@ dependencies = [
  "hex",
  "oc-types",
  "parking_lot",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

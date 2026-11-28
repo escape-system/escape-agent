@@ -90,7 +90,8 @@ least-shared:
 ```
 code-mode catalog → MCP catalog → references → skills index →
 discovery (AGENTS.md/CLAUDE.md) → builtins (date, <env>) →
-memory block (ours) → goal block (ours) → per-session entries
+project boxes index (root initial epoch only) → tree/session box index →
+goal block (ours) → per-session entries
 ```
 
 - Every source is keyed and hashed. A change emits a delta, never a rewrite of
@@ -100,7 +101,7 @@ memory block (ours) → goal block (ours) → per-session entries
   entries from the epoch snapshot.
 - `agent.system` **replaces** the default base prompt, and both `agent.system`
   and `default_system_prompt` append dynamic capability routing (`box_*`,
-  `memory_*`, `lane`, `code_map`, `compact_context`, `subagent`, `skill_write`)
+  `lane`, `code_map`, `compact_context`, `subagent`, `skill_write`)
   filtered strictly to the tools actually present in the turn's `tool_names`.
   Instructions are always appended. A subagent with no system gets the same
   default as its parent.
@@ -113,10 +114,15 @@ memory block (ours) → goal block (ours) → per-session entries
   `box_index`, and the caller's `note`/`reason`.
 - Skills are advertised as `<available_skills>` filtered by permission,
   `description` present, `autoinvoke !== false`, sorted by id.
-- Memory, box index and goal blocks are instruction sources (`oc/memory`,
-  `oc/boxes`, `oc/goal`), so they participate in delta updates and prompt
-  caching. `oc/boxes` renders keys/kinds/sizes only; content is loaded through
-  `box_read`.
+- Project box catalog, tree/session box index and goal blocks are instruction
+  sources (`oc/project-boxes`, `oc/boxes`, `oc/goal`), so they participate in
+  delta updates and prompt caching. `oc/project-boxes` is rendered ONLY at
+  initial epoch start for root sessions (`depth == 0`) with key/size/description
+  (never content, never auto-injected into subagents, never re-emitted as
+  per-step `<system-reminder>` tail spam). `oc/boxes` renders keys/kinds/sizes/
+  descriptions for `tree` and `session` boxes; content is loaded explicitly
+  through `box_read`/`box_search`. Mid-turn mutations refresh instructions before
+  the next step inside the same turn.
 - Per-request splices (volatile) go through the `session.context` hook, not the
   prefix; anything that changes per step must not invalidate the cache.
 
@@ -269,7 +275,7 @@ All of this is one transaction per session, then one event per change.
 | `session.idle` | goal/observer continuation decision |
 | host compaction adviser | deterministic per-tick token-pressure check; publishes `observer.advised`, never a hook and never the LLM observer |
 | `tool.execute.before/after` | permission, lanes, expectation settlement |
-| `instructions` source | memory, goal, skill index, digest |
+| `instructions` source | project boxes index, tree/session box index, goal, skill index, discovery |
 
 ## Transport resilience and credential preference
 

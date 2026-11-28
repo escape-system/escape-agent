@@ -17,14 +17,14 @@ mod key_pool;
 mod lane_subscriber;
 #[path = "runtime/materialized_delivery.rs"]
 mod materialized_delivery;
-#[path = "runtime/memory.rs"]
-mod memory;
 #[path = "runtime/models_policy.rs"]
 mod models_policy;
 #[path = "runtime/observer.rs"]
 mod observer;
 #[path = "runtime/observer_advice.rs"]
 mod observer_advice;
+#[path = "runtime/project_boxes.rs"]
+mod project_boxes;
 #[path = "runtime/recovery.rs"]
 mod recovery;
 #[path = "runtime/request_envelope.rs"]

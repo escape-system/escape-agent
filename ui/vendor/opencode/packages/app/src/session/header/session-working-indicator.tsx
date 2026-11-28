@@ -4,6 +4,7 @@ import { createStore } from "solid-js/store"
 import { createAnimatedPresence } from "@/runtime/animated-presence"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
+import { sessionParentID } from "@/shell/routes/session"
 
 export function SessionWorkingIndicator(props: { sessionID?: string }) {
   const language = useLanguage()
@@ -14,7 +15,7 @@ export function SessionWorkingIndicator(props: { sessionID?: string }) {
     () => {
       const id = props.sessionID
 
-      return id && server.ctx.data.session.get(id)?.parentID && server.ctx.data.session.status(id) === "running"
+      return id && sessionParentID(server.ctx.data.session.get(id)) && server.ctx.data.session.status(id) === "running"
         ? true
         : undefined
     },

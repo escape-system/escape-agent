@@ -486,6 +486,61 @@ CREATE INDEX IF NOT EXISTS message_assistant_time_idx
   ON session_message(time_created) WHERE type = 'assistant';
 ";
 
+/// Extend `context_box` with durable `project` scope and reset legacy `memory`
+/// / `memory_fts` tables now superseded by project-scoped context boxes.
+const CONTEXT_BOX_PROJECT_RESET_MEMORY: &str = r"
+DROP TRIGGER IF EXISTS memory_fts_ai;
+DROP TRIGGER IF EXISTS memory_fts_ad;
+DROP TRIGGER IF EXISTS memory_fts_au;
+DROP TABLE IF EXISTS memory_fts;
+DROP TABLE IF EXISTS memory;
+
+CREATE TABLE context_box_new (
+  id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES project(id) ON DELETE CASCADE,
+  root_id TEXT REFERENCES session_v2(id) ON DELETE CASCADE,
+  owner_session TEXT,
+  scope TEXT NOT NULL DEFAULT 'tree' CHECK (scope IN ('tree', 'session', 'project')),
+  key TEXT NOT NULL,
+  title TEXT,
+  description TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('stable', 'temporary')),
+  tags TEXT NOT NULL DEFAULT '[]',
+  content TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  time_created INTEGER NOT NULL,
+  time_updated INTEGER NOT NULL,
+  time_expired INTEGER,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  CHECK (
+    (scope IN ('tree', 'session') AND root_id IS NOT NULL AND owner_session IS NOT NULL)
+    OR (scope = 'project' AND project_id IS NOT NULL AND root_id IS NULL AND kind = 'stable')
+  )
+);
+INSERT INTO context_box_new (
+  id, project_id, root_id, owner_session, scope, key, title, description, kind, tags, content,
+  revision, time_created, time_updated, time_expired, deleted
+)
+SELECT
+  id, NULL, root_id, owner_session, scope, key, title, description, kind, tags, content,
+  revision, time_created, time_updated, time_expired, deleted
+FROM context_box;
+DROP TABLE context_box;
+ALTER TABLE context_box_new RENAME TO context_box;
+CREATE INDEX context_box_root_key_idx ON context_box(root_id, key);
+CREATE INDEX context_box_root_live_idx ON context_box(root_id, deleted, time_expired);
+CREATE UNIQUE INDEX context_box_tree_key_uniq
+  ON context_box(root_id, key) WHERE scope = 'tree';
+CREATE UNIQUE INDEX context_box_session_key_uniq
+  ON context_box(root_id, owner_session, key) WHERE scope = 'session';
+CREATE INDEX context_box_root_scope_live_idx
+  ON context_box(root_id, scope, owner_session, deleted, time_expired);
+CREATE UNIQUE INDEX context_box_project_key_uniq
+  ON context_box(project_id, key) WHERE scope = 'project';
+CREATE INDEX context_box_project_live_idx
+  ON context_box(project_id, deleted, key) WHERE scope = 'project';
+";
+
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0001_wire",
@@ -555,6 +610,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0014_message_assistant_time_idx",
         sql: MESSAGE_ASSISTANT_TIME_IDX,
+        column_guard: None,
+    },
+    Migration {
+        id: "0015_context_box_project_and_reset_memory",
+        sql: CONTEXT_BOX_PROJECT_RESET_MEMORY,
         column_guard: None,
     },
 ];

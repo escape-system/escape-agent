@@ -167,7 +167,10 @@ pub(crate) fn delete_tree(
             "WITH RECURSIVE tree(id) AS (
                  SELECT id FROM session_v2 WHERE id = ?1
                  UNION
-                 SELECT child.id FROM session_v2 child JOIN tree ON child.parent_id = tree.id
+                 SELECT child.id FROM session_v2 child
+                 JOIN tree
+                   ON child.parent_id = tree.id
+                   OR json_extract(child.metadata, '$.peerID') = tree.id
              )
              SELECT id FROM tree",
         )?;
@@ -185,9 +188,28 @@ pub(crate) fn delete_tree(
         )
         .optional()?
         .flatten();
+    let removed_from_parent: i64 = if let Some(parent_id) = parent.as_deref() {
+        let mut count = 0_i64;
+        for id in &ids {
+            let row_parent: Option<String> = transaction
+                .query_row(
+                    "SELECT parent_id FROM session_v2 WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            if row_parent.as_deref() == Some(parent_id) {
+                count += 1;
+            }
+        }
+        count
+    } else {
+        0
+    };
     for id in &ids {
         transaction.execute(
-            "DELETE FROM memory WHERE scope = 'session' AND scope_id = ?1",
+            "DELETE FROM context_box WHERE scope = 'session' AND owner_session = ?1",
             [id],
         )?;
         transaction.execute("DELETE FROM goal WHERE root_id = ?1", [id])?;
@@ -202,10 +224,12 @@ pub(crate) fn delete_tree(
         transaction.execute("DELETE FROM permission_request WHERE session_id = ?1", [id])?;
         transaction.execute("DELETE FROM session_v2 WHERE id = ?1", [id])?;
     }
-    if let Some(parent) = parent {
+    if let Some(parent) = parent
+        && removed_from_parent > 0
+    {
         transaction.execute(
-            "UPDATE session_v2 SET child_count = max(child_count - 1, 0) WHERE id = ?1",
-            [parent],
+            "UPDATE session_v2 SET child_count = max(child_count - ?2, 0) WHERE id = ?1",
+            params![parent, removed_from_parent],
         )?;
     }
     Ok(ids)

@@ -61,12 +61,14 @@ code edits), `review` (primary — read-only diff review plus running the build
 gates), `general` (subagent, the DEFAULT subagent, full tools), `explore`
 (subagent — read-only search/navigation), `ui` (subagent — owns `ui/**` and
 `web/**`), `docs` (subagent — owns `docs/**`, `README.md`, `AGENTS.md`),
-`organizer` (subagent — persistent on-demand `role: "coordinator"` resource manager that
-inspects `key_health(include_models=true)`, spawns worker subagents onto the parent/upper
-session with `coordinatorID` reporting so the whole team appears flat under root while
-only `organizer` reports back to root, assigns healthy keys and verified models, awaits
-batches cleanly via `roster(wait_all=true)`, and delegates builds/tests without holding
-direct `shell`/edit tools), `builder` (subagent — dedicated compile, lint, check, test,
+`organizer` (subagent — persistent on-demand `role: "coordinator"` resource manager placed
+as a peer of the calling session (`parent_id = caller.parent_id`, `depth = caller.depth`,
+`metadata.peerID = caller`, so at root it sits at `depth = 0` alongside root with no
+`parentID`) that inspects `key_health(include_models=true)`, spawns worker subagents
+directly onto that main session (`parent_id = peerID`, `metadata.coordinatorID = organizer.id`)
+while mediating completions/retries/`roster` and reporting back to `peerID`, assigns
+healthy keys and verified models, awaits batches cleanly via `roster(wait_all=true)`, and
+delegates builds/tests without holding direct `shell`/edit tools), `builder` (subagent — dedicated compile, lint, check, test,
 and benchmark runner serialized via workspace `lane`/shell, read-only on source files,
 never edits code), plus the hidden system agents `compaction`, `title`, `summary`.
 

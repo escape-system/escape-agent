@@ -25,7 +25,7 @@ import { useWorkspacesPrefetch } from "./workspaces/queries"
 import { SettingsProjects } from "./workspaces/projects"
 import { SettingsExtensions } from "./providers/extensions"
 import { SettingsAbout } from "./about/about"
-import { SettingsMemory } from "./agentic/memory"
+import { SettingsBoxes } from "./agentic/boxes"
 import { SettingsGoals } from "./agentic/goals"
 import { SettingsObserver } from "./agentic/observer"
 import { SettingsSubagents } from "./agentic/subagents"
@@ -54,7 +54,7 @@ const serverTabs = [
   { value: "quotas", icon: pageIcons.quotas, label: "settings.tab.quotas" },
   { value: "models", icon: pageIcons.models, label: "settings.models.title" },
   { value: "extensions", icon: pageIcons.extensions, label: "settings.tab.extensions" },
-  { value: "memory", icon: pageIcons.memory, label: "settings.tab.memory" },
+  { value: "boxes", icon: pageIcons.boxes, label: "settings.tab.boxes" },
   { value: "goals", icon: pageIcons.goals, label: "settings.tab.goals" },
   { value: "observer", icon: pageIcons.observer, label: "settings.tab.observer" },
   { value: "subagents", icon: pageIcons.subagents, label: "settings.tab.subagents" },
@@ -69,7 +69,7 @@ const serverPages = {
   quotas: { title: "settings.tab.quotas", description: "settings.quotas.description" },
   models: { title: "settings.models.title", description: "settings.models.description" },
   extensions: { title: "settings.tab.extensions", description: "settings.extensions.description" },
-  memory: { title: "settings.tab.memory", description: "settings.memory.description" },
+  boxes: { title: "settings.tab.boxes", description: "settings.boxes.description" },
   goals: { title: "settings.tab.goals", description: "settings.goals.description" },
   observer: { title: "settings.tab.observer", description: "settings.observer.description" },
   subagents: { title: "settings.tab.subagents", description: "settings.subagents.description" },
@@ -411,8 +411,8 @@ function RootSettings() {
                 headerAction={<SettingsServerSwitcher />}
               />
             </Tabs.Content>
-            <Tabs.Content value="memory" class="settings-panel">
-              <SettingsMemory />
+            <Tabs.Content value="boxes" class="settings-panel">
+              <SettingsBoxes />
             </Tabs.Content>
             <Tabs.Content value="goals" class="settings-panel">
               <SettingsGoals />

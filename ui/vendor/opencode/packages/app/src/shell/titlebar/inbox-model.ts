@@ -15,6 +15,7 @@ import { sessionFormRequest, sessionPermissionRequest, sessionTreeIDs } from "@/
 import { notifySessionTabsRemoved } from "./session-events"
 import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
+import { sessionParentID } from "@/shell/routes/session"
 
 // Keep the immutable result opaque so Solid Query does not recursively unwrap every session.
 const selectSessions = (sessions: SessionInfo[]) => () => sessions
@@ -148,7 +149,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
           ].map((session) => [session.id, session] as const),
         )
 
-        return data.session.apply([...sessions.values()].filter((session) => !session.parentID)).map(
+        return data.session.apply([...sessions.values()].filter((session) => !sessionParentID(session))).map(
           (session): InboxEntry => ({
             key: `${server}\0${session.id}`,
             conn: item.conn,

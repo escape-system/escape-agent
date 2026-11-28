@@ -26,7 +26,8 @@ internal model for our features.
   `0003_memory_fts`, `0004_project_archived`, `0005_form`,
   `0006_lane_ticket_message`, `0007_lane_ticket_output_path`,
   `0008_lane_ticket_queued_idx`, `0009_schedule`, `0010_snapshot`,
-  `0011_context_box`, `0012_session_idle_reason`.
+  `0011_context_box`, `0012_session_idle_reason`, `0013_context_box_scope`,
+  `0014_inbox_coalesce`, `0015_context_box_project_and_reset_memory`.
 
 ## Where sessions are stored
 
@@ -35,9 +36,10 @@ Everything durable lives in **one SQLite database** (WAL):
 - Sessions, messages and parts: `session_v2`, `session_message`,
   `session_part`; pending input in `session_inbox`; the durable log in
   `event`/`event_sequence`.
-- The same file also holds projects, memory, goals/observations/repairs,
+- The same file also holds projects, goals/observations/repairs,
   forms, schedules, snapshots, credentials, worktrees, lane tickets and
-  context boxes (`docs/25-context-boxes.md`).
+  context boxes (`tree`, `session`, and `project` scopes; `docs/25-context-boxes.md`).
+  Legacy `memory`/`memory_fts` tables are dropped in migration `0015`.
 
 File resolution, first match wins:
 
@@ -53,8 +55,9 @@ unless `--db` points there; the running test server uses
 `opencode-rust/.test-server/opencode.db` (ignored by `*.db`). `Store::open_memory`
 is for tests only. Browser/UI state is not authoritative — the server DB is.
 
-Deleting a session cascades its messages, parts, inbox rows and event rows;
-projects and memory are shared rows and survive. Back up while the server is
+Deleting a session cascades its messages, parts, inbox rows, event rows, and
+`session`-scoped context boxes; `project`-scoped boxes, `tree`-scoped boxes (for
+surviving roots), and project rows survive. Back up while the server is
 stopped (copy the DB plus both sidecars) or use SQLite's backup API; never copy
 only the main file while WAL is active.
 
@@ -229,13 +232,8 @@ CREATE INDEX observation_root_active ON observation(root_id, state, started);
 observer_repair(id TEXT PRIMARY KEY, root_id TEXT, target_id TEXT, kind TEXT,
                 reason TEXT, args_hash TEXT, attempt INTEGER, time_created INTEGER);
 
-memory(id TEXT PRIMARY KEY, scope TEXT NOT NULL, scope_id TEXT, kind TEXT NOT NULL,
-       text TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]', importance INTEGER,
-       confidence REAL, source TEXT, source_session TEXT, source_message TEXT,
-       hash TEXT NOT NULL, created INTEGER, updated INTEGER, last_used INTEGER,
-       uses INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0,
-       UNIQUE(scope, scope_id, hash));
-CREATE VIRTUAL TABLE memory_fts USING fts5(text, tags, content='memory', content_rowid='rowid');
+-- Legacy memory and memory_fts tables were dropped in migration 0015;
+-- durable cross-session knowledge now lives in project-scoped context_box rows.
 
 lane_ticket(id TEXT PRIMARY KEY, lane TEXT NOT NULL, command TEXT NOT NULL,
             cwd TEXT, priority INTEGER, owner_session TEXT, state TEXT,
@@ -475,7 +473,7 @@ accumulate; nothing is silently deleted.
 | `event` | 30 days or 100k rows per session, whichever first (replay is best-effort) |
 | `observation` | 24 h or 10k rows per root |
 | `observer_repair` | 30 days |
-| `memory` | soft delete → hard delete after 30 days; cap 50k |
+| `context_box` | temporary rows expire on subtree compaction; deleted/expired cleanup explicit |
 | `lane_ticket` | 7 days |
 | `tool-output/` files | 7 days (hourly sweep) |
 | `blob` orphans | 24 h |

@@ -210,6 +210,18 @@ describe("parseSubagentTree", () => {
     expect(tree?.nodes[0]?.state).toBe("idle")
   })
 
+  test("preserves optional peerID on peer coordinator nodes", () => {
+    const tree = parseSubagentTree({
+      root: "ses_root",
+      nodes: [
+        { id: "ses_org", peerID: "ses_root", agent: "organizer", depth: 0, role: "coordinator" },
+      ],
+    })
+    expect(tree?.nodes[0]?.peerID).toBe("ses_root")
+    expect(tree?.nodes[0]?.parentID).toBeUndefined()
+    expect(tree?.nodes[0]?.depth).toBe(0)
+  })
+
   test("keeps every documented state", () => {
     const states = ["busy", "idle", "completed", "suspended", "failed", "interrupted", "archived"] as const
     const tree = parseSubagentTree({ root: "ses_root", nodes: states.map((state, index) => ({ id: `ses_${index}`, state })) })

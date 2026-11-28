@@ -49,7 +49,7 @@ Code Mode (when enabled): `execute {code}` with a JS sandbox and a catalog of
 `opencode_schedule_*` (gated by `experimental.schedules`). `evaluate` is not a
 tool; Code Mode is a tool transport, not an extra loop.
 
-Our additions: `talk`, `roster`, `session_write`, `digest`, `memory_*`,
+Our additions: `talk`, `roster`, `session_write`, `digest`, `box_*`,
 `goal_*`, `lane`, `skill_write`, `skill_lint`, `code_map`, `symbol_edit` — see their docs.
 
 ## Input repair and validation
@@ -190,7 +190,7 @@ in-flight request is never mutated.
 
 `read, edit, glob, grep, shell, subagent, skill, webfetch, websearch,
 todowrite, question, image_generate, external_directory, list_mcp_resources,
-read_mcp_resource, lsp, memory:write, goal, lane, skill:write`, plus the full
+read_mcp_resource, lsp, box:read, box:write, goal, lane, skill:write`, plus the full
 MCP tool name. V1 aliases (`bash→shell`, `task→subagent`,
 `write|patch|symbol_edit→edit`) are accepted in config and never emitted. (`symbol_edit` preview uses `read`.)
 

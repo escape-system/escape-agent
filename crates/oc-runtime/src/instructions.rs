@@ -2,8 +2,8 @@
 //!
 //! Order is most-shared → least-shared so the provider prompt cache prefix
 //! stays stable:
-//! code-mode → MCP → references → skills → discovery → builtins → memory →
-//! goal → session.
+//! code-mode → MCP → references → skills → discovery → builtins →
+//! project-boxes → boxes → goal → session.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,7 @@ pub enum SourceKind {
     Skills,
     Discovery,
     Builtins,
-    Memory,
+    ProjectBoxes,
     Boxes,
     Goal,
     Session,
@@ -121,27 +121,26 @@ impl InstructionSet {
         self.sources.get(key)
     }
 
-    /// Stabilize volatile sources (`date`, an already-established `oc/memory`
-    /// block, and `oc/goal`) within an active epoch so UTC midnight rollovers,
-    /// per-turn FTS query churn, or goal progress updates never invalidate the
-    /// provider prompt cache.
+    /// Stabilize volatile sources (`date`, an already-established
+    /// `oc/project-boxes` index, `oc/boxes`, and `oc/goal`) within an active
+    /// epoch so UTC midnight rollovers or mid-epoch writes never bust the
+    /// provider prompt cache unnecessarily.
     ///
-    /// The memory pin holds while every memory ID it rendered is still live in
-    /// the store (see [`Self::memory_pin_holds_with_live_ids`]). Once a memory
-    /// is forgotten, the freshly assembled block replaces the pin so the cached
-    /// prefix stops re-sending it; the next turn pins that fresh block again,
-    /// so the prefix changes once per membership deletion, not once per turn.
+    /// The `oc/project-boxes` pin holds while every key it rendered at epoch
+    /// start is still live in the store. When a pinned project box is deleted,
+    /// the fresh index replaces (or removes) it immediately without emitting a
+    /// tail `<system-reminder>`.
     #[must_use]
     pub fn stabilize_epoch_sources(&self, next: &[InstructionSource]) -> Vec<InstructionSource> {
-        self.stabilize_epoch_sources_with(next, self.memory_pin_holds(next))
+        self.stabilize_epoch_sources_with(next, self.project_box_pin_holds(next))
     }
 
-    /// Stabilize volatile sources with an explicit `pin_memory` decision.
+    /// Stabilize volatile sources with an explicit `pin_project_boxes` decision.
     #[must_use]
     pub fn stabilize_epoch_sources_with(
         &self,
         next: &[InstructionSource],
-        pin_memory: bool,
+        pin_project_boxes: bool,
     ) -> Vec<InstructionSource> {
         let mut out: Vec<InstructionSource> = Vec::with_capacity(next.len() + 2);
         for source in next {
@@ -151,16 +150,16 @@ impl InstructionSet {
                 out.push(pinned.clone());
                 continue;
             }
-            if source.key == "oc/memory" {
-                if pin_memory {
-                    if let Some(pinned) = self.sources.get("oc/memory") {
+            if source.key == "oc/project-boxes" {
+                if let Some(pinned) = self.sources.get("oc/project-boxes") {
+                    if pin_project_boxes {
                         out.push(pinned.clone());
                     } else {
                         out.push(source.clone());
                     }
-                } else {
-                    out.push(source.clone());
                 }
+                // If the epoch started without project boxes, keep the cached
+                // initial prefix unchanged; tools still inspect project boxes.
                 continue;
             }
             if source.key == "oc/goal" || source.key == "oc/boxes" {
@@ -174,11 +173,11 @@ impl InstructionSet {
             }
             out.push(source.clone());
         }
-        if pin_memory
-            && let Some(pinned_memory) = self.sources.get("oc/memory")
-            && !out.iter().any(|source| source.key == "oc/memory")
+        if pin_project_boxes
+            && let Some(pinned_project_boxes) = self.sources.get("oc/project-boxes")
+            && !out.iter().any(|source| source.key == "oc/project-boxes")
         {
-            out.push(pinned_memory.clone());
+            out.push(pinned_project_boxes.clone());
         }
         // When `oc/boxes` or `oc/goal` is absent from `next` (every box deleted/expired
         // or goal cleared), stop re-injecting the stale pin so the prefix clears once
@@ -189,77 +188,44 @@ impl InstructionSet {
         out
     }
 
-    /// Whether the pinned `oc/memory` block may be carried forward based solely
-    /// on the freshly rendered sources.
+    /// Whether the pinned `oc/project-boxes` block still matches `next`.
     #[must_use]
-    pub fn memory_pin_holds(&self, next: &[InstructionSource]) -> bool {
-        let Some(pinned) = self.sources.get("oc/memory") else {
+    pub fn project_box_pin_holds(&self, next: &[InstructionSource]) -> bool {
+        let Some(pinned) = self.sources.get("oc/project-boxes") else {
             return true;
         };
-        let Some(candidate) = next.iter().find(|source| source.key == "oc/memory") else {
+        let Some(candidate) = next.iter().find(|source| source.key == "oc/project-boxes") else {
             return false;
         };
-        let fresh: BTreeSet<&str> = memory_lines(&candidate.text).collect();
-        memory_lines(&pinned.text).all(|line| fresh.contains(line))
+        let fresh: BTreeSet<&str> = rendered_box_keys(&candidate.text).collect();
+        rendered_box_keys(&pinned.text).all(|key| fresh.contains(key))
     }
 
-    /// Whether the pinned `oc/memory` block may be carried forward when
-    /// `live_ids` is the set of non-deleted memory IDs in the store.
-    ///
-    /// A memory that merely fell out of the top-8 FTS ranking on a new user
-    /// prompt is still live in the store, so keeping the pin avoids mutating
-    /// the 80k-token system prefix while novel hits are delivered at the tail.
+    /// Whether the pinned `oc/project-boxes` block still holds given every live
+    /// project-box key currently in the store.
     #[must_use]
-    pub fn memory_pin_holds_with_live_ids(
+    pub fn project_box_pin_holds_with_live_keys(
         &self,
         next: &[InstructionSource],
-        live_ids: &BTreeSet<String>,
+        live_keys: &BTreeSet<String>,
     ) -> bool {
-        if self.memory_pin_holds(next) {
+        if self.project_box_pin_holds(next) {
             return true;
         }
-        let Some(pinned) = self.sources.get("oc/memory") else {
+        let Some(pinned) = self.sources.get("oc/project-boxes") else {
             return true;
         };
-        let ids: Vec<&str> = memory_lines(&pinned.text)
-            .filter_map(memory_line_id)
-            .collect();
-        !ids.is_empty() && ids.into_iter().all(|id| live_ids.contains(id))
+        let keys: Vec<&str> = rendered_box_keys(&pinned.text).collect();
+        !keys.is_empty() && keys.into_iter().all(|key| live_keys.contains(key))
     }
 
-    /// Extract any newly retrieved memory lines in `next` that are not already
-    /// present in the epoch's pinned `oc/memory` source, so they can be
-    /// injected at the conversation tail without mutating the system prefix.
+    /// Extract tail supplements for in-session `oc/boxes` and `oc/goal`
+    /// changes within an active epoch so the model sees updated session/tree
+    /// box state or goal state without mutating the cached system prefix.
+    /// `oc/project-boxes` is initial-epoch only and never emits tail reminders.
     #[must_use]
-    pub fn memory_supplement(&self, next: &[InstructionSource]) -> Option<String> {
-        self.epoch_supplement(next, true)
-    }
-
-    /// Extract tail supplements for `oc/memory` and `oc/goal` changes within an
-    /// active epoch so the model sees newly retrieved memories and updated goal
-    /// state without mutating the cached system prefix.
-    #[must_use]
-    pub fn epoch_supplement(&self, next: &[InstructionSource], pin_memory: bool) -> Option<String> {
+    pub fn epoch_supplement(&self, next: &[InstructionSource]) -> Option<String> {
         let mut blocks = Vec::new();
-        if pin_memory
-            && let Some(pinned) = self.sources.get("oc/memory")
-            && let Some(candidate) = next.iter().find(|source| source.key == "oc/memory")
-            && candidate.text != pinned.text
-        {
-            let mut novel = Vec::new();
-            for line in candidate.text.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with("- [") && !pinned.text.contains(trimmed) {
-                    novel.push(trimmed);
-                }
-            }
-            if !novel.is_empty() {
-                blocks.push(format!(
-                    "<memory scope=\"supplement\">\n{}\n</memory>",
-                    novel.join("\n")
-                ));
-            }
-        }
         for key in ["oc/boxes", "oc/goal"] {
             if let Some(candidate) = next.iter().find(|source| source.key == key) {
                 let changed = self
@@ -328,22 +294,14 @@ impl InstructionSet {
     }
 }
 
-/// Every `- [...]` line rendered in a memory block, trimmed for comparison.
-///
-/// Rendering is the only thing both the pin and a fresh assembly share: the
-/// line carries the id in parentheses (`- [fact] text (mem_…)`), so comparing
-/// rendered lines detects a forgotten memory without re-reading the store.
-fn memory_lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("- ["))
-}
-
-fn memory_line_id(line: &str) -> Option<&str> {
-    let open = line.rfind(" (")?;
-    let rest = &line[open + 2..];
-    let id = rest.strip_suffix(')')?;
-    (!id.is_empty()).then_some(id)
+/// Every box key rendered in `- [...] {key} ({size} chars)…` lines.
+fn rendered_box_keys(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|line| {
+        let trimmed = line.trim();
+        let after_badge = trimmed.strip_prefix("- [")?.split_once("] ")?.1;
+        let key = after_badge.split(" (").next()?.trim();
+        (!key.is_empty()).then_some(key)
+    })
 }
 
 fn empty_boxes_notice(pinned_text: &str) -> String {
@@ -395,16 +353,20 @@ mod tests {
         let delta = set.commit(&[
             source(SourceKind::Builtins, "builtins", "date"),
             source(SourceKind::Skills, "skills", "new"),
-            source(SourceKind::Memory, "memory", "remember"),
+            source(
+                SourceKind::ProjectBoxes,
+                "oc/project-boxes",
+                "project-boxes",
+            ),
         ]);
         assert_eq!(delta.delta.len(), 2);
-        assert_eq!(delta.delta["memory"], hash_text("remember"));
+        assert_eq!(delta.delta["oc/project-boxes"], hash_text("project-boxes"));
         assert_eq!(delta.delta["skills"], hash_text("new"));
         assert!(!delta.delta.contains_key("builtins"));
-        assert_eq!(delta.text.as_deref(), Some("new\n\ndate\n\nremember"));
+        assert_eq!(delta.text.as_deref(), Some("new\n\ndate\n\nproject-boxes"));
 
         let removed = set.commit(&[source(SourceKind::Builtins, "builtins", "date")]);
-        assert_eq!(removed.delta["memory"], "removed");
+        assert_eq!(removed.delta["oc/project-boxes"], "removed");
         assert_eq!(removed.delta["skills"], "removed");
         assert_eq!(set.initial(), "date");
     }
@@ -426,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn stabilize_epoch_sources_pins_date_and_memory_and_extracts_supplement() {
+    fn stabilize_epoch_sources_pins_date_and_project_boxes_and_unpins_on_delete() {
         let initial = [
             source(
                 SourceKind::Builtins,
@@ -434,34 +396,54 @@ mod tests {
                 "Today's date is 2026-04-17 (UTC).",
             ),
             source(
-                SourceKind::Memory,
-                "oc/memory",
-                "<memory scope=\"project\">\n- [fact] alpha (mem_1)\n</memory>",
+                SourceKind::ProjectBoxes,
+                "oc/project-boxes",
+                "<boxes scope=\"project\" project=\"prj_1\">\n- [project] alpha (12 chars) — Alpha note\n</boxes>",
             ),
         ];
         let mut set = InstructionSet::new(&initial);
-        let next = [
+        let with_added = [
             source(
                 SourceKind::Builtins,
                 "date",
                 "Today's date is 2026-04-18 (UTC).",
             ),
             source(
-                SourceKind::Memory,
-                "oc/memory",
-                "<memory scope=\"project\">\n- [fact] alpha (mem_1)\n- [fact] beta (mem_2)\n</memory>",
+                SourceKind::ProjectBoxes,
+                "oc/project-boxes",
+                "<boxes scope=\"project\" project=\"prj_1\">\n- [project] alpha (12 chars) — Alpha note\n- [project] beta (10 chars) — Beta note\n</boxes>",
             ),
         ];
-        let supplement = set.memory_supplement(&next).expect("novel memory line");
-        assert!(supplement.contains("- [fact] beta (mem_2)"));
-        assert!(!supplement.contains("alpha"));
-
-        let stabilized = set.stabilize_epoch_sources(&next);
+        assert!(
+            set.epoch_supplement(&with_added).is_none(),
+            "project boxes must never emit tail <system-reminder> spam"
+        );
+        let stabilized = set.stabilize_epoch_sources(&with_added);
         let delta = set.commit(&stabilized);
         assert!(
             delta.delta.is_empty(),
-            "date rollover and memory churn must not mutate the cached prefix"
+            "date rollover and mid-epoch project additions keep the cached prefix pinned"
         );
+
+        let after_delete = [source(
+            SourceKind::Builtins,
+            "date",
+            "Today's date is 2026-04-18 (UTC).",
+        )];
+        let live_keys = BTreeSet::from(["beta".to_owned()]);
+        let pin = set.project_box_pin_holds_with_live_keys(&after_delete, &live_keys);
+        assert!(!pin, "deleted pinned project key must drop the pin");
+        assert!(
+            set.epoch_supplement(&after_delete).is_none(),
+            "deleted project boxes drop cleanly without emitting tail reminders"
+        );
+        let unpinned = set.stabilize_epoch_sources_with(&after_delete, pin);
+        let delta = set.commit(&unpinned);
+        assert_eq!(
+            delta.delta.get("oc/project-boxes").map(String::as_str),
+            Some("removed")
+        );
+        assert!(set.source("oc/project-boxes").is_none());
     }
 
     #[test]
@@ -473,7 +455,7 @@ mod tests {
         )];
         let mut set = InstructionSet::new(&initial);
         let next = Vec::new();
-        let supplement = set.epoch_supplement(&next, true).expect("empty notice");
+        let supplement = set.epoch_supplement(&next).expect("empty notice");
         assert!(supplement.contains("<boxes root=\"ses_r\" status=\"empty\"/>"));
 
         let stabilized = set.stabilize_epoch_sources(&next);
@@ -483,6 +465,6 @@ mod tests {
             Some("removed")
         );
         assert!(set.source("oc/boxes").is_none());
-        assert!(set.epoch_supplement(&next, true).is_none());
+        assert!(set.epoch_supplement(&next).is_none());
     }
 }

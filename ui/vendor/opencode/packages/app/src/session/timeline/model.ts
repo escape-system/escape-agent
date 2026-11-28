@@ -2,6 +2,7 @@ import { createMemo, createResource, type Accessor } from "solid-js"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { useData } from "@/runtime/server/current"
 import { getSessionMessageHandoff } from "@/session/handoff"
+import { sessionParentID } from "@/shell/routes/session"
 import type { SessionModel } from "../model"
 
 const leadingTurnPageDelay = 200
@@ -20,7 +21,7 @@ export function createTimelineModel(input: { session: Pick<SessionModel, "identi
     async (id) => {
       if (!id) return
       const owner = input.session.ownership.capture()
-      const child = !!data.session.get(id)?.parentID
+      const child = !!sessionParentID(data.session.get(id))
       const uncached = data.session.message.list(id).length === 0
       const messageHydrate = (data.session.message as { hydrate?: (sessionID: string) => Promise<void> }).hydrate
       const pendingHydrate = (data.session.pending as { hydrate?: (sessionID: string) => Promise<void> }).hydrate

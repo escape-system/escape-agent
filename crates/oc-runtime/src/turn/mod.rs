@@ -228,7 +228,7 @@ pub(crate) async fn run_execution(
         .expect("subagent state")
         .clear_queue_ids_seen(session);
 
-    let mut turn = match runtime.resolve_turn(&info, &directory).await {
+    let mut turn = match runtime.resolve_turn(&info, &directory) {
         Ok(turn) => turn,
         Err(error) => {
             runtime
@@ -272,8 +272,6 @@ pub(crate) async fn run_execution(
         .expect("subagent state")
         .clear_queue_ids_seen(session);
     let outcome = outcome?;
-    // A step-limited turn still answered on its final, tool-less request; it is
-    // treated like a success for memory/scribe, but settles with the qualifier.
     let answered = matches!(
         outcome,
         ExecutionOutcome::Succeeded | ExecutionOutcome::StepLimited { .. }
@@ -288,14 +286,10 @@ pub(crate) async fn run_execution(
             cancel,
         )
         .await;
-        runtime.touch_memory(&turn.memory_ids).await;
     }
     runtime
         .settle(session, &directory, outcome, &handle.terminal)
         .await?;
-    if answered {
-        runtime.spawn_scribe(session, &stats).await;
-    }
     Ok(())
 }
 

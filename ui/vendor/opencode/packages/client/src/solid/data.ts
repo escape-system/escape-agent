@@ -351,6 +351,16 @@ export function createData(config: CreateDataInput) {
   const knownChildren = new Set<string>()
   const snapshotActive = new Set<string>()
 
+  function sessionPeerID(metadata: unknown): string | undefined {
+    if (!metadata || typeof metadata !== "object") return undefined
+    const peer = (metadata as { peerID?: unknown }).peerID
+    return typeof peer === "string" && peer.trim() ? peer.trim() : undefined
+  }
+
+  function effectiveParentID(session: { parentID?: string; metadata?: unknown } | undefined): string | undefined {
+    return session?.parentID ?? sessionPeerID(session?.metadata)
+  }
+
   function isSettledSessionInfo(session: SessionInfo | undefined): boolean {
     if (!session) return false
     if (session.time?.archived !== undefined) return true
@@ -372,7 +382,7 @@ export function createData(config: CreateDataInput) {
   function reconcileSessionActiveFromInfo(sessions: SessionInfo[]) {
     for (const session of sessions) {
       if (!session?.id) continue
-      if (session.parentID) knownChildren.add(session.id)
+      if (effectiveParentID(session)) knownChildren.add(session.id)
       if (!isSettledSessionInfo(session)) continue
       if (activeUpdates && activeUpdates.get(session.id) === "running") continue
       if (store.session.active[session.id] === "running") setSessionActive(session.id, "idle")
@@ -730,13 +740,13 @@ export function createData(config: CreateDataInput) {
   // ancestor.
   function resolveRoot(sessionID: string) {
     let current = sessionID
-    let parentID = store.session.info[sessionID]?.parentID
+    let parentID = effectiveParentID(store.session.info[sessionID])
     const seen = new Set([sessionID])
     while (parentID) {
       if (seen.has(parentID)) break
       seen.add(parentID)
       current = parentID
-      parentID = store.session.info[parentID]?.parentID
+      parentID = effectiveParentID(store.session.info[parentID])
     }
     return current
   }
@@ -901,7 +911,7 @@ export function createData(config: CreateDataInput) {
               const parentSyncs = new Set<string>(loadedFamilies)
               for (const rootID of loadedFamilies) {
                 for (const memberID of store.session.family[rootID] ?? []) {
-                  const parentID = store.session.info[memberID]?.parentID
+                  const parentID = effectiveParentID(store.session.info[memberID])
                   if (parentID) parentSyncs.add(parentID)
                 }
               }
@@ -936,7 +946,7 @@ export function createData(config: CreateDataInput) {
         sessionOutbox.delete(event.data.sessionID)
         result.session.invalidate(event.data.sessionID)
         refresh(() => result.session.sync(event.data.sessionID))
-        const parentID = event.data.parentID
+        const parentID = event.data.parentID ?? sessionPeerID(event.data.metadata)
         if (parentID) {
           knownChildren.add(event.data.sessionID)
           result.session.invalidate(parentID)
@@ -1830,7 +1840,7 @@ export function createData(config: CreateDataInput) {
       cost(sessionID: string) {
         const session = store.session.info[sessionID]
         if (!session) return 0
-        if (session.parentID) return session.cost
+        if (effectiveParentID(session)) return session.cost
         return (store.session.family[sessionID] ?? [sessionID]).reduce(
           (total, id) => total + (store.session.info[id]?.cost ?? 0),
           0,
@@ -2150,7 +2160,8 @@ export function createData(config: CreateDataInput) {
             const touched = new Set<string>()
             messageUpdates.set(sessionID, touched)
             try {
-              const isChildSession = knownChildren.has(sessionID) || !!store.session.info[sessionID]?.parentID
+              const isChildSession =
+                knownChildren.has(sessionID) || !!effectiveParentID(store.session.info[sessionID])
               const baseLimit = config.initialMessageLimit?.() ?? messagePageLimit
               const response = await api().message.list({
                 sessionID,

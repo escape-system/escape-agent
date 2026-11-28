@@ -36,7 +36,7 @@ import { tabKey, useTabs } from "@/shell/tabs/tabs"
 import { useSettingsSurface } from "@/settings/surface"
 import { pathKey } from "@/workspaces/path-key"
 import { isProjectDirectory, workspaceDirectories } from "@/workspaces/paths"
-import { sessionHref } from "@/shell/routes/session"
+import { sessionHref, sessionParentID } from "@/shell/routes/session"
 import { showToast } from "@/shell/notifications/toast"
 import { sessionTitle } from "./title"
 import { SessionHeaderSeparator } from "./header/separator"
@@ -468,7 +468,7 @@ export function SessionAncestorTrail(props: {
           language.t("session.tab.session"),
         direct: id === props.parentID,
       })
-      id = info?.parentID
+      id = sessionParentID(info)
     }
 
     return path
@@ -523,7 +523,8 @@ export function useOpenSessionRoute() {
         (item.sessionId === from || item.routeSessionId === from),
     )
 
-    if (tab?.type === "session") tabs.rememberSessionRoute(tab, id, server.ctx.data.session.get(id)?.parentID)
+    if (tab?.type === "session")
+      tabs.rememberSessionRoute(tab, id, sessionParentID(server.ctx.data.session.get(id)))
     navigate(sessionHref(server.key, id), reveal ? { state: { reveal } } : undefined)
   }
 }
@@ -550,7 +551,8 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
   })
 
   const parentID = createMemo(() => {
-    if (props.session?.parentID) return props.session.parentID
+    const directParent = sessionParentID(props.session)
+    if (directParent) return directParent
     const current = tab()
 
     if (current?.type !== "session" || current.routeSessionId !== props.sessionID) return

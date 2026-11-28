@@ -14,14 +14,13 @@ use oc_llm::{
     Catalog, FailureKind, LlmClient, LlmError, LlmEvent, LlmRequest, LlmStream, Role,
     SharedLlmClient, Usage,
 };
-use oc_memory::{BoxFuture as MemoryFuture, MemoryError, ScribeModel};
 use oc_observer::{
     ObserverConfig, ObserverEngine, ObserverError, ObserverModel, ObserverNotice, ObserverNotifier,
     RepairExecutor, SystemClock,
 };
 use oc_runtime::{
     EventSink, ModelClient, PermissionAsk, PermissionDecision, PermissionHandler, Runtime,
-    RuntimeConfig, StoreGoalStore, SubagentTools,
+    RuntimeConfig, ScribeError, ScribeFuture, ScribeModel, StoreGoalStore, SubagentTools,
 };
 use oc_store::{
     Delivery, MessageQuery, NewInbox, NewSession, NewSessionTree, Order, SessionQuery, Store,
@@ -295,7 +294,7 @@ impl FakeScribe {
 }
 
 impl ScribeModel for FakeScribe {
-    fn complete<'a>(&'a self, prompt: &'a str) -> MemoryFuture<'a, Result<String, MemoryError>> {
+    fn complete<'a>(&'a self, prompt: &'a str) -> ScribeFuture<'a, Result<String, ScribeError>> {
         self.prompts
             .lock()
             .expect("prompts")
@@ -489,12 +488,7 @@ impl Harness {
         Runtime::new_with_model_client(self.config.clone(), Arc::clone(&self.model) as _)
     }
 
-    pub(crate) fn attach_memory(mut self, memory: Arc<oc_memory::MemoryService>) -> Self {
-        self.runtime = self.runtime.clone().with_memory(memory);
-        self
-    }
-
-    pub(crate) fn attach_scribe(mut self, scribe: Arc<dyn oc_memory::ScribeModel>) -> Self {
+    pub(crate) fn attach_scribe(mut self, scribe: Arc<dyn ScribeModel>) -> Self {
         self.runtime = self.runtime.clone().with_scribe(scribe);
         self
     }

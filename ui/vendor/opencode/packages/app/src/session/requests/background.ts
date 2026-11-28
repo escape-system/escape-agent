@@ -7,6 +7,7 @@ import type {
 } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { createMemo } from "solid-js"
+import { sessionParentID } from "@/shell/routes/session"
 
 // `started` is when the work began running: the latest call's run time, the child session's creation, or the shell's
 // start. A subagent's `partID` names the call that still blocks the run.
@@ -95,7 +96,7 @@ export function createSessionBackground(input: {
     if (!id) return []
     const current = history()
     const sessions = input.sessions()
-    const parents = new Map(sessions.map((info) => [info.id, info.parentID]))
+    const parents = new Map(sessions.map((info) => [info.id, sessionParentID(info)]))
 
     const descends = (sessionID: string) => {
       const seen = new Set<string>()
@@ -114,7 +115,7 @@ export function createSessionBackground(input: {
     const calls = current.blocking.flatMap((item) => (item.type === "subagent" ? [item] : []))
 
     const child = (item: (typeof calls)[number], info: SessionInfo) =>
-      item.id ? info.id === item.id : !!item.label && info.parentID === id && info.title === item.label
+      item.id ? info.id === item.id : !!item.label && sessionParentID(info) === id && info.title === item.label
 
     const running = sessions.flatMap((info): Subagent[] => {
       if (input.status(info.id) !== "running" || !descends(info.id)) return []

@@ -99,6 +99,21 @@ pub trait EditDiagnosticsHook: Send + Sync {
     async fn after_edit(&self, root: &std::path::Path, files: &[String]) -> PostEditDiagnostics;
 }
 
+/// Boxed future returned by [`ScribeModel`].
+pub type ScribeFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Failure returned by a host-supplied [`ScribeModel`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScribeError {
+    #[error("scribe model failed: {0}")]
+    Model(String),
+}
+
+/// Host-supplied one-shot text completion used by the `digest` tool.
+pub trait ScribeModel: Send + Sync {
+    fn complete<'a>(&'a self, prompt: &'a str) -> ScribeFuture<'a, Result<String, ScribeError>>;
+}
+
 /// Construction inputs for [`crate::Runtime`].
 #[derive(Clone)]
 pub struct RuntimeConfig {

@@ -19,7 +19,7 @@ pub(super) async fn build_tree(
     for node in nodes {
         if node.id == root {
             root_node = Some(node);
-        } else if let Some(parent) = node.parent_id.clone() {
+        } else if let Some(parent) = node.parent_id.clone().or_else(|| node.peer_id.clone()) {
             by_parent.entry(parent).or_default().push(node);
         }
     }
@@ -61,7 +61,7 @@ pub(super) async fn build_tree(
                 break;
             }
             let id = child.id.clone();
-            let parent_id = child.parent_id.clone();
+            let parent_id = child.parent_id.clone().or_else(|| child.peer_id.clone());
             rows.push(row_of(child, parent_id));
             queue.push_back(id);
         }
@@ -118,6 +118,14 @@ pub(crate) fn flight_strip(
 fn retryable_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "read" | "glob" | "grep" | "lsp" | "digest" | "roster" | "memory_search"
+        "read"
+            | "glob"
+            | "grep"
+            | "lsp"
+            | "digest"
+            | "roster"
+            | "box_list"
+            | "box_read"
+            | "box_search"
     )
 }

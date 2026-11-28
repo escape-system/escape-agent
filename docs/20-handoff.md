@@ -33,7 +33,7 @@ Wire compatibility is defined by `../opencode/packages/protocol/openapi.json` an
   shell manager + PTY, credential/integration and worktree. Anything missing
   answers a truthful `501`/`503`.
 - The upstream web app builds into `web/dist` and is served by the Rust server.
-  Settings tabs (memory/goals/observer/subagents/lanes) and session agent panels
+  Settings tabs (boxes/goals/observer/subagents/lanes) and session agent panels
   (subagent tree, peer drawer, observer repairs/budget, goal chip, lane pill) are
   in the built bundle.
 - Real-provider E2E was exercised through the binary against an
@@ -45,20 +45,20 @@ Wire compatibility is defined by `../opencode/packages/protocol/openapi.json` an
 | Layer | State |
 |---|---|
 | `oc-types` | full wire model + typed event payloads |
-| `oc-store` | SQLite WAL, sessions/messages/inbox/events, memory FTS, projects (registered from `LocationRef`), goals/observations/repairs, subagent tree, forms, schedules, snapshots, instruction entries, saved permissions, lane tickets, credentials, worktrees |
+| `oc-store` | SQLite WAL, sessions/messages/inbox/events, 3-scope context boxes (`tree`/`session`/`project`), projects (registered from `LocationRef`), goals/observations/repairs, subagent tree, forms, schedules, snapshots, instruction entries, saved permissions, lane tickets, credentials, worktrees |
 | `oc-config` | discovery/JSONC/V1 aliases, agents, permissions, skills, commands, AGENTS.md |
 | `oc-llm` | embedded models.dev snapshot, catalog/resolve, OpenAI/Anthropic/Gemini streaming, retries |
-| `oc-runtime` | session actors, turn loop, tools + permissions, compaction, cancellation/recovery, memory, observer strips, subagents, digest, goal/skill/lane tools, lane runner, stored-credential key injection |
+| `oc-runtime` | session actors, turn loop, tools + permissions, compaction, cancellation/recovery, context boxes (including initial-epoch project-box index & intra-turn instruction refresh), observer strips, subagents, digest (`ScribeModel`), goal/skill/lane tools, lane runner, stored-credential key injection |
 | `oc-tools` | read/write/edit/patch/glob/grep/shell/todowrite/webfetch + registry merge |
 | `oc-mcp` / `oc-lsp` | stdio+HTTP MCP with cached tool provider; LSP supervisor with `lsp`/`lsp_diagnostics` tools |
 | `oc-plugin` | native registry + JSON-RPC stdio sidecar |
-| `oc-memory` / `oc-observer` | scoped retrieval/tools, scribe library + CLI LLM scribe (digest and auto-scribe), strict observer + goal machine + repairs + persisted goal transitions |
+| `oc-observer` | strict observer + goal machine + repairs + persisted goal transitions |
 | `oc-subagents` / `oc-lanes` / `oc-pty` | tree policy, lane scheduler, ConPTY |
-| `oc-server` | HTTP/SSE/WS, auth, static, routes above; available-provider filtering, integration catalog, fs/list picker navigation |
-| `oc-cli` | `serve` with store/config/catalog, runtime, memory + LLM scribe (`digest_model`), observer, MCP/LSP, PTY, plugins, lanes, schedule runner |
+| `oc-server` | HTTP/SSE/WS, auth, static, routes above (including `/api/experimental/boxes`); available-provider filtering, integration catalog, fs/list picker navigation |
+| `oc-cli` | `serve` with store/config/catalog, runtime, LLM scribe (`ScribeModel` via `digest_model` for subagent `digest`), observer, MCP/LSP, PTY, plugins, lanes, schedule runner |
 | UI | vendored upstream app source (`ui/vendor/opencode`, MIT, already contains `ui/patches/0001`–`0004`); `ui/build.sh`/`build.ps1` install frozen, build `@opencode/app`, replace `web/dist`, and run `ui/verify-dist.mjs` |
 
-Sessions, messages, parts, inbox, events, projects, memory, goals, schedules,
+Sessions, messages, parts, inbox, events, projects, context boxes, goals, schedules,
 snapshots, credentials, worktrees and lane tickets all live in one SQLite file.
 Resolution: `--db` / `$OPENCODE_DB`, else `$OPENCODE_DATA_DIR/opencode.db`, else
 `$XDG_DATA_HOME/opencode/opencode.db`, else `$HOME/.local/share/opencode/opencode.db`,

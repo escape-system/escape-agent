@@ -13,7 +13,7 @@ use super::digest::{DIGEST_ANCESTOR_STEPS, MAX_ANCESTOR_STEPS};
 fn node_from_row(row: &SessionNodeRow) -> oc_subagents::SessionNode {
     oc_subagents::SessionNode {
         id: row.id.clone(),
-        parent_id: row.parent_id.clone(),
+        parent_id: row.peer_id.clone().or_else(|| row.parent_id.clone()),
         root_id: row.root_id.clone(),
         depth: row.depth,
         role: Role::from_column(&row.role).unwrap_or(Role::Subagent),
@@ -75,7 +75,7 @@ pub(super) async fn authorize_digest(
         .session_node(target)
         .await
         .map_err(|error| store_error(&error))?
-        .and_then(|row| row.parent_id);
+        .and_then(|row| row.peer_id.or(row.parent_id));
     for _ in 0..DIGEST_ANCESTOR_STEPS {
         let Some(current) = cursor.take() else {
             break;
@@ -87,7 +87,7 @@ pub(super) async fn authorize_digest(
             .session_node(&current)
             .await
             .map_err(|error| store_error(&error))?
-            .and_then(|row| row.parent_id);
+            .and_then(|row| row.peer_id.or(row.parent_id));
     }
     let caller_node = load_node(runtime, caller).await?;
     if caller_node.role == Role::Coordinator {
@@ -128,7 +128,7 @@ pub(super) async fn load_tree(
             else {
                 break;
             };
-            cursor.clone_from(&row.parent_id);
+            cursor = row.peer_id.clone().or_else(|| row.parent_id.clone());
             tree.insert(current, node_from_row(&row));
         }
     }

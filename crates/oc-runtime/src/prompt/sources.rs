@@ -2,7 +2,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use oc_config::{ConfigService, Effect};
-use oc_memory::{DEFAULT_TOKEN_BUDGET, MemoryService, RetrieveRequest};
 use serde_json::Value;
 
 use crate::instructions::{InstructionSource, SourceKind};
@@ -35,52 +34,56 @@ pub fn builtin_sources(directory: &str) -> Vec<InstructionSource> {
 #[derive(Debug, Clone, Copy)]
 pub struct InstructionContext<'a> {
     pub config: &'a ConfigService,
-    /// Attached memory service, when the host configured one.
-    pub memory: Option<&'a MemoryService>,
     pub agent_id: &'a str,
     pub project_id: &'a str,
     pub session_id: &'a str,
     /// Root session id for the session tree (`session_id` at the root).
     pub root_id: &'a str,
-    /// Session depth; the session memory scope is visible only below the root.
+    /// Session depth; cross-session project boxes are indexed only for the
+    /// main/root model (`depth == 0`) at epoch start.
     pub depth: u32,
-    /// Last user text for memory retrieval.
-    pub query: &'a str,
-    /// Skill ids already loaded in this session.
-    pub skill_ids: &'a [String],
     pub directory: &'a str,
     /// Active goal for the session root, when the store has one.
     pub goal: Option<&'a oc_observer::GoalSnapshot>,
-    /// Live context boxes of the session tree, rendered as `oc/boxes`.
+    /// Live in-session context boxes of the session tree, rendered as `oc/boxes`.
     pub boxes: Option<&'a [Value]>,
+    /// Live cross-session project boxes, rendered as `oc/project-boxes` for `depth == 0`.
+    pub project_boxes: Option<&'a [Value]>,
 }
 
-/// Instruction sources plus the ids of the memories that were rendered.
+/// Assembled instruction sources in canonical order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstructionAssembly {
     pub sources: Vec<InstructionSource>,
-    /// Memory ids in block order; touched once when the turn succeeds.
-    pub memory_ids: Vec<String>,
 }
 
 /// Instruction sources for this request in canonical order.
-///
-/// Discovery files are resolved from the session directory
-/// (`ConfigService::instructions_for`) and re-read from the recorded paths so an
-/// edited `AGENTS.md` is visible on the next turn without rebuilding the config
-/// snapshot. The skill index is re-scanned on every turn for the same reason.
-/// Memory retrieval is the only async step; a retrieval failure is logged and
-/// the block is omitted rather than failing the turn.
 pub async fn instruction_sources(context: &InstructionContext<'_>) -> Vec<InstructionSource> {
     assemble_instructions(context).await.sources
 }
 
-/// Resolve every cache-stable instruction source, including memory ids.
+/// Resolve every cache-stable instruction source.
 pub async fn assemble_instructions(context: &InstructionContext<'_>) -> InstructionAssembly {
     let mut sources = discovery_sources(context.config, context.directory);
     sources.extend(builtin_sources(context.directory));
     if let Some(skill) = skill_source(context.config, context.agent_id, context.directory) {
         sources.push(skill);
+    }
+    if context.depth == 0
+        && let Some(project_boxes) = context.project_boxes
+    {
+        let text = crate::context_box::render_project_box_index(
+            context.project_id,
+            project_boxes,
+            crate::context_box::BOX_INDEX_MAX,
+        );
+        if !text.trim().is_empty() {
+            sources.push(InstructionSource::new(
+                SourceKind::ProjectBoxes,
+                "oc/project-boxes",
+                text,
+            ));
+        }
     }
     if let Some(goal) = context.goal {
         let text = crate::goal::render_goal(goal);
@@ -99,21 +102,10 @@ pub async fn assemble_instructions(context: &InstructionContext<'_>) -> Instruct
         }
     }
 
-    let mut memory_ids = Vec::new();
-    if let Some(memory) = context.memory
-        && let Some((source, ids)) = memory_source(memory, context).await
-    {
-        memory_ids = ids;
-        sources.push(source);
-    }
-
     sources.sort_by(|left, right| {
         (left.kind, left.key.as_str()).cmp(&(right.kind, right.key.as_str()))
     });
-    InstructionAssembly {
-        sources,
-        memory_ids,
-    }
+    InstructionAssembly { sources }
 }
 
 fn discovery_sources(config: &ConfigService, directory: &str) -> Vec<InstructionSource> {
@@ -191,70 +183,6 @@ fn escape_xml(text: &str) -> String {
         }
     }
     escaped
-}
-
-async fn memory_source(
-    memory: &MemoryService,
-    context: &InstructionContext<'_>,
-) -> Option<(InstructionSource, Vec<String>)> {
-    let mut scopes = vec![
-        ("global".to_owned(), None),
-        ("project".to_owned(), Some(context.project_id.to_owned())),
-        ("agent".to_owned(), Some(context.agent_id.to_owned())),
-    ];
-    if context.depth > 0 {
-        scopes.push(("session".to_owned(), Some(context.root_id.to_owned())));
-        if context.session_id != context.root_id {
-            scopes.push(("session".to_owned(), Some(context.session_id.to_owned())));
-        }
-    }
-
-    let request = RetrieveRequest {
-        scopes,
-        query: memory_query(context.query, context.goal, context.skill_ids),
-        kinds: Vec::new(),
-        tags: Vec::new(),
-        limit: 8,
-        token_budget: DEFAULT_TOKEN_BUDGET,
-    };
-    match memory.retrieve(request).await {
-        Ok(block) if !block.text.trim().is_empty() => Some((
-            InstructionSource::new(SourceKind::Memory, "oc/memory", block.text),
-            block.ids,
-        )),
-        Ok(_) => None,
-        Err(error) => {
-            tracing::warn!(error = %error, "memory retrieval failed; omitting the memory block");
-            None
-        }
-    }
-}
-
-fn memory_query(
-    last_user: &str,
-    goal: Option<&oc_observer::GoalSnapshot>,
-    skill_ids: &[String],
-) -> String {
-    let mut query: String = last_user.trim().chars().take(400).collect();
-    let trimmed = query.trim_end().len();
-    query.truncate(trimmed);
-    if let Some(objective) = goal
-        .map(|goal| goal.objective.trim())
-        .filter(|objective| !objective.is_empty())
-    {
-        if !query.is_empty() {
-            query.push(' ');
-        }
-        let goal_text: String = objective.chars().take(200).collect();
-        query.push_str(goal_text.trim_end());
-    }
-    if !skill_ids.is_empty() {
-        if !query.is_empty() {
-            query.push(' ');
-        }
-        query.push_str(&skill_ids.join(" "));
-    }
-    query
 }
 
 fn utc_date() -> String {

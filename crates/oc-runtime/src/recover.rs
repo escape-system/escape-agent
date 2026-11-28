@@ -205,7 +205,10 @@ impl Runtime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let Some(parent) = coordinator.or_else(|| node.parent_id.clone()) else {
+        let Some(parent) = coordinator
+            .or_else(|| node.peer_id.clone())
+            .or_else(|| node.parent_id.clone())
+        else {
             return Ok(());
         };
         let parent_messages = self.list_all_messages(&parent).await?;
@@ -342,8 +345,9 @@ fn order_children_first(sessions: &mut [Value]) {
         .filter_map(|session| {
             let id = session.get("id").and_then(Value::as_str)?.to_owned();
             let parent = session
-                .get("parentID")
+                .pointer("/metadata/peerID")
                 .and_then(Value::as_str)
+                .or_else(|| session.get("parentID").and_then(Value::as_str))
                 .map(str::to_owned);
             Some((id, parent))
         })

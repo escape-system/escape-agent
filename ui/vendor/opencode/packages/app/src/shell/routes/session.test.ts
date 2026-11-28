@@ -33,6 +33,17 @@ describe("session routes", () => {
     ).toBe(sessions.root)
   })
 
+  test("resolves the root session across peerID links", async () => {
+    const sessions: Record<string, { id: string; parentID?: string; metadata?: unknown }> = {
+      worker: { id: "worker", parentID: "root", metadata: { coordinatorID: "org" } },
+      org: { id: "org", metadata: { peerID: "root" } },
+      root: { id: "root" },
+    }
+
+    expect(await rootSession(sessions.org, async (id) => sessions[id]!)).toBe(sessions.root)
+    expect(await rootSession(sessions.worker, async (id) => sessions[id]!)).toBe(sessions.root)
+  })
+
   test("rejects a parent cycle", async () => {
     const sessions: Record<string, { id: string; parentID?: string }> = {
       child: { id: "child", parentID: "parent" },

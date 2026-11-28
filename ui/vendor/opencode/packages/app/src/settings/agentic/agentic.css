@@ -1,4 +1,4 @@
-/* Additive settings pages share the existing settings styles; only long memory text needs a break hint. */
-[data-testid="settings-memory-item"] {
+/* Additive settings pages share the existing settings styles; long box text needs a break hint. */
+[data-testid="settings-boxes-item"] {
   overflow-wrap: anywhere;
 }

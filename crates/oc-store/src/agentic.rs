@@ -12,7 +12,8 @@ use crate::db::{Store, in_tx, now_ms};
 use crate::error::StoreError;
 
 const NODE_COLUMNS: &str = "id, parent_id, root_id, depth, role, spawn_allowed, child_count, \
-agent, model, time_busy, time_idle, idle_outcome, time_archived, time_suspended, idle_reason";
+agent, model, time_busy, time_idle, idle_outcome, time_archived, time_suspended, idle_reason, \
+json_extract(metadata, '$.peerID')";
 const GOAL_COLUMNS: &str = "id, root_id, objective, criteria, status, rounds, stalls, \
 last_progress, evidence, model, time_created, time_updated";
 const OBSERVATION_COLUMNS: &str = "id, root_id, session_id, tool_call_id, tool, why, expect_s, \
@@ -48,6 +49,9 @@ pub struct SessionNodeRow {
     /// grammar (`step limit reached after N steps`) for an answered turn whose
     /// budget ran out. `None` for every other outcome.
     pub idle_reason: Option<String>,
+    /// Logical peer session (`metadata.peerID`) when placed beside a caller
+    /// (`spawn.attach = "peer"`) instead of beneath it.
+    pub peer_id: Option<String>,
 }
 
 /// A goal to start for a root session.
@@ -169,7 +173,27 @@ impl Store {
         .await
     }
 
-    /// Loads `root_id` and its descendants in a single query, capped at `limit`.
+    /// Lists peer sessions linked to `id` via `metadata.peerID`, oldest first.
+    pub async fn peers(&self, id: &str) -> Result<Vec<SessionNodeRow>, StoreError> {
+        let id = id.to_owned();
+        self.read(move |connection| {
+            let sql = format!(
+                "SELECT {NODE_COLUMNS} FROM session_v2
+                 WHERE json_extract(metadata, '$.peerID') = ?1
+                 ORDER BY time_created ASC, id ASC"
+            );
+            let mut statement = connection.prepare(&sql)?;
+            let mut rows = statement.query([&id])?;
+            let mut items = Vec::new();
+            while let Some(row) = rows.next()? {
+                items.push(node_row(row)?);
+            }
+            Ok(items)
+        })
+        .await
+    }
+
+    /// Loads `root_id`, its descendants, and attached peers in a single query, capped at `limit`.
     pub async fn session_tree(
         &self,
         root_id: &str,
@@ -182,7 +206,10 @@ impl Store {
                 "WITH RECURSIVE tree(id) AS (
                      SELECT id FROM session_v2 WHERE id = ?1
                      UNION
-                     SELECT s.id FROM session_v2 s JOIN tree t ON s.parent_id = t.id
+                     SELECT s.id FROM session_v2 s
+                     JOIN tree t
+                       ON s.parent_id = t.id
+                       OR json_extract(s.metadata, '$.peerID') = t.id
                  )
                  SELECT {NODE_COLUMNS} FROM session_v2
                  WHERE id IN (SELECT id FROM tree LIMIT ?2)
@@ -657,6 +684,7 @@ fn node_row(row: &Row<'_>) -> Result<SessionNodeRow, StoreError> {
     let archived: Option<i64> = row.get(12)?;
     let suspended: Option<i64> = row.get(13)?;
     let idle_reason: Option<String> = row.get(14)?;
+    let peer_id: Option<String> = row.get(15)?;
     Ok(SessionNodeRow {
         status: node_status(archived, busy, idle, outcome.as_deref(), suspended),
         root_id: root_id.unwrap_or_else(|| id.clone()),
@@ -670,6 +698,9 @@ fn node_row(row: &Row<'_>) -> Result<SessionNodeRow, StoreError> {
         model: model.and_then(|raw| compact_model(&raw)),
         idle_reason: idle_reason
             .filter(|reason| crate::session::keeps_idle_reason(outcome.as_deref(), reason)),
+        peer_id: peer_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty()),
     })
 }
 

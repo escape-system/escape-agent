@@ -12,6 +12,7 @@ import { useSessionLayout } from "./session-layout"
 import { createSessionOwnership } from "./session-ownership"
 import { useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
+import { sessionParentID } from "@/shell/routes/session"
 import type { ServerCtx } from "@/runtime/server/runtime"
 
 const emptyMessages: SessionMessageInfo[] = []
@@ -36,7 +37,7 @@ export function useSessionModel() {
   })
 
   const parentID = createMemo(() => {
-    const current = info()?.parentID
+    const current = sessionParentID(info())
 
     if (current) return current
     const id = sessionID()

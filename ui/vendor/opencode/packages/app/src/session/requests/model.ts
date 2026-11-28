@@ -12,6 +12,7 @@ import { createWebSearchRequest } from "./websearch"
 import { createSessionBackground } from "@/session/requests/background"
 import { createSteerBackground } from "@/session/requests/steer-background"
 import { useData } from "@/runtime/server/current"
+import { sessionParentID } from "@/shell/routes/session"
 
 export function createSessionRequestModel() {
   const params = useParams()
@@ -125,7 +126,7 @@ export function createSessionRequestModel() {
   const primary = () => {
     const id = params.id
 
-    return !!id && !data.session.get(id)?.parentID
+    return !!id && !sessionParentID(data.session.get(id))
   }
 
   const running = createSessionBackground({

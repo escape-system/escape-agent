@@ -245,7 +245,6 @@ Rules:
   "subagents": { /* see 05 */ },
   "observer":  { /* see 08 */ },
   "goal":      { /* see 08 */ },
-  "memory":    { "embedding": {"model": null}, "auto_scribe": true, "max_tokens": 800 },
   "lsp_install": false,
   "lanes":     { "cargo": 1, "node": 1, "network": 4, "gpu": 1, "default": 8 },
   "events":    { "persist": true }
@@ -253,8 +252,9 @@ Rules:
 ```
 
 These are served in `GET /api/config`. `shell`, `subagents`, `observer`,
-`goal`, `memory`, `lanes`, `lsp_install`, `events` and `models` are written via
-`PATCH /api/experimental/config` ([02](02-protocol.md)); unknown keys in a
+`goal`, `lanes`, `lsp_install`, `events` and `models` are written via
+`PATCH /api/experimental/config` ([02](02-protocol.md)) (legacy `memory` keys are
+accepted and ignored without failing load/patch); unknown keys in a
 config document are preserved and ignored, never rejected. `models` also has a
 typed writer, `PUT /api/config/models` ([02](02-protocol.md)), which validates
 every ref first and answers 400 `InvalidRequestError` (`invalid_model: <ref>`)

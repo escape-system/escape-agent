@@ -37,46 +37,37 @@
 //!
 //! # Host wiring
 //!
-//! Memory is optional and additive; `RuntimeConfig` is unchanged.
+//! Project-scoped and session-scoped knowledge uses unified context boxes
+//! (`docs/25-context-boxes.md`), persisted in [`oc_store::Store`] and exposed
+//! via [`BoxTools`].
 //!
-//! ```no_run
-//! # use std::sync::Arc;
-//! # use oc_runtime::{Runtime, RuntimeConfig};
-//! # fn wire(config: RuntimeConfig) -> Runtime {
-//! let memory = Arc::new(oc_memory::MemoryService::new(Arc::clone(&config.store)));
-//! Runtime::new(config).with_memory(memory)
-//! # }
-//! ```
-//!
-//! The CLI builds one [`oc_memory::MemoryService`] over the same
-//! [`oc_store::Store`] as the runtime and attaches it with
-//! [`Runtime::with_memory`]. The service supplies the `oc/memory` instruction
-//! source and the four `memory_*` tools merged into the per-session registry.
-//!
-//! The scribe model is host-owned: adapt an `oc-llm` one-shot completion to
-//! [`oc_memory::ScribeModel`] and pass it to [`Runtime::with_scribe`]. Until
-//! that adapter exists the runtime simply skips the scribe.
+//! The scribe model used by `digest` is host-owned: adapt an `oc-llm`
+//! one-shot completion to [`ScribeModel`] and pass it to
+//! [`Runtime::with_scribe`].
 //!
 //! # Subagent tools
 //!
-//! Every session turn merges [`SubagentTools`] into the registry after the
-//! memory tools: `subagent`, `talk`, `roster`, `session_write` and `digest`.
-//! Spawning, messaging and writing are decided by `oc_subagents::Policy` with
-//! the `subagents` config section; spawn and sibling rate budgets plus the
-//! digest cache live in the runtime. Background children report back through a
-//! synthetic parent message carrying `metadata.source="subagent"`.
+//! Every session turn merges [`SubagentTools`] into the registry: `subagent`,
+//! `talk`, `roster`, `session_write` and `digest`. Spawning, messaging and
+//! writing are decided by `oc_subagents::Policy` with the `subagents` config
+//! section; spawn and sibling rate budgets plus the digest cache live in the
+//! runtime. Background children report back through a synthetic parent message
+//! carrying `metadata.source="subagent"`.
 //!
-//! # Goal, skill and lane tools
+//! # Goal, box, skill and lane tools
 //!
-//! Every turn also merges the runtime-owned tool sets after the subagent
-//! tools: [`goal::GoalTools`] (`goal_set`, `goal_update`, `goal_complete`,
-//! `goal_status`), [`skill::SkillTools`] (`skill`, `skill_write`,
-//! `skill_lint`) and [`lane::LaneTools`] (`lane`, plus a lane-aware `shell`
-//! that shadows the built-in). The lane tools dispatch through the
-//! `oc_lanes::LaneService` attached with [`Runtime::with_lanes`].
+//! Every turn also merges the runtime-owned tool sets:
+//! [`goal::GoalTools`] (`goal_set`, `goal_update`, `goal_complete`,
+//! `goal_status`), [`BoxTools`] (`box_list`, `box_read`, `box_write`,
+//! `box_edit`, `box_search`, `box_meta`, `box_delete`, `compact_context`),
+//! [`skill::SkillTools`] (`skill`, `skill_write`, `skill_lint`) and
+//! [`lane::LaneTools`] (`lane`, plus a lane-aware `shell` that shadows the
+//! built-in). The lane tools dispatch through the `oc_lanes::LaneService`
+//! attached with [`Runtime::with_lanes`].
 //!
 //! Hosts add their own dynamic tools with [`Runtime::add_tool_provider`];
-//! providers are merged between [`RuntimeConfig::tools`] and the memory tools.
+//! providers are merged between [`RuntimeConfig::tools`] and the runtime tool
+//! sets on every execution.
 
 pub mod compaction;
 mod context_box;
@@ -97,7 +88,9 @@ pub mod tokens;
 mod turn;
 
 pub use compaction::{CompactionConfig, CompactionResult, SUMMARY_SECTIONS, summary_prompt};
-pub use context_box::{BOX_READ_CHUNK, BoxTools, MAX_BOX_WRITE_CHARS, render_box_index};
+pub use context_box::{
+    BOX_READ_CHUNK, BoxTools, MAX_BOX_WRITE_CHARS, render_box_index, render_project_box_index,
+};
 pub use expectation::{Expectation, ExpectationError, extract, inject};
 pub use goal::GoalTools;
 pub use goal_store::StoreGoalStore;
@@ -113,7 +106,7 @@ pub use prompt::{
 pub use runtime::{
     EditDiagnosticsHook, EventSink, LlmClientAdapter, ModelClient, PermissionAsk,
     PermissionDecision, PermissionHandler, PostEditDiagnostics, Runtime, RuntimeConfig,
-    RuntimeError, ToolProvider,
+    RuntimeError, ScribeError, ScribeFuture, ScribeModel, ToolProvider,
 };
 pub use skill::SkillTools;
 pub use subagent::SubagentTools;

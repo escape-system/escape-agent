@@ -57,16 +57,16 @@ Continue directly from where you stopped without repeating prior text.";
 /// carry their own descriptions, and long prompts cost cache space.
 #[must_use]
 pub fn default_system_prompt(tool_names: &[String], directory: &str) -> String {
-    default_system_prompt_with_memory(tool_names, directory, false)
+    default_system_prompt_with_boxes(tool_names, directory, false)
 }
 
-/// [`default_system_prompt`] with a memory note only when a `<memory>` block is
-/// actually part of this request's instruction prefix.
+/// [`default_system_prompt`] with a note when `<boxes scope="project">` is part
+/// of this request's instruction prefix.
 #[must_use]
-pub fn default_system_prompt_with_memory(
+pub fn default_system_prompt_with_boxes(
     tool_names: &[String],
     directory: &str,
-    has_memory: bool,
+    has_project_boxes: bool,
 ) -> String {
     let tools = if tool_names.is_empty() {
         "none".to_owned()
@@ -91,7 +91,7 @@ pub fn default_system_prompt_with_memory(
          - When a tool fails, report the failure and try a different approach.\n\
          - Finish with a direct answer; do not describe hidden reasoning.\n"
     );
-    append_capability_routing(&mut prompt, tool_names, has_memory);
+    append_capability_routing(&mut prompt, tool_names, has_project_boxes);
     let _ = write!(
         prompt,
         "\n\
@@ -112,15 +112,15 @@ fn has_any_tool(tool_names: &[String], names: &[&str]) -> bool {
     names.iter().any(|name| has_tool(tool_names, name))
 }
 
-fn append_capability_routing(prompt: &mut String, tool_names: &[String], has_memory: bool) {
-    append_coordination_and_memory_routing(prompt, tool_names, has_memory);
+fn append_capability_routing(prompt: &mut String, tool_names: &[String], has_project_boxes: bool) {
+    append_coordination_and_box_routing(prompt, tool_names, has_project_boxes);
     append_workspace_and_workflow_routing(prompt, tool_names);
 }
 
-fn append_coordination_and_memory_routing(
+fn append_coordination_and_box_routing(
     prompt: &mut String,
     tool_names: &[String],
-    has_memory: bool,
+    has_project_boxes: bool,
 ) {
     if has_tool(tool_names, "subagent") {
         prompt.push_str(
@@ -133,9 +133,10 @@ fn append_coordination_and_memory_routing(
              so parallel workers stay disjoint with minimal `<shared_core>` overhead. For multi-worker \
              tasks that need `key_health` inspection, model/key routing across providers, retries, and \
              single-report consolidation, delegate to persistent coordinator `agent: \"organizer\"` \
-             (`role: \"coordinator\"` — reuse its `sessionID` across waves if already present in `roster`, \
-             and let it call `key_health` and manage worker `roster` barriers while you finish your step \
-             cleanly and wait to be woken with its single synthesis). Use `sessionID` to continue an \
+             (`role: \"coordinator\"`, placed as a `peerID` peer at your level — reuse its \
+             `sessionID` across waves if already present in `roster`, and let it call `key_health` \
+             and attach workers onto your session while managing `roster` barriers until it wakes \
+             you with its single synthesis). Use `sessionID` to continue an \
              existing child rather than spawning duplicates. Several independent spawns may be issued in \
              one step; `background: true` returns immediately and wakes you automatically when finished \
              (do not poll `roster` repeatedly between steps).\n",
@@ -183,28 +184,18 @@ fn append_coordination_and_memory_routing(
         ],
     ) {
         prompt.push_str(
-            "- Context boxes (`box_*`) are session-only working state (`<boxes>` index in your \
-             context): `scope=\"tree\"` (default) shares across your parent/subagent tree while \
-             `scope=\"session\"` keeps private worker scratchpads without collisions; `stable` survives \
-             compactions while `temporary` expires at the next one. Check `box_list`/`box_search`/`box_read` \
-             before re-deriving shared notes; prefer `box_edit` for small updates and `box_meta` to \
-             rename, switch `kind`/`scope`, or revive an expired box.\n",
+            "- Context boxes (`box_*`) cover both in-session working state (`scope=\"tree\"` \
+             shared across your parent/subagent tree, `scope=\"session\"` private scratchpad; \
+             `stable` survives compactions while `temporary` expires) and cross-session project \
+             knowledge (`scope=\"project\"`, durable per project with key + required `description`). \
+             Only their index/descriptions appear automatically; inspect relevant boxes on demand \
+             via `box_read` or `box_search`, and use `box_write`/`box_edit`/`box_meta` for focused updates.\n",
         );
     }
-    if has_memory {
+    if has_project_boxes {
         prompt.push_str(
-            "- Permanent memory (`<memory>` / `memory_*`) is cross-session knowledge (project facts, \
-             decisions, preferences, gotchas <=2000 chars); use `<memory>` before re-deriving facts, \
-             never write repo-derivable facts or single-session scratch/plans into `memory_write` (use `box_write` for session state).\n",
-        );
-    } else if has_any_tool(
-        tool_names,
-        &["memory_write", "memory_search", "memory_list"],
-    ) {
-        prompt.push_str(
-            "- Permanent memory (`memory_*`) is cross-session knowledge (project facts, \
-             decisions, preferences, gotchas <=2000 chars); never write repo-derivable facts or \
-             single-session scratch/plans into `memory_write` (use `box_write` for session state).\n",
+            "- Project boxes (`<boxes scope=\"project\">` above) list durable cross-session notes \
+             by key, size, and description — read only the ones relevant to the task via `box_read`.\n",
         );
     }
 }
@@ -268,7 +259,7 @@ fn append_harness_mechanics(prompt: &mut String, tool_names: &[String]) {
     }
     if has_tool(tool_names, "subagent") {
         notes.push(
-            "- `subagent` consequences: runs in the background by default unless `background: false`. Only pass `model` when intentionally choosing a catalog-verified model (from `key_health(include_models=true)`); omit it to follow configured defaults/parent model. Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. When a coordinator (`role: \"coordinator\"`) spawns workers with a parent session, workers default to attaching beside the coordinator on the parent session (`spawn.attach: \"parent\"`) while completions, `roster`, and `talk` route exclusively back to the coordinator.",
+            "- `subagent` consequences: runs in the background by default unless `background: false`. Only pass `model` when intentionally choosing a catalog-verified model (from `key_health(include_models=true)`); omit it to follow configured defaults/parent model. Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
         );
     }
     if has_tool(tool_names, "roster") {
@@ -283,7 +274,7 @@ fn append_harness_mechanics(prompt: &mut String, tool_names: &[String]) {
     }
     if has_tool(tool_names, "box_write") || has_tool(tool_names, "box_read") {
         notes.push(
-            "- Shared context boxes (`box_*`): scoped to the root session tree (not persistent cross-session memory). Call `box_list` before creating new keys, and persist verified file findings/plans concisely rather than large raw dumps.",
+            "- Context boxes (`box_*`): `tree`/`session` scopes hold working state for the current session tree, while `scope=\"project\"` persists cross-session project notes (requires `description`, never credentials). Call `box_list` before creating new keys, and store verified concise notes rather than raw dumps.",
         );
     }
     if has_tool(tool_names, "verify_on_stop") {
@@ -325,17 +316,16 @@ pub fn system_prefix(
     agent_system: Option<&str>,
     tool_names: &[String],
     directory: &str,
-    has_memory: bool,
+    has_project_boxes: bool,
     instructions: &str,
 ) -> Vec<String> {
     // An agent with its own system prompt bypasses
-    // `default_system_prompt_with_memory`, so the memory note must still be
-    // appended here: the `<memory>` instruction source exists for every agent,
-    // not only for the built-in default prompt.
+    // `default_system_prompt_with_boxes`, so the project-box note must still be
+    // appended here when `<boxes scope="project">` is present at epoch start.
     let base = match agent_system {
         Some(agent) => {
             let mut extra = String::new();
-            append_capability_routing(&mut extra, tool_names, has_memory);
+            append_capability_routing(&mut extra, tool_names, has_project_boxes);
             if extra.is_empty() && tool_names.is_empty() {
                 agent.to_owned()
             } else {
@@ -356,7 +346,7 @@ pub fn system_prefix(
                 combined
             }
         }
-        None => default_system_prompt_with_memory(tool_names, directory, has_memory),
+        None => default_system_prompt_with_boxes(tool_names, directory, has_project_boxes),
     };
     if instructions.trim().is_empty() {
         vec![base]

@@ -270,10 +270,6 @@ pub(crate) async fn attach_runtime(
     for provider in &extensions.providers {
         runtime.add_tool_provider(Arc::clone(provider));
     }
-    let memory = Arc::new(oc_memory::MemoryService::new(Arc::clone(&services.store)));
-    runtime = runtime.with_memory(Arc::clone(&memory));
-    // One scribe serves both `digest` and the turn-end memory extraction.
-    // `memory.auto_scribe` gates only the latter, inside the runtime.
     let catalog_generation = services.catalog.current();
     if let Some(scribe) = scribe::attach(
         services.config.as_ref(),
@@ -305,7 +301,6 @@ pub(crate) async fn attach_runtime(
     let mut state = state
         .with_runtime(runtime.clone())
         .with_permissions(broker.clone())
-        .with_memory(memory)
         .with_llm(Arc::clone(&client));
     if let Some(engine) = observer_engine {
         state = state.with_observer_engine(engine);

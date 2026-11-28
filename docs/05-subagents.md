@@ -19,17 +19,24 @@ spawn_allowed, child_count, agent, model, status, title, location, project_id
 - `child_count` is incremented/decremented transactionally with session
   create/delete; deletion cascades to descendants (upstream behavior).
 - `role` is a policy hint, not a security boundary by itself.
-- **Coordinator upper-session worker placement (`Role::Coordinator`)**: when a
-  coordinator (such as `organizer`) spawns a worker subagent and has an upper
-  parent session (`parent_id`), `subagent` defaults `spawn.attach` to `"parent"`
-  (explicit `"parent" | "child"`). The worker row is created directly under the
-  coordinator's parent (`parent_id = coordinator.parent_id`, at the same depth so
-  all teammates appear side-by-side at depth 1 in the root tree and even
-  `/basic` `max_depth = 1` works) with `metadata.coordinatorID = coordinator.id`.
-  Completions, failures, timeouts, crash recovery (`recover.rs`), `roster`
-  watches, and worker `talk` escalations route to `coordinatorID` — keeping the
-  upper root session unspammed while the coordinator remains the persistent
-  leader across waves until delivering one consolidated synthesis upward.
+- **Coordinator peer placement & main-session worker attachment (`Role::Coordinator`)**:
+  - When a non-coordinator caller spawns a `Role::Coordinator` (such as
+    `organizer`), `subagent` defaults `spawn.attach` to `"peer"` (explicit
+    `"peer" | "parent" | "child"`). The coordinator row sits at the same level
+    as the caller (`parent_id = caller.parent_id`, `depth = caller.depth`,
+    `root_id = caller.root_id`) with `metadata.peerID = caller.id` — so at root
+    (`depth = 0`) `organizer` sits beside root with no `parentID`, while still
+    belonging to the same `root_id` (shared tree context boxes, goals, and
+    cascading delete when the caller is deleted).
+  - When a `Role::Coordinator` spawns a worker subagent and has a logical parent
+    (`peer_id` or `parent_id`), `subagent` defaults `spawn.attach` to
+    `"parent"`. The worker row is created directly under the coordinator's
+    logical parent (`parent_id = peer_id.or(parent_id)`, at `depth + 1` so even
+    `/basic` `max_depth = 1` works) with `metadata.coordinatorID = coordinator.id`.
+    Completions, failures, timeouts, crash recovery (`recover.rs`), `roster`
+    watches, and worker `talk` escalations route to `coordinatorID` — keeping the
+    main session unspammed while the coordinator acts as a persistent broker
+    and delivers one consolidated synthesis back to its `peerID` / parent.
 
 ## Model selection
 
@@ -260,7 +267,7 @@ as `state="failed"` instead of hanging the parent.
   "spawn": {
     "allow": false,
     "max_depth": 1,
-    "attach": "parent"                 // optional "parent" | "child"; coordinators default to "parent"
+    "attach": "parent"                 // optional "peer" | "parent" | "child"; coordinators spawn as "peer" and default worker spawns to "parent"
   },
   "lane": "build",                     // hint for the lane service
   "partitions": 3,                     // optional 2..16: graph-partitioned parallel fan-out
@@ -350,8 +357,9 @@ Authorization is centralized in `SessionPolicy::can_message(from, to)`:
 | `from.role == coordinator` and `to` is in `from.coordinator_scope` | yes |
 | anything else | **deny** `SiblingScopeError` |
 
-`coordinator_scope` is the subtree rooted at the coordinator's parent (its
-siblings and their descendants), fixed at spawn time and stored on the session.
+`coordinator_scope` is the subtree rooted at the coordinator's logical parent
+(`peer_id` if present, otherwise `parent_id`; i.e., workers on that parent and
+their descendants), fixed at spawn time and stored on the session.
 
 Delivery: a `synthetic` inbox row (`metadata.source="peer"`) carrying
 `sender_session_id`, `sender_agent`, `kind`; `peer` was an early inbox kind and
@@ -502,14 +510,15 @@ built-in **`builder`** (`mode: subagent`, read-only on source files, serialized 
 `lane`/shell) handles compile, lint, check, test, and benchmark verification gates.
 No lane coordinator template is a built-in: the built-in set is
 `engineer`, `architect`, `review`, `general`, `explore`, `ui`, `docs`,
-`organizer` (persistent resource/worker orchestrator, `role: coordinator`, spawns
-workers onto its parent session via `coordinatorID` reporting and delegates direct
-`shell`/search/edits), `builder` (compile/lint/test/bench verifier), `compaction`,
+`organizer` (persistent resource/worker orchestrator, `role: coordinator`, placed as
+a `peerID` peer of the caller and spawning workers onto that caller's session via
+`coordinatorID` reporting while delegating direct `shell`/search/edits), `builder`
+(compile/lint/test/bench verifier), `compaction`,
 `title`, `summary`.
 
 Canonical capability routing for every agent (mirrored in the builtin prompts at
 `crates/oc-config/src/agents.rs`): context boxes are session-tree shared, not
-private per-session notes and not `oc-memory`; `engineer` reads and writes boxes,
+private per-session notes, alongside durable `project`-scoped boxes for cross-session project knowledge; `engineer` reads and writes boxes,
 `explore` only reads them. Multi-step work uses `goal_set`/`goal_update` with the
 observer as the judge of completion, and durable progress notes go into a
 `stable` box after each completed file or area. Load a matching skill with the
@@ -540,5 +549,5 @@ is `opencode-go/hy4-flash-free` unless the user explicitly approves a change.
 
 - Active status check: only `status == "busy"` is treated as active; `"completed"`, `"failed"`, `"interrupted"`, `"archived"`, `"suspended"`, and `"idle"` are settled terminal states.
 - `roster(wait_seconds=..., wait_all?, session_ids?)` snapshots active (`status == "busy"`) children (filtered to `session_ids` when supplied) and existing caller inbox ids on entry. When `wait_all` is `false` (default), it wakes as soon as any watched active session leaves `"busy"` OR a **new** unread inbox item arrives (`wakeReason`: `immediate | no_active_children | inbox | child_settled | timeout`). When `wait_all` is `true`, it keeps waiting quietly across child completions until **all** watched children have settled (`wakeReason: "all_settled"`), `wait_seconds` expires, or an urgent `steer` inbox message / child escalation arrives (preventing 0 ms busy-loops and eliminating repeated parent `roster` turns).
-- Enriched `roster` entries include `status`, `parentID`, `depth`, `role`, `idleOutcome`, `idleReason`, `lastError`, `model`, `childCount`, `pendingInbox`, and `time`, alongside `counts`, `wakeReason`, and `settledIDs` on the outer response. No transcript body is exposed through `roster`.
+- Enriched `roster` entries include `status`, `parentID`, `peerID`, `depth`, `role`, `idleOutcome`, `idleReason`, `lastError`, `model`, `childCount`, `pendingInbox`, and `time`, alongside `counts`, `wakeReason`, and `settledIDs` on the outer response. No transcript body is exposed through `roster`.
 - Main-agent / `organizer` `subagent(..., key=...)`: callers can select a specific provider key (`credentialID`, normalized label, or `"env"`) or pass `key: "auto"` to request automatic balanced healthy-key assignment across non-cooling credentials on the chosen provider. When `key` is omitted: if the parent's pinned `credentialID` is currently cooling down in `KeyPool`, OR if the parent has no pinned `credentialID` and multiple healthy keys exist on the provider, `resolve_spawn_credential` automatically balances across healthy non-cooling keys via `KeyPool::pick_balanced_credential` (preserving same-model key rotation without switching models); an active non-cooling parent `credentialID` under `ModelSource::Parent` stays sticky unless `key: "auto"` is requested. Subagent peer messages posted through `POST /api/experimental/subagent/:SID/message` use materialized inbox delivery (`enqueue_materialized`) just like `talk` and `session_write`, guaranteeing timeline persistence across reloads.

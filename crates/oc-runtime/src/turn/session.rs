@@ -1,9 +1,9 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use oc_config::Effect as ConfigEffect;
 use oc_config::PermissionRule;
 use oc_llm::ToolDef;
-use oc_memory::{MemoryTools, NewMemoryInput};
 use oc_tools::ToolRegistry;
 use oc_types::{Effect as WireEffect, ModelRef, SessionInfo};
 use serde_json::Value;
@@ -14,8 +14,6 @@ use crate::prompt::{self};
 use crate::runtime::{ActorHandle, Runtime, RuntimeError};
 
 use super::permissions::tool_action;
-use super::stats::TurnStats;
-use super::stats::scribe_digest;
 use super::types::{
     ResolvedTurn, SessionInstructionsUpdated, apply_model_body_overlay,
     parse_agent_request_overrides, parse_tool_output_limits,
@@ -312,7 +310,7 @@ impl Runtime {
         Ok((agent_id, agent))
     }
 
-    pub(super) async fn resolve_turn(
+    pub(super) fn resolve_turn(
         &self,
         info: &SessionInfo,
         directory: &str,
@@ -358,14 +356,8 @@ impl Runtime {
         let tool_output = parse_tool_output_limits(config.config.merged());
         let context_window = resolved.model.limit.context;
         let session_rules = session_rules(info);
-        let box_root = if self.memory().is_some() {
-            self.box_root(info.id.as_ref()).await.ok()
-        } else {
-            None
-        };
-
         let (registry, tools, tool_names) =
-            self.build_session_tools(info, &agent_id, &session_rules, box_root);
+            self.build_session_tools(info, &agent_id, &session_rules);
 
         let agent_system = agent
             .get("system")
@@ -391,8 +383,7 @@ impl Runtime {
             registry,
             system: Vec::new(),
             tools,
-            memory_ids: Vec::new(),
-            memory_supplement: None,
+            epoch_supplement: None,
             max_steps,
             session_rules,
             context_window,
@@ -404,22 +395,11 @@ impl Runtime {
         info: &SessionInfo,
         agent_id: &str,
         session_rules: &[PermissionRule],
-        box_root: Option<String>,
     ) -> (Arc<ToolRegistry>, Vec<ToolDef>, Vec<String>) {
         let mut merged = ToolRegistry::new();
         merged.extend(&self.inner.config.tools);
         for tool in self.provider_tools(info, agent_id) {
             merged.register(tool);
-        }
-        if let Some(memory) = self.memory() {
-            let mut builder = MemoryTools::new(memory)
-                .with_project_id(info.project_id.to_string())
-                .with_agent_id(agent_id.to_owned());
-            if let Some(root) = box_root {
-                builder = builder.with_root_id(root);
-            }
-            let memory_registry = builder.registry();
-            merged.extend(&memory_registry);
         }
         merged.extend(&crate::subagent::SubagentTools::new(self.clone()).registry());
         merged.extend(&crate::goal::GoalTools::new(self.clone()).registry());
@@ -451,9 +431,32 @@ impl Runtime {
         (registry, tools, tool_names)
     }
 
+    /// Re-run [`Self::refresh_instructions`] mid-turn when a step or compaction
+    /// mutates boxes or goals, so `turn.system` and `turn.epoch_supplement`
+    /// never re-send deleted/stale entries on subsequent steps of the same turn.
+    pub(super) async fn refresh_turn_instructions(
+        &self,
+        session: &str,
+        turn: &mut ResolvedTurn,
+    ) -> Result<(), RuntimeError> {
+        let handle = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .get(session)
+            .cloned();
+        if let Some(handle) = handle {
+            let info = turn.info.clone();
+            self.refresh_instructions(session, turn, &info, &handle)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Resolve the cache-stable instruction prefix and publish a delta when it
-    /// changed. Runs once per execution, before the first provider call.
-    #[allow(clippy::too_many_lines)] // One assembly pass: boxes, memory, goal and the pinned prefix.
+    /// changed. Runs at turn admission and after mid-turn box/goal mutations.
+    #[allow(clippy::too_many_lines)] // One assembly pass: boxes, project boxes, goal and pinned prefix.
     pub(super) async fn refresh_instructions(
         &self,
         session: &str,
@@ -468,10 +471,6 @@ impl Runtime {
             .map_or_else(|| session.to_owned(), |node| node.root_id.clone());
         let goal_value = self.inner.config.store.get_goal(&root).await?;
         let goal = goal_value.as_ref().map(crate::goal_store::snapshot);
-        let stored = self.list_all_messages(session).await?;
-        let skill_ids = loaded_skill_ids(&stored);
-        let context = prompt::messages_from_store(&stored);
-        let query = prompt::last_user_text(&context);
         let mut box_rows = self
             .inner
             .config
@@ -498,63 +497,82 @@ impl Runtime {
             let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
             self.effect(&turn.agent_id, &turn.session_rules, "box:read", key) != ConfigEffect::Deny
         });
-        let memory = self.memory();
+
+        let project_box_rows = if depth == 0 {
+            let mut rows = self
+                .project_box_index_rows(info.project_id.as_ref())
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        session = %session,
+                        error = %error.message,
+                        "could not read project boxes for the prompt index"
+                    );
+                    Vec::new()
+                });
+            rows.retain(|item| {
+                let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
+                self.effect(&turn.agent_id, &turn.session_rules, "box:read", key)
+                    != ConfigEffect::Deny
+            });
+            Some(rows)
+        } else {
+            None
+        };
+
+        let live_project_keys: BTreeSet<String> = if depth == 0 {
+            let keys = self
+                .inner
+                .config
+                .store
+                .project_box_keys(info.project_id.as_ref())
+                .await
+                .unwrap_or_default();
+            keys.into_iter()
+                .filter(|key| {
+                    self.effect(&turn.agent_id, &turn.session_rules, "box:read", key)
+                        != ConfigEffect::Deny
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
         let assembly = prompt::assemble_instructions(&prompt::InstructionContext {
             config: &self.inner.config.config,
-            memory: memory.as_deref(),
             agent_id: &turn.agent_id,
             project_id: info.project_id.as_ref(),
             session_id: session,
             root_id: &root,
             depth,
-            query: &query,
-            skill_ids: &skill_ids,
             directory: &turn.directory,
             goal: goal.as_ref(),
             boxes: Some(&box_rows),
+            project_boxes: project_box_rows.as_deref(),
         })
         .await;
 
-        let live_memory_ids = if memory.is_some() {
-            self.live_memory_ids(
-                session,
-                &root,
-                info.project_id.as_ref(),
-                &turn.agent_id,
-                depth,
-            )
-            .await
-        } else {
-            std::collections::BTreeSet::new()
-        };
-
-        let (initial, delta, has_memory, supplement) = {
+        let (initial, delta, has_project_boxes, supplement) = {
             let mut guard = handle.instructions.lock().expect("instruction set");
             if let Some(set) = guard.as_mut() {
-                // The pinned `oc/memory` block is carried forward while every
-                // memory ID it rendered is still live (`deleted = 0`) in the
-                // store. A memory that merely fell out of the top-8 FTS ranking
-                // on a new user prompt stays pinned so the cached prefix does
-                // not churn, while novel hits and mid-epoch goal updates are
-                // delivered via the tail supplement.
-                let pin_memory =
-                    set.memory_pin_holds_with_live_ids(&assembly.sources, &live_memory_ids);
-                let supplement = set.epoch_supplement(&assembly.sources, pin_memory);
-                let stabilized = set.stabilize_epoch_sources_with(&assembly.sources, pin_memory);
+                let pin_project =
+                    set.project_box_pin_holds_with_live_keys(&assembly.sources, &live_project_keys);
+                let supplement = set.epoch_supplement(&assembly.sources);
+                let stabilized = set.stabilize_epoch_sources_with(&assembly.sources, pin_project);
                 let delta = set.commit(&stabilized);
-                let has_memory = set.source("oc/memory").is_some();
+                let has_project_boxes = set.source("oc/project-boxes").is_some();
                 (
                     set.initial().to_owned(),
                     Some(delta),
-                    has_memory,
+                    has_project_boxes,
                     supplement,
                 )
             } else {
                 let set = InstructionSet::new(&assembly.sources);
                 let initial = set.initial().to_owned();
-                let has_memory = set.source("oc/memory").is_some();
+                let has_project_boxes = set.source("oc/project-boxes").is_some();
                 *guard = Some(set);
-                (initial, None, has_memory, None)
+                (initial, None, has_project_boxes, None)
             }
         };
         if let Some(delta) = delta
@@ -572,10 +590,13 @@ impl Runtime {
             .await?;
         }
 
-        turn.memory_ids = assembly.memory_ids;
-        turn.memory_supplement = supplement;
+        turn.epoch_supplement = supplement;
         let subagent_mode = crate::subagent::session_subagent_mode(self, session).await;
-        if subagent_mode.as_deref() == Some("complex") && depth == 0 {
+        let is_primary_root = depth == 0
+            && node
+                .as_ref()
+                .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
+        if subagent_mode.as_deref() == Some("complex") && is_primary_root {
             turn.tools
                 .retain(|tool| !is_complex_root_restricted_tool(&tool.name));
             turn.tool_names
@@ -585,10 +606,12 @@ impl Runtime {
             turn.agent_system.as_deref(),
             &turn.tool_names,
             &turn.directory,
-            has_memory,
+            has_project_boxes,
             &initial,
         );
-        if let Some(mode_block) = subagent_mode_instructions(subagent_mode.as_deref(), depth) {
+        if let Some(mode_block) =
+            subagent_mode_instructions(subagent_mode.as_deref(), depth, is_primary_root)
+        {
             turn.system.push(mode_block);
         }
         if let Some(coord_block) = team_role_instructions(node.as_ref(), info) {
@@ -601,147 +624,6 @@ impl Runtime {
             turn.system.push(key_health);
         }
         Ok(())
-    }
-
-    async fn live_memory_ids(
-        &self,
-        session: &str,
-        root: &str,
-        project_id: &str,
-        agent_id: &str,
-        depth: u32,
-    ) -> std::collections::BTreeSet<String> {
-        let mut scopes = vec![
-            ("global".to_owned(), None),
-            ("project".to_owned(), Some(project_id.to_owned())),
-            ("agent".to_owned(), Some(agent_id.to_owned())),
-        ];
-        if depth > 0 {
-            scopes.push(("session".to_owned(), Some(root.to_owned())));
-            if session != root {
-                scopes.push(("session".to_owned(), Some(session.to_owned())));
-            }
-        }
-        self.inner
-            .config
-            .store
-            .list_memories(oc_store::MemoryQuery {
-                scopes,
-                limit: 200,
-                ..oc_store::MemoryQuery::default()
-            })
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    }
-
-    /// Bump `uses`/`last_used` for the memories injected into this turn.
-    pub(super) async fn touch_memory(&self, ids: &[String]) {
-        if ids.is_empty() {
-            return;
-        }
-        let Some(memory) = self.memory() else {
-            return;
-        };
-        if let Err(error) = memory.touch(ids).await {
-            tracing::warn!(error = %error, "memory touch failed");
-        }
-    }
-
-    /// Run the scribe off the turn task. Failures are logged, never surfaced to
-    /// the user or the execution outcome.
-    ///
-    /// `memory.auto_scribe` gates this turn-end pass only; the `digest` tool
-    /// keeps working from the same scribe when extraction is turned off.
-    pub(super) async fn spawn_scribe(&self, session: &str, stats: &TurnStats) {
-        let auto_scribe = self
-            .inner
-            .config
-            .config
-            .merged()
-            .get("memory")
-            .and_then(|memory| memory.get("auto_scribe"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        if !auto_scribe {
-            return;
-        }
-        let (Some(scribe), Some(memory)) = (self.scribe_model(), self.memory()) else {
-            return;
-        };
-        if let Ok(Some(node)) = self.inner.config.store.session_node(session).await
-            && node.depth > 0
-        {
-            return;
-        }
-        let Ok(Some(info)) = self.inner.config.store.get_session(session).await else {
-            return;
-        };
-        let Some(project_id) = info
-            .get("projectID")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        if stats.tool_calls == 0 && !self.has_goal(session).await {
-            return;
-        }
-        let digest = scribe_digest(stats);
-        let session = session.to_owned();
-        tokio::spawn(async move {
-            match oc_memory::run_scribe(scribe.as_ref(), &digest).await {
-                Ok(candidates) => {
-                    for candidate in candidates {
-                        let written = memory
-                            .write(NewMemoryInput {
-                                text: candidate.text,
-                                kind: Some(candidate.kind),
-                                scope: Some("project".to_owned()),
-                                scope_id: Some(project_id.clone()),
-                                tags: candidate.tags,
-                                importance: Some(candidate.importance),
-                                confidence: Some(candidate.confidence),
-                                source: Some("scribe".to_owned()),
-                                source_session: Some(session.clone()),
-                                source_message: None,
-                            })
-                            .await;
-                        if let Err(error) = written {
-                            tracing::warn!(
-                                session = %session,
-                                error = %error,
-                                "scribe memory write failed"
-                            );
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        session = %session,
-                        error = %error,
-                        "scribe run failed; the turn is unaffected"
-                    );
-                }
-            }
-        });
-    }
-
-    async fn has_goal(&self, session: &str) -> bool {
-        let Ok(Some(node)) = self.inner.config.store.session_node(session).await else {
-            return false;
-        };
-        match self.inner.config.store.get_goal(&node.root_id).await {
-            Ok(goal) => goal.is_some(),
-            Err(error) => {
-                tracing::debug!(error = %error, "goal lookup for the scribe failed");
-                false
-            }
-        }
     }
 
     /// Evaluate one resource for a stored session exactly like dispatch-time
@@ -816,13 +698,17 @@ pub(crate) fn is_complex_root_restricted_tool(name: &str) -> bool {
     )
 }
 
-fn subagent_mode_instructions(mode: Option<&str>, depth: u32) -> Option<String> {
+fn subagent_mode_instructions(
+    mode: Option<&str>,
+    depth: u32,
+    is_primary_root: bool,
+) -> Option<String> {
     match mode {
-        Some("complex") if depth == 0 => Some(
+        Some("complex") if is_primary_root => Some(
             "[Subagent Mode: /complex — 3-Level Multi-Agent Orchestrator]\n\
              - Hierarchy depth limit: max_depth = 3 (Root = depth 0; Level 1 = depth 1; Level 2 = depth 2; Level 3 = depth 3).\n\
              - You are the Root Primary Orchestrator (depth = 0). Do NOT call direct file or shell tools (`read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`) yourself.\n\
-             - Preferred pattern for multi-step or multi-worker requests: delegate cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`; reuse its `sessionID` across waves if one already exists in your `roster`). State what you want achieved cleanly without calling `key_health` yourself; `organizer` inspects `key_health(include_models=true)`, selects selectable models & healthy keys, attaches worker subagents (`general`, `explore`, `ui`, `docs`, `builder`) onto your session tree so the whole team stays visible while managing retries/`roster`, and wakes you once with ONE consolidated synthesis.\n\
+             - Preferred pattern for multi-step or multi-worker requests: delegate cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`, placed as a `peerID` peer at your level; reuse its `sessionID` across waves if one already exists in your `roster`). State what you want achieved cleanly without calling `key_health` yourself; `organizer` inspects `key_health(include_models=true)`, selects selectable models & healthy keys, attaches worker subagents (`general`, `explore`, `ui`, `docs`, `builder`) onto your main session while managing retries/`roster`, and wakes you once with ONE consolidated synthesis.\n\
              - Once `organizer` (or background workers) is running, FINISH YOUR STEP cleanly so completion wakes you automatically — do NOT sit in repeated `roster` polling loops from root.\n\
              - For small single-focus tasks you may spawn a worker directly (`background: false` or up to 16 parallel calls in one step, using `builder` for build/test gates).\n\
              - Strict file ownership: Assign disjoint file paths to concurrent subagents. Never spawn a second writer for a file while an earlier writer is still `busy`.\n\
@@ -845,7 +731,7 @@ fn subagent_mode_instructions(mode: Option<&str>, depth: u32) -> Option<String> 
         )),
         Some("basic") => Some(
             "[Subagent Mode: /basic — Single-Level Hierarchy]\n\
-             - Hierarchy depth limit: max_depth = 1 (only root depth 0, or a depth-1 coordinator attaching siblings to root, may spawn depth-1 workers; workers cannot spawn depth-2 children)."
+             - Hierarchy depth limit: max_depth = 1 (only root depth 0, or a peer coordinator attaching workers onto root, may spawn depth-1 workers; workers cannot spawn depth-2 children)."
                 .to_owned(),
         ),
         _ => None,
@@ -866,17 +752,24 @@ fn team_role_instructions(
     {
         return Some(format!(
             "[Team Coordinator: {coord}]\n\
-             - You were dispatched by team coordinator `{coord}` on the parent session's tree.\n\
+             - You were dispatched by team coordinator `{coord}` onto the main session's tree.\n\
              - Route all progress updates, blocker questions, and escalations via `talk(to=\"{coord}\", ...)` and do NOT message the root session directly unless `{coord}` is unavailable."
         ));
     }
     let node = node?;
     if node.role == "coordinator"
-        && let Some(parent_id) = node.parent_id.as_deref()
+        && let Some(logical_parent) = node.peer_id.as_deref().or(node.parent_id.as_deref())
     {
+        let placement = if node.peer_id.is_some() {
+            format!(
+                "You are placed at the same level as main session `{logical_parent}` (`peerID: \"{logical_parent}\"`)"
+            )
+        } else {
+            format!("Your parent session is `{logical_parent}`")
+        };
         return Some(format!(
             "[Coordinator Placement]\n\
-             - Your parent session is `{parent_id}`. Worker subagents you spawn (`general`, `explore`, `ui`, `docs`, `builder`) automatically attach onto `{parent_id}` alongside you (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you send one consolidated synthesis to `{parent_id}`.",
+             - {placement}. Worker subagents you spawn (`general`, `explore`, `ui`, `docs`, `builder`) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you send one consolidated synthesis to `{logical_parent}`.",
             node.id
         ));
     }
@@ -909,27 +802,6 @@ fn pool_key_from_row(provider: &str, row: oc_store::CredentialRow) -> Option<oc_
     }
     let key = credential_value_key(&row.value)?;
     Some(oc_llm::PoolKey::new(Some(row.id), key))
-}
-
-fn loaded_skill_ids(messages: &[Value]) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for message in messages {
-        if message.get("type").and_then(Value::as_str) != Some("skill") {
-            continue;
-        }
-        let id = message
-            .get("id")
-            .or_else(|| message.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty());
-        if let Some(id) = id
-            && !ids.iter().any(|existing| existing == id)
-        {
-            ids.push(id.to_owned());
-        }
-    }
-    ids
 }
 
 #[cfg(test)]

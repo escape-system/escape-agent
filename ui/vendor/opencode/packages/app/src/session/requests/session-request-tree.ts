@@ -1,4 +1,5 @@
 import type { FormInfo, PermissionRequest, SessionInfo } from "@opencode/client/promise"
+import { sessionParentID } from "@/shell/routes/session"
 
 function sessionTreeRequest<T>(
   session: SessionInfo[],
@@ -21,12 +22,13 @@ export function sessionTreeIDs(session: SessionInfo[], sessionID?: string) {
   if (!sessionID) return []
 
   const map = session.reduce((acc, item) => {
-    if (!item.parentID) return acc
-    const list = acc.get(item.parentID)
+    const parentID = sessionParentID(item)
+    if (!parentID) return acc
+    const list = acc.get(parentID)
 
     if (list) list.push(item.id)
 
-    if (!list) acc.set(item.parentID, [item.id])
+    if (!list) acc.set(parentID, [item.id])
 
     return acc
   }, new Map<string, string[]>())

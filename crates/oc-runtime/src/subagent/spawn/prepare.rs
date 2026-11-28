@@ -185,6 +185,13 @@ impl Runtime {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpawnPlacement {
+    Child,
+    Parent,
+    Peer,
+}
+
 // Long because the spawn decision has to report every refusal (limits, model,
 // quota) before any session row exists; splitting it would hide that ordering.
 #[allow(clippy::too_many_lines)]
@@ -197,6 +204,7 @@ pub(super) async fn prepare_spawn_context(
 ) -> Result<SpawnContext, ToolError> {
     let settings = &warm.settings;
     let caller_node = &warm.parent;
+    let role = requested_role(input, settings, agent);
     let mut limits = settings.limits.clone();
     if !limits.enabled {
         return Err(spawn_error(&SpawnError::Disabled));
@@ -214,11 +222,20 @@ pub(super) async fn prepare_spawn_context(
         }));
     }
 
-    let attach_parent = match input.pointer("/spawn/attach") {
+    let placement = match input.pointer("/spawn/attach") {
         None | Some(Value::Null) => {
-            caller_node.role == oc_subagents::Role::Coordinator
+            if caller_node.role == oc_subagents::Role::Coordinator
                 && caller_node.parent_id.is_some()
-                && agent != "organizer"
+                && role != oc_subagents::Role::Coordinator
+            {
+                SpawnPlacement::Parent
+            } else if role == oc_subagents::Role::Coordinator
+                && caller_node.role != oc_subagents::Role::Coordinator
+            {
+                SpawnPlacement::Peer
+            } else {
+                SpawnPlacement::Child
+            }
         }
         Some(Value::String(val)) => match val.trim() {
             "parent" => {
@@ -232,37 +249,75 @@ pub(super) async fn prepare_spawn_context(
                         "SpawnForbiddenError: root session has no parent session to attach to",
                     ));
                 }
-                true
+                SpawnPlacement::Parent
             }
-            "child" => false,
+            "peer" => {
+                if role != oc_subagents::Role::Coordinator {
+                    return Err(ToolError::new(
+                        "SpawnForbiddenError: only coordinator sessions may attach as peers",
+                    ));
+                }
+                SpawnPlacement::Peer
+            }
+            "child" => SpawnPlacement::Child,
             other => {
                 return Err(ToolError::new(format!(
-                    "InvalidToolInput: spawn.attach must be \"parent\" or \"child\", got {other:?}"
+                    "InvalidToolInput: spawn.attach must be \"peer\", \"parent\", or \"child\", got {other:?}"
                 )));
             }
         },
         Some(_) => {
             return Err(ToolError::new(
-                "InvalidToolInput: spawn.attach must be a string (\"parent\" or \"child\")",
+                "InvalidToolInput: spawn.attach must be a string (\"peer\", \"parent\", or \"child\")",
             ));
         }
     };
 
-    let (parent_id, coordinator_id, mut parent, parent_info) = if attach_parent {
-        let upper_id = caller_node
-            .parent_id
-            .clone()
-            .expect("coordinator parent_id checked above");
-        let upper_node = load_node(runtime, &upper_id).await?;
-        let upper_info = load_info(runtime, &upper_id).await?;
-        (upper_id, Some(caller.to_owned()), upper_node, upper_info)
-    } else {
-        (
-            caller.to_owned(),
+    let (parent_id, peer_id, coordinator_id, mut parent, parent_info) = match placement {
+        SpawnPlacement::Parent => {
+            let upper_id = caller_node
+                .parent_id
+                .clone()
+                .expect("coordinator logical parent checked above");
+            let upper_node = load_node(runtime, &upper_id).await?;
+            let upper_info = load_info(runtime, &upper_id).await?;
+            (
+                Some(upper_id),
+                None,
+                Some(caller.to_owned()),
+                upper_node,
+                upper_info,
+            )
+        }
+        SpawnPlacement::Peer => {
+            let physical_parent = warm
+                .parent_info
+                .parent_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned());
+            let (target_node, target_info) = if let Some(upper_id) = physical_parent.as_deref() {
+                (
+                    load_node(runtime, upper_id).await?,
+                    load_info(runtime, upper_id).await?,
+                )
+            } else {
+                (caller_node.clone(), warm.parent_info.clone())
+            };
+            (
+                physical_parent,
+                Some(caller.to_owned()),
+                None,
+                target_node,
+                target_info,
+            )
+        }
+        SpawnPlacement::Child => (
+            Some(caller.to_owned()),
+            None,
             None,
             caller_node.clone(),
             warm.parent_info.clone(),
-        )
+        ),
     };
 
     if let Some(over) = settings.overrides.get(&parent.agent)
@@ -270,11 +325,12 @@ pub(super) async fn prepare_spawn_context(
     {
         limits.max_children = max_children;
     }
+    let cap_target = parent_id.as_deref().unwrap_or(caller);
     let active = runtime
         .inner
         .config
         .store
-        .active_child_count(&parent_id)
+        .active_child_count(cap_target)
         .await
         .unwrap_or(parent.child_count);
     if active < parent.child_count {
@@ -282,15 +338,57 @@ pub(super) async fn prepare_spawn_context(
     }
     let available = &warm.available_agents;
     let primary_only = &warm.primary_only;
-    let policy = Policy::new(limits.clone());
     let requested_depth = input
         .get("spawn")
         .and_then(|spawn| spawn.get("max_depth"))
         .and_then(Value::as_u64)
         .map(|depth| u32::try_from(depth).unwrap_or(u32::MAX));
-    let mut plan = policy
-        .spawn_with_primary(&parent, agent, requested_depth, available, primary_only)
-        .map_err(|error| spawn_error(&error))?;
+    let mut plan = if placement == SpawnPlacement::Peer {
+        let mut caller_limits = settings.limits.clone();
+        if let Some(over) = settings.overrides.get(&caller_node.agent)
+            && let Some(max_children) = over.max_children
+        {
+            caller_limits.max_children = max_children;
+        }
+        let mut caller_policy_node = caller_node.clone();
+        let caller_active = runtime
+            .inner
+            .config
+            .store
+            .active_child_count(caller)
+            .await
+            .unwrap_or(caller_policy_node.child_count);
+        if caller_active < caller_policy_node.child_count {
+            caller_policy_node.child_count = caller_active;
+        }
+        let mut peer_plan = Policy::new(caller_limits)
+            .spawn_with_primary(
+                &caller_policy_node,
+                agent,
+                requested_depth,
+                available,
+                primary_only,
+            )
+            .map_err(|error| spawn_error(&error))?;
+        if parent.id != caller && parent.child_count >= limits.max_children {
+            return Err(spawn_error(&SpawnError::ChildLimit {
+                id: parent.id.clone(),
+                children: parent.child_count,
+                max: limits.max_children,
+            }));
+        }
+        peer_plan.depth = caller_node.depth;
+        // A peer coordinator runs beside the caller at the caller's depth and
+        // delegates work onto the caller's session, so it keeps the caller's
+        // spawn permission even when `subagents.allow_spawn` disables deeper
+        // worker-to-worker nesting.
+        peer_plan.spawn_allowed = caller_node.spawn_allowed;
+        peer_plan
+    } else {
+        Policy::new(limits.clone())
+            .spawn_with_primary(&parent, agent, requested_depth, available, primary_only)
+            .map_err(|error| spawn_error(&error))?
+    };
 
     if !caller_node.spawn_allowed {
         plan.spawn_allowed = false;
@@ -603,7 +701,6 @@ pub(super) async fn prepare_spawn_context(
         }
         _ => None,
     };
-    let role = requested_role(input, settings, agent);
     let lane = optional_str(input, "lane");
     let group = optional_str(input, "group").and_then(|g| {
         let trimmed = g.trim();
@@ -618,6 +715,7 @@ pub(super) async fn prepare_spawn_context(
         runtime: runtime.clone(),
         caller: caller.to_owned(),
         parent_id,
+        peer_id,
         coordinator_id,
         agent: agent.to_owned(),
         settings: settings.clone(),
@@ -690,6 +788,9 @@ pub(super) async fn create_and_notify_child(
     if let Some(coord) = &ctx_spawn.coordinator_id {
         meta.insert("coordinatorID".to_owned(), Value::String(coord.clone()));
     }
+    if let Some(peer) = &ctx_spawn.peer_id {
+        meta.insert("peerID".to_owned(), Value::String(peer.clone()));
+    }
     if let Some(lane) = &ctx_spawn.lane {
         meta.insert("lane".to_owned(), Value::String(lane.clone()));
     }
@@ -715,7 +816,7 @@ pub(super) async fn create_and_notify_child(
         .create_session_with_tree(
             NewSession {
                 id: child.clone(),
-                parent_id: Some(ctx_spawn.parent_id.clone()),
+                parent_id: ctx_spawn.parent_id.clone(),
                 project_id: ctx_spawn.parent_info.project_id.to_string(),
                 directory: ctx_spawn.parent_info.location.directory.clone(),
                 title: Some(description.to_owned()),
@@ -744,7 +845,7 @@ pub(super) async fn create_and_notify_child(
                 project_id: ctx_spawn.parent_info.project_id.clone(),
                 location: ctx_spawn.parent_info.location.clone(),
                 subpath: ctx_spawn.parent_info.subpath.clone(),
-                parent_id: Some(SessionId::from_wire(ctx_spawn.parent_id.clone())),
+                parent_id: ctx_spawn.parent_id.clone().map(SessionId::from_wire),
                 slug: format!("subagent-{}", &child[child.len().saturating_sub(6)..]),
                 title: Some(description.to_owned()),
                 agent: Some(ctx_spawn.agent.clone()),
@@ -761,7 +862,11 @@ pub(super) async fn create_and_notify_child(
         runtime,
         &child,
         prompt,
-        &ctx_spawn.parent_id,
+        ctx_spawn
+            .peer_id
+            .as_deref()
+            .or(ctx_spawn.parent_id.as_deref())
+            .unwrap_or(&ctx_spawn.caller),
         ctx_spawn.coordinator_id.as_deref(),
     )
     .await?;

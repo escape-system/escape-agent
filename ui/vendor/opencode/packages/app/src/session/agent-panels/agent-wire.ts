@@ -14,6 +14,7 @@ export type SubagentState = "busy" | "idle" | "completed" | "suspended" | "faile
 export type SubagentNode = {
   id: string
   parentID?: string
+  peerID?: string
   agent: string
   model?: string
   /** Derived lifecycle state; see `Store::session_node`. */
@@ -105,10 +106,12 @@ function parseSubagentNode(value: unknown): SubagentNode | undefined {
   if (!isConfigObject(value)) return undefined
   const id = asText(value.id)
   if (!id) return undefined
+  const peerID = asText(value.peerID)
 
   return {
     id,
     parentID: asText(value.parentID),
+    ...(peerID ? { peerID } : {}),
     agent: asText(value.agent) ?? "build",
     model: asText(value.model),
     state: subagentState(value.state),

@@ -9,6 +9,7 @@
 
 pub mod antigravity;
 pub mod antigravity_tools;
+pub mod boxes;
 pub mod config;
 pub mod config_patch;
 pub mod events;
@@ -26,7 +27,6 @@ pub mod lsp;
 pub mod lsp_tools;
 pub mod mcp;
 pub mod mcp_tools;
-pub mod memory;
 pub mod message;
 pub mod model;
 pub mod models_registry;
@@ -68,13 +68,6 @@ pub(crate) fn require_broker(state: &AppState) -> Result<&Arc<PermissionBroker>,
     state
         .permissions()
         .ok_or_else(|| ApiError::service_unavailable("permission broker not available"))
-}
-
-/// The memory service, or the documented 503.
-pub(crate) fn require_memory(state: &AppState) -> Result<&Arc<oc_memory::MemoryService>, ApiError> {
-    state
-        .memory()
-        .ok_or_else(|| ApiError::service_unavailable("memory service not attached"))
 }
 
 /// Resolve the root session id for `session_id`.

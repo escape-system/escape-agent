@@ -14,16 +14,33 @@ export function requireServerKey(segment: string | undefined) {
   return ServerConnection.Key.make(key)
 }
 
-type SessionParent = { id: string; parentID?: string }
+export function sessionPeerID(session: { metadata?: unknown } | undefined): string | undefined {
+  const metadata = session?.metadata
+  if (!metadata || typeof metadata !== "object") return undefined
+  const peer = (metadata as { peerID?: unknown }).peerID
+
+  return typeof peer === "string" && peer.trim() ? peer.trim() : undefined
+}
+
+export function sessionParentID(
+  session: { parentID?: string; metadata?: unknown } | undefined,
+): string | undefined {
+  return session?.parentID ?? sessionPeerID(session)
+}
+
+type SessionParent = { id: string; parentID?: string; metadata?: unknown }
 
 export async function rootSession<T extends SessionParent>(session: T, get: (sessionID: string) => Promise<T>) {
   const seen = new Set([session.id])
   let current = session
 
-  while (current.parentID) {
-    if (seen.has(current.parentID)) throw new Error(`Session parent cycle: ${current.parentID}`)
-    seen.add(current.parentID)
-    current = await get(current.parentID)
+  for (;;) {
+    const parentID = sessionParentID(current)
+
+    if (!parentID) break
+    if (seen.has(parentID)) throw new Error(`Session parent cycle: ${parentID}`)
+    seen.add(parentID)
+    current = await get(parentID)
   }
 
   return current

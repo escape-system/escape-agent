@@ -4,15 +4,14 @@
 //! loop derives the base messages from `session_message` rows
 //! ([`crate`-external `messages_from_store`]) and then appends volatile,
 //! model-visible splices that cannot be recomputed from persisted state: the
-//! memory supplement is a diff against an in-memory pinned set, the verification
+//! epoch supplement is a diff against an in-memory pinned set, the verification
 //! nudge scans the live filesystem, and the stall notice is turn-local.
 //!
 //! This payload records the *envelope* of the request beside the transcript
 //! instead of inside it. It writes **no** `session_message` row, so it cannot
-//! perturb the compaction boundary, `keepID`, token estimates or the memory
-//! recall query. A replaying consumer rebuilds the exact request from the rows
-//! (`base_messages` + `base_digest`) plus the recorded `injections`, which are
-//! replayed verbatim.
+//! perturb the compaction boundary, `keepID` or token estimates. A replaying
+//! consumer rebuilds the exact request from the rows (`base_messages` +
+//! `base_digest`) plus the recorded `injections`, which are replayed verbatim.
 //!
 //! # Digest
 //!
@@ -109,7 +108,7 @@ fn hex_16(hash: u64) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestInjection {
-    /// `memory-supplement`, `output-continuation`, `verify-nudge`,
+    /// `epoch-supplement`, `output-continuation`, `verify-nudge`,
     /// `stall-notice`, `context-pressure`, `step-budget` or `max-steps`.
     ///
     /// `final-call` names a tool-less final call that carries its own text;

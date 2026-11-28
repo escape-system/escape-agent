@@ -167,8 +167,7 @@ pub(super) fn tool_action(name: &str) -> &str {
     match name {
         "write" | "edit" | "patch" | "symbol_edit" => "edit",
         "subagent" => "subagent",
-        "talk" | "session_write" | "roster" | "digest" | "memory_search" | "memory_list" => "read",
-        "memory_write" | "memory_forget" => "memory:write",
+        "talk" | "session_write" | "roster" | "digest" => "read",
         "goal_set" | "goal_update" | "goal_complete" | "goal_status" => "goal",
         "skill" | "skill_lint" => "skill",
         "skill_write" => "skill:write",

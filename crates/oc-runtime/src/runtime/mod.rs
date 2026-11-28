@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oc_memory::{MemoryService, ScribeModel};
 use oc_tools::code_map::SemanticPrecisionOracle;
 use oc_types::payload::EventPayload;
 use oc_types::{Durable, EventEnvelope, EventLocation, InterruptReason, SessionId, SessionInfo};
@@ -21,7 +20,7 @@ pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
 pub use traits::{
     EditDiagnosticsHook, EventSink, LlmClientAdapter, ModelClient, PermissionAsk,
     PermissionDecision, PermissionHandler, PostEditDiagnostics, RuntimeConfig, RuntimeError,
-    ToolProvider,
+    ScribeError, ScribeFuture, ScribeModel, ToolProvider,
 };
 
 /// Runtime handle. Cloning is cheap and shares the actor map.
@@ -89,7 +88,6 @@ pub(crate) struct Inner {
     pub(crate) model: Arc<dyn ModelClient>,
     pub(crate) actors: Mutex<HashMap<String, Arc<ActorHandle>>>,
     pub(crate) observer: Mutex<Option<Arc<crate::observer::ObserverHost>>>,
-    pub(crate) memory: Mutex<Option<Arc<MemoryService>>>,
     pub(crate) scribe: Mutex<Option<Arc<dyn ScribeModel>>>,
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn ToolProvider>>>,
     pub(crate) edit_diagnostics: Mutex<Option<Arc<dyn EditDiagnosticsHook>>>,
@@ -133,7 +131,6 @@ impl Runtime {
                 model,
                 actors: Mutex::new(HashMap::new()),
                 observer: Mutex::new(None),
-                memory: Mutex::new(None),
                 scribe: Mutex::new(None),
                 tool_providers: Mutex::new(Vec::new()),
                 edit_diagnostics: Mutex::new(None),
@@ -153,28 +150,11 @@ impl Runtime {
         }
     }
 
-    /// Attach permanent memory. The memory service must wrap the same store as
-    /// [`RuntimeConfig::store`]; the runtime uses it for the `oc/memory`
-    /// instruction source, the four memory tools and turn-end bookkeeping.
-    #[must_use]
-    pub fn with_memory(self, memory: Arc<MemoryService>) -> Self {
-        *self.inner.memory.lock().expect("memory slot") = Some(memory);
-        self
-    }
-
-    /// Attach the asynchronous memory scribe. The host adapts its model client
-    /// to [`ScribeModel`]; the runtime only runs it after a settled successful
-    /// turn and never blocks the response.
+    /// Attach the host-supplied scribe model used by the `digest` tool.
     #[must_use]
     pub fn with_scribe(self, scribe: Arc<dyn ScribeModel>) -> Self {
         *self.inner.scribe.lock().expect("scribe slot") = Some(scribe);
         self
-    }
-
-    /// The configured memory service, if any.
-    #[must_use]
-    pub fn memory(&self) -> Option<Arc<MemoryService>> {
-        self.inner.memory.lock().expect("memory slot").clone()
     }
 
     pub(crate) fn scribe_model(&self) -> Option<Arc<dyn ScribeModel>> {

@@ -22,6 +22,7 @@ import { looksLikeSessionID } from "@/session/search"
 import { createSettingsPaletteEntries } from "@/settings/palette"
 import type { SettingsSearchResult } from "@/settings/search-results"
 import { matchesCommandPaletteEntry } from "./search"
+import { sessionParentID } from "@/shell/routes/session"
 
 export type CommandPaletteEntry = {
   id: string
@@ -372,7 +373,7 @@ export function createKnownServerSessions(server: ServerCtx) {
     const merged = new Map([...cached, ...server.data.session.list()].map((session) => [session.id, session] as const))
 
     return server.data.session.apply(
-      [...merged.values()].filter((session) => !session.parentID && !session.time.archived),
+      [...merged.values()].filter((session) => !sessionParentID(session) && !session.time.archived),
     )
   }
 }
