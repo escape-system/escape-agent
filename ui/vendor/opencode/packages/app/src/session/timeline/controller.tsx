@@ -24,7 +24,7 @@ import { createTimelineProjection } from "./projection"
 import { createSessionCompaction } from "./compaction"
 import { useServer } from "@/runtime/server/current"
 import { getSessionMessageHandoff } from "@/session/handoff"
-import type { ReasoningMode } from "@opencode/session-ui/timeline/projection"
+import { selectAttachedSubagents, type ReasoningMode } from "@opencode/session-ui/timeline/projection"
 
 const emptyMessages: SessionMessageInfo[] = []
 
@@ -186,6 +186,14 @@ export function createTimelineController(input: { session: TimelineSessionSource
   const shellToolPartsExpanded = () => timelineDetail().shell.details === "expanded"
   const editToolPartsExpanded = () => timelineDetail().edit.details === "expanded"
 
+  const subagentSessions = createMemo(() =>
+    selectAttachedSubagents(
+      data.session.list(),
+      input.session.identity.sessionID(),
+      projectedMessages(),
+    ),
+  )
+
   const projection = createTimelineProjection({
     sessionMessages: projectedMessages,
     status: input.session.data.status,
@@ -196,6 +204,7 @@ export function createTimelineController(input: { session: TimelineSessionSource
     pendingInputIDs,
     compaction: compaction.state,
     turnDiffs: settings.general.showTurnDiffs,
+    subagentSessions,
   })
 
   const [pending, setPending] = createStore({ rename: false })

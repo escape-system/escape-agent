@@ -206,6 +206,7 @@ function MessageTimelineView(
         Predicate.isTagged(row, "TurnGap") ||
         Predicate.isTagged(row, "TurnDivider") ||
         Predicate.isTagged(row, "CompactionQueued") ||
+        Predicate.isTagged(row, "SubagentSession") ||
         Predicate.isTagged(row, "Activity")
       )
         return true

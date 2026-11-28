@@ -261,6 +261,20 @@ impl KeyPool {
             .clear();
     }
 
+    /// Clear any active cooldown for one `provider` credential after a successful
+    /// request proves that key is healthy again.
+    pub fn clear_credential(&self, provider: &str, credential_id: Option<&str>) {
+        let provider = normalize_provider(provider);
+        let id = pool_id(credential_id);
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = entries.get_mut(&provider) {
+            state.remove(&id);
+            if state.is_empty() {
+                entries.remove(&provider);
+            }
+        }
+    }
+
     /// Return whether `credential_id` (or `ENV_KEY_ID` when `None`) is cooling at `now_ms`.
     #[must_use]
     pub fn is_cooling(&self, provider: &str, credential_id: Option<&str>, now_ms: i64) -> bool {

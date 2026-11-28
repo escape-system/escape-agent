@@ -21,39 +21,31 @@ use super::types::{
 
 const DEFAULT_STEPS: u64 = 50;
 
+pub(super) enum CredentialPoolStatus {
+    Ready(Vec<oc_llm::PoolKey>),
+    AllCooling {
+        kind: oc_llm::FailureKind,
+        retry_after_ms: u64,
+    },
+    Empty,
+}
+
 impl Runtime {
-    /// Every usable credential for `provider`, in rotation priority.
-    ///
-    /// The store's pool order decides ([`oc_store::Store::credential_pool`]:
-    /// active row first, then ids ascending), the provider's environment
-    /// variable is appended last as the final fallback, and
-    /// [`oc_llm::KeyPool::select`] drops keys that are still cooling down after
-    /// a quota/auth/rate-limit failure. The result is therefore ordered: the
-    /// first element is the key a request should use right now.
+    /// Distinguish a provider with zero configured credentials (`Empty`, e.g.
+    /// keyless local endpoints or fake test clients) from a provider whose
+    /// configured keys all happen to be cooling down (`AllCooling`), so
+    /// callers never fall back to sending an unauthenticated request when
+    /// credentials exist.
     ///
     /// Store failures are logged and treated as "no stored key"; the client
-    /// additionally falls back to the provider's environment variables, so an
-    /// empty pool is not an error.
-    ///
-    /// Key material never leaves this type: [`oc_llm::PoolKey`] redacts it in
-    /// `Debug` and it is never logged here.
-    pub(super) async fn credential_pool(
-        &self,
-        provider: &str,
-        now_ms: i64,
-    ) -> Vec<oc_llm::PoolKey> {
-        self.credential_pool_for(provider, None, now_ms).await
-    }
-
-    /// Every usable credential for `provider`, optionally preferring one explicit
-    /// `credential_id` (`"env"` or stored credential id) before the remaining
-    /// pool rotation order while keeping backup keys available on failure.
-    pub(super) async fn credential_pool_for(
+    /// additionally falls back to the provider's environment variables. Key
+    /// material never leaves [`oc_llm::PoolKey`].
+    pub(super) async fn credential_pool_status_for(
         &self,
         provider: &str,
         preferred_credential_id: Option<&str>,
         now_ms: i64,
-    ) -> Vec<oc_llm::PoolKey> {
+    ) -> CredentialPoolStatus {
         let mut keys: Vec<oc_llm::PoolKey> = Vec::new();
         match self.inner.config.store.credential_pool(provider).await {
             Ok(rows) => {
@@ -78,12 +70,45 @@ impl Runtime {
             keys.push(oc_llm::PoolKey::new(None, key));
         }
 
-        let ordered = self.key_pool().select(provider, keys, now_ms);
+        if keys.is_empty() {
+            return CredentialPoolStatus::Empty;
+        }
+
+        let candidate_ids: Vec<Option<String>> = keys
+            .iter()
+            .map(|entry| entry.credential_id.clone())
+            .collect();
+        let mut ordered = self.key_pool().select(provider, keys, now_ms);
+        if ordered.is_empty() {
+            let entries = self.key_pool().entries(now_ms);
+            let soonest = entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.provider.eq_ignore_ascii_case(provider)
+                        && candidate_ids
+                            .iter()
+                            .any(|cid| cid.as_deref() == entry.credential_id.as_deref())
+                })
+                .min_by_key(|entry| entry.until_ms);
+            let (kind, retry_after_ms) = match soonest {
+                Some(entry) => (
+                    entry.kind,
+                    u64::try_from(entry.until_ms.saturating_sub(now_ms).max(1_000))
+                        .unwrap_or(1_000),
+                ),
+                None => (oc_llm::FailureKind::RateLimit, 1_000),
+            };
+            return CredentialPoolStatus::AllCooling {
+                kind,
+                retry_after_ms,
+            };
+        }
+
         let Some(pref) = preferred_credential_id
             .map(str::trim)
             .filter(|id| !id.is_empty())
         else {
-            return ordered;
+            return CredentialPoolStatus::Ready(ordered);
         };
         let pos = if pref == "env" {
             ordered
@@ -97,12 +122,10 @@ impl Runtime {
         if let Some(idx) = pos
             && idx > 0
         {
-            let mut reordered = ordered;
-            let chosen = reordered.remove(idx);
-            reordered.insert(0, chosen);
-            return reordered;
+            let chosen = ordered.remove(idx);
+            ordered.insert(0, chosen);
         }
-        ordered
+        CredentialPoolStatus::Ready(ordered)
     }
 
     /// The provider's environment credential, resolved through the catalog's
@@ -333,11 +356,24 @@ impl Runtime {
                             "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
                         )
                     })?;
-            if total_candidates > 1 {
-                return Ok(Some(picked));
-            }
+            return Ok(Some(picked));
         }
         Ok(None)
+    }
+
+    pub(super) fn all_cooling_llm_error(
+        provider: &str,
+        kind: oc_llm::FailureKind,
+        retry_after_ms: u64,
+    ) -> oc_llm::LlmError {
+        let secs = retry_after_ms.div_ceil(1_000).max(1);
+        oc_llm::LlmError::Failure {
+            kind,
+            message: format!(
+                "provider failure ({}): all configured credentials for `{provider}` are currently cooling down (retry in {secs}s)",
+                kind.as_str()
+            ),
+        }
     }
 
     /// Resolve the turn's agent id and its config entry.

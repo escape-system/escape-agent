@@ -317,3 +317,83 @@ async fn stream_closed_before_completion_rotates_and_retries_single_key() {
         .collect();
     assert_eq!(ids, vec!["cred_first", "cred_second"]);
 }
+
+/// Regression: when stored credentials exist and every key in the pool is
+/// cooling (for example a single `OpenCode` Go key after HTTP 429), `stream_step`
+/// must fail cleanly with the cooldown error rather than falling back to
+/// `api_key: None` (`HTTP 401: OpenCode Go requires an API key`).
+#[tokio::test]
+async fn all_keys_cooling_never_sends_unauthenticated_request() {
+    let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    seed_key(&harness, "cred_only", "sk-secret", true).await;
+    harness.runtime.key_pool().mark(
+        "test",
+        Some("cred_only"),
+        oc_llm::FailureKind::RateLimit,
+        oc_types::now_millis(),
+    );
+
+    harness
+        .prompt("should stay guarded while key is cooling")
+        .await;
+    harness.wait_for_event("session.execution.failed").await;
+
+    assert_eq!(
+        harness.model.calls(),
+        0,
+        "an all-cooling pool must NEVER dispatch an unauthenticated api_key=None request"
+    );
+    let failed = harness.sink.data("session.execution.failed");
+    assert_eq!(failed.len(), 1);
+    let err_msg = failed[0]["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("cooling down") && err_msg.contains("rate_limit"),
+        "expected rate_limit cooldown message, got: {err_msg:?}"
+    );
+}
+
+/// Regression: a transient failure on a single-key provider recovers within
+/// bounded retries and leaves the sole key healthy (not cooling) for the
+/// following step or concurrent workers.
+#[tokio::test]
+async fn single_key_transient_rate_limit_recovers_without_poisoning_next_step() {
+    let eof_event = oc_llm::LlmEvent::ProviderError {
+        message: "provider stream closed before completion".to_owned(),
+    };
+    let harness = Harness::new(
+        vec![
+            Script::Events(vec![eof_event]),
+            text_script("first reply recovered"),
+            text_script("second turn healthy"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    seed_key(&harness, "cred_only", "sk-only", true).await;
+
+    harness.prompt("first").await;
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "single-key transient failure retries and recovers: {:?}",
+        harness.sink.kinds()
+    );
+    assert!(
+        !harness
+            .runtime
+            .key_pool()
+            .is_cooling("test", Some("cred_only"), oc_types::now_millis()),
+        "sole key must not remain poisoned in cooldown after recovery"
+    );
+
+    harness.prompt("second").await;
+    let requests = harness.model.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|req| req.options.api_key.as_deref() == Some("sk-only")),
+        "every request carries the real API key"
+    );
+}

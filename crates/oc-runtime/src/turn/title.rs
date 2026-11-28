@@ -249,6 +249,43 @@ impl Runtime {
         Some(selected)
     }
 
+    async fn title_attempts(
+        &self,
+        provider: &str,
+        base_request: &LlmRequest,
+        now_ms: i64,
+    ) -> Option<Vec<Option<oc_llm::PoolKey>>> {
+        let hook_owns_pool = self
+            .inner
+            .config
+            .client
+            .hook()
+            .is_some_and(|hook| hook.handles(base_request));
+        let pool = if hook_owns_pool {
+            Vec::new()
+        } else {
+            match self
+                .credential_pool_status_for(provider, None, now_ms)
+                .await
+            {
+                super::session::CredentialPoolStatus::Ready(keys) => keys,
+                super::session::CredentialPoolStatus::Empty => Vec::new(),
+                super::session::CredentialPoolStatus::AllCooling { .. } => {
+                    tracing::debug!(
+                        provider,
+                        "skipping auto-title stream while all configured credentials are cooling"
+                    );
+                    return None;
+                }
+            }
+        };
+        Some(if pool.is_empty() {
+            vec![None]
+        } else {
+            pool.into_iter().take(MAX_KEY_ATTEMPTS).map(Some).collect()
+        })
+    }
+
     async fn stream_title_text(
         &self,
         provider: &str,
@@ -256,22 +293,7 @@ impl Runtime {
         cancel: &Arc<CancelToken>,
     ) -> Option<String> {
         let now_ms = oc_types::now_millis();
-        let hook_owns_pool = self
-            .inner
-            .config
-            .client
-            .hook()
-            .is_some_and(|hook| hook.handles(&base_request));
-        let pool = if hook_owns_pool {
-            Vec::new()
-        } else {
-            self.credential_pool(provider, now_ms).await
-        };
-        let attempts: Vec<Option<oc_llm::PoolKey>> = if pool.is_empty() {
-            vec![None]
-        } else {
-            pool.into_iter().take(MAX_KEY_ATTEMPTS).map(Some).collect()
-        };
+        let attempts = self.title_attempts(provider, &base_request, now_ms).await?;
 
         for (index, candidate) in attempts.iter().enumerate() {
             if cancel.is_cancelled() {
@@ -347,6 +369,10 @@ impl Runtime {
                 return None;
             }
             if !text.trim().is_empty() {
+                if let Some(credential) = candidate.as_ref() {
+                    self.key_pool()
+                        .clear_credential(provider, credential.credential_id.as_deref());
+                }
                 return Some(text);
             }
         }

@@ -609,9 +609,127 @@ describe("createTimelineProjection", () => {
       reasoningMode: "compact",
     })
 
-    const row = result.rows.find((value) => value._tag === "PeerMessage")
-    expect(row).toMatchObject({ messageID: "syn-cancelled", cancelled: true })
+    expect(result.rows.find((value) => value._tag === "PeerMessage")).toMatchObject({
+      messageID: "syn-cancelled",
+      cancelled: true,
+    })
     expect(result.activeMessageID).toBe("syn-cancelled")
+  })
+
+  test("surfaces coordinator-attached subagents chronologically as standalone timeline rows", () => {
+    const messages = [
+      { id: "user-1", type: "user", text: "audit crate", time: { created: 10 } },
+      {
+        id: "ast-1",
+        type: "assistant",
+        agent: "engineer",
+        model: { id: "m", providerID: "p" },
+        content: [
+          {
+            id: "call_org",
+            type: "tool",
+            name: "subagent",
+            state: {
+              status: "completed",
+              input: { agent: "organizer", description: "Coordinate audit" },
+              content: [{ type: "text", text: "ok" }],
+              metadata: { sessionID: "ses_org", status: "running" },
+            },
+            time: { created: 12 },
+          },
+          { type: "text", text: "Delegated to Organizer." },
+        ],
+        time: { created: 12, completed: 15 },
+      },
+      { id: "idle-1", type: "idle", outcome: "succeeded", time: { created: 16 } },
+      { id: "user-2", type: "user", text: "now fix issues", time: { created: 100 } },
+      { id: "steer-pending", type: "user", text: "queued steer", time: { created: 150 } },
+    ] satisfies SessionMessageInfo[]
+
+    const result = createTimelineProjection({
+      sessionMessages: messages,
+      status: { type: "idle" },
+      reasoningMode: "compact",
+      pendingInputIDs: new Set(["steer-pending"]),
+      subagentSessions: [
+        {
+          id: "ses_w2",
+          parentID: "ses_root",
+          title: "W2 os/sync",
+          agent: "general",
+          metadata: { coordinatorID: "ses_org" },
+          time: { created: 30, updated: 30 },
+        },
+        {
+          id: "ses_w1",
+          parentID: "ses_root",
+          title: "W1 classical",
+          agent: "general",
+          metadata: { coordinatorID: "ses_org" },
+          time: { created: 20, updated: 20 },
+        },
+        {
+          id: "ses_w3_after_turn2",
+          parentID: "ses_root",
+          title: "W3 fix",
+          agent: "general",
+          metadata: { coordinatorID: "ses_org" },
+          time: { created: 160, updated: 160 },
+        },
+      ],
+    })
+
+    expect(result.rows.map((row) => [row._tag, row.userMessageID, "sessionID" in row ? row.sessionID : undefined])).toEqual([
+      ["UserMessage", "user-1", undefined],
+      ["AssistantPart", "user-1", undefined],
+      ["AssistantPart", "user-1", undefined],
+      ["SubagentSession", "user-1", "ses_w1"],
+      ["SubagentSession", "user-1", "ses_w2"],
+      ["TurnGap", "user-2", undefined],
+      ["UserMessage", "user-2", undefined],
+      ["SubagentSession", "user-2", "ses_w3_after_turn2"],
+      ["TurnGap", "steer-pending", undefined],
+      ["UserMessage", "steer-pending", undefined],
+    ])
+  })
+
+  test("hides completed coordinator-attached subagents under text-only preset while keeping failed ones", () => {
+    const messages = [
+      { id: "user-1", type: "user", text: "audit", time: { created: 10 } },
+    ] satisfies SessionMessageInfo[]
+    const textOnly = timelinePresets.find((preset) => preset.id === "text-only")!.value
+
+    const result = createTimelineProjection({
+      sessionMessages: messages,
+      status: { type: "idle" },
+      reasoningMode: "hidden",
+      timelineDetail: textOnly,
+      subagentSessions: [
+        {
+          id: "ses_ok",
+          parentID: "ses_root",
+          title: "W1 ok",
+          agent: "general",
+          outcome: "succeeded",
+          metadata: { coordinatorID: "ses_org" },
+          time: { created: 20, updated: 25, idle: 25 },
+        },
+        {
+          id: "ses_fail",
+          parentID: "ses_root",
+          title: "W2 fail",
+          agent: "general",
+          outcome: "failed",
+          metadata: { coordinatorID: "ses_org" },
+          time: { created: 30, updated: 35, idle: 35 },
+        },
+      ],
+    })
+
+    expect(result.rows.map((row) => [row._tag, "sessionID" in row ? row.sessionID : undefined])).toEqual([
+      ["UserMessage", undefined],
+      ["SubagentSession", "ses_fail"],
+    ])
   })
 })
 

@@ -47,7 +47,7 @@ import {
   SessionCompactionQueued,
   writeClipboard,
 } from "../message/message-content"
-import { taskAgentName, ToolRegistry, type ContextGroupPart } from "../tools/tool-renderer"
+import { SubagentTaskCard, taskAgentName, ToolRegistry, type ContextGroupPart } from "../tools/tool-renderer"
 import { GenericTool } from "../components/basic-tool"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
@@ -622,12 +622,20 @@ export function createSessionTimelineRowRenderer(input: {
       }
       data-message-id={props.row.userMessageID}
       data-timeline-row={props.row._tag}
-      data-timeline-spacing={Predicate.isTagged(props.row, "AssistantPart") ? props.row.spacing : undefined}
+      data-timeline-spacing={
+        Predicate.isTagged(props.row, "AssistantPart") || Predicate.isTagged(props.row, "SubagentSession")
+          ? props.row.spacing
+          : undefined
+      }
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": input.centered?.(),
-        "pt-2": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "tool",
-        "pt-4": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "content",
+        "pt-2":
+          (Predicate.isTagged(props.row, "AssistantPart") || Predicate.isTagged(props.row, "SubagentSession")) &&
+          props.row.spacing === "tool",
+        "pt-4":
+          (Predicate.isTagged(props.row, "AssistantPart") || Predicate.isTagged(props.row, "SubagentSession")) &&
+          props.row.spacing === "content",
         "pt-6": Predicate.isTagged(props.row, "Error"),
       }}
     >
@@ -1384,6 +1392,62 @@ export function createSessionTimelineRowRenderer(input: {
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
             <div data-slot="session-turn-assistant-content" aria-hidden={workingTurn(current().userMessageID)}>
               {content}
+            </div>
+          </div>
+        </Frame>
+      )
+    }
+
+    if (Predicate.isTagged(row(), "SubagentSession")) {
+      const current = () => {
+        const value = row()
+
+        if (!Predicate.isTagged(value, "SubagentSession")) throw new Error("Expected a subagent-session timeline row")
+
+        return value
+      }
+
+      const worker = createMemo(() => data.store.session.find((item) => item.id === current().sessionID))
+
+      const running = createMemo(() => {
+        const entry = worker()
+        if (!entry) return false
+        const liveStatus = data.store.session_status[entry.id]
+        if (liveStatus) return liveStatus.type !== "idle"
+        return !entry.outcome && entry.time.idle === undefined && entry.time.busy !== undefined
+      })
+
+      const failureError = createMemo(() => {
+        const entry = worker()
+        if (!entry || running()) return undefined
+        if (entry.outcome === "interrupted") {
+          const actor = taskAgentName(entry.agent, data.store.agent) ?? entry.agent ?? i18n.t("ui.tool.agent.default")
+          return i18n.t("ui.sessionTimeline.notice.cancelled", { actor })
+        }
+        if (entry.outcome === "failed") return i18n.t("ui.toolErrorCard.failed")
+        return undefined
+      })
+
+      const disclosureKey = () => `subagent-session:${current().sessionID}`
+
+      return (
+        <Frame row={current()}>
+          <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
+            <div data-slot="session-turn-assistant-content" aria-hidden={workingTurn(current().userMessageID)}>
+              <Show when={worker()}>
+                {(entry) => (
+                  <SubagentTaskCard
+                    id={entry().id}
+                    agent={entry().agent}
+                    description={entry().title || entry().id}
+                    sessionID={entry().id}
+                    status={running() ? "running" : failureError() ? "error" : "completed"}
+                    error={failureError()}
+                    open={input.disclosure.value(disclosureKey())}
+                    onOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
+                  />
+                )}
+              </Show>
             </div>
           </div>
         </Frame>

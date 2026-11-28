@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { resolveTaskSessionID, selectCoordinatedWorkers, workerShortModel } from "./subagent-workers"
+import type { SessionMessageInfo } from "@opencode/client/promise"
+import { resolveTaskSessionID, selectAttachedSubagents, selectCoordinatedWorkers, workerShortModel } from "./subagent-workers"
 import type { SessionSummary } from "../context"
 
 const baseTime = { created: 1_000, updated: 1_000 }
@@ -65,6 +66,60 @@ describe("selectCoordinatedWorkers", () => {
     expect(resolveTaskSessionID("Verify yimalloc", "ses_root", sessions)).toBe("ses_org")
     expect(resolveTaskSessionID("Explore", "ses_root", sessions)).toBe("ses_child")
     expect(resolveTaskSessionID("Verify", "ses_other", sessions)).toBeUndefined()
+  })
+
+  test("selectAttachedSubagents returns coordinator-attached children missing an inline tool call", () => {
+    const sessions: SessionSummary[] = [
+      { id: "ses_direct", parentID: "ses_root", title: "Direct", time: { created: 100, updated: 100 } },
+      {
+        id: "ses_tool_backed",
+        parentID: "ses_root",
+        title: "Already has tool part",
+        metadata: { coordinatorID: "ses_org" },
+        time: { created: 200, updated: 200 },
+      },
+      {
+        id: "ses_w2",
+        parentID: "ses_root",
+        title: "W2",
+        metadata: { coordinatorID: "ses_org" },
+        time: { created: 400, updated: 400 },
+      },
+      {
+        id: "ses_w1",
+        parentID: "ses_root",
+        title: "W1",
+        metadata: { coordinatorID: "ses_org" },
+        time: { created: 300, updated: 300 },
+      },
+      {
+        id: "ses_archived",
+        parentID: "ses_root",
+        title: "Old",
+        metadata: { coordinatorID: "ses_org" },
+        time: { created: 250, updated: 250, archived: 999 },
+      } as SessionSummary,
+    ]
+    const messages = [
+      {
+        id: "msg_a",
+        type: "assistant",
+        agent: "engineer",
+        model: { id: "m", providerID: "p" },
+        content: [
+          {
+            id: "call_1",
+            type: "tool",
+            name: "subagent",
+            state: { status: "completed", input: {}, content: [{ type: "text", text: "ok" }], metadata: { sessionID: "ses_tool_backed" } },
+            time: { created: 100 },
+          },
+        ],
+        time: { created: 100, completed: 101 },
+      },
+    ] satisfies SessionMessageInfo[]
+
+    expect(selectAttachedSubagents(sessions, "ses_root", messages).map((s) => s.id)).toEqual(["ses_w1", "ses_w2"])
   })
 })
 

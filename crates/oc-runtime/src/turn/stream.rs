@@ -426,8 +426,23 @@ impl Runtime {
         let pool = if hook_owns_pool {
             Vec::new()
         } else {
-            self.credential_pool_for(&provider, model_ref.credential_id.as_deref(), now_ms)
+            match self
+                .credential_pool_status_for(&provider, model_ref.credential_id.as_deref(), now_ms)
                 .await
+            {
+                super::session::CredentialPoolStatus::Ready(keys) => keys,
+                super::session::CredentialPoolStatus::Empty => Vec::new(),
+                super::session::CredentialPoolStatus::AllCooling {
+                    kind,
+                    retry_after_ms,
+                } => {
+                    return Err(RuntimeError::Llm(super::Runtime::all_cooling_llm_error(
+                        &provider,
+                        kind,
+                        retry_after_ms,
+                    )));
+                }
+            }
         };
         let attempts: Vec<Option<oc_llm::PoolKey>> = if pool.is_empty() {
             vec![None]
@@ -460,12 +475,18 @@ impl Runtime {
                         cancel,
                         reuse.take(),
                         api_key,
-                        credential_id,
+                        credential_id.clone(),
                         envelope.clone(),
                     )
                     .await?;
                 let failure = match attempt {
-                    StepAttempt::Done(run) => return Ok(StepAttempt::Done(run)),
+                    StepAttempt::Done(run) => {
+                        if candidate.is_some() {
+                            self.key_pool()
+                                .clear_credential(&provider, credential_id.as_deref());
+                        }
+                        return Ok(StepAttempt::Done(run));
+                    }
                     StepAttempt::Retry(failure) => failure,
                 };
                 let retry_after_ms = failure.retry_after_ms;
@@ -476,6 +497,9 @@ impl Runtime {
                     || (failure.kind == oc_llm::FailureKind::RateLimit
                         && retry_after_ms.is_some_and(|ms| ms <= 60_000));
                 let error_text = failure.error.to_string();
+                let more_keys = pos + 1 < active_len;
+                let more_transport_rounds =
+                    eligible.iter().any(|&ok| ok) && (transport_round + 1 < TRANSPORT_MAX_ATTEMPTS);
                 if let Some(credential) = candidate.as_ref() {
                     let Some(kind) = key_failure_kind(&failure) else {
                         return Ok(StepAttempt::Retry(failure));
@@ -483,20 +507,24 @@ impl Runtime {
                     if !transport_retryable {
                         eligible[index] = false;
                     }
-                    self.mark_key_failure(
-                        &provider,
-                        credential.credential_id.as_deref(),
-                        kind,
-                        round_now_ms,
-                    )
-                    .await;
+                    // Mark shared cooldown immediately whenever an alternate key
+                    // can take over, or once a sole key exhausts its bounded retries.
+                    // Deferring single-key transient 429/EOF cooldown across a 1s
+                    // retry keeps sibling workers from hitting false `AllCooling`
+                    // if the transient hiccup clears right away.
+                    if total > 1 || !transport_retryable || !more_transport_rounds {
+                        self.mark_key_failure(
+                            &provider,
+                            credential.credential_id.as_deref(),
+                            kind,
+                            round_now_ms,
+                        )
+                        .await;
+                    }
                 } else if !transport_retryable {
                     return Ok(StepAttempt::Retry(failure));
                 }
 
-                let more_keys = pos + 1 < active_len;
-                let more_transport_rounds =
-                    eligible.iter().any(|&ok| ok) && (transport_round + 1 < TRANSPORT_MAX_ATTEMPTS);
                 if !more_keys && (!transport_retryable || !more_transport_rounds) {
                     last = Some(failure);
                     break 'rounds;

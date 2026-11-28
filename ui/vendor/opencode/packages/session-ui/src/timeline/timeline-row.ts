@@ -64,6 +64,13 @@ export namespace TimelineRow {
     spacing?: "tool" | "content"
   }> {}
 
+  export class SubagentSession extends Data.TaggedClass("SubagentSession")<{
+    userMessageID: string
+    sessionID: string
+    previousAssistantPart: boolean
+    spacing?: "tool" | "content"
+  }> {}
+
   export class Thinking extends Data.TaggedClass("Thinking")<{
     userMessageID: string
     ref: PartRef
@@ -128,6 +135,7 @@ export namespace TimelineRow {
     | Notice
     | TurnDivider
     | AssistantPart
+    | SubagentSession
     | Thinking
     | Error
     | Retry
@@ -146,6 +154,7 @@ export namespace TimelineRow {
     // and its rows regroup under the real user message once older history loads.
     // The group key already carries the owning message and part IDs.
     AssistantPart: (row) => `assistant-part:${row.group.type}:${row.group.key}`,
+    SubagentSession: (row) => `subagent-session:${row.sessionID}`,
     Thinking: (row) => `thinking:${row.userMessageID}`,
     Error: (row) => `error:${row.userMessageID}`,
     Retry: (row) => `retry:${row.userMessageID}`,
@@ -171,6 +180,12 @@ export type TimelineRowMap = {
   AssistantPart: {
     userMessageID: string
     group: PartGroup
+    previousAssistantPart: boolean
+    spacing?: "tool" | "content"
+  }
+  SubagentSession: {
+    userMessageID: string
+    sessionID: string
     previousAssistantPart: boolean
     spacing?: "tool" | "content"
   }

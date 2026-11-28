@@ -723,9 +723,25 @@ impl Runtime {
         let preferred_key = (turn.model_ref.provider_id == model.provider.id)
             .then_some(turn.model_ref.credential_id.as_deref())
             .flatten();
-        let pool = self
-            .credential_pool_for(&model.provider.id, preferred_key, oc_types::now_millis())
-            .await;
+        let pool = match self
+            .credential_pool_status_for(&model.provider.id, preferred_key, oc_types::now_millis())
+            .await
+        {
+            super::session::CredentialPoolStatus::Ready(keys) => keys,
+            super::session::CredentialPoolStatus::Empty => Vec::new(),
+            super::session::CredentialPoolStatus::AllCooling {
+                kind,
+                retry_after_ms,
+            } => {
+                let error =
+                    super::Runtime::all_cooling_llm_error(&model.provider.id, kind, retry_after_ms);
+                return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                    error,
+                    None,
+                    RecordPolicy::KeyOnly,
+                ))));
+            }
+        };
         let credential = pool.into_iter().next();
         let api_key = credential.as_ref().map(|entry| entry.secret().to_owned());
         let request = LlmRequest {

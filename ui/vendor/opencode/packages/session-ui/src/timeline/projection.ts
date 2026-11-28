@@ -18,8 +18,10 @@ import {
 import { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap } from "./timeline-row"
 import { isPeerNotice, timelineCategory, timelineNoticePlacement, timelineNoticeRequired, type TimelineDetail } from "./detail"
 import { compactionInFlight, emptyCompaction, foldCompaction, type CompactionState } from "./compaction-state"
+import type { SessionSummary } from "../context"
 
 export { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap }
+export { selectAttachedSubagents } from "../tools/subagent-workers"
 
 export type ReasoningMode = "hidden" | "compact" | "full"
 
@@ -34,6 +36,7 @@ type FailedIdle = SessionMessageIdle & {
 
 type Entry =
   | { type: "assistant"; message: SessionMessageAssistant }
+  | { type: "subagent"; session: SessionSummary }
   | { type: "notice"; message: Notice }
   | { type: "idle"; message: FailedIdle }
   | { type: "diff"; message: SessionMessageIdle; from: string; files: string[] }
@@ -87,6 +90,8 @@ export type TimelineProjectionInput = {
   compaction?: CompactionState
   turnDiffs?: boolean
   previousRows?: TimelineRow.TimelineRow[]
+  /** Coordinator-attached child sessions surfaced inline as native subagent rows. */
+  subagentSessions?: readonly SessionSummary[]
 }
 
 /**
@@ -113,6 +118,7 @@ export function createTimelineProjection(input: TimelineProjectionInput) {
     input.queuedCompactionIDs,
     input.turnDiffs,
     compaction,
+    input.subagentSessions,
   )
 
   const rows = reuseTimelineRows(input.previousRows, projection.rows)
@@ -154,6 +160,8 @@ export function createReactiveTimelineProjection(input: {
   compaction?: Accessor<CompactionState>
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
+  /** Coordinator-attached child sessions surfaced inline as native subagent rows. */
+  subagentSessions?: Accessor<readonly SessionSummary[]>
 }) {
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
@@ -193,6 +201,7 @@ export function createReactiveTimelineProjection(input: {
       input.queuedCompactionIDs?.(),
       input.turnDiffs?.(),
       input.compaction?.() ?? queuedCompactionState(input.queuedCompactionIDs?.() ?? []),
+      input.subagentSessions?.(),
     ),
   )
 
@@ -257,6 +266,7 @@ export namespace Timeline {
     queuedCompactionIDs: readonly string[] = [],
     turnDiffs = false,
     compaction?: CompactionState,
+    subagentSessions: readonly SessionSummary[] = [],
   ) {
     type Turn = {
       id: string
@@ -274,6 +284,7 @@ export namespace Timeline {
     const turnByUserID = new Map<string, Turn>()
     const leading: Notice[] = []
     let current: Turn | undefined
+    let lastDeliveredTurn: Turn | undefined
     // Everything since the last idle marker is one turn, including prompts steered in meanwhile.
     let execution: { opener: string; turn: Turn; files: Set<string> } | undefined
 
@@ -286,7 +297,67 @@ export namespace Timeline {
       ? messages.filter((message) => !(message.type === "compaction" && message.status === "running"))
       : messages
 
+    const toolSessionIDs = new Set<string>()
     source.forEach((message) => {
+      if (message.type !== "assistant") return
+      message.content.forEach((content) => {
+        if (content.type !== "tool" || (content.name !== "subagent" && content.name !== "task")) return
+        const meta =
+          content.state.status === "running" || content.state.status === "completed"
+            ? (content.state.metadata as { sessionID?: unknown; sessionId?: unknown } | undefined)
+            : undefined
+        const id =
+          typeof meta?.sessionID === "string" && meta.sessionID
+            ? meta.sessionID
+            : typeof meta?.sessionId === "string" && meta.sessionId
+              ? meta.sessionId
+              : undefined
+        if (id) toolSessionIDs.add(id)
+      })
+    })
+
+    const seenAttached = new Set<string>()
+    const attachedSubagents = subagentSessions
+      .filter((session) => {
+        if (!session?.id || seenAttached.has(session.id) || toolSessionIDs.has(session.id)) return false
+        if ((session as { time?: { archived?: number } }).time?.archived) return false
+        const failed = session.outcome === "failed" || session.outcome === "interrupted"
+        if (detail?.subagents.placement === "hidden" && !failed) return false
+        seenAttached.add(session.id)
+        return true
+      })
+      .slice()
+      .sort((a, b) => (a.time.created ?? 0) - (b.time.created ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+
+    let nextAttached = 0
+    const pushAttached = (target: Turn | undefined, session: SessionSummary) => {
+      const owner =
+        target ??
+        (() => {
+          const fallback: Turn = { id: session.id, time: { created: session.time.created ?? 0 }, entries: [] }
+          turns.push(fallback)
+          current = fallback
+          lastDeliveredTurn = fallback
+          return fallback
+        })()
+      owner.entries.push({ type: "subagent", session })
+    }
+
+    source.forEach((message) => {
+      if (pendingInputIDs?.has(message.id)) {
+        while (nextAttached < attachedSubagents.length) {
+          pushAttached(lastDeliveredTurn ?? current, attachedSubagents[nextAttached++]!)
+        }
+      } else {
+        const messageTime = message.time?.created ?? 0
+        while (
+          nextAttached < attachedSubagents.length &&
+          (attachedSubagents[nextAttached]!.time.created ?? 0) < messageTime
+        ) {
+          pushAttached(lastDeliveredTurn ?? current, attachedSubagents[nextAttached++]!)
+        }
+      }
+
       if (message.type === "synthetic" && isPeerNotice(message)) {
         if (turnByUserID.has(message.id)) return
         const replyTo = peerReplyTo(message)
@@ -303,8 +374,10 @@ export namespace Timeline {
         current = turn
 
         // Undelivered input has not joined the turn yet.
-        if (!pendingInputIDs?.has(message.id))
+        if (!pendingInputIDs?.has(message.id)) {
+          lastDeliveredTurn = turn
           execution = { opener: execution?.opener ?? message.id, turn, files: execution?.files ?? new Set() }
+        }
 
         return
       }
@@ -321,6 +394,7 @@ export namespace Timeline {
         const turn: Turn = { id: message.id, time: message.time, shell: message, entries: [] }
         turns.push(turn)
         current = turn
+        lastDeliveredTurn = turn
 
         return
       }
@@ -333,8 +407,10 @@ export namespace Timeline {
         current = turn
 
         // Undelivered input has not joined the turn yet.
-        if (!pendingInputIDs?.has(message.id))
+        if (!pendingInputIDs?.has(message.id)) {
+          lastDeliveredTurn = turn
           execution = { opener: execution?.opener ?? message.id, turn, files: execution?.files ?? new Set() }
+        }
 
         return
       }
@@ -363,12 +439,14 @@ export namespace Timeline {
       if (existing) {
         existing.entries.push({ type: "assistant", message })
         current = existing
+        lastDeliveredTurn = existing
 
         return
       }
 
       if (current && !current.user && !current.peer && !current.shell) {
         current.entries.push({ type: "assistant", message })
+        lastDeliveredTurn = current
 
         return
       }
@@ -376,7 +454,12 @@ export namespace Timeline {
       const turn: Turn = { id: message.id, time: message.time, entries: [{ type: "assistant", message }] }
       turns.push(turn)
       current = turn
+      lastDeliveredTurn = turn
     })
+
+    while (nextAttached < attachedSubagents.length) {
+      pushAttached(lastDeliveredTurn ?? current, attachedSubagents[nextAttached++]!)
+    }
 
     // A peer answer follows the question it replies to, so the pair reads in order even when the
     // answer reaches this client first. Answers with no resolvable question keep their place.
@@ -452,7 +535,8 @@ export namespace Timeline {
           return turn.entries.some((entry) =>
             entry.type === "notice"
               ? visibleNotice(entry.message)
-              : entry.type === "idle" ||
+              : entry.type === "subagent" ||
+                entry.type === "idle" ||
                 entry.type === "diff" ||
                 !!entry.message.error ||
                 !!entry.message.retry ||
@@ -677,6 +761,21 @@ export namespace Timeline {
       switch (entry.type) {
         case "assistant":
           assistantSegment.push(entry.message)
+
+          return
+        case "subagent":
+          appendAssistantSegment(assistantSegment)
+          assistantSegment = []
+          rows.push(
+            new TimelineRow.SubagentSession({
+              userMessageID: turnID,
+              sessionID: entry.session.id,
+              previousAssistantPart: assistantGroupIndex > 0,
+              spacing: assistantGroupIndex > 0 ? (previousAssistantTool ? "tool" : "content") : undefined,
+            }),
+          )
+          assistantGroupIndex += 1
+          previousAssistantTool = true
 
           return
         case "idle":

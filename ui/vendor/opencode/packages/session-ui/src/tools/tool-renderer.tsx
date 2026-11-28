@@ -42,7 +42,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { AnimatedNumber } from "@opencode/ui/animated-number"
 import { changedFileDiff, patchFileGroups } from "../components/apply-patch-file"
-import { resolveTaskSessionID, selectCoordinatedWorkers, workerShortModel } from "./subagent-workers"
+import { resolveTaskSessionID, selectCoordinatedWorkers } from "./subagent-workers"
 import { animate } from "@kitlangton/solid-motion"
 import { SessionProgressIndicatorV2 } from "../v2/components/session-progress-indicator-v2"
 import type {
@@ -1406,9 +1406,6 @@ export function ToolDisplay(
   })
 
   const taskHref = createMemo(() => sessionLink(taskId(), data.sessionHref))
-  const taskWorkers = createMemo(() =>
-    props.tool === "subagent" ? selectCoordinatedWorkers(data.store.session, data.sessionID, taskId()) : [],
-  )
 
   const openTaskSession = (targetID = taskId()) => {
     if (!targetID) return
@@ -1450,7 +1447,7 @@ export function ToolDisplay(
                 )
               }
 
-              const card = (
+              return (
                 <ToolErrorCard
                   tool={props.tool}
                   error={error()}
@@ -1466,19 +1463,6 @@ export function ToolDisplay(
                   href={taskHref()}
                   onSubtitleClick={(event) => navigateTaskSession(event)}
                 />
-              )
-
-              return (
-                <Show when={props.tool === "subagent" && taskWorkers().length > 0} fallback={card}>
-                  <div data-component="subagent-tool-stack">
-                    {card}
-                    <CoordinatedWorkerList
-                      workers={taskWorkers()}
-                      onOpen={(id) => openTaskSession(id)}
-                      onNavigate={(event, id) => navigateTaskSession(event, id)}
-                    />
-                  </div>
-                </Show>
               )
             }}
           </Match>
@@ -1805,213 +1789,129 @@ ToolRegistry.register({
 
 export { selectCoordinatedWorkers }
 
-function CoordinatedWorkerList(props: {
-  workers: readonly SessionSummary[]
-  onOpen: (targetID: string) => void
-  onNavigate: (event: MouseEvent, targetID: string) => void
+export function SubagentTaskCard(props: {
+  id?: string
+  agent?: string
+  description?: string
+  sessionID?: string
+  status: string | undefined
+  background?: boolean
+  error?: string
+  defaultOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
   const data = useData()
   const i18n = useI18n()
+  const delegating = () => props.status === "streaming"
 
-  const workerRunning = (worker: SessionSummary) => {
-    const liveStatus = data.store.session_status[worker.id]
+  const childSessionId = createMemo(
+    () => props.sessionID || taskSession(props.description, data.sessionID, data.store.session),
+  )
+
+  const title = createMemo(() => taskAgentName(props.agent, data.store.agent) ?? i18n.t("ui.tool.agent.default"))
+
+  const subtitle = createMemo(() => {
+    const value = props.description || childSessionId()
+
+    if (!value) return value
+
+    if (props.background) return `${value} (background)`
+
+    return value
+  })
+
+  const running = createMemo(() => {
+    if (props.status === "streaming" || props.status === "running") return true
+    const id = childSessionId()
+
+    if (!id) return false
+    const liveStatus = data.store.session_status[id]
     if (liveStatus) return liveStatus.type !== "idle"
-    return !worker.outcome && worker.time.idle === undefined && worker.time.busy !== undefined
+
+    return props.status === "completed" && props.background === true
+  })
+
+  const href = createMemo(() => sessionLink(childSessionId(), data.sessionHref))
+  const clickable = createMemo(() => !!(childSessionId() && (data.navigateToSession || href())))
+
+  const openSession = (targetID = childSessionId()) => {
+    if (!targetID) return
+    data.navigateToSession?.(targetID)
   }
 
-  const workerFailed = (worker: SessionSummary) =>
-    worker.outcome === "failed" || worker.outcome === "interrupted"
+  const navigate = (event: MouseEvent, targetID = childSessionId()) => {
+    if (!data.navigateToSession) return
 
-  return (
-    <Show when={props.workers.length > 0}>
-      <div data-component="subagent-worker-list">
-        <For each={props.workers}>
-          {(worker) => {
-            const workerHref = () => sessionLink(worker.id, data.sessionHref)
-            const workerAgent = () =>
-              taskAgentName(worker.agent, data.store.agent) ?? worker.agent ?? i18n.t("ui.tool.agent.default")
-            const workerModel = () => workerShortModel(worker.model)
-            const busy = () => workerRunning(worker)
-            const failed = () => !busy() && workerFailed(worker)
-            const canOpen = () => !!(data.navigateToSession || workerHref())
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    openSession(targetID)
+  }
 
-            const rowContent = () => (
-              <>
-                <Show
-                  when={busy()}
-                  fallback={
-                    <span data-slot="subagent-worker-dot" data-state={failed() ? "failed" : "completed"} />
-                  }
-                >
-                  <SessionProgressIndicatorV2 />
-                </Show>
-                <span data-slot="subagent-worker-agent">{workerAgent()}</span>
-                <span data-slot="subagent-worker-title" dir="auto">
-                  {worker.title || worker.id}
-                </span>
-                <Show when={workerModel()}>
-                  {(model) => (
-                    <span data-slot="subagent-worker-model" title={worker.model?.id}>
-                      {model()}
-                    </span>
-                  )}
-                </Show>
-                <Show when={canOpen()}>
-                  <span data-slot="subagent-worker-chevron">
-                    <Icon name="chevron-right" size="small" />
-                  </span>
-                </Show>
-              </>
-            )
+  const navigateKey = (event: KeyboardEvent) => {
+    if (!clickable() || href()) return
 
-            return (
-              <Show
-                when={workerHref()}
-                fallback={
-                  <button
-                    type="button"
-                    data-component="subagent-worker-row"
-                    data-session-id={worker.id}
-                    disabled={!canOpen()}
-                    onClick={() => props.onOpen(worker.id)}
-                  >
-                    {rowContent()}
-                  </button>
-                }
-              >
-                {(url) => (
-                  <a
-                    data-component="subagent-worker-row"
-                    data-session-id={worker.id}
-                    href={url()}
-                    onClick={(event) => props.onNavigate(event, worker.id)}
-                  >
-                    {rowContent()}
-                  </a>
-                )}
-              </Show>
-            )
-          }}
-        </For>
-      </div>
-    </Show>
-  )
-}
+    if (event.key !== "Enter" && event.key !== " ") return
+    event.preventDefault()
+    openSession()
+  }
 
-ToolRegistry.register({
-  name: "subagent",
-  render(props) {
-    const data = useData()
-    const i18n = useI18n()
-    const delegating = () => props.status === "streaming"
-
-    const input = createMemo(() => toolInput(props.input))
-    const metadata = createMemo(() => toolMetadata(props.metadata))
-
-    const childSessionId = createMemo(
-      () => metadata().sessionID || taskSession(input().description, data.sessionID, data.store.session),
-    )
-
-    const coordinatedWorkers = createMemo(() =>
-      selectCoordinatedWorkers(data.store.session, data.sessionID, childSessionId()),
-    )
-
-    const title = createMemo(() => taskAgentName(input().agent, data.store.agent) ?? i18n.t("ui.tool.agent.default"))
-
-    const background = createMemo(() => {
-      return metadata().background === true || (props.status === "completed" && metadata().status === "running")
-    })
-
-    const subtitle = createMemo(() => {
-      const value = input().description || childSessionId()
-
-      if (!value) return value
-
-      if (background()) return `${value} (background)`
-
-      return value
-    })
-
-    const running = createMemo(() => {
-      if (props.status === "streaming" || props.status === "running") return true
-      const id = childSessionId()
-
-      if (!id) return false
-      const liveStatus = data.store.session_status[id]
-      if (liveStatus) return liveStatus.type !== "idle"
-
-      return props.status === "completed" && metadata().status === "running"
-    })
-
-    const href = createMemo(() => sessionLink(childSessionId(), data.sessionHref))
-    const clickable = createMemo(() => !!(childSessionId() && (data.navigateToSession || href())))
-
-    const open = (targetID = childSessionId()) => {
-      if (!targetID) return
-      data.navigateToSession?.(targetID)
-    }
-
-    const navigate = (event: MouseEvent, targetID = childSessionId()) => {
-      if (!data.navigateToSession) return
-
-      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      event.preventDefault()
-      open(targetID)
-    }
-
-    const navigateKey = (event: KeyboardEvent) => {
-      if (!clickable() || href()) return
-
-      if (event.key !== "Enter" && event.key !== " ") return
-      event.preventDefault()
-      open()
-    }
-
-    const trigger = () => (
-      <div data-component="task-tool-card">
-        <div data-component="task-tool-surface">
-          <div data-slot="basic-tool-tool-info-structured">
-            <div data-slot="basic-tool-tool-info-main">
-              <Show when={running()}>
-                <SessionProgressIndicatorV2 />
-              </Show>
-              <span data-component="task-tool-title">{title()}</span>
-              <Show when={subtitle()}>
-                <span data-slot="basic-tool-tool-subtitle">{subtitle()}</span>
-              </Show>
-            </div>
-            <Show when={clickable()}>
-              <div data-component="task-tool-action">
-                <Icon name="chevron-right" size="normal" />
-              </div>
+  const trigger = () => (
+    <div data-component="task-tool-card">
+      <div data-component="task-tool-surface">
+        <div data-slot="basic-tool-tool-info-structured">
+          <div data-slot="basic-tool-tool-info-main">
+            <Show when={running()}>
+              <SessionProgressIndicatorV2 />
+            </Show>
+            <span data-component="task-tool-title">{title()}</span>
+            <Show when={subtitle()}>
+              <span data-slot="basic-tool-tool-subtitle">{subtitle()}</span>
             </Show>
           </div>
+          <Show when={clickable()}>
+            <div data-component="task-tool-action">
+              <Icon name="chevron-right" size="normal" />
+            </div>
+          </Show>
         </div>
       </div>
-    )
+    </div>
+  )
 
-    return (
+  return (
+    <Show
+      when={!props.error}
+      fallback={
+        <div data-component="tool-part-wrapper" data-timeline-part-id={props.id}>
+          <ToolErrorCard
+            tool="subagent"
+            title={title()}
+            error={props.error!}
+            defaultOpen={props.defaultOpen}
+            open={props.open}
+            onOpenChange={props.onOpenChange}
+            subtitle={subtitle()}
+            href={href()}
+            onSubtitleClick={(event) => navigate(event)}
+          />
+        </div>
+      }
+    >
       <Show
         when={delegating()}
         fallback={
-          <div data-component="subagent-tool-stack">
-            <BasicTool
-              icon="task"
-              status={props.status}
-              trigger={trigger()}
-              hideDetails
-              triggerAsLink
-              triggerHref={href()}
-              clickable={clickable()}
-              onTriggerClick={(event) => navigate(event)}
-              onTriggerKeyDown={navigateKey}
-            />
-            <CoordinatedWorkerList
-              workers={coordinatedWorkers()}
-              onOpen={(id) => open(id)}
-              onNavigate={(event, id) => navigate(event, id)}
-            />
-          </div>
+          <BasicTool
+            icon="task"
+            status={props.status}
+            trigger={trigger()}
+            hideDetails
+            triggerAsLink
+            triggerHref={href()}
+            clickable={clickable()}
+            onTriggerClick={(event) => navigate(event)}
+            onTriggerKeyDown={navigateKey}
+          />
         }
       >
         <div
@@ -2022,6 +1922,27 @@ ToolRegistry.register({
           <span class="min-w-0 truncate">{i18n.t("ui.tool.agent.delegating")}</span>
         </div>
       </Show>
+    </Show>
+  )
+}
+
+ToolRegistry.register({
+  name: "subagent",
+  render(props) {
+    const input = createMemo(() => toolInput(props.input))
+    const metadata = createMemo(() => toolMetadata(props.metadata))
+    const background = createMemo(() => {
+      return metadata().background === true || (props.status === "completed" && metadata().status === "running")
+    })
+
+    return (
+      <SubagentTaskCard
+        agent={input().agent}
+        description={input().description}
+        sessionID={metadata().sessionID}
+        status={props.status}
+        background={background()}
+      />
     )
   },
 })
