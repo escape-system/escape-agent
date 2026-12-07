@@ -97,4 +97,41 @@ describe("createEventRefetchDebounce", () => {
     clock.advance(5_000)
     expect(calls).toBe(0)
   })
+
+  test("invokes global timers without binding them to an object receiver", async () => {
+    const originalSetTimeout = globalThis.setTimeout
+    const originalClearTimeout = globalThis.clearTimeout
+    let calls = 0
+
+    // WebIDL rejects `clock.setTimeout(...)` with `TypeError: Illegal invocation` when `this` is not `globalThis`.
+    globalThis.setTimeout = Object.assign(
+      function (this: unknown, handler: TimerHandler, timeout?: number, ...args: unknown[]) {
+        if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation")
+        return Reflect.apply(originalSetTimeout, globalThis, [handler, timeout, ...args])
+      },
+      { __promisify__: originalSetTimeout.__promisify__ },
+    ) as unknown as typeof globalThis.setTimeout
+    globalThis.clearTimeout = function (this: unknown, id?: ReturnType<typeof setTimeout>) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation")
+      return originalClearTimeout.call(globalThis, id)
+    } as typeof globalThis.clearTimeout
+
+    try {
+      const debounce = createEventRefetchDebounce(() => calls++, 5)
+      debounce.schedule()
+      debounce.schedule()
+      expect(debounce.pending()).toBe(true)
+      await new Promise((resolve) => originalSetTimeout(resolve, 30))
+      expect(calls).toBe(1)
+      expect(debounce.pending()).toBe(false)
+
+      debounce.schedule()
+      debounce.cancel()
+      await new Promise((resolve) => originalSetTimeout(resolve, 30))
+      expect(calls).toBe(1)
+    } finally {
+      globalThis.setTimeout = originalSetTimeout
+      globalThis.clearTimeout = originalClearTimeout
+    }
+  })
 })

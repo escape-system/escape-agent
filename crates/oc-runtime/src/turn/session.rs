@@ -554,7 +554,15 @@ impl Runtime {
             .as_ref()
             .map_or_else(|| session.to_owned(), |node| node.root_id.clone());
         let goal_value = self.inner.config.store.get_goal(&root).await?;
-        let goal = goal_value.as_ref().map(crate::goal_store::snapshot);
+        let fresh_epoch = handle
+            .instructions
+            .lock()
+            .expect("instruction set")
+            .is_none();
+        let goal = goal_value
+            .as_ref()
+            .map(crate::goal_store::snapshot)
+            .filter(|snapshot| !fresh_epoch || !snapshot.status.is_terminal());
         let mut box_rows = self
             .inner
             .config

@@ -15,11 +15,11 @@ mod serve;
 mod service;
 
 use clap::Parser;
-use oc_alloc::MiMalloc;
+use oc_alloc::Yimalloc;
 use tracing_subscriber::EnvFilter;
 
 #[global_allocator]
-static GLOBAL: MiMalloc = MiMalloc;
+static GLOBAL: Yimalloc = Yimalloc;
 
 use crate::antigravity_cmd::run_auth;
 use crate::auth::service_get;

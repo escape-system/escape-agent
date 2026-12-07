@@ -86,13 +86,13 @@ impl Runtime {
         let tree = build_tree(self, root_id).await.map_err(|error| {
             RuntimeError::Task(format!("goal check tree lookup failed: {error}"))
         })?;
-        let goal = host
+        let mut goal = host
             .goals
             .load(root_id)
             .await
             .map_err(|error| RuntimeError::Task(format!("goal check load failed: {error}")))?;
-        if let Some(goal) = goal.as_ref()
-            && !goal.status.is_terminal()
+        if let Some(current) = goal.as_ref()
+            && !current.status.is_terminal()
         {
             let recent = host.engine.recent_outcomes(root_id, 12);
             let mut known = self.recent_message_ids(root_id).await;
@@ -101,7 +101,11 @@ impl Runtime {
                     known.push(row.sid.clone());
                 }
             }
-            if let Some(transition) = host.engine.check_goal(root_id, goal, &recent, &known).await {
+            if let Some(transition) = host
+                .engine
+                .check_goal(root_id, current, &recent, &known)
+                .await
+            {
                 // Persist synchronously: the notifier's own write is spawned,
                 // so without this the caller could read the goal row before
                 // the decided status is committed. Same values, so the later
@@ -111,6 +115,7 @@ impl Runtime {
                 })?;
                 self.record_evaluation(root_id, "goal", transition.applied, &transition.reason)
                     .await;
+                goal = Some(transition.goal);
             }
         }
         let run = host.engine.check_now(root_id, tree, goal).await;

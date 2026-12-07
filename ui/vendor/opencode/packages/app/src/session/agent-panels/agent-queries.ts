@@ -178,7 +178,12 @@ export function createEventRefetchDebounce(
   timers?: unknown,
 ) {
   // Structural cast keeps the public shape loose enough for tests to inject a fake clock.
-  const clock = (timers ?? { setTimeout, clearTimeout }) as {
+  // Wrap browser timers instead of storing `{ setTimeout, clearTimeout }`: calling a bound-to-clock
+  // WebIDL timer method throws `TypeError: Illegal invocation` in browsers and aborts SSE batches.
+  const clock = (timers ?? {
+    setTimeout: (run: () => void, delay: number) => globalThis.setTimeout(run, delay),
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+  }) as {
     setTimeout(run: () => void, delay: number): ReturnType<typeof setTimeout>
     clearTimeout(id: ReturnType<typeof setTimeout>): void
   }

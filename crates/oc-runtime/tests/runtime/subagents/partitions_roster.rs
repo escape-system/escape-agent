@@ -787,3 +787,109 @@ async fn roster_wait_all_suppresses_early_wakes_until_all_children_settle() {
     assert_eq!(meta["wakeReason"], "all_settled");
     assert_eq!(meta["settledIDs"].as_array().expect("settled").len(), 2);
 }
+
+#[tokio::test]
+async fn roster_wait_all_suppresses_peer_notes_and_unrelated_sibling_completions() {
+    use oc_runtime::Runtime;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    let (gate1_tx, gate1_rx) = tokio::sync::oneshot::channel();
+    let (gate2_tx, gate2_rx) = tokio::sync::oneshot::channel();
+    let harness = Harness::new(
+        vec![],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+    let model = Arc::new(GatedPairModel {
+        gate1: Mutex::new(Some(gate1_rx)),
+        gate2: Mutex::new(Some(gate2_rx)),
+        step: AtomicUsize::new(0),
+    });
+    let runtime = Runtime::new_with_model_client(harness.config.clone(), model);
+    let registry = SubagentTools::new(runtime).registry();
+    let spawn = registry.get("subagent").expect("subagent");
+    let roster = registry.get("roster").cloned().expect("roster");
+    let talk = registry.get("talk").cloned().expect("talk");
+
+    let mut ids = Vec::new();
+    for i in 1..=2 {
+        let out = spawn
+            .execute(
+                &tool_context(&harness, &harness.session),
+                json!({
+                    "description": format!("worker {i}"),
+                    "prompt": "work",
+                    "background": true,
+                }),
+            )
+            .await
+            .expect("spawn bg");
+        ids.push(
+            out.metadata.expect("meta")["sessionID"]
+                .as_str()
+                .expect("id")
+                .to_owned(),
+        );
+    }
+
+    let watched_id = ids[0].clone();
+    let other_id = ids[1].clone();
+    let ctx = tool_context(&harness, &harness.session);
+    let wait_task = tokio::spawn(async move {
+        roster
+            .execute(
+                &ctx,
+                json!({ "wait_seconds": 10, "wait_all": true, "session_ids": [watched_id] }),
+            )
+            .await
+    });
+
+    // Routine `talk(kind="note")` from watched child must not break wait_all.
+    talk.execute(
+        &tool_context(&harness, &ids[0]),
+        json!({ "to": harness.session, "kind": "note", "text": "still working" }),
+    )
+    .await
+    .expect("talk note");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !wait_task.is_finished(),
+        "wait_all must suppress routine peer note from watched child"
+    );
+
+    // Unrelated active sibling (`other_id`) completing must not break wait_all for `[watched_id]`.
+    let _ = gate2_tx.send(());
+    let mut settled_other = false;
+    for _ in 0..30 {
+        if harness
+            .store
+            .session_node(&other_id)
+            .await
+            .expect("node")
+            .is_some_and(|n| n.status != "busy")
+        {
+            settled_other = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(settled_other, "unrelated sibling settled");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !wait_task.is_finished(),
+        "wait_all must not wake early on unrelated active child's completion"
+    );
+
+    // Finish watched child: wait_all settles cleanly with `all_settled`.
+    let _ = gate1_tx.send(());
+    let result = tokio::time::timeout(IDLE_WAIT, wait_task)
+        .await
+        .expect("roster finished")
+        .expect("join")
+        .expect("roster ok");
+    let meta = result.metadata.expect("meta");
+    assert_eq!(meta["wakeReason"], "all_settled");
+}

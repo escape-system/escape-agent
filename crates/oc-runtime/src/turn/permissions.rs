@@ -235,12 +235,17 @@ pub(super) fn permission_target(
             (action, id.to_owned(), None)
         }
         "lane" => {
-            let resource = input
-                .get("lane")
-                .or_else(|| input.get("command"))
-                .and_then(Value::as_str)
-                .unwrap_or("*");
-            (action, resource.to_owned(), None)
+            if input.get("action").and_then(Value::as_str) == Some("queue") {
+                let command = input.get("command").and_then(Value::as_str).unwrap_or("*");
+                ("shell".to_owned(), command.to_owned(), None)
+            } else {
+                let resource = input
+                    .get("lane")
+                    .or_else(|| input.get("command"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("*");
+                (action, resource.to_owned(), None)
+            }
         }
         "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
             (action, "*".to_owned(), None)

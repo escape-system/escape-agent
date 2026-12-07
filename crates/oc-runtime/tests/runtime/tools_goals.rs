@@ -711,3 +711,123 @@ async fn runtime_forwards_semantic_oracle_to_code_map() {
         "expected forwarded semantic oracle in code_map result: {tool_res}"
     );
 }
+
+struct GoalThenCheckObserver {
+    prompts: std::sync::Mutex<Vec<String>>,
+    root_id: String,
+}
+
+impl oc_observer::ObserverModel for GoalThenCheckObserver {
+    fn judge<'a>(
+        &'a self,
+        input: &'a str,
+        _cfg: &'a oc_observer::ObserverConfig,
+    ) -> oc_observer::BoxFuture<'a, Result<String, oc_observer::ObserverError>> {
+        self.prompts.lock().expect("prompts").push(input.to_owned());
+        let reply = if input.contains("\"verdict\"") {
+            json!({
+                "verdict": "done",
+                "reason": "verified done",
+                "evidence": [self.root_id],
+            })
+            .to_string()
+        } else {
+            json!({"action": "none", "reason": "settled"}).to_string()
+        };
+        Box::pin(async move { Ok(reply) })
+    }
+}
+
+#[tokio::test]
+async fn request_goal_check_passes_transitioned_done_goal_to_check_now() {
+    let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    harness
+        .store
+        .set_goal(NewGoal {
+            id: "gol_sync_check".to_owned(),
+            root_id: harness.session.clone(),
+            objective: "finish cleanly".to_owned(),
+            criteria: vec!["criterion one".to_owned()],
+            model: None,
+            time_created: oc_types::now_millis(),
+        })
+        .await
+        .expect("goal row");
+
+    let model = Arc::new(GoalThenCheckObserver {
+        prompts: std::sync::Mutex::new(Vec::new()),
+        root_id: harness.session.clone(),
+    });
+    let notifier = Arc::new(RecordingNotifier::default());
+    let (executor, repairs) = RepairChannel::new();
+    let engine = Arc::new(oc_observer::ObserverEngine::new(
+        observer_config(),
+        Arc::new(oc_observer::SystemClock),
+        model.clone(),
+        executor,
+        notifier,
+    ));
+    let runtime = harness.restart().with_observer(ObserverBinding {
+        engine,
+        goals: goals(&harness),
+        repairs,
+    });
+    runtime.start().await.expect("start");
+
+    runtime
+        .request_goal_check(&harness.session)
+        .await
+        .expect("request_goal_check succeeds");
+
+    let prompts = model.prompts.lock().expect("prompts");
+    assert_eq!(prompts.len(), 2, "check_goal + check_now both ran");
+    assert!(
+        prompts[1].contains("\"status\":\"done\"") && prompts[1].contains("\"done\":1"),
+        "check_now must see transitioned done goal rather than stale 0/1 active snapshot: {}",
+        prompts[1]
+    );
+}
+
+#[tokio::test]
+async fn fresh_turn_omits_already_terminal_goal_from_prompt() {
+    let harness = Harness::new(
+        vec![text_script("fresh prompt ok")],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    harness
+        .store
+        .set_goal(NewGoal {
+            id: "gol_old_done".to_owned(),
+            root_id: harness.session.clone(),
+            objective: "old completed campaign".to_owned(),
+            criteria: vec!["old item".to_owned()],
+            model: None,
+            time_created: oc_types::now_millis(),
+        })
+        .await
+        .expect("goal row");
+    harness
+        .store
+        .update_goal(
+            "gol_old_done",
+            oc_store::GoalPatch {
+                status: Some("done".to_owned()),
+                ..oc_store::GoalPatch::default()
+            },
+        )
+        .await
+        .expect("mark done");
+
+    harness.prompt("git push now").await;
+
+    let reqs = harness.model.requests();
+    assert_eq!(reqs.len(), 1);
+    let sys = reqs[0].system.join("\n");
+    assert!(
+        !sys.contains("gol_old_done"),
+        "already-terminal goals must not pollute fresh unrelated turns: {sys}"
+    );
+}

@@ -49,7 +49,7 @@ green gate and is not reported as one.
 | Watcher explosion | ≤ 1 recursive watcher per config root, ≤ 256 file watches/location, TTL sweep |
 | Search index rebuild every 10 s | incremental index, 4 MB/location cap, one shared worker |
 | Resume storm | ≤ 8 concurrent resumes at boot, FIFO queue |
-| Allocator fragmentation | `mimalloc` on Windows/Linux |
+| Allocator fragmentation | `yimalloc` (`Yimalloc` global allocator) |
 | Tokio oversubscription | worker threads `min(cores, 8)`, blocking pool only for SQLite/fs |
 
 ## Allocation rules (compiled code)

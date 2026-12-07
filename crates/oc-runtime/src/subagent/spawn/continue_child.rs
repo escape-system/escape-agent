@@ -31,6 +31,8 @@ pub(super) async fn continue_child(
         .notify(target)
         .await
         .map_err(|error| runtime_error(&error))?;
+    let child_timeout =
+        super::super::wait::effective_child_timeout(settings.timeout, target_node.role);
     if background {
         spawn_watcher(
             runtime.clone(),
@@ -39,7 +41,7 @@ pub(super) async fn continue_child(
             target_node.agent.clone(),
             description.to_owned(),
             prompt_id,
-            settings.timeout,
+            child_timeout,
         );
         return Ok(ToolResult::text(
             json!({ "sessionID": target, "status": "running" }).to_string(),
@@ -50,6 +52,8 @@ pub(super) async fn continue_child(
     running_meta.insert("sessionID".to_owned(), Value::String(target.to_owned()));
     running_meta.insert("status".to_owned(), Value::String("running".to_owned()));
     crate::turn::report_tool_progress(running_meta);
+    let mut foreground_settings = settings.clone();
+    foreground_settings.timeout = child_timeout;
     finish_foreground(
         runtime,
         caller,
@@ -57,7 +61,7 @@ pub(super) async fn continue_child(
         &target_node.agent,
         description,
         &prompt_id,
-        settings,
+        &foreground_settings,
         cancel,
     )
     .await

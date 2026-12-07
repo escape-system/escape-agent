@@ -71,8 +71,16 @@ impl StallGuard {
         name: &str,
         input: &Map<String, Value>,
     ) -> Option<String> {
-        // Exempt poller tools if any
-        if name == "process_manage" || name.ends_with("_poll") {
+        // Exempt blocking waits and explicit polling tools (`roster` with `wait_seconds > 0`
+        // waits in bounded chunks while long subagents finish; `0` / omitted still guards loops).
+        if name == "process_manage"
+            || name.ends_with("_poll")
+            || (name == "roster"
+                && input
+                    .get("wait_seconds")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|secs| secs > 0))
+        {
             return None;
         }
 
@@ -265,5 +273,24 @@ mod tests {
         assert!(fail_guard.record_failure("shell", &b, "exit 1").is_none());
         let fw = fail_guard.record_failure("shell", &a, "exit 1");
         assert!(fw.is_some_and(|m| m.contains("Loop Guard Warning")));
+    }
+
+    #[test]
+    fn roster_blocking_wait_is_exempt_while_zero_wait_still_triggers() {
+        let mut guard = StallGuard::default();
+        let blocking: Map<String, Value> =
+            serde_json::from_value(json!({"wait_seconds": 300, "wait_all": true})).unwrap();
+        for _ in 0..5 {
+            assert!(guard.record_and_check("roster", &blocking).is_none());
+        }
+        assert_eq!(guard.stalls_flagged(), 0);
+
+        let polling: Map<String, Value> =
+            serde_json::from_value(json!({"wait_seconds": 0})).unwrap();
+        assert!(guard.record_and_check("roster", &polling).is_none());
+        assert!(guard.record_and_check("roster", &polling).is_none());
+        let warn = guard.record_and_check("roster", &polling);
+        assert!(warn.is_some_and(|msg| msg.contains("Stall Guard Warning")));
+        assert_eq!(guard.stalls_flagged(), 1);
     }
 }

@@ -543,6 +543,8 @@ impl Runtime {
             if !final_call
                 && step.calls.is_empty()
                 && verify::verify_on_stop_enabled(&self.inner.config.config)
+                && !is_coordinated_worker(&turn.info)
+                && can_run_tool_step_next(step_number, cap, &grants, turn.max_steps, &policy)
             {
                 let needs_verification = !stats.changed_code_files.is_empty()
                     && match (stats.last_verification_step, stats.last_code_mutation_step) {
@@ -582,6 +584,30 @@ impl Runtime {
             context = self.load_context(session).await?;
         }
     }
+}
+
+fn is_coordinated_worker(info: &oc_types::SessionInfo) -> bool {
+    info.metadata
+        .as_ref()
+        .and_then(|meta| meta.get("coordinatorID"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+fn can_run_tool_step_next(
+    step_number: usize,
+    cap: usize,
+    grants: &[usize],
+    initial_cap: usize,
+    policy: &budget::BudgetPolicy,
+) -> bool {
+    let next_step = step_number.saturating_add(1);
+    if next_step < cap {
+        return true;
+    }
+    next_step > 0
+        && cap >= policy.min_cap
+        && budget::can_extend_with_policy(grants, initial_cap, cap, policy)
 }
 
 fn is_instruction_mutating_tool(name: &str) -> bool {

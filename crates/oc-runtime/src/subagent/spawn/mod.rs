@@ -207,6 +207,8 @@ impl Tool for SubagentTool {
         .await?;
         let report_target = ctx_spawn.reports_to().to_owned();
 
+        let child_timeout = super::wait::effective_child_timeout(settings.timeout, ctx_spawn.role);
+
         if background {
             spawn_watcher(
                 runtime.clone(),
@@ -215,7 +217,7 @@ impl Tool for SubagentTool {
                 agent,
                 description,
                 child.prompt_id,
-                settings.timeout,
+                child_timeout,
             );
             let payload = ctx_spawn.result_metadata(&child.session_id, "running");
             return Ok(ToolResult::text(payload.to_string()).with_metadata(payload));
@@ -227,6 +229,8 @@ impl Tool for SubagentTool {
         );
         running_meta.insert("status".to_owned(), Value::String("running".to_owned()));
         crate::turn::report_tool_progress(running_meta);
+        let mut foreground_settings = settings;
+        foreground_settings.timeout = child_timeout;
         let mut result = finish_foreground(
             runtime,
             &report_target,
@@ -234,7 +238,7 @@ impl Tool for SubagentTool {
             &agent,
             &description,
             &child.prompt_id,
-            &settings,
+            &foreground_settings,
             ctx.cancel.as_ref(),
         )
         .await?;

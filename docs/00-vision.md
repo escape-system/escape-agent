@@ -52,7 +52,7 @@ layer.
 | Subagent spawn limits | `depth` and `children` counters stored on the session row; no ancestor walks |
 | Writable child sessions | Generalized `post(session_id)` guarded by ancestry + role; upstream `parentID === caller` check is replaced |
 | Build contention | Command classifier + named lanes + filesystem locks; correctness does not depend on the LLM cooperating |
-| RAM | No JS runtime by default, no embedding model, lazy LSP, bounded caches, `mimalloc` |
+| RAM | No JS runtime by default, no embedding model, lazy LSP, bounded caches, `yimalloc` |
 
 ## Compatibility position
 

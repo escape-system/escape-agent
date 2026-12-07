@@ -107,7 +107,7 @@ without a live model.
 | `reqwest` + hand-rolled SSE parser | control over provider headers, retries, timeouts, byte-level streaming | provider protocol work |
 | JS plugins via sidecar | full compatibility with upstream Effect plugins is impossible in-process; sidecar is the only honest route | +~60–90 MB only when plugins exist |
 | No embeddings by default | RAM and startup wins; FTS5 covers most recall | semantic recall optional |
-| `mimalloc` | lower fragmentation/RSS on long sessions | one more native dep |
+| `yimalloc` | lower fragmentation/RSS on long sessions (`crates.io` `yimalloc 0.1.1`) | zero native C allocator deps |
 
 ## Non-negotiable invariants
 

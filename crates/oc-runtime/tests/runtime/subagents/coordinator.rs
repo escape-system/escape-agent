@@ -1141,3 +1141,91 @@ async fn organizer_peer_keeps_tools_and_coordinator_prompt_in_complex_mode_and_r
         "boot recovery settled crashed peer organizer back to main session via peerID: msgs={root_msgs:?} inbox={root_inbox:?}"
     );
 }
+
+#[tokio::test]
+async fn organizer_denies_lane_queue_while_allowing_lane_status() {
+    #[derive(Debug)]
+    struct DummyEvents;
+    impl oc_lanes::LaneEvents for DummyEvents {
+        fn changed(&self, _ticket: &oc_lanes::Ticket) {}
+    }
+    #[derive(Debug)]
+    struct DummyRunner;
+    impl oc_lanes::LaneRunner for DummyRunner {
+        fn run<'a>(
+            &'a self,
+            _ticket: &'a oc_lanes::Ticket,
+        ) -> oc_lanes::BoxFuture<'a, oc_lanes::RunnerResult> {
+            Box::pin(async { oc_lanes::RunnerResult::success() })
+        }
+    }
+
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "subagent",
+                "call_spawn_org",
+                json!({
+                    "agent": "organizer",
+                    "description": "coord",
+                    "prompt": "test lane permission",
+                    "background": false,
+                    "expectation": expectation(),
+                }),
+            ),
+            named_tool_script(
+                "lane",
+                "call_org_queue",
+                json!({
+                    "action": "queue",
+                    "command": "echo bypass",
+                    "expectation": expectation(),
+                }),
+            ),
+            named_tool_script(
+                "lane",
+                "call_org_status",
+                json!({
+                    "action": "status",
+                    "expectation": expectation(),
+                }),
+            ),
+            text_script("organizer finished"),
+            text_script("root done"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": false}}),
+        None,
+    )
+    .await;
+    let lanes = Arc::new(oc_lanes::LaneService::new(
+        oc_lanes::LaneConfig::default(),
+        Arc::new(DummyRunner),
+        Arc::new(DummyEvents),
+        Arc::new(oc_lanes::SystemClock),
+    ));
+    let runtime = harness.restart().with_lanes(lanes);
+    runtime.start().await.expect("start");
+    harness.enqueue("spawn organizer").await;
+    runtime.notify(&harness.session).await.expect("notify root");
+    runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle");
+
+    let failures = harness.sink.data("session.tool.failed");
+    assert_eq!(
+        failures.len(),
+        1,
+        "only lane(queue) must be denied for organizer: {failures:?}"
+    );
+    assert_eq!(failures[0]["id"], "call_org_queue");
+    assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
+    assert_eq!(failures[0]["executed"], false);
+
+    let successes = harness.sink.data("session.tool.success");
+    assert!(
+        successes.iter().any(|s| s["id"] == "call_org_status"),
+        "organizer retains lane(status): {successes:?}"
+    );
+}

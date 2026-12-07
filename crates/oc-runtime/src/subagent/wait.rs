@@ -197,6 +197,20 @@ async fn wait_child(
     }
 }
 
+const COORDINATOR_TIMEOUT_FLOOR: Duration = Duration::from_secs(7200);
+const COORDINATOR_TIMEOUT_THRESHOLD: Duration = Duration::from_secs(60);
+
+/// Coordinators manage multiple worker waves in one run, so when normal
+/// minute-scale subagent timeouts are active (`>= 60s`), keep at least 2 hours
+/// before killing a coordinator session. Sub-minute test timeouts stay unchanged.
+pub(super) fn effective_child_timeout(base: Duration, role: oc_subagents::Role) -> Duration {
+    if role == oc_subagents::Role::Coordinator && base >= COORDINATOR_TIMEOUT_THRESHOLD {
+        base.max(COORDINATOR_TIMEOUT_FLOOR)
+    } else {
+        base
+    }
+}
+
 pub(super) fn spawn_watcher(
     runtime: Runtime,
     parent: String,
@@ -661,5 +675,29 @@ mod tests {
         let mut metadata = json!({"state": "completed"});
         assert_eq!(apply_step_limit("x", &mut metadata, None), "x");
         assert_eq!(metadata, json!({"state": "completed"}));
+    }
+
+    #[test]
+    fn coordinator_timeout_floor_preserves_short_test_budgets() {
+        use super::effective_child_timeout;
+        use oc_subagents::Role;
+        use std::time::Duration;
+
+        assert_eq!(
+            effective_child_timeout(Duration::from_secs(3600), Role::Coordinator),
+            Duration::from_secs(7200)
+        );
+        assert_eq!(
+            effective_child_timeout(Duration::from_secs(10800), Role::Coordinator),
+            Duration::from_secs(10800)
+        );
+        assert_eq!(
+            effective_child_timeout(Duration::from_secs(1), Role::Coordinator),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            effective_child_timeout(Duration::from_secs(3600), Role::Subagent),
+            Duration::from_secs(3600)
+        );
     }
 }

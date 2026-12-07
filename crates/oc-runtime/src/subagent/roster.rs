@@ -364,21 +364,54 @@ fn caller_inbox_summary(inbox: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn is_watched_subagent_completion(item: &Value, watched_busy: &HashSet<String>) -> bool {
+fn is_suppressed_during_wait(
+    item: &Value,
+    wait_all: bool,
+    watched_busy: &HashSet<String>,
+    all_active: &HashSet<String>,
+) -> bool {
     let source = item
         .pointer("/payload/metadata/source")
         .and_then(Value::as_str);
     let child_id = item
         .pointer("/payload/metadata/childID")
         .and_then(Value::as_str);
-    source == Some("subagent") && child_id.is_some_and(|id| watched_busy.contains(id))
+    if source == Some("subagent") {
+        let matches_watched = child_id.is_some_and(|id| watched_busy.contains(id));
+        let matches_other_active = wait_all && child_id.is_some_and(|id| all_active.contains(id));
+        return matches_watched || matches_other_active;
+    }
+    if wait_all && source == Some("peer") {
+        let request_reply = item
+            .pointer("/payload/metadata/requestReply")
+            .and_then(Value::as_bool)
+            == Some(true);
+        if request_reply {
+            return false;
+        }
+        let kind = item
+            .pointer("/payload/metadata/kind")
+            .or_else(|| item.pointer("/payload/kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("note");
+        let routine_kind = matches!(kind, "note" | "report" | "progress");
+        let from_active = item
+            .pointer("/payload/metadata/from")
+            .or_else(|| item.pointer("/payload/from"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| watched_busy.contains(id) || all_active.contains(id));
+        return routine_kind && from_active;
+    }
+    false
 }
 
 fn check_inbox_wake(
     runtime: &Runtime,
     caller: &str,
     inbox: &[Value],
-    suppress_watched_completions: Option<&HashSet<String>>,
+    wait_all: bool,
+    suppress_watched: Option<&HashSet<String>>,
+    all_active: &HashSet<String>,
 ) -> bool {
     let mut has_steer = false;
     let mut queue_ids: Vec<String> = Vec::new();
@@ -386,8 +419,8 @@ fn check_inbox_wake(
         if !is_actionable_inbox_item(item) {
             continue;
         }
-        if let Some(watched) = suppress_watched_completions
-            && is_watched_subagent_completion(item, watched)
+        if let Some(watched) = suppress_watched
+            && is_suppressed_during_wait(item, wait_all, watched, all_active)
         {
             continue;
         }
@@ -527,53 +560,59 @@ async fn evaluate_roster_children(
     Ok((settled_ids, None))
 }
 
-async fn snapshot_initial_busy_ids(
+struct BusyScope {
+    watched: HashSet<String>,
+    all_active: HashSet<String>,
+}
+
+async fn snapshot_busy_scope(
     runtime: &Runtime,
     caller: &str,
     coordinator_parent: Option<&str>,
     target_ids: Option<&HashSet<String>>,
-) -> Result<HashSet<String>, ToolError> {
+) -> Result<BusyScope, ToolError> {
     let store = &runtime.inner.config.store;
     let initial_children = direct_and_peer_children(store, caller).await?;
     let watched = active_watcher_children(runtime, caller);
-    let mut busy_ids: HashSet<String> = initial_children
+    let mut all_active: HashSet<String> = initial_children
         .into_iter()
-        .filter(|child| {
-            (child.status == "busy" || watched.contains(&child.id))
-                && target_ids.is_none_or(|wanted| wanted.contains(&child.id))
-        })
+        .filter(|child| child.status == "busy" || watched.contains(&child.id))
         .map(|child| child.id)
         .collect();
-    let Some(parent_id) = coordinator_parent else {
-        return Ok(busy_ids);
-    };
-    let siblings = siblings_of(store, parent_id, caller).await?;
-    for sibling in siblings {
-        if !target_ids.is_none_or(|wanted| wanted.contains(&sibling.id)) {
-            continue;
-        }
-        let is_busy_or_watched = sibling.status == "busy" || watched.contains(&sibling.id);
-        if !is_busy_or_watched {
-            continue;
-        }
-        let owned_by_coordinator = watched.contains(&sibling.id)
-            || target_ids.is_some_and(|wanted| wanted.contains(&sibling.id))
-            || store
-                .get_session(&sibling.id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|obj| {
-                    obj.pointer("/metadata/coordinatorID")
-                        .and_then(Value::as_str)
-                        .map(|coord| coord == caller)
-                })
-                == Some(true);
-        if owned_by_coordinator {
-            busy_ids.insert(sibling.id);
+    if let Some(parent_id) = coordinator_parent {
+        let siblings = siblings_of(store, parent_id, caller).await?;
+        for sibling in siblings {
+            let is_busy_or_watched = sibling.status == "busy" || watched.contains(&sibling.id);
+            if !is_busy_or_watched {
+                continue;
+            }
+            let owned_by_coordinator = watched.contains(&sibling.id)
+                || target_ids.is_some_and(|wanted| wanted.contains(&sibling.id))
+                || store
+                    .get_session(&sibling.id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|obj| {
+                        obj.pointer("/metadata/coordinatorID")
+                            .and_then(Value::as_str)
+                            .map(|coord| coord == caller)
+                    })
+                    == Some(true);
+            if owned_by_coordinator {
+                all_active.insert(sibling.id);
+            }
         }
     }
-    Ok(busy_ids)
+    let watched_ids = all_active
+        .iter()
+        .filter(|id| target_ids.is_none_or(|wanted| wanted.contains(*id)))
+        .cloned()
+        .collect();
+    Ok(BusyScope {
+        watched: watched_ids,
+        all_active,
+    })
 }
 
 async fn wait_for_roster_event(
@@ -589,12 +628,19 @@ async fn wait_for_roster_event(
     let coordinator_parent = (caller_node.role == oc_subagents::Role::Coordinator)
         .then(|| caller_node.parent_id.clone())
         .flatten();
-    let busy_ids =
-        snapshot_initial_busy_ids(runtime, caller, coordinator_parent.as_deref(), target_ids)
-            .await?;
-    let suppress_completions = (!busy_ids.is_empty()).then_some(&busy_ids);
+    let scope =
+        snapshot_busy_scope(runtime, caller, coordinator_parent.as_deref(), target_ids).await?;
+    let busy_ids = &scope.watched;
+    let suppress = (!busy_ids.is_empty()).then_some(busy_ids);
     if let Ok(inbox) = store.list_inbox(caller).await
-        && check_inbox_wake(runtime, caller, &inbox, suppress_completions)
+        && check_inbox_wake(
+            runtime,
+            caller,
+            &inbox,
+            wait_all,
+            suppress,
+            &scope.all_active,
+        )
     {
         return Ok(WaitOutcome {
             reason: WakeReason::Inbox,
@@ -623,7 +669,7 @@ async fn wait_for_roster_event(
             runtime,
             caller,
             coordinator_parent.as_deref(),
-            &busy_ids,
+            busy_ids,
             wait_all,
         )
         .await?;
@@ -633,12 +679,18 @@ async fn wait_for_roster_event(
                 settled_ids,
             });
         }
-
         let inbox = store
             .list_inbox(caller)
             .await
             .map_err(|error| store_error(&error))?;
-        if check_inbox_wake(runtime, caller, &inbox, suppress_completions) {
+        if check_inbox_wake(
+            runtime,
+            caller,
+            &inbox,
+            wait_all,
+            suppress,
+            &scope.all_active,
+        ) {
             return Ok(WaitOutcome {
                 reason: WakeReason::Inbox,
                 settled_ids,
@@ -652,25 +704,35 @@ async fn wait_for_roster_event(
                 settled_ids,
             });
         }
-        let sleep_dur = deadline
-            .saturating_duration_since(now)
-            .min(ROSTER_SAFETY_POLL);
-        tokio::select! {
-            biased;
-            () = runtime.inner.shutdown.cancelled() => {
-                return Err(runtime_error(&crate::RuntimeError::Shutdown));
-            }
-            () = async {
-                if let Some(token) = cancel {
-                    token.cancelled().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {
-                return Err(runtime_error(&crate::RuntimeError::Cancelled));
-            }
-            () = &mut notified => {}
-            () = tokio::time::sleep(sleep_dur) => {}
+        wait_next_tick(runtime, cancel, &mut notified, deadline, now).await?;
+    }
+}
+
+async fn wait_next_tick(
+    runtime: &Runtime,
+    cancel: Option<&CancellationToken>,
+    notified: &mut std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    deadline: tokio::time::Instant,
+    now: tokio::time::Instant,
+) -> Result<(), ToolError> {
+    let sleep_dur = deadline
+        .saturating_duration_since(now)
+        .min(ROSTER_SAFETY_POLL);
+    tokio::select! {
+        biased;
+        () = runtime.inner.shutdown.cancelled() => {
+            Err(runtime_error(&crate::RuntimeError::Shutdown))
         }
+        () = async {
+            if let Some(token) = cancel {
+                token.cancelled().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {
+            Err(runtime_error(&crate::RuntimeError::Cancelled))
+        }
+        () = notified => Ok(()),
+        () = tokio::time::sleep(sleep_dur) => Ok(()),
     }
 }
