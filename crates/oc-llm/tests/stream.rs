@@ -48,6 +48,22 @@ const FIXTURE: &str = r#"{
         "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}},
         "api": {"chat-completions": {"base_url": "http://unused.invalid", "sdk": {"aisdk": "@ai-sdk/openai-compatible"}}}
       },
+      "deepseek-reasoner": {
+        "id": "deepseek-reasoner", "type": "chat", "name": "DeepSeek Reasoner", "release_date": "2026-01-01",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}, "reasoning": {"supported": true, "effort": ["low", "high"]}, "temperature": true},
+        "limit": {"context": 128000, "output": 32000},
+        "cost": {"text": {"input": {"price": 1}, "output": {"price": 2}}},
+        "api": {"chat-completions": {"base_url": "http://unused.invalid", "sdk": {"aisdk": "@ai-sdk/openai-compatible"}, "compatibility": {"reasoning_field": "reasoning_content"}}}
+      },
+      "openrouter-structured": {
+        "id": "openrouter-structured", "type": "chat", "name": "OpenRouter Structured", "release_date": "2026-01-01",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}, "reasoning": {"supported": true}, "temperature": true},
+        "limit": {"context": 128000, "output": 32000},
+        "cost": {"text": {"input": {"price": 1}, "output": {"price": 2}}},
+        "api": {"chat-completions": {"base_url": "http://unused.invalid", "sdk": {"aisdk": "@ai-sdk/openai-compatible"}, "compatibility": {"reasoning_field": "reasoning_details"}}}
+      },
       "gemini-pro": {
         "id": "gemini-pro", "type": "chat", "name": "Gemini", "release_date": "2025-02-01",
         "modalities": {"input": ["text"], "output": ["text"]},
@@ -329,6 +345,110 @@ async fn openai_hungerg_max_effort_reaches_the_wire() {
     let body = bodies.last().expect("request body");
     assert_eq!(body["model"], "hungerg-free");
     assert_eq!(body["reasoning_effort"], "max");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openai_replays_reasoning_under_the_configured_field() {
+    let (base, server, fake) = spawn().await;
+    let client = LlmClient::new().unwrap();
+    let mut req = request("test/deepseek-reasoner#high", base);
+    req.messages = vec![
+        oc_llm::LlmMessage::user("hello"),
+        oc_llm::LlmMessage::new(
+            oc_llm::Role::Assistant,
+            vec![ContentPart::tool_call("prev", "read", json!({"path": "x"}))],
+        )
+        .with_reasoning("I should read x first."),
+        oc_llm::LlmMessage::tool_result("prev", Some("read".to_string()), "ok", false),
+    ];
+    let _ = collect(client.stream(req).await.unwrap()).await;
+    server.abort();
+
+    let bodies = fake.bodies.lock().unwrap();
+    let body = bodies.last().expect("request body");
+    let assistant = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "assistant")
+        .expect("assistant message");
+    // The provider's own field name carries the replayed reasoning.
+    assert_eq!(assistant["reasoning_content"], "I should read x first.");
+    assert!(assistant.get("reasoning").is_none());
+    assert_eq!(body["reasoning_effort"], "high");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openai_omits_reasoning_when_model_lacks_scalar_reasoning_field() {
+    let (base, server, fake) = spawn().await;
+    let client = LlmClient::new().unwrap();
+    let replayed_messages = vec![
+        oc_llm::LlmMessage::user("hello"),
+        oc_llm::LlmMessage::new(
+            oc_llm::Role::Assistant,
+            vec![ContentPart::tool_call("prev", "read", json!({"path": "x"}))],
+        )
+        .with_reasoning("I should read x first."),
+        oc_llm::LlmMessage::tool_result("prev", Some("read".to_string()), "ok", false),
+    ];
+
+    // Standard OpenAI-compatible models without `compatibility.reasoning_field`
+    // must not receive `reasoning_content` even when the transcript carries reasoning.
+    let mut alpha_req = request("test/alpha", base.clone());
+    alpha_req.messages = replayed_messages.clone();
+    let _ = collect(client.stream(alpha_req).await.unwrap()).await;
+
+    // Structured `reasoning_details` expects object arrays, never a bare string.
+    let mut details_req = request("test/openrouter-structured", base.clone());
+    details_req.messages = replayed_messages.clone();
+    let _ = collect(client.stream(details_req).await.unwrap()).await;
+
+    // Provider-level `compatibility.reasoningField` overlays are respected too.
+    let mut catalog = Catalog::from_snapshot(FIXTURE).unwrap();
+    catalog
+        .apply_config(&json!({
+            "test": {
+                "compatibility": { "reasoningField": "reasoning" }
+            }
+        }))
+        .unwrap();
+    let mut overlay_model = catalog.resolve("test/alpha").unwrap();
+    overlay_model.base_url = base;
+    let mut overlay_req = LlmRequest::new(overlay_model);
+    overlay_req.messages = replayed_messages;
+    overlay_req.options.api_key = Some("test-key".to_string());
+    let _ = collect(client.stream(overlay_req).await.unwrap()).await;
+    server.abort();
+
+    let bodies = fake.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 3);
+
+    let alpha_assistant = bodies[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert!(alpha_assistant.get("reasoning_content").is_none());
+    assert!(alpha_assistant.get("reasoning").is_none());
+
+    let details_assistant = bodies[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert!(details_assistant.get("reasoning_details").is_none());
+    assert!(details_assistant.get("reasoning_content").is_none());
+
+    let overlay_assistant = bodies[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert_eq!(overlay_assistant["reasoning"], "I should read x first.");
+    assert!(overlay_assistant.get("reasoning_content").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

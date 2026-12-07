@@ -19,7 +19,7 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
         messages.push(json!({"role": "system", "content": system}));
     }
     for message in &request.messages {
-        lower_message(message, &mut messages);
+        lower_message(model, message, &mut messages);
     }
 
     let mut object = Map::new();
@@ -110,7 +110,7 @@ fn tool_choice(choice: &str) -> Value {
     }
 }
 
-fn lower_message(message: &LlmMessage, output: &mut Vec<Value>) {
+fn lower_message(model: &crate::ResolvedModel, message: &LlmMessage, output: &mut Vec<Value>) {
     match message.role {
         Role::System => output.push(json!({
             "role": "system",
@@ -183,6 +183,18 @@ fn lower_message(message: &LlmMessage, output: &mut Vec<Value>) {
             if !calls.is_empty() {
                 object.insert("tool_calls".to_string(), Value::Array(calls));
             }
+            // Replay the assistant's own reasoning only when the resolved route
+            // accepts a scalar reasoning field (`compatibility.reasoningField`
+            // or a DeepSeek route). `transcript.rs` attaches reasoning
+            // unconditionally because `messages_from_store` is model-agnostic,
+            // so endpoints without a declared scalar field (and structured
+            // `reasoning_details` routes) must not receive a bare string.
+            if let Some(reasoning) = &message.reasoning
+                && !reasoning.is_empty()
+                && let Some(field) = model_reasoning_field(model)
+            {
+                object.insert(field.to_string(), json!(reasoning));
+            }
             output.push(Value::Object(object));
         }
         Role::Tool => {
@@ -202,6 +214,48 @@ fn lower_message(message: &LlmMessage, output: &mut Vec<Value>) {
             }
         }
     }
+}
+
+/// The scalar reasoning field this model's provider accepts back on assistant
+/// messages (`compatibility.reasoningField`, e.g. `reasoning_content`).
+///
+/// Structured `reasoning_details` expects an object array rather than plain
+/// text, and reserved `OpenAI` message keys are never overwritten.
+fn model_reasoning_field(model: &crate::ResolvedModel) -> Option<&str> {
+    let field = model
+        .model
+        .compatibility
+        .as_ref()
+        .and_then(|compatibility| compatibility.reasoning_field.as_deref())
+        .or_else(|| {
+            model
+                .provider
+                .compatibility
+                .as_ref()
+                .and_then(|compatibility| compatibility.reasoning_field.as_deref())
+        })
+        .or_else(|| is_deepseek_route(model).then_some("reasoning_content"))?;
+    let trimmed = field.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "reasoning_details" | "role" | "content" | "refusal" | "tool_calls" | "tool_call_id"
+        )
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn is_deepseek_route(model: &crate::ResolvedModel) -> bool {
+    let package = model
+        .model
+        .package
+        .as_deref()
+        .unwrap_or(&model.provider.package);
+    model.provider.id == "deepseek"
+        || package == "@opencode/ai/providers/deepseek"
+        || model.base_url.to_ascii_lowercase().contains("deepseek.com")
 }
 
 /// `OpenAI` Chat streaming state.

@@ -74,6 +74,9 @@ impl Catalog {
 
         let variant = parsed
             .variant
+            // `#default` is the explicit "no variant": upstream normalizes it to
+            // an unset selection instead of failing the lookup.
+            .filter(|variant_id| !variant_id.eq_ignore_ascii_case("default"))
             .map(|variant_id| {
                 model
                     .variants

@@ -129,12 +129,34 @@ impl ContentPart {
 pub struct LlmMessage {
     pub role: Role,
     pub content: Vec<ContentPart>,
+    /// Assistant reasoning text replayed on later turns.
+    ///
+    /// Providers that accept their own reasoning back (DeepSeek-family
+    /// `reasoning_content`, Anthropic thinking blocks, Responses reasoning
+    /// items) need it for multi-turn tool loops; a model whose
+    /// `compatibility.reasoning_field` names a field reads it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 impl LlmMessage {
     #[must_use]
     pub fn new(role: Role, content: Vec<ContentPart>) -> Self {
-        Self { role, content }
+        Self {
+            role,
+            content,
+            reasoning: None,
+        }
+    }
+
+    /// Attach replayed assistant reasoning to this message.
+    #[must_use]
+    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        let reasoning = reasoning.into();
+        if !reasoning.is_empty() {
+            self.reasoning = Some(reasoning);
+        }
+        self
     }
 
     #[must_use]

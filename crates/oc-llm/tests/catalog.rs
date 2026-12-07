@@ -151,6 +151,12 @@ fn variants_are_derived_and_resolved() {
     let unknown = catalog.resolve("test/alpha#max").unwrap_err();
     assert!(matches!(unknown, LlmError::UnknownVariant { .. }));
     assert!(unknown.to_string().contains("low, high"));
+
+    // `#default` is the explicit "no variant": upstream normalizes it to an
+    // unset selection instead of failing the lookup.
+    let default = catalog.resolve("test/alpha#default").unwrap();
+    assert!(default.variant.is_none());
+    assert_eq!(default.model_id(), "alpha");
 }
 
 #[test]
@@ -368,6 +374,38 @@ fn hungerg_max_survives_models_dev_and_reasoning_config_overlays() {
     assert_eq!(resolved.model_id(), "hungerg-free");
     assert_eq!(resolved.settings()["reasoningEffort"], "max");
     assert_eq!(resolved.model.variants.len(), 1);
+}
+
+#[test]
+fn cohere_chat_route_synthesizes_toggle_and_budget_variants() {
+    // `cohere/chat` is the same native Cohere package as `cohere`; before the
+    // fix it fell through to the generic OpenAI-chat branch and lost the
+    // thinking toggle.
+    let snapshot = r#"{
+      "cohere": {
+        "id": "cohere", "name": "Cohere", "env": [],
+        "models": {
+          "command-a-reasoning": {
+            "id": "command-a-reasoning", "type": "chat", "name": "Command A Reasoning",
+            "release_date": "2025-08-01",
+            "capabilities": {"tools": {"supported": true}, "reasoning": {"supported": true, "toggle": true}},
+            "limit": {"context": 128000, "output": 32000},
+            "api": {"chat-completions": {"base_url": "https://api.cohere.com/v2", "sdk": {"opencodeai": "@opencode/ai/providers/cohere/chat"}}}
+          }
+        }
+      }
+    }"#;
+    let catalog = Catalog::from_snapshot(snapshot).unwrap();
+    let model = catalog.resolve("cohere/command-a-reasoning").unwrap();
+    let ids: Vec<&str> = model.model.variants.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, vec!["none", "thinking"]);
+    assert_eq!(
+        catalog
+            .resolve("cohere/command-a-reasoning#thinking")
+            .unwrap()
+            .settings()["thinking"]["type"],
+        "enabled"
+    );
 }
 
 #[test]

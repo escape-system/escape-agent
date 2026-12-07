@@ -188,7 +188,9 @@ fn resolve_for_package(
         "@opencode/ai/providers/vercel-ai-gateway/chat" => {
             return vercel_chat_variants(model, support);
         }
-        "@opencode/ai/providers/cohere" => return cohere_variants(model, support),
+        "@opencode/ai/providers/cohere" | "@opencode/ai/providers/cohere/chat" => {
+            return cohere_variants(model, support);
+        }
         "@opencode/ai/providers/deepseek" => return deepseek_variants(support),
         "@opencode/ai/providers/zai"
         | "@opencode/ai/providers/zai/chat"

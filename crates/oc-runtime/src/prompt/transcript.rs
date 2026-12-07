@@ -182,6 +182,7 @@ fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
     let mut calls: Vec<ContentPart> = Vec::new();
     let mut results: Vec<LlmMessage> = Vec::new();
     let mut attachments: Vec<ContentPart> = Vec::new();
+    let mut reasoning = String::new();
     for part in parts {
         match part {
             AssistantPart::Text(text) => {
@@ -189,7 +190,10 @@ fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
                     calls.push(ContentPart::text(text.text));
                 }
             }
-            AssistantPart::Reasoning(_) => {}
+            // Reasoning is replayed with the assistant turn: DeepSeek-family
+            // providers expect their own `reasoning_content` back, and dropping
+            // it makes multi-turn tool loops lose the model's train of thought.
+            AssistantPart::Reasoning(part) => reasoning.push_str(&part.text),
             AssistantPart::Tool(tool) => match &tool.state {
                 ToolState::Completed { input, content, .. } => {
                     calls.push(ContentPart::tool_call(
@@ -246,7 +250,7 @@ fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
         }
     }
     if !calls.is_empty() {
-        out.push(LlmMessage::new(Role::Assistant, calls));
+        out.push(LlmMessage::new(Role::Assistant, calls).with_reasoning(reasoning));
     }
     out.extend(results);
     if !attachments.is_empty() {
@@ -422,5 +426,45 @@ mod tests {
             llm[1].content[0].as_text(),
             Some("Context pressure at 75%. Call compact_context soon.")
         );
+    }
+
+    #[test]
+    fn assistant_reasoning_parts_are_replayed_onto_llm_message() {
+        let messages = vec![
+            json!({
+                "type": "assistant",
+                "id": "msg_a1",
+                "content": [
+                    { "type": "reasoning", "text": "step 1; " },
+                    { "type": "reasoning", "text": "step 2" },
+                    {
+                        "type": "tool",
+                        "id": "call_1",
+                        "name": "read",
+                        "time": { "created": 1 },
+                        "state": {
+                            "status": "completed",
+                            "input": {"path": "a.txt"},
+                            "content": [{"type": "text", "text": "body"}]
+                        }
+                    }
+                ]
+            }),
+            json!({
+                "type": "assistant",
+                "id": "msg_a2",
+                "content": [
+                    { "type": "text", "text": "plain answer" }
+                ]
+            }),
+        ];
+        let llm = messages_from_store(&messages);
+        assert_eq!(llm.len(), 3);
+        assert_eq!(llm[0].role, Role::Assistant);
+        assert_eq!(llm[0].reasoning.as_deref(), Some("step 1; step 2"));
+        assert_eq!(llm[1].role, Role::Tool);
+        assert_eq!(llm[1].reasoning, None);
+        assert_eq!(llm[2].role, Role::Assistant);
+        assert_eq!(llm[2].reasoning, None);
     }
 }
