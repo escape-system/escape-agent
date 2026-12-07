@@ -150,6 +150,45 @@ fn resolve_for_package(
     support: SupportKind<'_>,
 ) -> Vec<Variant> {
     match package {
+        "@opencode/ai/providers/openai"
+        | "@opencode/ai/providers/openai/responses"
+        | "@opencode/ai/providers/azure"
+        | "@opencode/ai/providers/azure/responses"
+        | "@opencode/ai/providers/amazon-bedrock/mantle"
+        | "@opencode/ai/providers/amazon-bedrock/mantle/responses"
+        | "@opencode/ai/providers/alibaba/responses"
+        | "@opencode/ai/providers/meta"
+        | "@opencode/ai/providers/meta/responses"
+        | "@opencode/ai/providers/minimax/responses"
+        | "@opencode/ai/providers/moonshot/responses"
+        | "@opencode/ai/providers/zai-coding-plan/responses" => {
+            return openai_responses_variants(support);
+        }
+        "@opencode/ai/providers/openai-compatible/responses"
+        | "@opencode/ai/providers/openai-compatible-responses"
+        | "@opencode/ai/providers/google-vertex/responses"
+        | "@opencode/ai/providers/xai"
+        | "@opencode/ai/providers/digitalocean/responses"
+        | "@opencode/ai/providers/openrouter/responses"
+        | "@opencode/ai/providers/venice/responses" => {
+            return open_responses_variants(support);
+        }
+        "@opencode/ai/providers/cloudflare-ai-gateway" => {
+            return cloudflare_ai_gateway_variants(model, support);
+        }
+        "@opencode/ai/providers/vercel-ai-gateway" | "aisdk:@ai-sdk/gateway" => {
+            return vercel_gateway_variants(model, support);
+        }
+        "@opencode/ai/providers/vercel-ai-gateway/responses" => {
+            return vercel_responses_variants(model, support);
+        }
+        "@opencode/ai/providers/vercel-ai-gateway/messages" => {
+            return vercel_messages_variants(model, support);
+        }
+        "@opencode/ai/providers/vercel-ai-gateway/chat" => {
+            return vercel_chat_variants(model, support);
+        }
+        "@opencode/ai/providers/cohere" => return cohere_variants(model, support),
         "@opencode/ai/providers/deepseek" => return deepseek_variants(support),
         "@opencode/ai/providers/zai"
         | "@opencode/ai/providers/zai/chat"
@@ -193,6 +232,7 @@ fn resolve_for_package(
 
     match protocol {
         Protocol::OpenAiChat => openai_variants(model, support),
+        Protocol::OpenAiResponses => open_responses_variants(support),
         Protocol::AnthropicMessages => anthropic_variants(model, support),
         Protocol::Gemini | Protocol::GeminiInteractions => gemini_variants(model, support),
         Protocol::Unsupported => Vec::new(),
@@ -263,6 +303,111 @@ fn openai_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> 
             )
         })
         .collect()
+}
+
+fn responses_effort_variants(support: SupportKind<'_>, defaults: &[&str]) -> Vec<Variant> {
+    let SupportKind::Effort(values) = support else {
+        return Vec::new();
+    };
+    effort_values(values, defaults)
+        .into_iter()
+        .map(|effort| {
+            settings_variant(
+                &effort,
+                &serde_json::json!({
+                    "reasoningEffort": effort,
+                    "reasoningSummary": "auto",
+                    "include": ["reasoning.encrypted_content"],
+                }),
+            )
+        })
+        .collect()
+}
+
+fn openai_responses_variants(support: SupportKind<'_>) -> Vec<Variant> {
+    responses_effort_variants(
+        support,
+        &["none", "minimal", "low", "medium", "high", "xhigh"],
+    )
+}
+
+fn open_responses_variants(support: SupportKind<'_>) -> Vec<Variant> {
+    responses_effort_variants(support, &["low", "medium", "high"])
+}
+
+fn cloudflare_ai_gateway_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> {
+    if model.model_id.starts_with("openai/") {
+        return openai_responses_variants(support);
+    }
+    if model.model_id.starts_with("anthropic/") {
+        return anthropic_variants(model, support);
+    }
+    openai_variants(model, support)
+}
+
+fn vercel_gateway_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> {
+    if model.model_id.starts_with("openai/gpt-") {
+        return openai_responses_variants(support);
+    }
+    if model.model_id.starts_with("spacexai/grok-") {
+        return open_responses_variants(support);
+    }
+    vercel_messages_variants(model, support)
+}
+
+fn vercel_responses_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> {
+    if model.model_id.starts_with("openai/gpt-") {
+        openai_responses_variants(support)
+    } else {
+        open_responses_variants(support)
+    }
+}
+
+fn vercel_messages_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> {
+    if model.model_id.starts_with("anthropic/") {
+        anthropic_variants(model, support)
+    } else {
+        vercel_chat_variants(model, support)
+    }
+}
+
+fn vercel_chat_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> {
+    match support {
+        SupportKind::Effort(_) => openai_variants(model, support),
+        SupportKind::Toggle => toggle_variants(
+            &serde_json::json!({"thinking": {"type": "disabled"}}),
+            &serde_json::json!({"thinking": {"type": "adaptive"}}),
+        ),
+        SupportKind::Budget(budget) => {
+            let ceiling = if model.model_id.starts_with("alibaba/") {
+                64_000
+            } else {
+                model.limit.output.max(1)
+            };
+            budget_variants(
+                model,
+                budget,
+                ceiling,
+                |tokens| serde_json::json!({"thinking": {"type": "enabled", "budgetTokens": tokens}}),
+            )
+        }
+    }
+}
+
+fn cohere_variants(model: &ModelInfo, support: SupportKind<'_>) -> Vec<Variant> {
+    match support {
+        SupportKind::Effort(_) => Vec::new(),
+        SupportKind::Toggle => toggle_variants(
+            &serde_json::json!({"thinking": {"type": "disabled"}}),
+            &serde_json::json!({"thinking": {"type": "enabled"}}),
+        ),
+        SupportKind::Budget(budget) => budget_variants(
+            model,
+            budget,
+            model.limit.output.max(1),
+            |tokens| serde_json::json!({"thinking": {"type": "enabled", "tokenBudget": tokens}}),
+        ),
+    }
 }
 
 fn deepseek_variants(support: SupportKind<'_>) -> Vec<Variant> {

@@ -261,7 +261,7 @@ impl LlmClient {
             );
         } else {
             match model.protocol {
-                Protocol::OpenAiChat => {
+                Protocol::OpenAiChat | Protocol::OpenAiResponses => {
                     if let Some(key) = &key {
                         headers.insert("Authorization".to_string(), format!("Bearer {key}"));
                     }

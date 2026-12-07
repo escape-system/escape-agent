@@ -24,87 +24,7 @@ pub(super) fn to_v2(providers: Vec<(String, SourceProvider)>) -> Vec<(String, So
                 .models
                 .0
                 .into_iter()
-                .map(|(id, model)| {
-                    let model_npm = model
-                        .provider
-                        .as_ref()
-                        .and_then(|provider| provider.npm.clone())
-                        .unwrap_or_else(|| npm.clone());
-                    let shape = model
-                        .provider
-                        .as_ref()
-                        .and_then(|provider| provider.shape.clone());
-                    // v1 gives one provider-level `npm`, optionally overridden per
-                    // model. Pick the wire protocol from the effective SDK so an
-                    // Anthropic- or Google-routed model is not flattened onto
-                    // `chat-completions` (which would send the wrong payload
-                    // shape and fail at the provider).
-                    let api_name = if let Some(shape) = shape.as_deref() {
-                        match shape {
-                            "responses" => "responses",
-                            "messages" => "messages",
-                            "generate-content" => "generate-content",
-                            _ => "chat-completions",
-                        }
-                    } else if sdk_is_anthropic(&model_npm) {
-                        "messages"
-                    } else if sdk_is_google(&model_npm) {
-                        "generate-content"
-                    } else if responses_by_default(&model_npm) {
-                        "responses"
-                    } else {
-                        "chat-completions"
-                    };
-                    let base_url = model
-                        .provider
-                        .as_ref()
-                        .and_then(|provider| provider.api.clone())
-                        .unwrap_or_else(|| provider_api.clone());
-                    let mut api = Ordered::<SourceApi>::default();
-                    api.0.push((
-                        api_name.to_string(),
-                        SourceApi {
-                            base_url: (!base_url.is_empty()).then_some(base_url),
-                            sdk: Some(SourceSdk {
-                                aisdk: Some(model_npm),
-                                opencodeai: None,
-                            }),
-                            compatibility: interleaved_field(&model).map(|field| {
-                                SourceCompatibility {
-                                    reasoning_field: Some(field),
-                                    ..SourceCompatibility::default()
-                                }
-                            }),
-                        },
-                    ));
-                    let reasoning = reasoning_from_v1(&model);
-                    let converted = SourceModel {
-                        id: model.id.clone(),
-                        kind: model.kind.clone(),
-                        name: model.name,
-                        family: model.family,
-                        release_date: model.release_date,
-                        status: model.status,
-                        modalities: model.modalities,
-                        capabilities: SourceCapabilities {
-                            tools: SourceTools {
-                                supported: model.tool_call.unwrap_or(false),
-                            },
-                            reasoning,
-                            temperature: model.temperature,
-                        },
-                        limit: model.limit,
-                        cost: model.cost.as_ref().map(cost_to_v2),
-                        api,
-                        tool_call: None,
-                        reasoning: None,
-                        reasoning_options: Vec::new(),
-                        temperature: None,
-                        interleaved: None,
-                        provider: None,
-                    };
-                    (id, converted)
-                })
+                .map(|(id, model)| convert_model_v1(id, model, &npm, &provider_api))
                 .collect();
             (
                 key,
@@ -119,6 +39,91 @@ pub(super) fn to_v2(providers: Vec<(String, SourceProvider)>) -> Vec<(String, So
             )
         })
         .collect()
+}
+
+fn convert_model_v1(
+    id: String,
+    model: SourceModel,
+    npm: &str,
+    provider_api: &str,
+) -> (String, SourceModel) {
+    let model_npm = model
+        .provider
+        .as_ref()
+        .and_then(|provider| provider.npm.clone())
+        .unwrap_or_else(|| npm.to_owned());
+    let shape = model
+        .provider
+        .as_ref()
+        .and_then(|provider| provider.shape.clone());
+    // v1 gives one provider-level `npm`, optionally overridden per model. Pick
+    // the wire protocol from the effective SDK so an Anthropic- or Google-routed
+    // model is not flattened onto `chat-completions`.
+    let api_name = if let Some(shape) = shape.as_deref() {
+        match shape {
+            "responses" => "responses",
+            "messages" => "messages",
+            "generate-content" => "generate-content",
+            _ => "chat-completions",
+        }
+    } else if sdk_is_anthropic(&model_npm) {
+        "messages"
+    } else if sdk_is_google(&model_npm) {
+        "generate-content"
+    } else if responses_by_default(&model_npm) {
+        "responses"
+    } else {
+        "chat-completions"
+    };
+    let base_url = model
+        .provider
+        .as_ref()
+        .and_then(|provider| provider.api.clone())
+        .unwrap_or_else(|| provider_api.to_owned());
+    let mut api = Ordered::<SourceApi>::default();
+    api.0.push((
+        api_name.to_string(),
+        SourceApi {
+            base_url: (!base_url.is_empty()).then_some(base_url),
+            sdk: Some(SourceSdk {
+                aisdk: Some(model_npm),
+                opencodeai: None,
+            }),
+            compatibility: interleaved_field(&model).map(|field| SourceCompatibility {
+                reasoning_field: Some(field),
+                ..SourceCompatibility::default()
+            }),
+        },
+    ));
+    let reasoning = reasoning_from_v1(&model);
+    let converted = SourceModel {
+        id: model.id.clone(),
+        canonical_id: model.canonical_id,
+        kind: model.kind.clone(),
+        name: model.name,
+        family: model.family,
+        release_date: model.release_date,
+        status: model.status,
+        modalities: model.modalities,
+        capabilities: SourceCapabilities {
+            tools: SourceTools {
+                supported: model.tool_call.unwrap_or(false),
+            },
+            reasoning,
+            temperature: model.temperature,
+        },
+        limit: model.limit,
+        cost: model.cost.as_ref().map(cost_to_v2),
+        api,
+        recommended_api: model.recommended_api,
+        tool_call: None,
+        reasoning: None,
+        reasoning_options: Vec::new(),
+        temperature: None,
+        interleaved: None,
+        provider: None,
+    };
+    (id, converted)
 }
 
 fn interleaved_field(model: &SourceModel) -> Option<String> {

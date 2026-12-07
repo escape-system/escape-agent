@@ -522,6 +522,53 @@ pub async fn models(
     Ok(Json(LocationEnvelope::new(resolved.reference(), filtered)).into_response())
 }
 
+fn finalize_refreshed_catalog(
+    state: &AppState,
+    cell: &oc_llm::CatalogCell,
+    mut catalog: Catalog,
+    opencode_go: Option<&[ModelInfo]>,
+    nous_models: Option<&[ModelInfo]>,
+) -> Result<usize, String> {
+    if let Some(models) = opencode_go {
+        let (upserted, removed) = refresh::apply_provider_models(
+            &mut catalog,
+            refresh::OPENCODE_GO_PROVIDER_ID,
+            models.to_vec(),
+        );
+        tracing::debug!(upserted, removed, "opencode-go membership applied");
+    } else if let Some(Ok(cached_body)) = refresh::read_cache(&refresh::opencode_go_cache_path())
+        && let Ok(cached_models) =
+            refresh::parse_provider_models(&cached_body, refresh::OPENCODE_GO_PROVIDER_ID)
+    {
+        refresh::apply_provider_models(
+            &mut catalog,
+            refresh::OPENCODE_GO_PROVIDER_ID,
+            cached_models,
+        );
+    }
+    if let Some(models) = nous_models {
+        catalog.upsert_provider(refresh::default_nous_provider());
+        catalog.upsert_provider_models(models.to_vec());
+    } else if let Some(Ok(cached_body)) = refresh::read_cache(&refresh::nous_cache_path())
+        && let Ok(cached_models) = refresh::parse_nous_models(&cached_body)
+    {
+        catalog.upsert_provider(refresh::default_nous_provider());
+        catalog.upsert_provider_models(cached_models);
+    }
+    if let Some(config) = state.config()
+        && let Some(providers) = config.merged().get("providers")
+    {
+        catalog.apply_config(providers).map_err(|e| e.to_string())?;
+    }
+    if let Some(antigravity) = state.antigravity() {
+        antigravity.overlay_catalog(&mut catalog);
+    }
+    let count = catalog.models().len();
+    cell.replace(catalog);
+    state.publish(EventEnvelope::now("models-dev.refreshed", json!({})));
+    Ok(count)
+}
+
 /// `POST /api/model/refresh`
 pub async fn refresh_models(
     State(state): State<AppState>,
@@ -572,37 +619,32 @@ pub async fn refresh_models(
             ));
         }
         refresh::apply_builtin_providers(&mut live);
-        if let Some(models) = &opencode_go {
-            let (upserted, removed) = refresh::apply_provider_models(
-                &mut live,
-                refresh::OPENCODE_GO_PROVIDER_ID,
-                models.clone(),
-            );
-            tracing::debug!(upserted, removed, "opencode-go membership applied");
-        }
-        if let Some(models) = &nous_models {
-            live.upsert_provider_models(models.clone());
-        } else if let Some(Ok(cached_body)) = refresh::read_cache(&refresh::nous_cache_path())
-            && let Ok(cached_models) = refresh::parse_nous_models(&cached_body)
-        {
-            live.upsert_provider_models(cached_models);
-        }
-        if let Some(config) = state.config()
-            && let Some(providers) = config.merged().get("providers")
-        {
-            live.apply_config(providers).map_err(|e| e.to_string())?;
-        }
-        if let Some(antigravity) = state.antigravity() {
-            antigravity.overlay_catalog(&mut live);
-        }
-        count.store(live.models().len(), std::sync::atomic::Ordering::SeqCst);
-        cell.replace(live);
-        state.publish(EventEnvelope::now("models-dev.refreshed", json!({})));
+        let total = finalize_refreshed_catalog(
+            &state,
+            &cell,
+            live,
+            opencode_go.as_deref(),
+            nous_models.as_deref(),
+        )?;
+        count.store(total, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     };
-    refresh::refresh_now(&client, &url, &cache, apply)
-        .await
-        .map_err(|error| ApiError::new(502, "ProviderError", error))?;
+    if let Err(error) = refresh::refresh_now(&client, &url, &cache, apply).await {
+        if opencode_go.is_some() || nous_models.is_some() {
+            let current = cell.current().as_ref().clone();
+            let total = finalize_refreshed_catalog(
+                &state,
+                &cell,
+                current,
+                opencode_go.as_deref(),
+                nous_models.as_deref(),
+            )
+            .map_err(|e| ApiError::new(502, "ProviderError", e))?;
+            count.store(total, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            return Err(ApiError::new(502, "ProviderError", error).into());
+        }
+    }
     Ok(Json(DataEnvelope::new(json!({
         "modelCount": count.load(std::sync::atomic::Ordering::SeqCst),
         "refreshed": true,

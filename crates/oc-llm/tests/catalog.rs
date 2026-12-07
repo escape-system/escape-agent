@@ -540,3 +540,131 @@ fn upstream_standardized_thinking_variants_and_wire_payloads() {
     let custom = catalog.resolve("anthropic/custom-messages#high").unwrap();
     assert_eq!(custom.settings()["effort"], "high");
 }
+
+const RESPONSES_FEED_FIXTURE: &str = r#"{
+  "object": "list",
+  "data": [
+    {
+      "id": "subq-savant-1.4-free",
+      "canonical_id": "subquadratic/subq-savant-1.4",
+      "type": "chat",
+      "name": "SubQ Savant 1.4 Free",
+      "release_date": "2026-12-06",
+      "modalities": {"input": ["text", "image/png", "application/pdf"], "output": ["text"]},
+      "capabilities": {
+        "tools": {"supported": true},
+        "reasoning": {"supported": true, "default": {"type": "effort", "value": "high"}, "effort": ["low", "high", "max"]},
+        "temperature": false
+      },
+      "limit": {"context": 4194304, "output": 4194304},
+      "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}},
+      "api": {
+        "responses": {
+          "base_url": "https://opencode.ai/inference/go/openai/v1",
+          "sdk": {"aisdk": "@ai-sdk/openai", "opencodeai": "@opencode/ai/providers/openai-compatible/responses"}
+        }
+      },
+      "recommended_api": "responses"
+    },
+    {
+      "id": "gpt-6-luna",
+      "type": "chat",
+      "name": "GPT-6 Luna",
+      "release_date": "2026-10-01",
+      "capabilities": {
+        "tools": {"supported": true},
+        "reasoning": {"supported": true, "effort": ["none", "low", "medium", "high", "xhigh", "max"]}
+      },
+      "limit": {"context": 400000, "output": 128000},
+      "api": {
+        "chat-completions": {
+          "base_url": "https://opencode.ai/inference/go/openai/v1",
+          "sdk": {"aisdk": "@ai-sdk/openai", "opencodeai": "@opencode/ai/providers/openai/chat"}
+        },
+        "responses": {
+          "base_url": "https://opencode.ai/inference/go/openai/v1",
+          "sdk": {"aisdk": "@ai-sdk/openai", "opencodeai": "@opencode/ai/providers/openai/responses"}
+        }
+      },
+      "recommended_api": "responses"
+    },
+    {
+      "id": "gemini-4-argon",
+      "type": "chat",
+      "name": "Gemini 4 Argon",
+      "release_date": "2026-11-01",
+      "capabilities": {
+        "tools": {"supported": true},
+        "reasoning": {"supported": true, "effort": ["low", "medium", "high"]}
+      },
+      "limit": {"context": 1000000, "output": 65536},
+      "api": {
+        "generate-content": {
+          "base_url": "https://opencode.ai/inference/go/google/v1beta",
+          "sdk": {"aisdk": "@ai-sdk/google", "opencodeai": "@opencode/ai/providers/google"}
+        },
+        "interactions": {
+          "base_url": "https://opencode.ai/inference/go/google/v1beta",
+          "sdk": {"aisdk": "@ai-sdk/google", "opencodeai": "@opencode/ai/providers/google/interactions"}
+        }
+      },
+      "recommended_api": "interactions"
+    }
+  ]
+}"#;
+
+#[test]
+fn responses_protocol_and_variants_are_derived_deterministically() {
+    let models =
+        oc_llm::catalog::refresh::parse_provider_models(RESPONSES_FEED_FIXTURE, "opencode-go")
+            .unwrap();
+    let savant = models
+        .iter()
+        .find(|m| m.id == "subq-savant-1.4-free")
+        .unwrap();
+    assert_eq!(savant.protocol, Protocol::OpenAiResponses);
+    assert_eq!(
+        savant.canonical.as_deref(),
+        Some("subquadratic/subq-savant-1.4")
+    );
+    assert_eq!(savant.capabilities.temperature, Some(false));
+    let savant_variants: Vec<&str> = savant.variants.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(savant_variants, vec!["low", "high", "max"]);
+
+    let gpt = models.iter().find(|m| m.id == "gpt-6-luna").unwrap();
+    assert_eq!(gpt.protocol, Protocol::OpenAiResponses);
+    let gpt_variants: Vec<&str> = gpt.variants.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(
+        gpt_variants,
+        vec!["none", "low", "medium", "high", "xhigh", "max"]
+    );
+
+    let argon = models.iter().find(|m| m.id == "gemini-4-argon").unwrap();
+    assert_eq!(argon.protocol, Protocol::GeminiInteractions);
+
+    let mut catalog = Catalog::default();
+    catalog.upsert_provider(oc_llm::ProviderInfo {
+        id: "opencode-go".to_owned(),
+        canonical: None,
+        name: "OpenCode Go".to_owned(),
+        activation: Activation::Auto,
+        package: "@opencode/ai/providers/openai-compatible".to_owned(),
+        compatibility: None,
+        settings: None,
+        headers: None,
+        body: None,
+        env: Vec::new(),
+    });
+    oc_llm::catalog::refresh::apply_provider_models(&mut catalog, "opencode-go", models);
+
+    let resolved = catalog
+        .resolve("opencode-go/subq-savant-1.4-free#max")
+        .unwrap();
+    assert_eq!(resolved.protocol, Protocol::OpenAiResponses);
+    assert_eq!(resolved.settings()["reasoningEffort"], "max");
+    assert_eq!(resolved.settings()["reasoningSummary"], "auto");
+    assert_eq!(
+        resolved.settings()["include"],
+        json!(["reasoning.encrypted_content"])
+    );
+}

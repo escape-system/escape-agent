@@ -319,6 +319,7 @@ pub struct ProviderInfo {
 #[serde(rename_all = "kebab-case")]
 pub enum Protocol {
     OpenAiChat,
+    OpenAiResponses,
     AnthropicMessages,
     Gemini,
     GeminiInteractions,
@@ -331,6 +332,7 @@ impl Protocol {
     pub fn as_str(self) -> &'static str {
         match self {
             Protocol::OpenAiChat => "openai-chat",
+            Protocol::OpenAiResponses => "openai-responses",
             Protocol::AnthropicMessages => "anthropic-messages",
             Protocol::Gemini => "gemini",
             Protocol::GeminiInteractions => "gemini-interactions",

@@ -21,7 +21,8 @@ pub(super) fn protocol_for_route(api_name: &str, package: &str) -> Protocol {
         "messages" => Protocol::AnthropicMessages,
         "generate-content" => Protocol::Gemini,
         "interactions" => Protocol::GeminiInteractions,
-        "responses" | "converse" => Protocol::Unsupported,
+        "responses" => Protocol::OpenAiResponses,
+        "converse" => Protocol::Unsupported,
         _ => protocol_for(package),
     }
 }
@@ -30,12 +31,52 @@ pub(super) fn protocol_for(package: &str) -> Protocol {
     let package = package.to_ascii_lowercase();
     if package.ends_with("/messages") || package.contains("anthropic") {
         Protocol::AnthropicMessages
+    } else if package.ends_with("/interactions") {
+        Protocol::GeminiInteractions
     } else if package.contains("gemini")
         || package.ends_with("/google")
         || package.contains("/google/")
     {
         Protocol::Gemini
-    } else if package.contains("openai") || package.ends_with("/chat") {
+    } else if package.ends_with("/responses")
+        || package.ends_with("-responses")
+        || matches!(
+            package.as_str(),
+            "@opencode/ai/providers/openai"
+                | "@opencode/ai/providers/azure"
+                | "@opencode/ai/providers/xai"
+                | "@opencode/ai/providers/amazon-bedrock/mantle"
+                | "@opencode/ai/providers/meta"
+                | "@ai-sdk/openai"
+                | "@ai-sdk/azure"
+                | "@ai-sdk/xai"
+                | "@ai-sdk/open-responses"
+        )
+    {
+        Protocol::OpenAiResponses
+    } else if package.contains("openai")
+        || package.ends_with("/chat")
+        || matches!(
+            package.as_str(),
+            "@opencode/ai/providers/deepseek"
+                | "@opencode/ai/providers/zai"
+                | "@opencode/ai/providers/zai-coding-plan"
+                | "@opencode/ai/providers/moonshot"
+                | "@opencode/ai/providers/alibaba"
+                | "@opencode/ai/providers/openrouter"
+                | "@opencode/ai/providers/venice"
+                | "aisdk:venice-ai-sdk-provider"
+                | "@opencode/ai/providers/deepinfra"
+                | "@opencode/ai/providers/cloudflare-workers-ai"
+                | "@opencode/ai/providers/baseten"
+                | "@opencode/ai/providers/cerebras"
+                | "@opencode/ai/providers/digitalocean"
+                | "@opencode/ai/providers/fireworks"
+                | "@opencode/ai/providers/groq"
+                | "@opencode/ai/providers/mistral"
+                | "@opencode/ai/providers/togetherai"
+        )
+    {
         Protocol::OpenAiChat
     } else {
         Protocol::Unsupported
@@ -44,7 +85,7 @@ pub(super) fn protocol_for(package: &str) -> Protocol {
 
 pub(super) fn default_base_url(protocol: Protocol) -> &'static str {
     match protocol {
-        Protocol::OpenAiChat => "https://api.openai.com/v1",
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => "https://api.openai.com/v1",
         Protocol::AnthropicMessages => "https://api.anthropic.com/v1",
         Protocol::Gemini | Protocol::GeminiInteractions => {
             "https://generativelanguage.googleapis.com/v1beta"
@@ -79,7 +120,7 @@ pub(super) fn model_info(
         id: source.id.clone(),
         model_id: source.id.clone(),
         provider_id: provider_id.to_string(),
-        canonical: None,
+        canonical: source.canonical_id.clone(),
         kind: Some(source.kind.clone()),
         name: source.name.clone(),
         family: source.family.clone(),

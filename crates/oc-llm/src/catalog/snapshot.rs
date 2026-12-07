@@ -11,10 +11,98 @@ use super::Catalog;
 use super::Ordered;
 use super::convert::{cost_from_source, model_info};
 use super::source::{Route, SourceModel, SourceProvider, select_route};
-use super::types::{Activation, ProviderInfo};
+use super::types::{Activation, ModelInfo, ProviderInfo};
 use super::util::most_common;
 use super::v1::to_v2;
 use super::variants::{ReasoningSupport, variants_for};
+
+pub(super) fn assemble_provider_models(
+    provider_id: &str,
+    provider_name: String,
+    env: Vec<String>,
+    source_models: Vec<(String, SourceModel)>,
+    intern: &mut HashMap<String, Arc<Map<String, Value>>>,
+) -> Option<(ProviderInfo, Vec<ModelInfo>)> {
+    let mut routes: Vec<(SourceModel, Route)> = Vec::new();
+    for (model_key, model) in source_models {
+        let model_id = if model.id.is_empty() {
+            model_key
+        } else {
+            model.id.clone()
+        };
+        let mut model = model;
+        if model.id.is_empty() {
+            model.id = model_id;
+        }
+        if !matches!(model.kind.as_str(), "chat" | "decision" | "image") {
+            continue;
+        }
+        if let Some(route) = select_route(&model) {
+            routes.push((model, route));
+        }
+    }
+    if routes.is_empty() {
+        return None;
+    }
+
+    // Deterministic order before frequency voting (`most_common`) and emission.
+    routes.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
+
+    let route_packages: Vec<String> = routes
+        .iter()
+        .map(|(_, route)| route.package.clone())
+        .collect();
+    let package = most_common(&route_packages).unwrap_or_default();
+    let base_url = common_base_url(&routes);
+
+    let mut provider = ProviderInfo {
+        id: provider_id.to_owned(),
+        canonical: None,
+        name: provider_name,
+        activation: Activation::Auto,
+        package: package.clone(),
+        compatibility: None,
+        settings: base_url.as_ref().map(|url| {
+            let mut map = Map::new();
+            map.insert("baseURL".to_string(), Value::String(url.clone()));
+            Arc::new(map)
+        }),
+        headers: None,
+        body: None,
+        env,
+    };
+    intern_settings(intern, &mut provider.settings);
+
+    let mut models = Vec::with_capacity(routes.len());
+    for (source_model, route) in routes {
+        let base_cost = source_model
+            .cost
+            .as_ref()
+            .map(cost_from_source)
+            .unwrap_or_default();
+        let mut info = model_info(
+            provider_id,
+            &package,
+            base_url.as_deref(),
+            &source_model,
+            &route,
+            base_cost,
+        );
+        let mut variants = variants_for(
+            &info,
+            &route.package,
+            route.protocol,
+            &ReasoningSupport::from_source(&source_model.capabilities.reasoning),
+        );
+        for variant in &mut variants {
+            intern_settings(intern, &mut variant.settings);
+        }
+        intern_settings(intern, &mut info.settings);
+        info.variants = variants;
+        models.push(info);
+    }
+    Some((provider, models))
+}
 
 fn intern_settings(
     intern: &mut HashMap<String, Arc<Map<String, Value>>>,
@@ -64,81 +152,16 @@ impl Catalog {
 
         for (key, source) in providers {
             let provider_id = if source.id.is_empty() { key } else { source.id };
-            let mut routes: Vec<(SourceModel, Route)> = Vec::new();
-            for (model_key, model) in source.models.0 {
-                let model_id = if model.id.is_empty() {
-                    model_key
-                } else {
-                    model.id.clone()
-                };
-                let mut model = model;
-                if model.id.is_empty() {
-                    model.id = model_id;
-                }
-                if !matches!(model.kind.as_str(), "chat" | "decision" | "image") {
-                    continue;
-                }
-                if let Some(route) = select_route(&model) {
-                    routes.push((model, route));
-                }
+            if let Some((provider, models)) = assemble_provider_models(
+                &provider_id,
+                source.name,
+                source.env,
+                source.models.0,
+                &mut intern,
+            ) {
+                catalog.models.extend(models);
+                catalog.providers.push(provider);
             }
-            if routes.is_empty() {
-                continue;
-            }
-
-            let route_packages: Vec<String> = routes
-                .iter()
-                .map(|(_, route)| route.package.clone())
-                .collect();
-            let package = most_common(&route_packages).unwrap_or_default();
-            let base_url = common_base_url(&routes);
-
-            let mut provider = ProviderInfo {
-                id: provider_id.clone(),
-                canonical: None,
-                name: source.name,
-                activation: Activation::Auto,
-                package: package.clone(),
-                compatibility: None,
-                settings: base_url.as_ref().map(|url| {
-                    let mut map = Map::new();
-                    map.insert("baseURL".to_string(), Value::String(url.clone()));
-                    Arc::new(map)
-                }),
-                headers: None,
-                body: None,
-                env: source.env,
-            };
-            intern_settings(&mut intern, &mut provider.settings);
-
-            for (source_model, route) in routes {
-                let base_cost = source_model
-                    .cost
-                    .as_ref()
-                    .map(cost_from_source)
-                    .unwrap_or_default();
-                let mut info = model_info(
-                    &provider_id,
-                    &package,
-                    base_url.as_deref(),
-                    &source_model,
-                    &route,
-                    base_cost,
-                );
-                let mut variants = variants_for(
-                    &info,
-                    &route.package,
-                    route.protocol,
-                    &ReasoningSupport::from_source(&source_model.capabilities.reasoning),
-                );
-                for variant in &mut variants {
-                    intern_settings(&mut intern, &mut variant.settings);
-                }
-                intern_settings(&mut intern, &mut info.settings);
-                info.variants = variants;
-                catalog.models.push(info);
-            }
-            catalog.providers.push(provider);
         }
 
         catalog.reindex();

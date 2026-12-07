@@ -27,12 +27,18 @@ impl Catalog {
 
     #[must_use]
     pub fn models(&self) -> Vec<ModelInfo> {
-        self.models.clone()
+        self.sorted_models
+            .iter()
+            .filter_map(|&index| self.models.get(index).cloned())
+            .collect()
     }
 
     #[must_use]
     pub fn providers(&self) -> Vec<ProviderInfo> {
-        self.providers.clone()
+        self.sorted_providers
+            .iter()
+            .filter_map(|&index| self.providers.get(index).cloned())
+            .collect()
     }
 
     #[must_use]

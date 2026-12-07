@@ -915,3 +915,137 @@ async fn vertex_anthropic_stream_raw_predict_and_modality_guard() {
     );
     assert_eq!(guard[0].1, "Bearer ya29.test_adc_token");
 }
+
+const RESPONSES_SNAPSHOT_FIXTURE: &str = r#"{
+  "opencode-go": {
+    "id": "opencode-go",
+    "name": "OpenCode Go",
+    "env": [],
+    "models": {
+      "subq-savant-1.4-free": {
+        "id": "subq-savant-1.4-free",
+        "type": "chat",
+        "name": "SubQ Savant 1.4 Free",
+        "release_date": "2026-12-06",
+        "modalities": {"input": ["text", "image/png", "application/pdf"], "output": ["text"]},
+        "capabilities": {
+          "tools": {"supported": true},
+          "reasoning": {"supported": true, "effort": ["low", "high", "max"]},
+          "temperature": false
+        },
+        "limit": {"context": 4194304, "output": 4194304},
+        "api": {
+          "responses": {
+            "base_url": "http://unused.invalid",
+            "sdk": {"aisdk": "@ai-sdk/openai", "opencodeai": "@opencode/ai/providers/openai-compatible/responses"}
+          }
+        },
+        "recommended_api": "responses"
+      }
+    }
+  }
+}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openai_responses_tool_loop_sends_string_output_and_reasoning_max() {
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_cb = Arc::clone(&seen);
+    let app = Router::new().route(
+        "/responses",
+        post({
+            let seen_cb = Arc::clone(&seen_cb);
+            move |axum::Json(body): axum::Json<Value>| async move {
+                seen_cb.lock().unwrap().push(body);
+                sse(vec![
+                    "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"Thinking deeply\"}\n\n".to_owned(),
+                    "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}\n\n".to_owned(),
+                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"Done\"}\n\n".to_owned(),
+                    "event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"item_id\":\"msg_1\",\"output_index\":0,\"text\":\"Done\"}\n\n".to_owned(),
+                    "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done\"}]}}\n\n".to_owned(),
+                    "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_42\",\"name\":\"read\",\"arguments\":\"\"}}\n\n".to_owned(),
+                    "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":1,\"delta\":\"{\\\"path\\\":\\\"src/lib.rs\\\"}\"}\n\n".to_owned(),
+                    "event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"output_index\":1,\"arguments\":\"{\\\"path\\\":\\\"src/lib.rs\\\"}\"}\n\n".to_owned(),
+                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":20,\"output_tokens\":8,\"input_tokens_details\":{\"cached_tokens\":5},\"output_tokens_details\":{\"reasoning_tokens\":3}}}}\n\n".to_owned(),
+                ])
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let catalog = Catalog::from_snapshot(RESPONSES_SNAPSHOT_FIXTURE).unwrap();
+    let mut model = catalog
+        .resolve("opencode-go/subq-savant-1.4-free#max")
+        .unwrap();
+    model.base_url = format!("http://{addr}");
+
+    let client = LlmClient::new().unwrap().with_retry_policy(no_retry());
+    let mut request = LlmRequest::new(model);
+    request.system = vec!["Be concise.".to_owned()];
+    request.messages = vec![
+        oc_llm::LlmMessage::user("Inspect the file"),
+        oc_llm::LlmMessage::new(
+            oc_llm::Role::Assistant,
+            vec![ContentPart::tool_call(
+                "call_1",
+                "read",
+                json!({"path": "a.rs"}),
+            )],
+        ),
+        oc_llm::LlmMessage::tool_result("call_1", Some("read".to_owned()), "", false),
+    ];
+    request.tools = vec![ToolDef {
+        name: "read".to_owned(),
+        description: "Read a file".to_owned(),
+        input_schema: json!({"type": "object"}),
+    }];
+    request.options.api_key = Some("sk-test".to_owned());
+    request.options.temperature = Some(0.5);
+
+    let mut events = Vec::new();
+    let mut stream = client.stream(request).await.unwrap();
+    while let Some(ev) = stream.next().await {
+        events.push(ev);
+    }
+
+    server.abort();
+    let text_ends: Vec<&str> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            LlmEvent::TextEnd { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_ends, vec!["Done"]);
+    assert!(
+        events.iter().any(
+            |ev| matches!(ev, LlmEvent::ReasoningDelta { delta } if delta == "Thinking deeply")
+        )
+    );
+    assert!(events.iter().any(|ev| matches!(ev, LlmEvent::ToolCall { id, name, input } if id == "call_42" && name == "read" && input["path"] == "src/lib.rs")));
+    assert!(events.iter().any(|ev| matches!(ev, LlmEvent::Finish { reason, usage } if reason == "tool-calls" && usage.reasoning_tokens == Some(3))));
+
+    let body = &seen.lock().unwrap()[0];
+    assert_eq!(body["model"], "subq-savant-1.4-free");
+    assert_eq!(body["store"], false);
+    assert!(
+        body.get("temperature").is_none(),
+        "temperature must be omitted when unsupported"
+    );
+    assert_eq!(
+        body["reasoning"],
+        json!({"effort": "max", "summary": "auto"})
+    );
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0]["role"], "developer");
+    assert_eq!(input[2]["type"], "function_call");
+    assert_eq!(input[3]["type"], "function_call_output");
+    assert!(
+        input[3]["output"].is_string(),
+        "function_call_output.output must be string: {:?}",
+        input[3]
+    );
+    assert_eq!(input[3]["output"], "");
+}

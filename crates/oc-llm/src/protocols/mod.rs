@@ -4,6 +4,7 @@ pub(crate) mod anthropic;
 pub(crate) mod gemini;
 pub(crate) mod interactions;
 pub(crate) mod openai;
+pub(crate) mod responses;
 
 use serde_json::{Map, Value};
 
@@ -23,6 +24,7 @@ pub(crate) struct WireRequest {
 pub(crate) fn build(request: &LlmRequest, protocol: Protocol) -> Result<WireRequest, LlmError> {
     match protocol {
         Protocol::OpenAiChat => Ok(openai::request(request)),
+        Protocol::OpenAiResponses => Ok(responses::request(request)),
         Protocol::AnthropicMessages => Ok(anthropic::request(request)),
         Protocol::Gemini => Ok(gemini::request(request)),
         Protocol::GeminiInteractions => Ok(interactions::request(request)),
@@ -38,6 +40,7 @@ pub(crate) fn build(request: &LlmRequest, protocol: Protocol) -> Result<WireRequ
 #[derive(Debug)]
 pub(crate) enum Decoder {
     OpenAi(openai::Decoder),
+    OpenAiResponses(responses::Decoder),
     Anthropic(anthropic::Decoder),
     Gemini(gemini::Decoder),
     GeminiInteractions(interactions::Decoder),
@@ -49,6 +52,7 @@ impl Decoder {
             Protocol::OpenAiChat | Protocol::Unsupported => {
                 Decoder::OpenAi(openai::Decoder::default())
             }
+            Protocol::OpenAiResponses => Decoder::OpenAiResponses(responses::Decoder::default()),
             Protocol::AnthropicMessages => Decoder::Anthropic(anthropic::Decoder::default()),
             Protocol::Gemini => Decoder::Gemini(gemini::Decoder::default()),
             Protocol::GeminiInteractions => {
@@ -60,6 +64,7 @@ impl Decoder {
     pub(crate) fn event(&mut self, event: &SseEvent) -> Vec<LlmEvent> {
         match self {
             Decoder::OpenAi(decoder) => decoder.event(event),
+            Decoder::OpenAiResponses(decoder) => decoder.event(event),
             Decoder::Anthropic(decoder) => decoder.event(event),
             Decoder::Gemini(decoder) => decoder.event(event),
             Decoder::GeminiInteractions(decoder) => decoder.event(event),
@@ -69,6 +74,7 @@ impl Decoder {
     pub(crate) fn finish(&mut self) -> Vec<LlmEvent> {
         match self {
             Decoder::OpenAi(decoder) => decoder.finish(),
+            Decoder::OpenAiResponses(decoder) => decoder.finish(),
             Decoder::Anthropic(decoder) => decoder.finish(),
             Decoder::Gemini(decoder) => decoder.finish(),
             Decoder::GeminiInteractions(decoder) => decoder.finish(),
@@ -78,6 +84,7 @@ impl Decoder {
     pub(crate) fn is_finished(&self) -> bool {
         match self {
             Decoder::OpenAi(decoder) => decoder.done,
+            Decoder::OpenAiResponses(decoder) => decoder.done,
             Decoder::Anthropic(decoder) => decoder.done,
             Decoder::Gemini(decoder) => decoder.done,
             Decoder::GeminiInteractions(decoder) => decoder.done,
@@ -87,6 +94,7 @@ impl Decoder {
     pub(crate) fn had_completion(&self) -> bool {
         match self {
             Decoder::OpenAi(decoder) => decoder.had_completion(),
+            Decoder::OpenAiResponses(decoder) => decoder.had_completion(),
             Decoder::Anthropic(decoder) => decoder.had_completion(),
             Decoder::Gemini(decoder) => decoder.had_completion(),
             Decoder::GeminiInteractions(decoder) => decoder.had_completion(),

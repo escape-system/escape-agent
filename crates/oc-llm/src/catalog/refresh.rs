@@ -232,20 +232,26 @@ pub fn parse_live(body: &str) -> Result<Catalog, LlmError> {
 /// route, price band(s) and reasoning variants instead of degrading to
 /// `Protocol::Unsupported` with an empty `cost` and no variants.
 ///
-/// Rows whose route is not a protocol this client speaks (`responses`,
-/// `systemone`, `images`, `embeddings`) are still returned: they keep
-/// `Protocol::Unsupported`, which the transport rejects loudly, and the catalog
-/// registry keeps them out of the chat picker. Silently dropping them would
-/// hide a real membership decision from the operator.
+/// Rows whose route is not a protocol this client speaks (`systemone`, `images`,
+/// `embeddings`) are still returned: they keep `Protocol::Unsupported`, which the
+/// transport rejects loudly, and the catalog registry keeps them out of the chat
+/// picker. Silently dropping them would hide a real membership decision from the
+/// operator.
 ///
 /// `provider_id` overrides the feed's provider key so a caller can attach the
 /// list to the id the catalog actually serves. A truncated or structurally
 /// wrong body is an error, not an empty result.
 pub fn parse_provider_models(body: &str, provider_id: &str) -> Result<Vec<ModelInfo>, LlmError> {
-    let value: Value = serde_json::from_str(body).map_err(|error| LlmError::Catalog {
-        message: format!("provider model list is not JSON: {error}"),
-    })?;
-    let Some(rows) = value.get("data").and_then(Value::as_array) else {
+    #[derive(serde::Deserialize)]
+    struct ProviderModelList {
+        data: Option<Vec<super::source::SourceModel>>,
+    }
+
+    let parsed: ProviderModelList =
+        serde_json::from_str(body).map_err(|error| LlmError::Catalog {
+            message: format!("provider model list is not JSON: {error}"),
+        })?;
+    let Some(rows) = parsed.data else {
         return Err(LlmError::Catalog {
             message: "provider model list has no `data` array".to_owned(),
         });
@@ -259,65 +265,36 @@ pub fn parse_provider_models(body: &str, provider_id: &str) -> Result<Vec<ModelI
         });
     }
 
-    // Reuse the published-catalog converter by reshaping the feed into the v2
-    // provider document it already knows how to read. Doing it this way keeps
-    // one implementation of route selection, modality mapping and price bands;
-    // a hand-rolled field copy is what previously dropped `api` and `cost`.
-    let mut models_by_id: Map<String, Value> = Map::new();
+    // Parse directly into `SourceModel` (`Ordered<SourceApi>`) without a
+    // `serde_json::Value` round-trip so insertion order and `recommended_api`
+    // remain intact and deterministic.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut entries: Vec<(String, super::source::SourceModel)> = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(id) = row.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if id.is_empty() || models_by_id.contains_key(id) {
+        if row.id.is_empty() || !seen.insert(row.id.clone()) {
             continue;
         }
-        let mut model = row.clone();
-        if let Value::Object(map) = &mut model {
-            // The feed repeats the id inside the row; the snapshot converter
-            // reads it from the object value, and `from_snapshot` fills a
-            // missing one from the key, so keep whatever the feed sent.
-            map.entry("type".to_owned())
-                .or_insert_with(|| Value::String("chat".to_owned()));
-        }
-        models_by_id.insert(id.to_owned(), model);
+        let id = row.id.clone();
+        entries.push((id, row));
     }
-    if models_by_id.is_empty() {
+    if entries.is_empty() {
         return Err(LlmError::Catalog {
             message: "provider model list contained no usable ids".to_owned(),
         });
     }
 
-    let document = serde_json::json!({
-        provider_id: {
-            "id": provider_id,
-            "name": provider_id,
-            "models": Value::Object(models_by_id),
-        }
-    });
-    let catalog = Catalog::from_snapshot(&document.to_string())?;
-    let mut models = catalog.models();
-    if models.is_empty() {
+    let mut intern = std::collections::HashMap::new();
+    let Some((_, mut models)) = super::snapshot::assemble_provider_models(
+        provider_id,
+        provider_id.to_owned(),
+        Vec::new(),
+        entries,
+        &mut intern,
+    ) else {
         return Err(LlmError::Catalog {
             message: "provider model list produced no catalog models".to_owned(),
         });
-    }
-    // The v2 snapshot converter does not read `canonical_id` (the published
-    // catalog carries it per model), so carry it across here: it is the only
-    // stable way to correlate a Go id with the canonical vendor id.
-    let canonical: std::collections::HashMap<String, String> = rows
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("id").and_then(Value::as_str)?;
-            let value = row.get("canonical_id").and_then(Value::as_str)?;
-            Some((id.to_owned(), value.to_owned()))
-        })
-        .collect();
-    for model in &mut models {
-        provider_id.clone_into(&mut model.provider_id);
-        if let Some(value) = canonical.get(&model.id) {
-            model.canonical = Some(value.clone());
-        }
-    }
+    };
     models.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(models)
 }

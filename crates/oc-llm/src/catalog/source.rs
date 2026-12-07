@@ -33,10 +33,12 @@ pub(super) struct SourceProvider {
     pub(super) models: Ordered<SourceModel>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(super) struct SourceModel {
     #[serde(default)]
     pub(super) id: String,
+    #[serde(default)]
+    pub(super) canonical_id: Option<String>,
     #[serde(rename = "type", default = "chat_type")]
     pub(super) kind: String,
     #[serde(default)]
@@ -57,6 +59,8 @@ pub(super) struct SourceModel {
     pub(super) cost: Option<SourceCost>,
     #[serde(default)]
     pub(super) api: Ordered<SourceApi>,
+    #[serde(default)]
+    pub(super) recommended_api: Option<String>,
     // models.dev v1 fields.
     #[serde(default)]
     pub(super) tool_call: Option<bool>,
@@ -345,14 +349,24 @@ pub(super) fn select_route(model: &SourceModel) -> Option<Route> {
         return None;
     }
 
-    let chosen = candidates
-        .iter()
-        .find(|(protocol, _, package)| {
-            matches!(
-                protocol_for_route(protocol, package),
-                Protocol::OpenAiChat | Protocol::AnthropicMessages | Protocol::Gemini
-            )
+    let is_supported = |(protocol, _, package): &&(String, &SourceApi, String)| {
+        matches!(
+            protocol_for_route(protocol, package),
+            Protocol::OpenAiChat
+                | Protocol::OpenAiResponses
+                | Protocol::AnthropicMessages
+                | Protocol::Gemini
+                | Protocol::GeminiInteractions
+        )
+    };
+    let recommended = model.recommended_api.as_deref();
+    let chosen = recommended
+        .and_then(|preferred| {
+            candidates
+                .iter()
+                .find(|candidate| candidate.0 == preferred && is_supported(candidate))
         })
+        .or_else(|| candidates.iter().find(is_supported))
         .or_else(|| candidates.first())?;
 
     let (protocol_name, api, package) = chosen;
