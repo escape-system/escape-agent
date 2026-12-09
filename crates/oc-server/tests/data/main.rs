@@ -2,6 +2,7 @@
 
 mod commands;
 mod errors_config;
+mod flags;
 mod log;
 mod prompts;
 mod sessions;

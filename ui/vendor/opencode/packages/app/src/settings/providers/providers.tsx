@@ -2,8 +2,6 @@ import { Button } from "@opencode/ui/button"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
-import { IconButton } from "@opencode/ui/icon-button"
-import { Menu } from "@opencode/ui/menu"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { showToast } from "@/shell/notifications/toast"
 import { popularProviders, useProviders } from "@/providers/catalog/providers"
@@ -18,26 +16,16 @@ import { CONSOLE_INTEGRATION } from "@/providers/connect/controller"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
-import { activeProviderAccount, accountRoles, providerAccounts, type ProviderAccount } from "./accounts"
-import { AccountNameInput } from "./account-name"
+import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
+import { ProviderAccountMenu } from "./account-menu"
+import { AntigravityAcpCard } from "./antigravity-acp-card"
+import { PopularProvidersSection } from "./popular-list"
 import { useProviderAccountActions } from "./account-actions"
 import "@/settings/settings.css"
 
 type ProviderSource = "env" | "api" | "account" | "config" | "custom"
 
 type ProviderItem = ReturnType<ReturnType<typeof useProviders>["connected"]>[number]
-
-const PROVIDER_NOTES = [
-  { match: (id: string) => id === "opencode", key: "dialog.provider.opencode.note" },
-  { match: (id: string) => id === "opencode-go", key: "dialog.provider.opencodeGo.tagline" },
-  { match: (id: string) => id === "anthropic", key: "dialog.provider.anthropic.note" },
-  { match: (id: string) => id.startsWith("github-copilot"), key: "dialog.provider.copilot.note" },
-  { match: (id: string) => id === "openai", key: "dialog.provider.openai.note" },
-  { match: (id: string) => id === "google", key: "dialog.provider.google.note" },
-  { match: (id: string) => id === "openrouter", key: "dialog.provider.openrouter.note" },
-  { match: (id: string) => id === "nous", key: "dialog.provider.nous.note" },
-  { match: (id: string) => id === "vercel", key: "dialog.provider.vercel.note" },
-] as const
 
 export const SettingsProviders: Component<{
   directory: string | undefined
@@ -224,8 +212,6 @@ export const SettingsProviders: Component<{
 
   const canManageAccounts = (item: ProviderItem) => providerAccounts(integration(item)).length > 0
 
-  const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
-
   const disconnect = async (item: ProviderItem, name: string) => {
     if (state.disconnecting[item.id]) return
     const group = consoleGroup()
@@ -289,142 +275,24 @@ export const SettingsProviders: Component<{
     const accounts = () => providerAccounts(integration(menuProps.provider))
     const active = () => activeProviderAccount(integration(menuProps.provider))
     const name = () => menuProps.name ?? menuProps.provider.name
-    const renaming = () => accounts().find((account) => account.id === state.renaming)
 
     return (
-      <Show
-        when={renaming()}
-        fallback={
-          <AccountMenuTrigger provider={menuProps.provider} name={name()} accounts={accounts()} active={active()} />
-        }
-      >
-        {(account) => (
-          <AccountNameInput
-            value={account().label}
-            class="settings-provider-account-input"
-            onSave={(label) => accountActions.rename(account(), label)}
-            onClose={() => setState("renaming", undefined)}
-          />
-        )}
-      </Show>
-    )
-  }
-
-  function AccountMenuTrigger(menuProps: {
-    provider: ProviderItem
-    name: string
-    accounts: ProviderAccount[]
-    active: ProviderAccount | undefined
-  }) {
-    const accounts = () => menuProps.accounts
-    const active = () => menuProps.active
-    const name = () => menuProps.name
-    const roles = () => accountRoles(accounts(), active()?.id)
-
-    return (
-      <div class="settings-provider-account-actions">
-        <Menu placement="bottom-end" gutter={6}>
-          <Menu.Trigger
-            as={Button}
-            size="normal"
-            variant="ghost-muted"
-            class="settings-provider-account-trigger"
-            aria-label={language.t("settings.providers.account.manage", { provider: name() })}
-          >
-            <span>{active()?.label}</span>
-            <Icon name="chevron-down" size="small" />
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Content class="settings-provider-account-menu" onEscapeKeyDown={(event) => event.stopPropagation()}>
-              <Menu.Group>
-                <Menu.GroupLabel>{language.t("settings.providers.account.group")}</Menu.GroupLabel>
-                <Menu.RadioGroup
-                  class="settings-provider-account-list"
-                  value={roles().primary?.id}
-                  onChange={(credentialID) => {
-                    const account = accounts().find((item) => item.id === credentialID)
-
-                    if (account) void activate(menuProps.provider, name(), account)
-                  }}
-                >
-                  <For each={accounts()}>
-                    {(account) => (
-                      <Menu.RadioItem
-                        value={account.id}
-                        closeOnSelect
-                        disabled={state.credentialID !== undefined}
-                        badge={
-                          account.id === roles().primary?.id ? undefined : (
-                            <Badge variant="subtle">{language.t("settings.providers.account.backup")}</Badge>
-                          )
-                        }
-                      >
-                        <span class="settings-provider-account-label">{account.label}</span>
-                      </Menu.RadioItem>
-                    )}
-                  </For>
-                </Menu.RadioGroup>
-              </Menu.Group>
-              <Show when={roles().backups.length > 0}>
-                <Menu.Separator />
-                <Menu.Group>
-                  <Menu.GroupLabel>{language.t("settings.providers.account.backup")}</Menu.GroupLabel>
-                  <For each={roles().backups}>
-                    {(account) => (
-                      <Menu.Item
-                        disabled={state.credentialID !== undefined}
-                        badge={account.label}
-                        onSelect={() => void accountActions.makePrimary(account.id)}
-                      >
-                        <Icon name="arrow-up" size="small" class="shrink-0" />
-                        {language.t("settings.providers.account.makePrimary")}
-                      </Menu.Item>
-                    )}
-                  </For>
-                </Menu.Group>
-              </Show>
-              <Menu.Separator />
-              <Menu.Item disabled={state.credentialID !== undefined} onSelect={() => connect(menuProps.provider.id)}>
-                <Icon name="plus" size="small" class="shrink-0" />
-                {language.t("settings.providers.account.add")}
-              </Menu.Item>
-              <Menu.Item
-                disabled={state.credentialID !== undefined}
-                onSelect={() => accountActions.addBackupKey(menuProps.provider.id)}
-              >
-                <Icon name="plus" size="small" class="shrink-0" />
-                {language.t("settings.providers.account.addBackup")}
-              </Menu.Item>
-            </Menu.Content>
-          </Menu.Portal>
-        </Menu>
-        <Menu placement="bottom-end" gutter={6}>
-          <Menu.Trigger
-            as={IconButton}
-            variant="ghost-muted"
-            size="large"
-            icon={<Icon name="outline-dots" />}
-            disabled={state.credentialID !== undefined || !active()}
-            aria-label={language.t("dialog.provider.accounts.options", { account: active()?.label ?? "" })}
-          />
-          <Menu.Portal>
-            <Menu.Content onCloseAutoFocus={(event) => state.renaming && event.preventDefault()}>
-              <Menu.Item onSelect={() => setState("renaming", active()?.id)}>
-                {language.t("common.rename")}
-              </Menu.Item>
-              <Menu.Item
-                onSelect={() => {
-                  const account = active()
-
-                  if (account) void remove(menuProps.provider, name(), account)
-                }}
-              >
-                {language.t("dialog.provider.accounts.remove")}
-              </Menu.Item>
-            </Menu.Content>
-          </Menu.Portal>
-        </Menu>
-      </div>
+      <ProviderAccountMenu
+        providerID={menuProps.provider.id}
+        providerName={name()}
+        accounts={accounts()}
+        active={active()}
+        renamingID={state.renaming}
+        busy={state.credentialID !== undefined}
+        onStartRename={(id) => setState("renaming", id)}
+        onCloseRename={() => setState("renaming", undefined)}
+        onRename={(account, label) => accountActions.rename(account, label)}
+        onActivate={(account) => activate(menuProps.provider, name(), account)}
+        onMakePrimary={(credentialID) => accountActions.makePrimary(credentialID)}
+        onRemove={(account) => remove(menuProps.provider, name(), account)}
+        onConnect={(providerID) => connect(providerID)}
+        onAddBackupKey={(providerID) => accountActions.addBackupKey(providerID)}
+      />
     )
   }
 
@@ -577,41 +445,12 @@ export const SettingsProviders: Component<{
           </SettingsList>
         </div>
 
-        <div class="settings-section">
-          <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
-          <SettingsList variant="catalog">
-            <For each={popular()}>
-              {(item) => (
-                <div class="settings-provider-row">
-                  <div class="settings-provider-lead">
-                    <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
-
-                    <div class="settings-provider-copy">
-                      <div class="settings-provider-main">
-                        <span class="settings-provider-name">
-                          {item.name}
-                        </span>
-                        <Show when={item.id === "opencode" || item.id === "opencode-go"}>
-                          <Badge>{language.t("dialog.provider.tag.recommended")}</Badge>
-                        </Show>
-                      </div>
-                      <Show when={note(item.id)}>
-                        {(key) => <p class="settings-provider-description">{language.t(key())}</p>}
-                      </Show>
-                    </div>
-                  </div>
-                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item.id)}>
-                    {language.t("common.connect")}
-                  </Button>
-                </div>
-              )}
-            </For>
-          </SettingsList>
-
-          <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
-            {language.t("dialog.provider.viewAll")}
-          </button>
+        <div class="settings-section" data-component="antigravity-acp-section">
+          <h3 class="settings-section-title">{language.t("settings.providers.acp.section")}</h3>
+          <AntigravityAcpCard />
         </div>
+
+        <PopularProvidersSection items={popular()} onConnect={connect} />
       </div>
     </>
   )

@@ -1,0 +1,89 @@
+use oc_config::{ConfigService, Effect as ConfigEffect, PermissionRule, SessionFlags};
+use oc_types::{Effect as WireEffect, SessionInfo};
+use serde_json::Value;
+
+pub(crate) fn is_complex_root_restricted_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read" | "write" | "edit" | "patch" | "glob" | "grep" | "shell" | "lane"
+    )
+}
+
+pub(crate) fn is_root_restricted_tool_for(name: &str, flags: SessionFlags) -> bool {
+    if !flags.complex.restricts_root_tools() {
+        return false;
+    }
+    if flags.heavy.primary && matches!(name, "read" | "glob" | "grep") {
+        return false;
+    }
+    is_complex_root_restricted_tool(name)
+}
+
+pub(super) fn agent_is_primary(config: &ConfigService, agent_id: &str) -> bool {
+    config.agent(agent_id).and_then(|agent| {
+        agent
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|mode| mode == "subagent")
+    }) != Some(true)
+}
+
+pub(super) fn team_role_instructions(
+    node: Option<&oc_store::SessionNodeRow>,
+    info: &SessionInfo,
+    flags: SessionFlags,
+) -> Option<String> {
+    if let Some(coord) = info
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("coordinatorID"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "[Team Coordinator: {coord}]\n\
+             - You were dispatched by team coordinator `{coord}` onto the main session's tree.\n\
+             - Route all progress updates, blocker questions, and escalations via `talk(to=\"{coord}\", ...)` and do NOT message the root session directly unless `{coord}` is unavailable."
+        ));
+    }
+    let node = node?;
+    if node.role == "coordinator"
+        && let Some(logical_parent) = node.peer_id.as_deref().or(node.parent_id.as_deref())
+    {
+        let placement = if node.peer_id.is_some() {
+            format!(
+                "You are placed at the same level as main session `{logical_parent}` (`peerID: \"{logical_parent}\"`)"
+            )
+        } else {
+            format!("Your parent session is `{logical_parent}`")
+        };
+        let worker_list = if flags.heavy.enabled {
+            "`general`, `explore`, `heavy`, `ui`, `docs`, `builder`"
+        } else {
+            "`general`, `explore`, `ui`, `docs`, `builder` (`heavy` disabled in flags)"
+        };
+        return Some(format!(
+            "[Coordinator Placement]\n\
+             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you send one consolidated synthesis to `{logical_parent}`.",
+            node.id
+        ));
+    }
+    None
+}
+
+pub(super) fn session_rules(info: &SessionInfo) -> Vec<PermissionRule> {
+    info.permissions
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|rule| {
+            let effect = match rule.effect {
+                WireEffect::Allow => ConfigEffect::Allow,
+                WireEffect::Deny => ConfigEffect::Deny,
+                WireEffect::Ask => ConfigEffect::Ask,
+            };
+            PermissionRule::new(rule.action, rule.resource, effect)
+        })
+        .collect()
+}

@@ -38,6 +38,7 @@ import { NewSessionBranch } from "./workspace/selector"
 import { NewSessionBrickBreaker } from "./brick-breaker"
 import { NewSessionPinBoard, type PinBoardHandle } from "./pin-board"
 import { NewSessionWordmark, type LodgerBall } from "./wordmark"
+import { SessionFlagsControl } from "@/session/composer/session-flags-control"
 
 const providerTipDismissalDuration = 30 * 24 * 60 * 60 * 1000
 
@@ -105,7 +106,10 @@ export function NewSessionView(props: {
               }}
             />
             <div class="mt-8 flex flex-col gap-3">
-              <div data-slot="new-session-composer" class="flex flex-col gap-1">
+              <div data-slot="new-session-composer" class="flex flex-col gap-1.5">
+                <div class="flex flex-wrap items-center justify-end gap-2">
+                  <SessionFlagsControl draftID="new-session" />
+                </div>
                 <div class="relative z-10">
                   <Composer model={props.composer} />
                 </div>

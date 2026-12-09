@@ -41,7 +41,7 @@ pub(super) async fn run_tool(
         };
     }
 
-    if crate::turn::session::is_complex_root_restricted_tool(&call.name)
+    if crate::turn::session::is_root_restricted_tool_for(&call.name, turn.flags)
         && !turn.tool_names.iter().any(|name| name == &call.name)
     {
         return ToolOutcome::Failed {
@@ -50,10 +50,10 @@ pub(super) async fn run_tool(
             error: StructuredError::new(
                 "ComplexModePolicyError",
                 format!(
-                    "Tool {:?} is disabled for the root orchestrator (depth 0) in /complex mode. \
+                    "Tool {:?} is disabled for the root orchestrator (depth 0) in Complex Level {} mode. \
                      Delegate file exploration, edits, and shell execution by spawning a `subagent` \
                      or a `role: \"coordinator\"` subagent.",
-                    call.name
+                    call.name, turn.flags.complex.level
                 ),
             ),
             content: None,
@@ -123,6 +123,7 @@ pub(super) async fn run_tool(
         directory: Path::new(&turn.directory).to_path_buf(),
         cwd: Path::new(&turn.directory).to_path_buf(),
         cancel: Some(tool_token.clone()),
+        whole_read: turn.heavy_mode,
     };
     let input = Value::Object(call.input.clone());
     crate::snapshot::capture_before_tool(
@@ -238,12 +239,24 @@ pub(super) async fn run_tool(
     }
     match result {
         Ok(result) => {
-            let (mut tool_parts, mut tool_metadata) = tool_content_with_limit(
-                &result,
-                &turn.directory,
-                &call.id,
-                turn.tool_output.max_bytes,
-            );
+            let whole_read_result = call.name == "read"
+                && (turn.heavy_mode
+                    || result
+                        .metadata
+                        .as_ref()
+                        .and_then(|meta| meta.get("whole"))
+                        .and_then(Value::as_bool)
+                        == Some(true));
+            let inline_limit = if whole_read_result {
+                Some(heavy_inline_limit(
+                    turn.context_window,
+                    turn.tool_output.max_bytes,
+                ))
+            } else {
+                turn.tool_output.max_bytes
+            };
+            let (mut tool_parts, mut tool_metadata) =
+                tool_content_with_limit(&result, &turn.directory, &call.id, inline_limit);
             maybe_attach_post_edit_intelligence(
                 &runtime,
                 &turn.directory,
@@ -270,6 +283,15 @@ pub(super) async fn run_tool(
             executed: true,
         },
     }
+}
+
+fn heavy_inline_limit(context_window: u64, configured_max: Option<usize>) -> usize {
+    let from_ctx = usize::try_from(context_window.saturating_mul(3) / 2).unwrap_or(1_500_000);
+    let floor = configured_max
+        .filter(|v| *v > 0)
+        .unwrap_or(256_000)
+        .max(256_000);
+    from_ctx.clamp(floor, 1_500_000)
 }
 
 /// True when a cancel raced a tool future that already resolved.

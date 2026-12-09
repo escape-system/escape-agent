@@ -1,0 +1,423 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use oc_config::{Effect as ConfigEffect, PermissionRule, SessionFlags};
+use oc_llm::ToolDef;
+use oc_tools::ToolRegistry;
+use oc_types::{ModelRef, SessionInfo};
+use serde_json::Value;
+
+use crate::expectation;
+use crate::instructions::InstructionSet;
+use crate::prompt;
+use crate::runtime::{ActorHandle, Runtime, RuntimeError};
+
+use super::permissions::tool_action;
+use super::types::{
+    ResolvedTurn, SessionInstructionsUpdated, apply_model_body_overlay,
+    parse_agent_request_overrides, parse_tool_output_limits,
+};
+
+mod credentials;
+mod instructions;
+
+pub(in crate::turn) use credentials::CredentialPoolStatus;
+pub(crate) use instructions::is_root_restricted_tool_for;
+use instructions::{agent_is_primary, session_rules, team_role_instructions};
+
+const DEFAULT_STEPS: u64 = 50;
+const HEAVY_PRIMARY_MIN_STEPS: usize = 120;
+
+impl Runtime {
+    fn resolve_agent(&self, info: &SessionInfo) -> Result<(String, Value), RuntimeError> {
+        let config = &self.inner.config;
+        let agent_id = info.agent.as_deref().map_or_else(
+            || config.config.default_agent().to_owned(),
+            |id| oc_config::normalize_agent_id(id).to_owned(),
+        );
+        let agent = config
+            .config
+            .agent(&agent_id)
+            .ok_or_else(|| RuntimeError::AgentNotFound(agent_id.clone()))?;
+        Ok((agent_id, agent))
+    }
+
+    pub(super) fn resolve_turn(
+        &self,
+        info: &SessionInfo,
+        directory: &str,
+    ) -> Result<ResolvedTurn, RuntimeError> {
+        let config = &self.inner.config;
+        let (agent_id, agent) = self.resolve_agent(info)?;
+
+        let mut model_ref = info
+            .model
+            .clone()
+            .or_else(|| agent.get("model").and_then(prompt::model_ref))
+            .or_else(|| {
+                config
+                    .config
+                    .model()
+                    .and_then(|model| prompt::model_ref(&Value::String(model)))
+            })
+            .or_else(|| {
+                config
+                    .catalog
+                    .models()
+                    .into_iter()
+                    .next()
+                    .map(|model| ModelRef {
+                        id: model.id,
+                        provider_id: model.provider_id,
+                        variant: None,
+                        credential_id: None,
+                    })
+            })
+            .ok_or_else(|| RuntimeError::ModelUnavailable("no model configured".to_owned()))?;
+        model_ref.variant = model_ref
+            .variant
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
+            .map(str::to_owned);
+        let mut resolved = config
+            .client
+            .resolve_model(&config.catalog.current(), &model_ref.to_reference())?;
+        let agent_request = parse_agent_request_overrides(&agent);
+        apply_model_body_overlay(&mut resolved, &agent_request.body);
+        let tool_output = parse_tool_output_limits(config.config.merged());
+        let context_window = resolved.model.limit.context;
+        let session_rules = session_rules(info);
+        let flags = SessionFlags::resolve_map(info.metadata.as_ref(), config.config.merged());
+        let is_primary = agent_is_primary(&config.config, &agent_id);
+        let heavy_mode = agent_id == "heavy" || (is_primary && flags.heavy.primary);
+        let (registry, tools, tool_names) =
+            self.build_session_tools(info, &agent_id, &session_rules, flags);
+
+        let agent_system = agent
+            .get("system")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut max_steps = agent
+            .get("steps")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_STEPS)
+            .max(1);
+        if heavy_mode && is_primary {
+            max_steps = max_steps.max(HEAVY_PRIMARY_MIN_STEPS as u64);
+        }
+        let max_steps = usize::try_from(max_steps).unwrap_or(usize::MAX);
+
+        Ok(ResolvedTurn {
+            info: info.clone(),
+            directory: directory.to_owned(),
+            agent_id,
+            model_ref,
+            model: resolved,
+            agent_system,
+            agent_request,
+            tool_output,
+            tool_names,
+            registry,
+            system: Vec::new(),
+            tools,
+            epoch_supplement: None,
+            max_steps,
+            session_rules,
+            context_window,
+            flags,
+            heavy_mode,
+        })
+    }
+
+    fn build_session_tools(
+        &self,
+        info: &SessionInfo,
+        agent_id: &str,
+        session_rules: &[PermissionRule],
+        flags: SessionFlags,
+    ) -> (Arc<ToolRegistry>, Vec<ToolDef>, Vec<String>) {
+        let mut merged = ToolRegistry::new();
+        merged.extend(&self.inner.config.tools);
+        for tool in self.provider_tools(info, agent_id) {
+            merged.register(tool);
+        }
+        merged.extend(
+            &crate::subagent::SubagentTools::new_with_flags(self.clone(), flags).registry(),
+        );
+        merged.extend(&crate::goal::GoalTools::new(self.clone()).registry());
+        merged.extend(&crate::context_box::BoxTools::new(self.clone()).registry());
+        merged.extend(&crate::skill::SkillTools::new(self.clone()).registry());
+        merged.register(Arc::new(oc_tools::KeyHealthTool));
+        merged.extend(&crate::lane::LaneTools::new(self.clone()).registry());
+        let registry = Arc::new(merged);
+
+        let mut tools = Vec::new();
+        let mut tool_names = Vec::new();
+        for definition in registry.definitions() {
+            let action = tool_action(&definition.name);
+            if self.effect(agent_id, session_rules, action, "*") == ConfigEffect::Deny {
+                continue;
+            }
+            let mut schema = definition.parameters;
+            expectation::inject(&mut schema);
+            tool_names.push(definition.name.clone());
+            tools.push(ToolDef::new(
+                definition.name,
+                definition.description,
+                schema,
+            ));
+        }
+        (registry, tools, tool_names)
+    }
+
+    pub(super) async fn refresh_turn_instructions(
+        &self,
+        session: &str,
+        turn: &mut ResolvedTurn,
+    ) -> Result<(), RuntimeError> {
+        let handle = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .get(session)
+            .cloned();
+        if let Some(handle) = handle {
+            let info = turn.info.clone();
+            self.refresh_instructions(session, turn, &info, &handle)
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn refresh_instructions(
+        &self,
+        session: &str,
+        turn: &mut ResolvedTurn,
+        info: &SessionInfo,
+        handle: &Arc<ActorHandle>,
+    ) -> Result<(), RuntimeError> {
+        let node = self.inner.config.store.session_node(session).await?;
+        let depth = node.as_ref().map_or(0, |node| node.depth);
+        let root = node
+            .as_ref()
+            .map_or_else(|| session.to_owned(), |node| node.root_id.clone());
+        let goal_value = self.inner.config.store.get_goal(&root).await?;
+        let fresh_epoch = handle
+            .instructions
+            .lock()
+            .expect("instruction set")
+            .is_none();
+        let goal = goal_value
+            .as_ref()
+            .map(crate::goal_store::snapshot)
+            .filter(|snapshot| !fresh_epoch || !snapshot.status.is_terminal());
+        let mut box_rows = self
+            .inner
+            .config
+            .store
+            .list_boxes(oc_store::BoxQuery {
+                root_id: root.clone(),
+                session_id: Some(session.to_owned()),
+                limit: crate::context_box::BOX_INDEX_QUERY_MAX,
+                ..oc_store::BoxQuery::default()
+            })
+            .await
+            .map_or_else(
+                |error| {
+                    tracing::warn!(
+                        session = %session,
+                        error = %error,
+                        "could not read context boxes for the prompt index"
+                    );
+                    Vec::new()
+                },
+                |page| page.items,
+            );
+        box_rows.retain(|item| {
+            let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
+            self.effect(&turn.agent_id, &turn.session_rules, "box:read", key) != ConfigEffect::Deny
+        });
+
+        let project_box_rows = if depth == 0 {
+            let mut rows = self
+                .project_box_index_rows(info.project_id.as_ref())
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        session = %session,
+                        error = %error.message,
+                        "could not read project boxes for the prompt index"
+                    );
+                    Vec::new()
+                });
+            rows.retain(|item| {
+                let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
+                self.effect(&turn.agent_id, &turn.session_rules, "box:read", key)
+                    != ConfigEffect::Deny
+            });
+            Some(rows)
+        } else {
+            None
+        };
+
+        let live_project_keys: BTreeSet<String> = if depth == 0 {
+            let keys = self
+                .inner
+                .config
+                .store
+                .project_box_keys(info.project_id.as_ref())
+                .await
+                .unwrap_or_default();
+            keys.into_iter()
+                .filter(|key| {
+                    self.effect(&turn.agent_id, &turn.session_rules, "box:read", key)
+                        != ConfigEffect::Deny
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
+        let assembly = prompt::assemble_instructions(&prompt::InstructionContext {
+            config: &self.inner.config.config,
+            agent_id: &turn.agent_id,
+            project_id: info.project_id.as_ref(),
+            session_id: session,
+            root_id: &root,
+            depth,
+            directory: &turn.directory,
+            goal: goal.as_ref(),
+            boxes: Some(&box_rows),
+            project_boxes: project_box_rows.as_deref(),
+        })
+        .await;
+
+        let (initial, delta, has_project_boxes, supplement) = {
+            let mut guard = handle.instructions.lock().expect("instruction set");
+            if let Some(set) = guard.as_mut() {
+                let pin_project =
+                    set.project_box_pin_holds_with_live_keys(&assembly.sources, &live_project_keys);
+                let supplement = set.epoch_supplement(&assembly.sources);
+                let stabilized = set.stabilize_epoch_sources_with(&assembly.sources, pin_project);
+                let delta = set.commit(&stabilized);
+                let has_project_boxes = set.source("oc/project-boxes").is_some();
+                (
+                    set.initial().to_owned(),
+                    Some(delta),
+                    has_project_boxes,
+                    supplement,
+                )
+            } else {
+                let set = InstructionSet::new(&assembly.sources);
+                let initial = set.initial().to_owned();
+                let has_project_boxes = set.source("oc/project-boxes").is_some();
+                *guard = Some(set);
+                (initial, None, has_project_boxes, None)
+            }
+        };
+        if let Some(delta) = delta
+            && !delta.delta.is_empty()
+        {
+            self.emit(
+                session,
+                &turn.directory,
+                SessionInstructionsUpdated {
+                    session_id: session.to_owned(),
+                    delta: delta.delta,
+                    text: delta.text,
+                },
+            )
+            .await?;
+        }
+
+        turn.epoch_supplement = supplement;
+        let flags = crate::subagent::session_flags(self, session).await;
+        if flags != turn.flags {
+            turn.flags = flags;
+            let (registry, tools, tool_names) =
+                self.build_session_tools(info, &turn.agent_id, &turn.session_rules, flags);
+            turn.registry = registry;
+            turn.tools = tools;
+            turn.tool_names = tool_names;
+        }
+        let is_primary = agent_is_primary(&self.inner.config.config, &turn.agent_id);
+        let is_primary_session = is_primary && node.as_ref().is_none_or(|n| n.role == "primary");
+        turn.heavy_mode = turn.agent_id == "heavy" || (is_primary_session && flags.heavy.primary);
+        if is_primary_session && flags.heavy.primary {
+            turn.max_steps = turn.max_steps.max(HEAVY_PRIMARY_MIN_STEPS);
+        }
+        let is_primary_root = depth == 0
+            && node
+                .as_ref()
+                .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
+        if flags.complex.restricts_root_tools() && is_primary_root {
+            turn.tools
+                .retain(|tool| !is_root_restricted_tool_for(&tool.name, flags));
+            turn.tool_names
+                .retain(|name| !is_root_restricted_tool_for(name, flags));
+        }
+        turn.system = prompt::system_prefix(
+            turn.agent_system.as_deref(),
+            &turn.tool_names,
+            &turn.directory,
+            has_project_boxes,
+            &initial,
+        );
+        let explicit_mode = crate::subagent::flags::session_subagent_mode(self, session).await;
+        for mode_block in crate::subagent::flags::mode_instructions(
+            flags,
+            explicit_mode.as_deref(),
+            depth,
+            is_primary_root,
+            is_primary_session,
+            turn.agent_id == "heavy",
+        ) {
+            turn.system.push(mode_block);
+        }
+        if let Some(coord_block) = team_role_instructions(node.as_ref(), info, flags) {
+            turn.system.push(coord_block);
+        }
+        if let Some(key_health) = crate::key_health::key_health_block(self).await {
+            turn.system.push(key_health);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stored_session_effect(
+        &self,
+        info: &SessionInfo,
+        action: &str,
+        resource: &str,
+    ) -> ConfigEffect {
+        let agent_id = info
+            .agent
+            .clone()
+            .unwrap_or_else(|| self.inner.config.config.default_agent().to_owned());
+        self.effect(&agent_id, &session_rules(info), action, resource)
+    }
+
+    pub(super) fn effect(
+        &self,
+        agent: &str,
+        session_rules: &[PermissionRule],
+        action: &str,
+        resource: &str,
+    ) -> ConfigEffect {
+        let mut effect = self
+            .inner
+            .config
+            .config
+            .evaluate(Some(agent), action, resource);
+        for rule in session_rules {
+            if oc_config::wildcard_match(action, &rule.action)
+                && oc_config::wildcard_match(resource, &rule.resource)
+            {
+                effect = rule.effect;
+            }
+        }
+        effect
+    }
+}

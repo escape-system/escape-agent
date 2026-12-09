@@ -132,7 +132,7 @@ impl EagerToolBatch {
         if call.name != "subagent" || call.invalid.is_some() {
             return false;
         }
-        if crate::turn::session::is_complex_root_restricted_tool(&call.name)
+        if crate::turn::session::is_root_restricted_tool_for(&call.name, turn.flags)
             && !turn.tool_names.iter().any(|name| name == &call.name)
         {
             return false;

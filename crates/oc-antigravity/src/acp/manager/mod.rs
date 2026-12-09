@@ -1,0 +1,323 @@
+//! High-level ToS-safe Antigravity ACP control-plane manager.
+//!
+//! Coordinates the explicit [`AntigravityInstaller`], isolated
+//! [`AntigravityProfile`], shared multi-session [`AcpClient`] lifecycle,
+//! serialized prompt execution, `opencode mcp` stdio bridge config, client-side
+//! permission policy & interactive `ask_question` round-trips, notification
+//! normalization (`ReadRepair`, `UpdateStepsPlanNormalizer`), SQLite turn
+//! outcome classification, and isolated `agy usage --json` reporting.
+
+mod attachments;
+mod auth_ops;
+mod handler;
+mod pool;
+mod session_ops;
+mod types;
+
+pub use attachments::prepare_prompt_blocks;
+pub use types::{
+    AcpManagerEvent, AcpProfileSnapshot, AcpPromptOutcome, AcpSessionSummary, AntigravityAcpConfig,
+    AntigravityAcpStatus, AuthFlowSnapshot, AuthProgressStatus, PendingPermissionSnapshot,
+    PendingQuestionSnapshot, PermissionChoiceSnapshot, PromptAttachment,
+};
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::Duration;
+
+use tokio::sync::{Mutex, RwLock, broadcast};
+
+use super::discovery::{AntigravityRuntime, RuntimeDiscovery, RuntimeVersion};
+use super::error::{AcpError, Result};
+use super::install::{AntigravityInstaller, InstallerConfig};
+use super::normalize::{ReadRepair, UpdateStepsPlanNormalizer, normalize_session_update};
+use super::process::RuntimeProcess;
+use super::profile::{
+    AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, CodeLoginProcess,
+    ManagedPath, PendingOAuthAuthorization, antigravity_managed_path,
+};
+use super::session::{AcpClient, AcpClientOptions, SessionUpdateEvent};
+use super::usage::AntigravityUsageReport;
+use handler::{ManagerClientHandler, SharedRouterState, serialize_session_update};
+
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+const EVENT_BUS_CAPACITY: usize = 1024;
+
+pub(super) struct LiveRuntime {
+    pub(super) client: Arc<AcpClient>,
+    pub(super) _runtime: AntigravityRuntime,
+}
+
+pub(super) struct ActiveAuthState {
+    pub(super) flow: AuthFlowSnapshot,
+    pub(super) login_proc: Option<CodeLoginProcess>,
+    pub(super) pending: Option<PendingOAuthAuthorization>,
+}
+
+/// Shared coordinator managing the ToS-safe `agy acp` process, isolated profile,
+/// managed installs, login flow, explicit quota refreshes, and active sessions.
+pub struct AntigravityAcpManager {
+    config: AntigravityAcpConfig,
+    profile: std::sync::RwLock<AntigravityProfile>,
+    pool: std::sync::RwLock<pool::AcpPoolState>,
+    installer: AntigravityInstaller,
+    auth_config: RwLock<AntigravityAuthConfig>,
+    live: Mutex<Option<LiveRuntime>>,
+    prompt_lock: Mutex<()>,
+    shared: Arc<SharedRouterState>,
+    auth_state: Mutex<ActiveAuthState>,
+    latest_usage: RwLock<Option<AntigravityUsageReport>>,
+    pump_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for AntigravityAcpManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let gemini_home = self.profile().gemini_home;
+        f.debug_struct("AntigravityAcpManager")
+            .field("state_dir", &self.config.state_dir)
+            .field("managed_dir", &self.config.managed_dir)
+            .field("gemini_home", &gemini_home)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AntigravityAcpManager {
+    /// Builds a new manager without downloading binaries or probing accounts automatically.
+    #[must_use]
+    pub fn new(config: AntigravityAcpConfig) -> Self {
+        let pool_state = pool::AcpPoolState::load(&config.state_dir, &config.profile_id);
+        let profile =
+            AntigravityProfile::for_instance(&config.state_dir, &pool_state.active_profile_id);
+        let mut install_cfg = InstallerConfig::new(config.managed_dir.clone());
+        install_cfg
+            .manifest_base_url
+            .clone_from(&config.manifest_base_url);
+        install_cfg.min_free_bytes = config.min_free_bytes;
+        install_cfg.skip_official_url_check = config.skip_official_url_check;
+        for (k, v) in &config.extra_env {
+            install_cfg.extra_env.insert(k.clone(), v.clone());
+        }
+        let installer = AntigravityInstaller::new(install_cfg);
+        let (events_tx, _) = broadcast::channel(EVENT_BUS_CAPACITY);
+        let shared = Arc::new(SharedRouterState {
+            sessions: RwLock::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            pending_permission_snapshots: Mutex::new(HashMap::new()),
+            pending_questions: Mutex::new(HashMap::new()),
+            pending_question_snapshots: Mutex::new(HashMap::new()),
+            read_repair: Mutex::new(ReadRepair::new()),
+            plan_normalizer: Mutex::new(UpdateStepsPlanNormalizer::new()),
+            next_id: AtomicU64::new(0),
+            events_tx,
+        });
+        Self {
+            config,
+            profile: std::sync::RwLock::new(profile),
+            pool: std::sync::RwLock::new(pool_state),
+            installer,
+            auth_config: RwLock::new(AntigravityAuthConfig::default()),
+            live: Mutex::new(None),
+            prompt_lock: Mutex::new(()),
+            shared,
+            auth_state: Mutex::new(ActiveAuthState {
+                flow: AuthFlowSnapshot {
+                    status: AuthProgressStatus::Idle,
+                    method: AntigravityAuthMethod::OAuthPersonal,
+                    auth_url: None,
+                    redirect_kind: None,
+                    error: None,
+                },
+                login_proc: None,
+                pending: None,
+            }),
+            latest_usage: RwLock::new(None),
+            pump_task: Mutex::new(None),
+        }
+    }
+
+    /// Subscribes to normalized ACP session, permission, question, and turn events.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<AcpManagerEvent> {
+        self.shared.events_tx.subscribe()
+    }
+
+    /// Active isolated profile descriptor.
+    #[must_use]
+    pub fn profile(&self) -> AntigravityProfile {
+        self.profile.read().expect("acp profile lock").clone()
+    }
+
+    /// Reads a managed path inside this manager's active isolated profile without following symlinks.
+    #[must_use]
+    pub fn managed_path(&self, segments: &[&str], expect_file: bool) -> Option<ManagedPath> {
+        antigravity_managed_path(&self.profile().gemini_home, segments, expect_file)
+    }
+
+    /// Current status snapshot (safe & non-mutating: resolves binary version only).
+    pub async fn status(&self) -> AntigravityAcpStatus {
+        let runtime = self.resolve_runtime().await.ok();
+        let connected = self.live.lock().await.is_some();
+        let auth_cfg = self.auth_config.read().await.clone();
+        let signed_in = self.is_signed_in(&auth_cfg);
+        let install = self.installer.state().await;
+        let auth_flow = self.auth_state.lock().await.flow.clone();
+        let sessions = self.list_active_sessions().await;
+        let pending_permissions = self
+            .shared
+            .pending_permission_snapshots
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        let pending_questions = self
+            .shared
+            .pending_question_snapshots
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        let usage = self.latest_usage.read().await.clone();
+        let active_profile_id = self.active_profile_id();
+        let profiles = self.list_profiles();
+
+        AntigravityAcpStatus {
+            available: runtime.is_some(),
+            executable: runtime.as_ref().map(|r| r.program.clone()),
+            source: runtime.as_ref().map(|r| r.source),
+            version: runtime.as_ref().map(|r| r.version.to_string()),
+            connected,
+            signed_in,
+            auth_method: auth_cfg.auth_method,
+            install,
+            auth_flow,
+            sessions,
+            pending_permissions,
+            pending_questions,
+            usage,
+            active_profile_id,
+            profiles,
+        }
+    }
+
+    /// Cleanly terminates active sessions, login processes, and the managed child runtime.
+    pub async fn shutdown(&self) {
+        self.cancel_auth().await;
+        self.shared.clear_all_pending().await;
+        if let Some(handle) = self.pump_task.lock().await.take() {
+            handle.abort();
+        }
+        let live = self.live.lock().await.take();
+        if let Some(live) = live {
+            match Arc::try_unwrap(live.client) {
+                Ok(client) => client.shutdown().await,
+                Err(shared) => shared.close().await,
+            }
+        }
+        self.shared.sessions.write().await.clear();
+    }
+
+    pub(super) async fn list_active_sessions(&self) -> Vec<AcpSessionSummary> {
+        self.shared
+            .sessions
+            .read()
+            .await
+            .iter()
+            .map(|(id, entry)| AcpSessionSummary {
+                session_id: id.clone(),
+                cwd: entry.cwd.clone(),
+                mode_id: entry.mode_id.clone(),
+                config_options: entry.config_options.clone(),
+                broken: entry.broken,
+            })
+            .collect()
+    }
+
+    pub(super) async fn resolve_runtime(&self) -> Result<AntigravityRuntime> {
+        let discovery = RuntimeDiscovery {
+            configured: self.config.configured_binary.clone(),
+            managed: self.installer.resolve_active().map(|(p, _)| p),
+            minimum: None,
+        };
+        let resolved = discovery.resolve().await?;
+        if resolved.version < RuntimeVersion::new(1, 5, 1) {
+            return Err(AcpError::RuntimeTooOld {
+                found: resolved.version,
+                minimum: RuntimeVersion::new(1, 5, 1),
+            });
+        }
+        Ok(resolved)
+    }
+
+    pub(super) async fn ensure_connected(&self, cwd: &Path) -> Result<Arc<AcpClient>> {
+        let mut live_guard = self.live.lock().await;
+        if let Some(existing) = live_guard.as_ref()
+            && !existing.client.is_closed()
+        {
+            return Ok(Arc::clone(&existing.client));
+        }
+
+        let runtime = self.resolve_runtime().await?;
+        let auth = self.auth_config.read().await.clone();
+        let profile = self.profile();
+        profile.prepare(&auth, self.config.user_home.as_deref())?;
+        let log_path = profile.acp_dir.join("acp.log");
+        let args = profile.acp_args(Some(&log_path));
+        let mut env = profile.child_env(&auth, true);
+        env.extend(self.config.extra_env.iter().cloned());
+
+        let process = RuntimeProcess::spawn_with_args(&runtime, cwd, &args, &env)?;
+        let handler = Arc::new(ManagerClientHandler {
+            shared: Arc::clone(&self.shared),
+        });
+        let options = AcpClientOptions {
+            read_text_file: self.config.client_file_reads,
+            write_text_file: false,
+            terminal: false,
+            auth_terminal: false,
+            auth_url_tx: None,
+        };
+        let client = Arc::new(
+            AcpClient::connect_with_options(process, handler, CONNECT_TIMEOUT, options).await?,
+        );
+        self.spawn_update_pump(&client).await;
+        let client_ret = Arc::clone(&client);
+        *live_guard = Some(LiveRuntime {
+            client,
+            _runtime: runtime,
+        });
+        Ok(client_ret)
+    }
+
+    async fn spawn_update_pump(&self, client: &Arc<AcpClient>) {
+        if let Some(old) = self.pump_task.lock().await.take() {
+            old.abort();
+        }
+        let mut rx = client.subscribe();
+        let shared = Arc::clone(&self.shared);
+        let handle = tokio::spawn(async move {
+            while let Ok(SessionUpdateEvent { session_id, update }) = rx.recv().await {
+                let step_out = shared
+                    .plan_normalizer
+                    .lock()
+                    .await
+                    .process(&session_id, update);
+                let Some(next) = step_out else {
+                    continue;
+                };
+                let repaired = shared.read_repair.lock().await.repair(&session_id, next);
+                let normalized = normalize_session_update(repaired);
+                if let Some(val) = serialize_session_update(&normalized) {
+                    shared.emit(AcpManagerEvent::SessionUpdate {
+                        session_id,
+                        update: val,
+                    });
+                }
+            }
+        });
+        *self.pump_task.lock().await = Some(handle);
+    }
+}

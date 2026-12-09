@@ -16,6 +16,7 @@ fn ctx(dir: &Path) -> ToolContext {
         directory: dir.to_path_buf(),
         cwd: dir.to_path_buf(),
         cancel: None,
+        whole_read: false,
     }
 }
 

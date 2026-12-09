@@ -59,6 +59,22 @@ contains them, and `build.sh`/`build.ps1` do not apply them.
   20 files, 5432 patch lines. Verified with `git apply --check -p1` on a
   pristine `ui/vendor/opencode` archive and confirmed to reconstruct the
   working tree byte-for-byte (`diff -ru` empty).
+- `0010-antigravity-acp.patch` — the ToS-safe Antigravity ACP control-plane UI,
+  live SSE stream & interactive console (`settings/providers/acp-api.ts`,
+  `acp-events.ts`, `acp-api.test.ts`, `antigravity-acp-card.tsx`,
+  `antigravity-acp-pool.tsx`, `antigravity-acp-session.tsx`,
+  `antigravity-acp-pending.tsx`, `account-menu.tsx`, `popular-list.tsx`,
+  `providers.tsx`), graded session execution flags & Heavy Mode composer controls
+  (`session/composer/session-flags-api.ts`, `session-flags-api.test.ts`,
+  `session-flags-control.tsx`, `active-region.tsx`, `region.tsx`,
+  `new-session/view.tsx`, `new-session/composer-adapter.ts`,
+  `session/agent-panels/subagent-tree.tsx`, `subagent-tree-row.tsx`,
+  `runtime/i18n/extensions.ts`), `<= 500`-line split of `settings/models/`
+  (`models-helpers.tsx`, `models-catalog.tsx`, `models-policy.tsx` with Organizer
+  & Heavy worker selectors, `models-health.tsx`, `models.tsx`), `antigravity-acp`
+  quota icon mapping (`settings/quotas/quotas.tsx`), untruncated permission details
+  (`session/requests/session-permission-dock.tsx`), and `en`/`tr` strings.
+  HEAD predates 0010, so `diff -ruN a b` applies cleanly against HEAD via `git apply --check -p1`.
 
 Rules:
 

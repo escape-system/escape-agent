@@ -144,12 +144,12 @@ fn user_parts(message: &Value) -> Vec<ContentPart> {
 
 fn attachment_parts(file: &PromptFileAttachment) -> Vec<ContentPart> {
     let data = strip_data_url(&file.data);
-    if file.mime.starts_with("image/") {
-        return vec![ContentPart::image(file.mime.clone(), data)];
+    if let Some(image_mime) = oc_llm::resolve_image_mime(&file.mime, &data, file.name.as_deref()) {
+        return vec![ContentPart::image(image_mime, data)];
     }
-    if file.mime == "application/pdf" {
+    if oc_llm::clean_mime(&file.mime) == "application/pdf" {
         return vec![ContentPart::document(
-            file.mime.clone(),
+            "application/pdf",
             data,
             file.name.clone(),
         )];
@@ -294,10 +294,10 @@ fn tool_attachment_parts(content: &[ToolContent]) -> Vec<ContentPart> {
             continue;
         }
         let data = strip_data_url(uri);
-        if mime.starts_with("image/") {
-            parts.push(ContentPart::image(mime.clone(), data));
-        } else if mime == "application/pdf" {
-            parts.push(ContentPart::document(mime.clone(), data, name.clone()));
+        if let Some(image_mime) = oc_llm::resolve_image_mime(mime, &data, name.as_deref()) {
+            parts.push(ContentPart::image(image_mime, data));
+        } else if oc_llm::clean_mime(mime) == "application/pdf" {
+            parts.push(ContentPart::document("application/pdf", data, name.clone()));
         }
     }
     parts

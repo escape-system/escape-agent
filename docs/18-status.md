@@ -15,7 +15,7 @@ This document provides the technical status, architectural verification logs, an
 
 ## Snapshot
 
-**CI Gates are green.** `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass cleanly. This document records no current workspace test total: run `cargo test --workspace`
+**CI gates are recorded per wave, never inherited.** The last recorded run had `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; a wave in flight reports its own workspace gate separately. This document records no current workspace test total: run `cargo test --workspace`
 for that, which covers unit, integration, and end-to-end scenarios. Historical
 per-wave snapshots do appear below, each with the date it was taken; they come
 from different commits, two of them disagree with each other, and none is a
@@ -36,7 +36,7 @@ Smoke verification passes on isolated ports and databases across core surfaces: 
 | `oc-store` | SQLite WAL, writer thread + 4-connection read pool, sessions/messages/inbox/events, dense-seq projection, 3-scope context boxes (`tree`/`session`/`project`, secret detector), goals/observations/repairs, subagent tree, forms, schedules, snapshots, instruction entries, saved permissions, lane tickets, credentials, worktrees, projects; migrations `0001`–`0015` (legacy `memory`/`memory_fts` dropped in `0015`); `register_project` upserts the `LocationRef` project on `GET /api/location` |
 | `oc-store` (context boxes) | migrations `0011` (`tree`), `0013` (`tree`/`session` scope), `0015` (`project` scope + drop `memory`/`memory_fts`): create-or-update/edit/meta/search/list/delete, `stable`/`temporary` kinds, `time_expired` audit stamp with revival, revision bumping, secret detection (`ensure_no_secret`), session-delete cleanup of `session` scope while retaining `project` scope |
 | `oc-config` | discovery/JSONC/V1 aliases, agents, permissions, skills, commands, AGENTS.md, rescan; the `explore` subagent can read-only `code_map` (`allow("code_map","*")`, `crates/oc-config/src/agents.rs:294`; regression `explore_toolset_allows_read_only_code_map_and_still_denies_edits`, `crates/oc-config/tests/config.rs:543`); 37 tests |
-| `oc-llm` | embedded models.dev snapshot, catalog/resolve/overlay (`upsert_provider`/`upsert_provider_models`), `LlmTransportHook` on `SharedLlmClient`/`LlmClient`, OpenAI/Anthropic/Gemini streaming, retries |
+| `oc-llm` | embedded models.dev snapshot, catalog/resolve/overlay (`upsert_provider`/`upsert_provider_models`), provider-independent discovery (`catalog::discovery`: `DiscoveryApi`/`DiscoveryAuth`/`DiscoveryTarget`, `fetch_discovery`, `parse_discovery_body`, `apply_discovered_models` — additive, never prunes, `MAX_DISCOVERY_PAGES` 20, per-provider cache `discovery_cache_path`; 19 tests in `crates/oc-llm/tests/discovery.rs`; the server and CLI now call it — `crates/oc-server/src/data/model/` on refresh and `crates/oc-cli/src/bootstrap/` at boot and in the 6 h loop — covered by 3 end-to-end tests in `crates/oc-server/tests/models_discovery.rs`), `LlmTransportHook` on `SharedLlmClient`/`LlmClient`, OpenAI/Anthropic/Gemini streaming, retries |
 | `oc-antigravity` | Native Google Antigravity OAuth 2.0 + PKCE + loopback listener (`127.0.0.1:51121`) / manual code fallback, single-flight token refresh + rotation, Cloud Code Assist onboarding (`loadCodeAssist`/`onboardUser`), V4 `antigravity-accounts.json` + V1–V3 migration, sticky/round-robin/hybrid rotation with health score & token bucket, dual quota pool & live model discovery, 4-phase schema cleaning + `to_gemini_schema`, cross-model & Claude transforms, thinking signature cache, Cloud Code SSE gateway (`LlmTransportHook`: in-band `RESOURCE_EXHAUSTED`/quota SSE frames and HTTP 429s rotate to the next account instead of failing the turn, variant-insensitive per-family quota keys, typed all-cooling errors), `GoogleSearchTool` (`google_search`); 50 tests |
 | `oc-runtime` | session actors, turn loop, tools + permissions, armed threshold compaction (`compaction.auto` defaults **false**, but the guard is armed when `auto` is true **or** `compaction.ceiling_tokens` is set and fires above `ceiling − buffer`; the internal reason is `guard` when `auto` is off and the wire reason stays `auto`; overflow recovery and manual `/compact`/`compact_context` unchanged; ceiling is `context_window − max(15%, 16k)` with `compaction.ceiling_tokens` able only to lower it; manual inbox `compaction` rows write `reason:"manual"` and a failed inbox delete stops the actor instead of re-dispatching), step budget (`session.execution.step_limit` v1 `{sessionID, steps}`, published after `session.execution.succeeded` and never as a terminal; parent metadata carries `stepLimit`/`steps`), `BoxTools` (`box_list`/`box_read`/`box_search`/`box_write`/`box_edit`/`box_meta`/`box_delete`/`compact_context`) with `box:read`/`box:write` mappings and key resources, `oc/project-boxes` (key+size+description rendered ONLY at root `depth == 0` initial epoch start, never auto-injected into subagents and never emitted in tail supplements) + `oc/boxes` prompt index + intra-turn instruction refresh on box/goal mutations, steer promotions, and compactions, temporary-box expiry after the `completed` row commits, mid-turn `steer` promotion at step boundaries (repost waits for idle; `switch_model` rejects a catalog-unknown target), cancellation/recovery, `ScribeModel` trait for subagent `digest` (legacy `oc-memory`/auto-scribe removed), observer strips, `ContextPressure`/`context_pressure()` with the host-side compaction adviser (`observer.advised`; the adviser lives in `oc-runtime`, not `oc-observer`), subagents (nested spawn for `general`, digest scoped to the caller's subtree with the child's full final answer and raw-answer cache honoring each caller's token budget, bounded watcher that cancels on timeout and delivers failed/timeout exactly once, parent cancellation interrupts a foreground child through `ToolContext.cancel`), `ToolProvider`, `GoalTools`/`SkillTools`/`LaneTools`, `ProcessLaneRunner`, lane events, pre-write snapshots, stored-credential key injection (active first, then any; per-provider key rotation inside one model attempt — `stream_model_attempts` retries the *same* model on the next key, `MAX_KEY_ATTEMPTS = 8`, publishes no `session.model.fallback`, and never advances the chain — `FallbackPolicy::allows` always returns `false` (`crates/oc-runtime/src/subagent/settings.rs:88-90`); compaction cools a key without rotating); actor `Err` finalization: a drain-loop error repairs the rows the dead turn left open and then publishes `session.idle` + `session.execution.failed` through a per-item `TerminalState` guard so a settle that already ran is not duplicated, and the actor retires from the map and respawns when durable input is already waiting (`crates/oc-runtime/src/runtime/actor.rs:185`); regressions `actor_error_publishes_one_terminal_pair_and_closes_the_rows` (`crates/oc-runtime/tests/runtime/actor_error_terminal.rs`) and `crates/oc-runtime/tests/runtime/context_boxes.rs` + `project_boxes.rs` |
 | `oc-tools` | `code_map`, `read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`, `todowrite`, `webfetch`, `websearch` (72 tests); registry merge, `&str` names; `ToolContext.cancel` (`CancellationToken`) lets long-running tools stop detached helpers when the execution is interrupted; `code_map` `map` delegates to ripwire whenever the binary is found (mode-dependent argv: empty query `--max-tokens`/`--top-k`, query `--for`/`--token-budget`), captures stderr into `metadata.ripwire_stderr`, enforces a 30 s timeout (`OPENCODE_RIPWIRE_TIMEOUT_MS`) as a hard error, and discovers `RIPWIRE_PATH` → `$HOME/.local/bin/ripwire` → `PATH` requiring a regular executable file (`crates/oc-tools/src/code_map.rs`); hermetic delegation tests in `crates/oc-tools/tests/code_map_ripwire.rs` |
@@ -51,6 +51,68 @@ Smoke verification passes on isolated ports and databases across core surfaces: 
 | `oc-cli` | `serve` with store/config/catalog, password resolution (flag/env alias, empty disables, service reuses registration or generates), `service get <url|password|pid|id|version>`, `auth` (`login`/`list`/`status`/`quota`/`use`/`enable`/`disable`/`remove`/`models`) + `/antigravity` (`/ag`) chat commands, Antigravity startup bootstrap/hook/version refresh, runtime + LLM `ScribeModel` attach for subagent `digest` (model chain normalizes null/empty `subagents.digest_model` so it still falls through to `observer.digest_model`/`observer.model`), observer host, MCP/LSP, PTY, plugins, lanes, service registration; 27 unit + 8 e2e tests |
 | `oc-testkit` | fake provider/process harness + binary-level scenarios |
 | UI | vendored SolidJS source (`ui/vendor/opencode`, MIT) built into `web/dist`; **Escape Agent brand layer** (dark default, gold/charcoal `oc-2` theme, glass panels/composer/tabs, centered home hero, six-letter wordmark + matching pin grid, branded connect/about, favicon/PWA/brand assets); settings tabs (boxes [Project Boxes, with `?tab=memory` redirect], goals, observer, subagents, lanes) and session agent panels (subagent tree, peer drawer, observer repairs/budget, goal chip, lane pill); models with `time.released = 0` stay pickable (`0003`); missing tool metadata no longer crashes the session page (`0004`); `/compress` appears in the slash menu from `GET /api/command`; connect/login screen appears on a 401 and logs in with the configured password; live Playwright readiness suite in `packages/app/e2e/escape-agent` (**6/6** on 4096 + password 4097) |
+
+### Wave: provider-independent model discovery
+
+Scope of the landing: the `oc-llm` module, its `oc-server`/`oc-cli` call sites
+and their tests. Crate gates are reported separately and are not restated here
+as a verification claim; the workspace gate runs once per wave.
+
+- **`oc-llm` (`crates/oc-llm/src/catalog/discovery/`).** Provider-independent
+  discovery for every provider that publishes a model list, replacing the
+  hand-written `providers.<id>.models` requirement. `DiscoveryApi`
+  (`OpenAiCompatible`, `OpenRouter`, `Anthropic`, `Gemini`), `DiscoveryAuth`
+  (`Bearer`/`Header`/`Query`, all `Zeroizing`, `Debug` redacted),
+  `DiscoveryTarget` (`new`/`with_package`/`with_auth`/`with_header`),
+  `fetch_discovery`, `parse_discovery_body`, `apply_discovered_models` →
+  `DiscoveryApplied {added, skipped_existing}`, `is_plausible_discovery`,
+  `discovery_cache_path`, `MAX_DISCOVERY_PAGES = 20` and the
+  `DEFAULT_ANTHROPIC_PACKAGE`/`DEFAULT_GEMINI_PACKAGE`/`DEFAULT_OPENROUTER_PACKAGE`
+  fallbacks. Anthropic/Gemini pagination is merged into one re-parseable body so
+  a cache hit and a network hit agree.
+- **Additive, not authoritative.** `apply_discovered_models` inserts only ids the
+  catalog does not serve, leaves existing entries untouched (a bare list cannot
+  downgrade a richer models.dev row) and never prunes. The `opencode-go`/`nous`
+  feeds keep `refresh::apply_provider_models` and its relative
+  `is_plausible_provider_list` gate unchanged; their membership pruning is a
+  provider-owned decision that generic discovery deliberately does not share.
+  Layering: snapshot < live feed < discovery < `providers.<id>.models` overlay <
+  Antigravity.
+- **Wired in the server.** `crates/oc-server/src/data/model/` owns the pass. It
+  exports `discover_provider_models` (stateful wrapper), for callers that hold an
+  `AppState`, and the `apply_discovery_targets` /
+  `apply_discovery_targets_skipping` pair. All three build one target per
+  reachable provider, poll them sequentially when not cache-only, cache the raw
+  body through `discovery_cache_path()` and merge the parsed rows additively.
+  `prepare_refreshed_catalog` runs the skipping form after the `opencode-go`/`nous`
+  feeds and before the `providers` overlay and the Antigravity overlay, so
+  `POST /api/model/refresh` reaches the same pass. One provider's failure becomes
+  `ProviderDiscoveryReport.error` and leaves the catalog untouched.
+- **Wired in the CLI.** `crates/oc-cli/src/bootstrap/` calls
+  `apply_discovery_targets` twice: cache-only at boot
+  (`use_cache_only = true` with an empty credential slice, so startup stays
+  offline) and live in `refresh_catalog_once`, which
+  `spawn_catalog_refresh_loop` runs 30 s after boot and then every 6 h. Only the
+  live pass loads the credential rows.
+- **Targets and exceptions.** `SPECIALIZED_DISCOVERY_PROVIDERS` keeps the pass
+  away from `opencode`, `opencode-go` and `nous`, whose feeds own membership
+  pruning; `google-vertex` is skipped because its base URL carries `${...}`
+  placeholders, and `google` is skipped while an Antigravity service is attached.
+  A provider is targeted only when a `providers` entry, a stored credential or a
+  non-empty environment variable proves it reachable, and neither the catalog nor
+  the config document disables it.
+- **Subscription alias.** `add_subscription_alias` treats `opencode` and
+  `opencode-go` as two views of one subscription: a credential connected as
+  `opencode-go` also marks `opencode` available and vice versa, so the feed's
+  `opencode/*` rows appear in `GET /api/model` and `GET /api/provider/opencode`
+  no longer answers 404. It only adds a provider that is in the catalog and not
+  `Disabled`.
+- Tests: `crates/oc-llm/tests/discovery.rs` (19), offline — local axum upstreams
+  and `tempfile` caches; `crates/oc-server/tests/models_discovery.rs` (3:
+  `new_model_is_visible_without_overlay_or_chain`,
+  `opencode_subscription_alias_makes_the_feed_row_visible`,
+  `a_failed_upstream_leaves_the_catalog_unchanged`). Workspace gates are reported
+  separately.
 
 ### Wave: coordinator organizer, builder agent, and ToS-safe Gemini/Vertex harness
 
@@ -418,7 +480,7 @@ lanes).
   `RepairCommand` carries `reply: Option<RepairReply>` (a
   `oneshot::Sender<Result<RepairOutcome, String>>`), `ChannelExecutor::apply`
   awaits it, and `repair_worker.rs` answers with the runtime's real verdict; 17
-  tests in `crates/oc-runtime/tests/observer_repairs.rs` (`r1`–`r6`). See gap 8.
+  tests in `crates/oc-runtime/tests/observer_repairs.rs` (`r1`–`r6`). See gap 9.
 - **Request reconstructability — landed and verified.** The payload
   (`crates/oc-types/src/payload/request.rs`) and the emitter
   (`crates/oc-runtime/src/turn/stream.rs:467-490`) both exist; four tests in
@@ -476,7 +538,16 @@ lanes).
    spawn/turn; only an external edit of the config file needs a restart.
 7. **V1 import** — no upstream/V1 importer; `GET /api/experimental/migration/v1`
    answers `501`.
-8. **Observer repair audit** — **CLOSED on both halves 2026-11-23.** Engine: the
+8. **Discovery server pass** — landed: `crates/oc-llm/src/catalog/discovery/`
+   (19 tests) is called from `crates/oc-server/src/data/model/`
+   (`apply_discovery_targets`, `apply_discovery_targets_skipping`,
+   `discover_provider_models`) and from `crates/oc-cli/src/bootstrap/` at boot
+   (cache only) and in the 6 h loop, so a provider other than
+   `opencode-go`/`nous` gains its published ids without a `providers.<id>.models`
+   overlay; `POST /api/model/refresh` runs the same pass. Covered by
+   `crates/oc-server/tests/models_discovery.rs` (3). Workspace gate pending in
+   this wave; the contract is in [17](17-interfaces.md#server-modules).
+9. **Observer repair audit** — **CLOSED on both halves 2026-11-23.** Engine: the
    engine waits for a receipt and publishes `observer.repaired` (and the
    `observer_repair` row) only for `Ok(applied: true)`
    (`crates/oc-observer/src/engine/repair.rs:49-73`). `applied: false` is a
@@ -550,7 +621,7 @@ registered, websearch providers list is empty, usage limits are `null`, and
   turn or the other calls in the step, and it injects no synthetic message —
   the model sees the tool's own error result. Since 2026-11-23 a refused or
   unconfirmed repair can no longer be published as `observer.repaired` (see gap
-  8). The other repair kinds act: compact, switch_model (with escalation
+  9). The other repair kinds act: compact, switch_model (with escalation
   fallback), repost (last user prompt + pending guard), restart_subagent
   (re-enqueue). `RepairFailed` is still log-only in `BusObserverNotifier` — a
   refused/unconfirmed repair is visible in the `observer/eval` rows and logs,
@@ -694,7 +765,42 @@ Verified workspace suite in that release wave (snapshot 2026-11-13, same commit 
   `x-opencode-config-reloaded: models` and **no** `x-opencode-restart`.
   `PATCH /api/experimental/config` still answers `x-opencode-restart: required`.
 - Builtin agents, canonical order: `engineer` (primary, default), `architect`,
-  `review`, `general`, `explore`, `ui`, `docs`, `organizer`, `builder`,
+  `review`, `general`, `explore`, `ui`, `docs`, `organizer`, `builder`, `heavy`,
   `compaction`, `title`, `summary` (the last three hidden). Aliases: `build` →
   `engineer`, `plan` → `architect`, `reviewer` → `review`. `steward` remains a
   project template, not a builtin.
+
+### Wave: Antigravity ACP control plane & core hardening (v0.4.0)
+
+- **ToS-safe Antigravity ACP (`oc-antigravity::acp`, `oc-server`, `oc-cli`, UI).**
+  Completed the full ACP control plane around official `agy acp` (see
+  [doc 31](31-antigravity-acp.md)): symlink-aware `confine_path`,
+  `write_text_file: false` capability default, isolated `--gemini-dir`
+  profiles with env secret stripping and Linux CA discovery, explicit
+  user-triggered installer (Google CLI manifest SHA-512 + ACP Registry SHA-256
+  with ≥ 1.25 GiB free-space check and zip-slip/symlink safe `flate2` archive
+  extraction), real-world `agy acp` update normalizer (`ReadRepair`,
+  `update_steps` → plan, non-zero `run_command` → `failed`, `interaction_*` &
+  `ask_question` sorting, pre-edit hunk placement), read-only symlink-safe
+  `conversations/<id>.db` outcome watcher (`QUOTA_EXHAUSTED`, `VALIDATION_REQUIRED`,
+  `INVALID_THINKING_SIGNATURE`, Go duration reset delays), explicit
+  `agy usage --json` probe, `AntigravityAcpManager` multi-session reuse +
+  `escape-agent mcp` bridge, `/api/antigravity/acp/*` (including `/profiles*`
+  multi-profile pool management & cooldown rotation) + SSE/quota routes, CLI
+  commands, and UI Settings/Providers, Quotas, Models, & Session Flag controls
+  (`0010`), modularized cleanly under 500 lines per file.
+- **Graded `SessionFlags`, `heavy` whole-file mode, & `organizer` fix (`oc-config`, `oc-tools`, `oc-runtime`, `oc-server`, UI).**
+  Audited `organizer` coordinator placement/routing and fixed `max_depth` resolution
+  so `metadata.maxDepth` overrides from `/complex <N>` / `/basic <N>` take effect
+  rather than falling back to hardcoded limits; added 13th builtin `heavy` subagent
+  (`steps = 120`, whole-file `read` without 48 KiB spill truncation); added structured
+  `SessionFlags` (`GET`/`PUT /api/session/{sid}/flags`, `/complex`, `/basic`, `/heavy`,
+  plus UI composer `SessionFlagsControl`, `Heavy` worker model card, and tree badges)
+  allowing both `heavy` subagent gating and primary whole-file execution (`heavy.primary`).
+- **Core wire/runtime hardening (`oc-llm`, `oc-mcp`, `oc-runtime`, `oc-server`).**
+  Added magic-byte image MIME sniffing (`oc_llm::resolve_image_mime`) and SVG /
+  unsupported-image attachment guards in `oc-server` prompt ingestion and
+  `oc-runtime` transcript replay; deterministic `<= 64`-char SHA-256 suffixing on
+  `oc_mcp::effective_name` so long `<server>_<tool>` names never fail provider
+  tool-name validation; and strict separation of terminal HTTP `402` billing
+  exhaustion from resetting HTTP `429` rate-limit/quota windows.

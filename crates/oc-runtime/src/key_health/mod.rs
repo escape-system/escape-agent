@@ -1,0 +1,336 @@
+//! Key health: the `key_health` tool source and the `<key-health>` prompt line.
+//!
+//! Rotation is silent by design (`docs/27-key-pool.md`): a key that ran out of
+//! quota is skipped on the *same* model without publishing
+//! `session.model.fallback`. This module gives the model two ways to see that
+//! state — the read-only `key_health` tool on demand, and a `<key-health>`
+//! system-prompt line that is appended only while at least one key is cooling
+//! down. With every key healthy neither surface invents an entry: the tool
+//! still reports the layout, and the prompt block is absent so the cached
+//! prefix is not churned.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use oc_llm::KeyHealthEntry;
+use oc_llm::KeyPool;
+use oc_store::{CredentialRow, Store, StoreError};
+mod inventory;
+#[cfg(test)]
+mod tests;
+
+use oc_tools::key_health::{KeyHealthKey, KeyHealthProvider, KeyHealthReport, KeyHealthSource};
+
+use crate::runtime::Runtime;
+
+/// Longest `<key-health>` line that is injected; an aggregate that would exceed
+/// it falls back to the short form so the system prompt stays compact.
+pub(crate) const MAX_BLOCK_CHARS: usize = 300;
+
+/// Credential state of one runtime, bound to `key_health` for a single call.
+#[derive(Debug)]
+struct RuntimeKeyHealth {
+    runtime: Runtime,
+}
+
+#[async_trait]
+impl KeyHealthSource for RuntimeKeyHealth {
+    async fn providers(
+        &self,
+        provider: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Vec<KeyHealthProvider>, String> {
+        let runtime = &self.runtime;
+        let env = |id: &str| env_key_present(runtime, id);
+        let has_hook = runtime.inner.config.client.hook().is_some();
+        collect_key_health_with_hook(
+            &runtime.inner.config.store,
+            runtime.key_pool(),
+            &env,
+            provider,
+            now_ms,
+            has_hook,
+        )
+        .await
+        .map_err(|error| format!("could not read the credential pool: {error}"))
+    }
+
+    async fn report(
+        &self,
+        provider: Option<&str>,
+        include_models: bool,
+        now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        let providers = self.providers(provider, now_ms).await?;
+        if !include_models {
+            return Ok(KeyHealthReport {
+                providers,
+                ..KeyHealthReport::default()
+            });
+        }
+        let inventory = inventory::collect_model_inventory(&self.runtime, &providers, now_ms).await;
+        Ok(KeyHealthReport {
+            providers,
+            provider_models: inventory.by_provider,
+            agent_models: inventory.agent_models,
+            chain: inventory.chain,
+            chains: inventory.chains,
+            favorites: inventory.favorites,
+        })
+    }
+}
+
+impl Runtime {
+    /// The `key_health` data source for this runtime.
+    ///
+    /// The tool lives in `oc-tools` and owns no state; `turn/run.rs` binds this
+    /// source in task-local storage around `Tool::execute`, so every session of
+    /// one process reports the same process-wide pool.
+    #[must_use]
+    pub(crate) fn key_health_source(&self) -> Arc<dyn KeyHealthSource> {
+        Arc::new(RuntimeKeyHealth {
+            runtime: self.clone(),
+        })
+    }
+}
+
+/// Join the stored credential pool with the in-memory cooldowns.
+///
+/// `env` reports whether a provider's environment variable is set; that key is
+/// listed with `source: "env"` and no `credentialID` because it owns no row.
+/// Providers are the union of the stored integrations and the providers holding
+/// a cooldown, sorted by id; an explicit filter replaces that union with the
+/// requested id. Keys keep the store's rotation order (active first, ids
+/// ascending) with the environment slot last. A provider with no key at all is
+/// dropped, so an unknown filter yields an empty list rather than a fake entry.
+#[cfg(test)]
+pub(crate) async fn collect_key_health(
+    store: &Store,
+    pool: &KeyPool,
+    env: &(dyn Fn(&str) -> bool + Sync),
+    filter: Option<&str>,
+    now_ms: i64,
+) -> Result<Vec<KeyHealthProvider>, StoreError> {
+    collect_key_health_with_hook(store, pool, env, filter, now_ms, false).await
+}
+
+fn usable_health_row(provider: &str, row: &CredentialRow, has_hook: bool) -> bool {
+    has_hook
+        || !same_provider(provider, "google")
+        || row.value.get("type").and_then(serde_json::Value::as_str) != Some("oauth")
+}
+
+pub(crate) async fn collect_key_health_with_hook(
+    store: &Store,
+    pool: &KeyPool,
+    env: &(dyn Fn(&str) -> bool + Sync),
+    filter: Option<&str>,
+    now_ms: i64,
+    has_hook: bool,
+) -> Result<Vec<KeyHealthProvider>, StoreError> {
+    let cooling = pool.entries(now_ms);
+    let mut providers: Vec<String> = Vec::new();
+    if let Some(id) = filter {
+        providers.push(id.trim().to_owned());
+    } else {
+        for entry in store.list_credentials().await? {
+            let Some(id) = entry
+                .get("integrationID")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            if !has_hook
+                && same_provider(id, "google")
+                && entry
+                    .pointer("/value/type")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("oauth")
+            {
+                continue;
+            }
+            if !providers.iter().any(|known| same_provider(known, id)) {
+                providers.push(id.to_owned());
+            }
+        }
+        for entry in &cooling {
+            if !providers
+                .iter()
+                .any(|known| same_provider(known, &entry.provider))
+            {
+                providers.push(entry.provider.clone());
+            }
+        }
+    }
+
+    let mut result = Vec::new();
+    for requested in providers {
+        let mut keys = Vec::new();
+        for row in store.credential_pool(&requested).await? {
+            if !usable_health_row(&requested, &row, has_hook) {
+                continue;
+            }
+            keys.push(stored_key(&row, &cooling, &requested));
+        }
+        if env(&requested) {
+            keys.push(env_key(&cooling, &requested));
+        }
+        if keys.is_empty() {
+            continue;
+        }
+        result.push(KeyHealthProvider {
+            provider_id: requested,
+            keys,
+        });
+    }
+    result.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
+    Ok(result)
+}
+
+fn stored_key(row: &CredentialRow, cooling: &[KeyHealthEntry], provider: &str) -> KeyHealthKey {
+    let entry = cooling.iter().find(|entry| {
+        same_provider(&entry.provider, provider)
+            && entry.credential_id.as_deref() == Some(row.id.as_str())
+    });
+    KeyHealthKey {
+        credential_id: Some(row.id.clone()),
+        label: Some(row.label.clone()),
+        active: row.active,
+        limited: entry.is_some(),
+        cooldown_until_ms: entry.map(|entry| entry.until_ms),
+        kind: entry.map(|entry| entry.kind.as_str().to_owned()),
+        failures: entry.map(|entry| entry.failures),
+        source: None,
+    }
+}
+
+fn env_key(cooling: &[KeyHealthEntry], provider: &str) -> KeyHealthKey {
+    let entry = cooling
+        .iter()
+        .find(|entry| same_provider(&entry.provider, provider) && entry.credential_id.is_none());
+    KeyHealthKey {
+        credential_id: None,
+        label: None,
+        active: false,
+        limited: entry.is_some(),
+        cooldown_until_ms: entry.map(|entry| entry.until_ms),
+        kind: entry.map(|entry| entry.kind.as_str().to_owned()),
+        failures: entry.map(|entry| entry.failures),
+        source: Some("env".to_owned()),
+    }
+}
+
+pub(super) fn same_provider(left: &str, right: &str) -> bool {
+    left.trim().eq_ignore_ascii_case(right.trim())
+}
+
+/// Whether the provider's environment credential is present, resolved exactly
+/// like the rotation pool: the catalog's `env` list, first non-empty variable.
+pub(super) fn env_key_present(runtime: &Runtime, provider: &str) -> bool {
+    runtime
+        .inner
+        .config
+        .catalog
+        .provider(provider)
+        .is_some_and(|info| {
+            info.env
+                .iter()
+                .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        })
+}
+
+/// The `<key-health>` system-prompt part for this runtime.
+///
+/// `None` while every key is healthy: a healthy pool needs no prompt line, and
+/// an always-present block would churn the prompt-cache prefix on every
+/// rotation. While a key is cooling, the line names the provider, the class,
+/// the deadline and how many keys remain usable, and asks the model to say
+/// which key it switched to.
+pub(crate) async fn key_health_block(runtime: &Runtime) -> Option<String> {
+    let now_ms = oc_types::now_millis();
+    let cooling = runtime.key_pool().entries(now_ms);
+    if cooling.is_empty() {
+        return None;
+    }
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &cooling {
+        let provider = entry.provider.trim().to_ascii_lowercase();
+        if totals.contains_key(&provider) {
+            continue;
+        }
+        let stored = runtime
+            .inner
+            .config
+            .store
+            .credential_pool(&provider)
+            .await
+            .map_or(0, |rows| rows.len());
+        let env = usize::from(env_key_present(runtime, &provider));
+        totals.insert(provider, stored + env);
+    }
+    block_from(&cooling, &totals)
+}
+
+/// Build the injected line from a cooldown snapshot and the per-provider key
+/// totals. Pure, so the wording and the absence case are testable without a
+/// runtime.
+pub(crate) fn block_from(
+    cooling: &[KeyHealthEntry],
+    totals: &BTreeMap<String, usize>,
+) -> Option<String> {
+    let mut grouped: BTreeMap<String, Vec<&KeyHealthEntry>> = BTreeMap::new();
+    for entry in cooling {
+        grouped
+            .entry(entry.provider.trim().to_ascii_lowercase())
+            .or_default()
+            .push(entry);
+    }
+    let mut iter = grouped.iter();
+    let (provider, entries) = iter.next()?;
+    let count = entries.len();
+    let total = totals.get(provider).copied().unwrap_or(count);
+    let usable = total.saturating_sub(count);
+    let until = entries
+        .iter()
+        .map(|entry| entry.until_ms)
+        .min()
+        .unwrap_or(0);
+    let kind = entries[0].kind.as_str();
+    let mut text = format!(
+        "<key-health>{count} {keys} for {provider} {verb} cooling down ({kind}) until {clock}; \
+         {usable} {usable_keys} {usable_verb} usable. Say which key you switched to when it happens.",
+        keys = key_word(count),
+        verb = if count == 1 { "is" } else { "are" },
+        clock = clock(until),
+        usable_keys = key_word(usable),
+        usable_verb = if usable == 1 { "remains" } else { "remain" },
+    );
+    if grouped.len() > 1 {
+        let _ = write!(
+            text,
+            " {} other provider(s) also have cooling keys.",
+            grouped.len() - 1
+        );
+    }
+    text.push_str("</key-health>");
+    if text.chars().count() > MAX_BLOCK_CHARS {
+        text = format!(
+            "<key-health>{count} {keys} for {provider} cooling down ({kind}) until {clock}</key-health>",
+            keys = key_word(count),
+            clock = clock(until),
+        );
+    }
+    Some(text)
+}
+
+fn key_word(count: usize) -> &'static str {
+    if count == 1 { "key" } else { "keys" }
+}
+
+/// `HH:MM UTC` from epoch milliseconds.
+fn clock(ms: i64) -> String {
+    let minutes = ms.div_euclid(60_000).rem_euclid(1_440);
+    format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
+}

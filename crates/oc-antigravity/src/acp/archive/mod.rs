@@ -1,0 +1,204 @@
+//! Safe pure-Rust archive extraction and digest verification for ACP installs.
+//!
+//! No shell `tar`/`unzip` subprocesses or `unsafe_code` are invoked: ustar/PAX
+//! `.tar.gz` and ZIP archives are parsed directly with strict zip-slip path
+//! validation, symlink/hardlink rejection, and bounded decompression caps.
+
+mod tar;
+#[cfg(test)]
+mod tests;
+mod zip;
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256, Sha512};
+
+use super::error::{AcpError, Result};
+
+/// Maximum single extracted entry size (512 MiB).
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum cumulative extracted archive payload size (512 MiB).
+pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum entries permitted in one release archive.
+pub const MAX_ARCHIVE_ENTRIES: usize = 2_048;
+
+/// Supported release payload formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveFormat {
+    /// Gzip-compressed POSIX tar archive.
+    TarGz,
+    /// PKZIP archive (`store` or `deflate`).
+    Zip,
+    /// Single standalone executable binary.
+    Executable,
+}
+
+/// Verified cryptographic digest constraint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectedDigest {
+    /// Hex-encoded SHA-512 (128 chars).
+    Sha512(String),
+    /// Hex-encoded SHA-256 (64 chars).
+    Sha256(String),
+}
+
+impl ExpectedDigest {
+    /// Validates a file on disk against the expected digest (constant-length lowercase hex).
+    pub fn verify_file(&self, path: &Path) -> Result<()> {
+        let mut file = File::open(path)?;
+        let actual = match self {
+            Self::Sha512(expected) => {
+                let mut hasher = Sha512::new();
+                copy_to_digest(&mut file, &mut hasher)?;
+                let got = hex::encode(hasher.finalize());
+                if got == expected.to_ascii_lowercase() {
+                    return Ok(());
+                }
+                got
+            }
+            Self::Sha256(expected) => {
+                let mut hasher = Sha256::new();
+                copy_to_digest(&mut file, &mut hasher)?;
+                let got = hex::encode(hasher.finalize());
+                if got == expected.to_ascii_lowercase() {
+                    return Ok(());
+                }
+                got
+            }
+        };
+        Err(AcpError::Protocol(format!(
+            "downloaded ACP artifact failed digest verification (got {actual})"
+        )))
+    }
+}
+
+fn copy_to_digest(reader: &mut dyn Read, hasher: &mut impl Digest) -> std::io::Result<()> {
+    let mut buf = vec![0_u8; 64 * 1024].into_boxed_slice();
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+/// Computes lowercase hex SHA-256 digest of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Computes lowercase hex SHA-512 digest of `bytes`.
+#[must_use]
+pub fn sha512_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha512::digest(bytes))
+}
+
+/// Extracts `archive_path` into `dest_dir` with zip-slip, symlink, and budget enforcement.
+pub fn extract_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+    format: ArchiveFormat,
+    executable_name: &str,
+) -> Result<Vec<PathBuf>> {
+    fs::create_dir_all(dest_dir)?;
+    match format {
+        ArchiveFormat::TarGz => tar::extract_tar_gz(archive_path, dest_dir),
+        ArchiveFormat::Zip => zip::extract_zip(archive_path, dest_dir),
+        ArchiveFormat::Executable => {
+            copy_single_executable(archive_path, dest_dir, executable_name)
+        }
+    }
+}
+
+fn copy_single_executable(
+    source_path: &Path,
+    dest_dir: &Path,
+    executable_name: &str,
+) -> Result<Vec<PathBuf>> {
+    let dest = safe_dest_path(dest_dir, executable_name)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let meta = fs::symlink_metadata(source_path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(AcpError::InvalidParams(
+            "downloaded executable source is not a regular file".to_owned(),
+        ));
+    }
+    if meta.len() > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(AcpError::Protocol(format!(
+            "executable exceeds {MAX_ARCHIVE_ENTRY_BYTES} byte limit"
+        )));
+    }
+    fs::copy(source_path, &dest)?;
+    set_executable_mode(&dest, true)?;
+    Ok(vec![dest])
+}
+
+pub(super) fn safe_dest_path(dest_dir: &Path, raw_rel: &str) -> Result<PathBuf> {
+    if raw_rel.contains('\0') {
+        return Err(AcpError::InvalidParams(
+            "archive entry contains NUL byte".to_owned(),
+        ));
+    }
+    let trimmed = raw_rel.trim_start_matches("./");
+    let mut clean = PathBuf::new();
+    for segment in trimmed.replace('\\', "/").split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.contains(':') {
+            return Err(AcpError::InvalidParams(format!(
+                "archive entry escapes destination: {raw_rel}"
+            )));
+        }
+        clean.push(segment);
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(AcpError::InvalidParams(format!(
+            "archive entry resolves to empty path: {raw_rel}"
+        )));
+    }
+    for comp in clean.components() {
+        if !matches!(comp, Component::Normal(_)) {
+            return Err(AcpError::InvalidParams(format!(
+                "archive entry uses unsafe component: {raw_rel}"
+            )));
+        }
+    }
+    Ok(dest_dir.join(clean))
+}
+
+pub(super) fn validate_size_budget(size: u64, total_bytes: &mut u64) -> Result<()> {
+    if size > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(AcpError::Protocol(format!(
+            "archive entry exceeds {MAX_ARCHIVE_ENTRY_BYTES} bytes"
+        )));
+    }
+    *total_bytes = total_bytes
+        .checked_add(size)
+        .filter(|total| *total <= MAX_ARCHIVE_TOTAL_BYTES)
+        .ok_or_else(|| {
+            AcpError::Protocol(format!(
+                "archive payload exceeds {MAX_ARCHIVE_TOTAL_BYTES} byte budget"
+            ))
+        })?;
+    Ok(())
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+pub(super) fn set_executable_mode(path: &Path, executable: bool) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if executable { 0o755 } else { 0o644 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}

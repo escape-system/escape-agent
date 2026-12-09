@@ -1,0 +1,105 @@
+use super::*;
+use zeroize::Zeroizing;
+
+#[test]
+fn parses_valid_loopback_and_code_urls_and_rejects_bad_origins() {
+    let loopback = parse_authorization_url(
+        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=abc123&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2F",
+        LoginRedirectKind::Loopback,
+    )
+    .expect("loopback");
+    assert_eq!(loopback.state, "abc123");
+    assert_eq!(loopback.redirect_uri, "http://127.0.0.1:54321/");
+
+    let cb = validate_callback_url(
+        &loopback,
+        "http://127.0.0.1:54321/?state=abc123&code=xyz&iss=https%3A%2F%2Faccounts.google.com",
+    )
+    .expect("valid callback");
+    assert_eq!(cb.port(), Some(54321));
+    assert!(
+        validate_callback_url(&loopback, "http://127.0.0.1:54321/?state=wrong&code=xyz").is_err()
+    );
+
+    assert!(
+        parse_authorization_url(
+            "https://evil.example/o/oauth2/v2/auth?response_type=code&state=s&redirect_uri=http://127.0.0.1:5000/",
+            LoginRedirectKind::Loopback,
+        )
+        .is_err()
+    );
+
+    let code = parse_authorization_url(
+        "https://accounts.google.com/o/oauth2/auth?response_type=code&state=s1&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback",
+        LoginRedirectKind::Code,
+    )
+    .expect("code");
+    assert!(validate_login_code_response(&code, "4/0A-code_123").is_some());
+    assert!(validate_login_code_response(&code, "bad\ncode").is_none());
+}
+
+#[test]
+fn managed_path_rejects_symlinks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sub = dir.path().join("antigravity-acp").join("conversations");
+    std::fs::create_dir_all(&sub).expect("mkdir");
+    let db = sub.join("sess_1.db");
+    std::fs::write(&db, b"sqlite").expect("write");
+
+    let checked = antigravity_managed_path(
+        dir.path(),
+        &["antigravity-acp", "conversations", "sess_1.db"],
+        true,
+    );
+    assert!(checked.is_some());
+
+    #[cfg(unix)]
+    {
+        let target = tempfile::NamedTempFile::new().expect("target");
+        let linked = sub.join("linked.db");
+        std::os::unix::fs::symlink(target.path(), &linked).expect("symlink");
+        assert!(
+            antigravity_managed_path(
+                dir.path(),
+                &["antigravity-acp", "conversations", "linked.db"],
+                true,
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
+fn profile_prepare_writes_settings_without_secrets_and_reads_mcp_names() {
+    let state = tempfile::tempdir().expect("state");
+    let user_home = tempfile::tempdir().expect("home");
+    let gemini_cfg = user_home.path().join(".gemini").join("config");
+    std::fs::create_dir_all(&gemini_cfg).expect("mkdir");
+    std::fs::write(
+        gemini_cfg.join("mcp_config.json"),
+        r#"{"mcpServers":{"docs":{"command":"echo"},"off":{"command":"echo","disabled":true}}}"#,
+    )
+    .expect("write");
+
+    let profile = AntigravityProfile::for_instance(state.path(), "default");
+    let mut auth = AntigravityAuthConfig {
+        auth_method: AntigravityAuthMethod::GeminiApiKey,
+        api_key: Zeroizing::new("secret-api-key-value".to_owned()),
+        gcp_project: String::new(),
+        gcp_location: String::new(),
+    };
+    profile
+        .prepare(&auth, Some(user_home.path()))
+        .expect("prepare");
+    let settings =
+        std::fs::read_to_string(profile.acp_dir.join("settings.json")).expect("settings");
+    assert!(!settings.contains("secret-api-key-value"));
+    assert!(settings.contains("gemini-api-key"));
+
+    let names = read_profile_mcp_names(&profile.gemini_home);
+    assert!(names.contains("docs"));
+    assert!(!names.contains("off"));
+
+    auth.api_key = Zeroizing::new(String::new());
+    assert!(auth.config_issue().is_some());
+}

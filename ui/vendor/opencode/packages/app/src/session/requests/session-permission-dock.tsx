@@ -21,6 +21,16 @@ export function SessionPermissionDock(props: {
     return value
   }
 
+  const command = () => {
+    const raw = props.request.metadata?.command
+    return typeof raw === "string" && raw.trim() ? raw : undefined
+  }
+
+  const securityWarning = () => {
+    const raw = props.request.metadata?.securityWarning
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined
+  }
+
   return (
     <DockPrompt
       kind="permission"
@@ -59,6 +69,26 @@ export function SessionPermissionDock(props: {
           <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-hint">{toolDescription()}</div>
         </div>
+      </Show>
+
+      <Show when={command() && !props.request.resources.includes(command()!)}>
+        <div data-slot="permission-row">
+          <span data-slot="permission-spacer" aria-hidden="true" />
+          <div data-slot="permission-patterns">
+            <code class="text-text-base whitespace-pre-wrap break-all">{command()}</code>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={securityWarning()}>
+        {(warning) => (
+          <div data-slot="permission-row">
+            <span data-slot="permission-spacer" aria-hidden="true" />
+            <div data-slot="permission-hint" class="text-v2-state-fg-danger">
+              {warning()}
+            </div>
+          </div>
+        )}
       </Show>
 
       <Show when={props.request.resources.length > 0}>

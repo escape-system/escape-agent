@@ -44,6 +44,7 @@ scope; the TUI must keep working against our server.
 | 28 | [dsh alignment](28-dsh-alignment.md) | DeepSeek Harness invariant we adopted, mechanisms studied, what we declined |
 | 29 | [step budget](29-step-budget.md) | Deterministic step-budget extension policy, grants, observability |
 | 30 | [ToS-safe harness](30-tos-safe-harness.md) | Zero-ToS OAuth lock, Gemini/Vertex ADC, GCRA, affine budget, sandbox & MCP server |
+| 31 | [Antigravity ACP control plane](31-antigravity-acp.md) | Official `agy acp` runtime as child, ACP client contract, no token extraction, operating discipline |
 
 ## Rules that apply to every doc
 

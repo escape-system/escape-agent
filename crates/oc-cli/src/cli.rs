@@ -189,6 +189,43 @@ pub(crate) enum AuthCommand {
         #[arg(long)]
         refresh: bool,
     },
+    /// Manage the ToS-safe official Antigravity ACP runtime (`agy acp`).
+    Acp {
+        #[command(subcommand)]
+        command: AcpAuthCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AcpAuthCommand {
+    /// Show Antigravity ACP binary, sign-in, session, and install status.
+    Status,
+    /// Explicitly download, verify, and validate the official Antigravity CLI runtime.
+    Install,
+    /// Remove the managed Antigravity CLI runtime installation.
+    Uninstall,
+    /// Sign into the isolated Antigravity ACP profile.
+    Login {
+        /// Method (`oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform`).
+        #[arg(short, long, default_value = "oauth-personal")]
+        method: String,
+        /// Optional API key for `gemini-api-key` or `agent-platform`.
+        #[arg(long, hide_env_values = true)]
+        api_key: Option<String>,
+        /// Optional Google authorization code or callback URL for remote sign-in.
+        #[arg(long)]
+        code: Option<String>,
+        /// Google Cloud project id (`oauth-business` / `agent-platform`).
+        #[arg(long)]
+        project: Option<String>,
+        /// Google Cloud location (`oauth-business` / `agent-platform`).
+        #[arg(long)]
+        location: Option<String>,
+    },
+    /// Sign out of the isolated Antigravity ACP profile and clear cached tokens.
+    Logout,
+    /// Explicitly query `agy usage --json` for active 5h and weekly quota windows.
+    Usage,
 }
 
 #[derive(Debug, Subcommand)]
@@ -275,6 +312,21 @@ mod tests {
             Command::Chat {
                 ask_permissions, ..
             } => assert!(ask_permissions),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let acp_usage =
+            Cli::try_parse_from(["opencode", "auth", "--json", "acp", "usage"]).unwrap();
+        match acp_usage.command.unwrap() {
+            Command::Auth(auth_args) => {
+                assert!(auth_args.json);
+                assert!(matches!(
+                    auth_args.command,
+                    AuthCommand::Acp {
+                        command: AcpAuthCommand::Usage
+                    }
+                ));
+            }
             other => panic!("unexpected command: {other:?}"),
         }
     }

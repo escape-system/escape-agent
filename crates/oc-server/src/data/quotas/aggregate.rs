@@ -110,6 +110,12 @@ pub(super) async fn build_unified_quotas(
     )
     .await;
 
+    if let Some(acp_entry) =
+        super::antigravity::antigravity_acp_entry(state, force_refresh && allow_probe).await
+    {
+        providers.push(acp_entry);
+    }
+
     providers.sort_by(|a, b| {
         provider_sort_rank(a)
             .cmp(&provider_sort_rank(b))

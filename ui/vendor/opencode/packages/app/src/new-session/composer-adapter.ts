@@ -17,6 +17,8 @@ import { showToast } from "@/shell/notifications/toast"
 import { SessionRouteKey, SessionStateKey } from "@/runtime/server/scope"
 import { createSessionMessageHandoff } from "@/session/handoff"
 import type { DraftMcpControls } from "./mcp"
+import { flushDraftFlagsToSession } from "@/session/composer/session-flags-api"
+import { useAgenticRequest } from "@/settings/agentic/config"
 
 export function createNewSessionComposerAdapter(props: {
   draftID: string
@@ -34,6 +36,7 @@ export function createNewSessionComposerAdapter(props: {
   const tabs = useTabs()
   const location = useWorkspaceLocation()
   const language = useLanguage()
+  const agenticRequest = useAgenticRequest()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
   const controls = createComposerControls({ model })
 
@@ -127,6 +130,7 @@ export function createNewSessionComposerAdapter(props: {
         const result = await creation
 
         if (!result.ok) throw result.error
+        await flushDraftFlagsToSession(agenticRequest, "new-session", created.id).catch(() => undefined)
 
         return run()
       }

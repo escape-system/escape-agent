@@ -170,6 +170,97 @@ pub(super) fn build_antigravity_entry(
     }
 }
 
+pub(super) async fn antigravity_acp_entry(
+    state: &AppState,
+    force_refresh: bool,
+) -> Option<ProviderQuotaEntry> {
+    refresh_antigravity_acp_entry_data(state, force_refresh).await
+}
+
+async fn refresh_antigravity_acp_entry_data(
+    state: &AppState,
+    force_refresh: bool,
+) -> Option<ProviderQuotaEntry> {
+    let acp = state.antigravity_acp()?;
+    let mut status = acp.status().await;
+    if force_refresh
+        && status.signed_in
+        && let Ok(fresh) = acp.refresh_usage().await
+    {
+        status.usage = Some(fresh);
+    }
+    if !status.signed_in && status.usage.is_none() {
+        return None;
+    }
+    let usage = status.usage.as_ref();
+    let fetched_at_ms =
+        usage.and_then(|u| oc_antigravity::acp::outcome::parse_rfc3339_utc_ms(&u.checked_at));
+    let windows: Vec<QuotaWindowEntry> = usage
+        .map(|u| {
+            u.windows
+                .iter()
+                .map(|w| QuotaWindowEntry {
+                    id: w.id.clone(),
+                    label: w.label.clone(),
+                    group_key: Some(format!("acp:{:?}", w.kind).to_ascii_lowercase()),
+                    unit: "percent".to_owned(),
+                    limit: Some(100.0),
+                    used: Some(w.used_percent),
+                    remaining: Some((100.0 - w.used_percent).clamp(0.0, 100.0)),
+                    used_percent: Some(w.used_percent),
+                    remaining_percent: Some((100.0 - w.used_percent).clamp(0.0, 100.0)),
+                    limited: Some(w.used_percent >= 100.0),
+                    reset_at_ms: w
+                        .resets_at
+                        .as_deref()
+                        .and_then(oc_antigravity::acp::outcome::parse_rfc3339_utc_ms),
+                    reset_label: w.resets_at.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let report_status = if !status.signed_in {
+        "not_connected"
+    } else if usage.is_some_and(|u| u.available) {
+        "ok"
+    } else {
+        "unavailable"
+    }
+    .to_owned();
+
+    Some(ProviderQuotaEntry {
+        provider_id: "antigravity-acp".to_owned(),
+        name: "Google Antigravity (ACP)".to_owned(),
+        connected: status.signed_in,
+        connection_source: if status.signed_in {
+            "acp".to_owned()
+        } else {
+            "none".to_owned()
+        },
+        capability: QuotaCapability::LiveApi,
+        capability_note: Some(
+            "Reads official `agy usage --json` buckets inside an isolated ACP profile.".to_owned(),
+        ),
+        status: report_status,
+        fetched_at_ms,
+        cached: Some(!force_refresh),
+        has_management_key: None,
+        management_key_source: None,
+        key_label: status.version.map(|v| format!("agy {v}")),
+        rate_limit_rule: None,
+        windows,
+        balances: Vec::new(),
+        spend_summary: None,
+        rate_limit: None,
+        accounts: Vec::new(),
+        keys: Vec::new(),
+        local_usage: None,
+        warnings: Vec::new(),
+        error: usage.and_then(|u| (!u.available).then(|| u.message.clone()).flatten()),
+    })
+}
+
 /// Percent windows across the pool's **usable** accounts.
 ///
 fn antigravity_group_rank(k: &str) -> usize {

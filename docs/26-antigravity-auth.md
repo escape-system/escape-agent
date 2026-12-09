@@ -8,6 +8,11 @@
 > opt-in (`OC_ALLOW_ANTIGRAVITY_OAUTH=1` or `antigravity.allow_legacy_consumer_oauth = true`).
 > For autonomous harness usage, use Paid Gemini Developer API (`google`), Vertex AI ADC
 > (`google-vertex`), OpenRouter, Anthropic, or inverted human-driven `opencode mcp`.
+>
+> **ToS-safe Antigravity integration now lives in
+> [31-antigravity-acp.md](31-antigravity-acp.md)**: the official `agy acp` runtime
+> runs as a child process and `oc-antigravity::acp` speaks ACP to it, so OAuth
+> tokens never leave the runtime and its agent loop is never replaced by ours.
 
 Architecture and interface contract for `oc-antigravity`, the native Rust port of
 `opencode-antigravity-auth` for `opencode-rust`.

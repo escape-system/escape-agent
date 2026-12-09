@@ -32,7 +32,9 @@ fi
 echo "building web app from $upstream"
 cd "$upstream"
 
-bun install --frozen-lockfile
+# Lifecycle scripts of dependencies never run during the release build: the
+# lockfile pins the tree and the build must not execute arbitrary install hooks.
+bun install --frozen-lockfile --ignore-scripts
 bun run --filter @opencode/app build
 
 if [ ! -d "$upstream/packages/app/dist" ]; then

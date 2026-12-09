@@ -1,13 +1,10 @@
 import type { SessionUserActions } from "@opencode/session-ui/message"
-import type { ShellOutputInput } from "@opencode/client/promise"
-import { getFilename, sameDirectory } from "@opencode/util/path"
+import { getFilename } from "@opencode/util/path"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scroll-view"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
-import { Composer } from "@/composer/composer"
-import { VoiceComposer } from "@/voice/composer"
+import { createEffect, createMemo, on, onCleanup, onMount, type Accessor } from "solid-js"
 import { useComposerState } from "@/composer/persistence"
 import { createComposerControls } from "@/composer/selection"
 import { setCursorPosition } from "@/composer/editor/dom"
@@ -17,7 +14,6 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { showToast } from "@/shell/notifications/toast"
-import { errorMessage } from "@/shell/layout/helpers"
 import { useLocal } from "@/providers/models/selection"
 import { usePlatform } from "@/runtime/platform/platform"
 import { uuid } from "@/runtime/persistence/uuid"
@@ -34,30 +30,12 @@ import { syncPromptModel } from "../session-model-helpers"
 import type { SessionTimelineInteraction } from "../timeline/interaction"
 import { createSessionRevert } from "../revert"
 import { useSessionFork } from "../fork"
-import { SessionComposerRegion } from "./session-composer-region"
-import { createSessionComposerController, type SessionComposerController } from "./controller"
-import { SessionQueuePanel } from "./queue-panel"
-import { SessionActivityChips, type SessionActivityItem } from "./activity-chips"
-import { SessionComposerLane, useComposerLaneAlignment } from "./composer-lane"
-import { SessionTodoPill } from "./todo-pill"
-import { sessionTodos, todoFinished } from "./todos"
-import { useOpenSessionRoute } from "../session-identity-header"
+import { createSessionComposerController } from "./controller"
 import { resolveSessionComposerSelection } from "./selection"
-import { composerModelLabelKey, composerModelLabels, composerProviderName } from "@/composer/model-label"
-import { useProviders } from "@/providers/catalog/providers"
-import { useIntegrations } from "@/providers/catalog/integrations"
-import { listProviderKeys, resolveIntegrationForProvider, resolveSubagentKeyLabel } from "@/providers/models/keys"
-import { useModelsRegistry } from "@/settings/models/api"
-import { SubagentBar } from "./subagent-bar"
-import { createPeerFeed } from "../agent-panels/agent-events"
-import { SessionGoalChip } from "../agent-panels/goal-chip"
-import { SessionLanePill } from "../agent-panels/lane-pill"
-import { SessionPeerDrawer } from "../agent-panels/peer-drawer"
 import { createSessionRequestModel } from "../requests/model"
 import type { Region } from "@/runtime/plugin/panels"
-import { SessionLocationMissing } from "./location-missing"
-import { SessionPluginPills } from "./plugin-pills"
-import type { MountedSession, SessionScreen } from "@opencode/plugin/gui"
+
+export { ActiveSessionComposerRegion } from "./active-region"
 
 export function createActiveSessionRegion(input: {
   session: SessionModel
@@ -426,267 +404,3 @@ export function createActiveSessionRegion(input: {
 
 export type ActiveSessionRegionModel = ReturnType<typeof createActiveSessionRegion>
 
-export function ActiveSessionComposerRegion(props: {
-  session: SessionModel
-  /** The routed session as plugins see it, for their composer pills. */
-  view: Accessor<MountedSession>
-  screen: SessionScreen
-  model: SessionComposerController
-  suggestionBoundary: () => HTMLElement | undefined
-  onReveal: (target: string) => void
-}) {
-  const location = useWorkspaceLocation()
-  const data = useData()
-  const server = useServerSDK()
-  const language = useLanguage()
-  const openRoute = useOpenSessionRoute()
-
-  // Peer messages and the lane pill are session-scoped: they follow the routed
-  // session, not the open tab.
-  const sessionID = () => props.session.data.info()?.id
-  const peerSessionID = () => (props.session.data.isChild() ? sessionID() : undefined)
-  const peerFeed = createPeerFeed(peerSessionID)
-  const [peersOpen, setPeersOpen] = createSignal(false)
-
-  // Only the server's LocationNotFoundError for the session's own Location replaces the composer.
-  const missing = createMemo(() => {
-    const ref = location().missing
-    const info = props.session.data.info()
-
-    if (!ref || !info || !sameDirectory(info.location.directory, ref.directory)) return
-
-    return { directory: info.location.directory, sessionID: info.id, projectID: info.projectID }
-  })
-
-  // Subagents count while their session runs, or while their blocking call waits for its child session.
-  const subagents = createMemo<SessionActivityItem[]>(() =>
-    props.model.region.state.background.subagents().map((task) => ({
-      ...task,
-      agent: task.agent ?? (task.sessionID ? data.session.get(task.sessionID)?.agent : undefined),
-      key: task.id,
-      target: task.partID ?? task.id,
-    })),
-  )
-
-  const shells = createMemo<SessionActivityItem[]>(() =>
-    props.model.region.state.background
-      .tasks()
-      .flatMap((task) => (task.type === "shell" ? [{ ...task, key: task.id, target: task.id }] : [])),
-  )
-
-  const alignment = useComposerLaneAlignment()
-  const todos = createMemo(() => sessionTodos(props.session.history.messages(), props.session.data.revertMessageID()))
-  // Like the old dock: the plan shows while the turn runs and still has work left, so stale todos never linger.
-
-  const todosVisible = () =>
-    todoEnabled() && props.session.data.working() && todos().length > 0 && !todos().every(todoFinished)
-  // Matches the server: the highest-priority document that sets `experimental` decides. Migrated V1 sessions keep their
-  // old `todowrite` calls, so without this check their last plan would come back.
-
-  const todoEnabled = () =>
-    data.location.config
-      .list({ directory: location().directory })
-      ?.flatMap((entry) => (entry.type === "document" && entry.info.experimental ? [entry.info.experimental] : []))
-      .at(-1)?.todo === true
-
-  const open = (item: SessionActivityItem) => {
-    const current = props.session.identity.params.id
-
-    if (!current) return
-
-    if (item.sessionID) return openRoute(current, item.sessionID)
-
-    // A starting subagent call has no session yet, so it lives in this timeline.
-    props.onReveal(item.target)
-  }
-
-  const stop = (item: SessionActivityItem) => {
-    const request = item.sessionID
-      ? server.api.session.interrupt({ sessionID: item.sessionID })
-      : server.api.shell.remove({
-          id: item.target,
-          location: { directory: data.shell.get(item.target)?.location.directory ?? location().directory },
-        })
-
-    return request.then(
-      () => true,
-      (error) => {
-        showToast({
-          title: language.t("common.requestFailed"),
-          description: errorMessage(error, language.t("common.requestFailed")),
-        })
-
-        return false
-      },
-    )
-  }
-
-  const shell = {
-    get directory() {
-      return location().directory
-    },
-    output: (input: ShellOutputInput) => server.api.shell.output(input),
-    ended: (id: string) =>
-      server.api.shell.get({ id, location: { directory: location().directory } }).then(
-        (response) => ({
-          status: response.data.status === "running" ? ("killed" as const) : response.data.status,
-          exit: response.data.exit,
-          completed: response.data.time.completed,
-        }),
-        () => undefined,
-      ),
-  }
-
-  const providers = useProviders(() => props.session.data.info()?.location.directory)
-  const integrations = useIntegrations(() => props.session.data.info()?.location.directory)
-  const registry = useModelsRegistry()
-
-  const modelLabels = createMemo(() =>
-    composerModelLabels(
-      providers.all(),
-      providers.connected().map((provider) => provider.id),
-    ),
-  )
-
-  const subagentModel = () => {
-    const ref =
-      props.session.data.info()?.model ??
-      props.session.history.messages().findLast((message) => message.type === "assistant")?.model
-
-    if (!ref) return
-    const label = modelLabels().get(composerModelLabelKey(ref.providerID, ref.id))
-    const provider = providers.all().get(ref.providerID)
-    const integration = resolveIntegrationForProvider(integrations.list(), {
-      providerID: ref.providerID,
-      integrationID: provider?.integrationID,
-    })
-    const keyHealth = registry.query.data?.available ? registry.query.data.registry.keyHealth : undefined
-    const keys = listProviderKeys({
-      integration,
-      providerID: ref.providerID,
-      providerName: provider?.name,
-      keyHealth,
-    })
-    const key = resolveSubagentKeyLabel({ credentialID: ref.credentialID, keys })
-
-    return {
-      provider: label
-        ? label.provider
-        : composerProviderName(
-            ref.providerID,
-            providers.all(),
-            providers.connected().map((provider) => provider.id),
-          ),
-      name: label?.model ?? ref.id,
-      variant: ref.variant,
-      key,
-    }
-  }
-
-  const subagentStatus = () => {
-    if (props.session.data.working()) return "running"
-
-    return props.session.data.info()?.outcome
-  }
-
-  return (
-    <>
-      <SessionComposerRegion
-        controller={props.model.region}
-        subagent={
-          <Show when={props.session.data.info()}>
-            {(info) => (
-              <SubagentBar
-                agent={info().agent}
-                model={subagentModel()}
-                status={subagentStatus()}
-                started={info().time.created}
-                ended={subagentStatus() === "running" ? undefined : (info().time.idle ?? info().time.updated)}
-                onBack={props.model.region.openParent}
-                lane={
-                  <Show when={info().id}>
-                    {(id) => <SessionLanePill sessionID={id()} />}
-                  </Show>
-                }
-                peer={{
-                  count: peerFeed.unread,
-                  queued: () => peerFeed.queued().length,
-                  open: peersOpen,
-                  onOpen: () => setPeersOpen((value) => !value),
-                }}
-              />
-            )}
-          </Show>
-        }
-        above={
-          <>
-            <Show when={!missing() && !props.session.data.isChild()}>
-              <SessionComposerLane>
-                <Show when={sessionID()} keyed>
-                  {(id) => (
-                    <>
-                      <SessionGoalChip sessionID={id} />
-                      <SessionLanePill sessionID={id} />
-                    </>
-                  )}
-                </Show>
-                <SessionActivityChips
-                  subagents={subagents()}
-                  shells={shells()}
-                  shell={shell}
-                  onOpen={open}
-                  onStop={stop}
-                  onEmpty={props.model.region.focusPrompt}
-                />
-                <Show when={todosVisible()}>
-                  <SessionTodoPill todos={todos()} />
-                </Show>
-                <SessionPluginPills session={props.view()} screen={props.screen} alignment={alignment} />
-              </SessionComposerLane>
-              <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />
-            </Show>
-          </>
-        }
-        composer={
-          <Show
-            when={missing()}
-            keyed
-            fallback={
-              // The container for the composer's `cqw` caps: only the composer re-evaluates as a panel beside it
-              // animates the chat's width.
-              <div class="@container">
-                <VoiceComposer session={props.session.data.info()}>
-                  <Composer
-                    model={props.model.composer}
-                    borderUnderlay
-                    readOnly={props.model.queue.undoing()}
-                    suggestionBoundary={props.suggestionBoundary}
-                  />
-                </VoiceComposer>
-              </div>
-            }
-          >
-            {(current) => (
-              <SessionLocationMissing
-                sessionID={current.sessionID}
-                projectID={current.projectID}
-                directory={current.directory}
-              />
-            )}
-          </Show>
-        }
-      />
-      {/* A child session's peer drawer floats over the timeline, so it is a sibling of the composer dock. */}
-      <Show when={sessionID()} keyed>
-        {(id) => (
-          <SessionPeerDrawer
-            sessionID={id}
-            feed={peerFeed}
-            open={peersOpen()}
-            onClose={() => setPeersOpen(false)}
-          />
-        )}
-      </Show>
-    </>
-  )
-}

@@ -37,7 +37,7 @@ design is documented first; code follows the docs.
 | `oc-store` | 1 | SQLite schema/repos/event log/seq |
 | `oc-config` | 1 | discovery/JSONC/merge/permissions/agents |
 | `oc-llm` | 2 | catalog + OpenAI/Anthropic/Gemini streaming |
-| `oc-antigravity` | 3 | Antigravity OAuth, multi-account pool, Cloud Code gateway, transforms |
+| `oc-antigravity` | 3 | Antigravity OAuth, multi-account pool, Cloud Code gateway, transforms; ACP control-plane & isolated multi-profile pool (`acp/`, ToS-safe path) |
 | `oc-tools` | 2 | read/write/edit/patch/glob/grep/shell |
 | `oc-mcp` | 3 | stdio + streamable HTTP client, tools/resources |
 | `oc-lsp` | 3 | supervisor, diagnostics, tool operations |
@@ -70,7 +70,9 @@ while mediating completions/retries/`roster` and reporting back to `peerID`, ass
 healthy keys and verified models, awaits batches cleanly via `roster(wait_all=true)`, and
 delegates builds/tests without holding direct `shell`/edit tools), `builder` (subagent — dedicated compile, lint, check, test,
 and benchmark runner serialized via workspace `lane`/shell, read-only on source files,
-never edits code), plus the hidden system agents `compaction`, `title`, `summary`.
+never edits code), `heavy` (subagent — whole-file reader with 120 step budget and untruncated `read` default, gated by `flags.heavy.enabled`), plus the hidden system agents `compaction`, `title`, `summary`.
+
+Execution flags (`SessionFlags` via `GET`/`PUT /api/session/{sid}/flags` and `/complex`, `/basic`, `/heavy` slash commands): `flags.complex.{enabled, level: 0..=4, maxDepth?}` controls graded tree depth (`maxDepth = level + 1`) and Level ≥ 2 root tool delegation, while `flags.heavy.{enabled, primary}` toggles `heavy` subagent spawning and promotes primary/root agents to whole-file untruncated `read` mode (keeping direct `read`/`glob`/`grep` open on root even under Complex Level ≥ 2).
 
 Legacy ids are aliases, normalized at config load and wherever a stored or
 requested agent id is resolved (session rows, spawn targets, observer):

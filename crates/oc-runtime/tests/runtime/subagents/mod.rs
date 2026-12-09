@@ -7,6 +7,7 @@ use oc_store::{MessageQuery, Order, Store};
 use serde_json::Value;
 
 mod coordinator;
+mod flags_heavy;
 mod lifecycle;
 mod messaging;
 mod models_keys;

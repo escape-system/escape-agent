@@ -14,30 +14,35 @@ use super::source::{
 // v1 -> v2 conversion
 // ---------------------------------------------------------------------------
 
+pub(super) fn convert_provider_v1(
+    key: String,
+    provider: SourceProvider,
+) -> (String, SourceProvider) {
+    let npm = provider.npm.clone().unwrap_or_default();
+    let provider_api = provider.api.clone().unwrap_or_default();
+    let models = provider
+        .models
+        .0
+        .into_iter()
+        .map(|(id, model)| convert_model_v1(id, model, &npm, &provider_api))
+        .collect();
+    (
+        key,
+        SourceProvider {
+            id: provider.id,
+            name: provider.name,
+            env: provider.env,
+            npm: None,
+            api: None,
+            models: Ordered(models),
+        },
+    )
+}
+
 pub(super) fn to_v2(providers: Vec<(String, SourceProvider)>) -> Vec<(String, SourceProvider)> {
     providers
         .into_iter()
-        .map(|(key, provider)| {
-            let npm = provider.npm.clone().unwrap_or_default();
-            let provider_api = provider.api.clone().unwrap_or_default();
-            let models = provider
-                .models
-                .0
-                .into_iter()
-                .map(|(id, model)| convert_model_v1(id, model, &npm, &provider_api))
-                .collect();
-            (
-                key,
-                SourceProvider {
-                    id: provider.id,
-                    name: provider.name,
-                    env: provider.env,
-                    npm: None,
-                    api: None,
-                    models: Ordered(models),
-                },
-            )
-        })
+        .map(|(key, provider)| convert_provider_v1(key, provider))
         .collect()
 }
 

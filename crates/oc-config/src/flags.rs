@@ -1,0 +1,403 @@
+//! Session & runtime flag policy (`flags.complex`, `flags.heavy`).
+//!
+//! Replaces the ad-hoc `/complex` / `/basic` boolean with structured, gradable
+//! flags that govern multi-level subagent orchestration depth, tool access on
+//! the root session, `heavy` subagent availability, and primary Heavy mode
+//! (whole-file untruncated reading + extended reasoning budget on main agents).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Highest supported grading level for `flags.complex.level`.
+pub const MAX_COMPLEX_LEVEL: u8 = 4;
+/// Default level activated when `complex` is toggled on without an explicit grade.
+pub const DEFAULT_COMPLEX_LEVEL: u8 = 2;
+/// Hard ceiling accepted for an explicit `maxDepth` override.
+pub const MAX_OVERRIDE_DEPTH: u32 = 10;
+
+/// Multi-agent orchestration flag + level grading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComplexFlag {
+    pub enabled: bool,
+    pub level: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+}
+
+impl ComplexFlag {
+    /// Normalize level/enabled consistency (`0` iff disabled, `1..=4` when enabled).
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
+        if self.enabled {
+            self.level = if self.level == 0 {
+                DEFAULT_COMPLEX_LEVEL
+            } else {
+                self.level.clamp(1, MAX_COMPLEX_LEVEL)
+            };
+        } else {
+            self.level = 0;
+        }
+        if let Some(depth) = self.max_depth {
+            self.max_depth = Some(depth.clamp(1, MAX_OVERRIDE_DEPTH));
+        }
+        self
+    }
+
+    /// Effective hierarchy depth limit for this flag state.
+    #[must_use]
+    pub fn effective_max_depth(self) -> u32 {
+        if let Some(override_depth) = self.max_depth {
+            return override_depth.clamp(1, MAX_OVERRIDE_DEPTH);
+        }
+        if !self.enabled {
+            return 1;
+        }
+        match self.level.clamp(1, MAX_COMPLEX_LEVEL) {
+            1 => 2,
+            2 => 3,
+            3 => 4,
+            _ => 5,
+        }
+    }
+
+    /// Recommended concurrent child limit per session for this complex grade.
+    #[must_use]
+    pub fn effective_max_children(self) -> Option<u32> {
+        if !self.enabled {
+            return None;
+        }
+        Some(match self.level.clamp(1, MAX_COMPLEX_LEVEL) {
+            1 => 32,
+            2 => 64,
+            3 => 96,
+            _ => 128,
+        })
+    }
+
+    /// Recommended subagent turn timeout floor in seconds.
+    #[must_use]
+    pub fn effective_timeout_secs(self) -> Option<u64> {
+        if !self.enabled {
+            return None;
+        }
+        Some(match self.level.clamp(1, MAX_COMPLEX_LEVEL) {
+            1 => 1800,
+            2 => 3600,
+            3 => 5400,
+            _ => 7200,
+        })
+    }
+
+    /// Whether root primary sessions should delegate direct file/shell tools in
+    /// favor of `organizer` / worker subagents (level >= 2).
+    #[must_use]
+    pub fn restricts_root_tools(self) -> bool {
+        self.enabled && self.level >= 2
+    }
+}
+
+/// Heavy whole-file reading & deep-execution mode flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeavyFlag {
+    /// Whether `heavy` subagent workers are enabled for spawning/delegation.
+    pub enabled: bool,
+    /// Whether the main/primary session itself operates in Heavy mode (whole-file
+    /// reads, extended step budget, and retained read access even under complex >= 2).
+    pub primary: bool,
+}
+
+impl Default for HeavyFlag {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            primary: false,
+        }
+    }
+}
+
+/// Effective execution flags resolved from config defaults + session metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFlags {
+    pub complex: ComplexFlag,
+    pub heavy: HeavyFlag,
+}
+
+/// Partial update accepted by `PUT /api/session/{id}/flags`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionFlagsPatch {
+    #[serde(default)]
+    pub complex: Option<ComplexFlagPatch>,
+    #[serde(default)]
+    pub heavy: Option<HeavyFlagPatch>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComplexFlagPatch {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub level: Option<u8>,
+    #[serde(default)]
+    pub max_depth: Option<Option<u32>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeavyFlagPatch {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub primary: Option<bool>,
+}
+
+impl SessionFlags {
+    /// Resolve flags by layering `config.merged()` defaults with session/root
+    /// `metadata` (`flags` + legacy `subagentMode` / `maxDepth`).
+    #[must_use]
+    pub fn resolve(metadata: Option<&Value>, merged_config: &Value) -> Self {
+        let mut flags = Self::from_config(merged_config);
+        if let Some(meta) = metadata {
+            flags.apply_metadata(meta);
+        }
+        flags.normalized()
+    }
+
+    /// Resolve global defaults from a merged config document.
+    #[must_use]
+    pub fn from_config(merged: &Value) -> Self {
+        let mut flags = Self::default();
+        if let Some(mode) = merged
+            .pointer("/subagents/mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+        {
+            if mode.eq_ignore_ascii_case("complex") {
+                flags.complex.enabled = true;
+                flags.complex.level = DEFAULT_COMPLEX_LEVEL;
+            } else if mode.eq_ignore_ascii_case("basic") {
+                flags.complex.enabled = false;
+                flags.complex.level = 0;
+            }
+        }
+        if let Some(heavy_default) = merged.pointer("/subagents/heavy").and_then(Value::as_bool) {
+            flags.heavy.enabled = heavy_default;
+        }
+        if let Some(config_flags) = merged.get("flags") {
+            flags.apply_flags_object(config_flags);
+        }
+        flags.normalized()
+    }
+
+    /// Resolve flags by layering `config.merged()` defaults with an optional
+    /// metadata map (avoids cloning a `Map` into `Value::Object`).
+    #[must_use]
+    pub fn resolve_map(metadata: Option<&Map<String, Value>>, merged_config: &Value) -> Self {
+        let mut flags = Self::from_config(merged_config);
+        if let Some(meta) = metadata {
+            flags.apply_metadata_map(meta);
+        }
+        flags.normalized()
+    }
+
+    /// Overlay one session metadata object (handles both structured `flags` and
+    /// legacy `subagentMode` / `maxDepth` keys).
+    pub fn apply_metadata(&mut self, metadata: &Value) {
+        if let Some(map) = metadata.as_object() {
+            self.apply_metadata_map(map);
+        }
+    }
+
+    pub fn apply_metadata_map(&mut self, metadata: &Map<String, Value>) {
+        if let Some(mode) = metadata
+            .get("subagentMode")
+            .or_else(|| metadata.get("mode"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+        {
+            if mode.eq_ignore_ascii_case("complex") {
+                self.complex.enabled = true;
+                if self.complex.level == 0 {
+                    self.complex.level = DEFAULT_COMPLEX_LEVEL;
+                }
+            } else if mode.eq_ignore_ascii_case("basic") {
+                self.complex.enabled = false;
+                self.complex.level = 0;
+            }
+        }
+        if let Some(depth) = metadata
+            .get("maxDepth")
+            .or_else(|| metadata.get("max_depth"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        {
+            self.complex.max_depth = Some(depth.clamp(1, MAX_OVERRIDE_DEPTH));
+        }
+        if let Some(flags_obj) = metadata.get("flags") {
+            self.apply_flags_object(flags_obj);
+        }
+        *self = self.normalized();
+    }
+
+    fn apply_flags_object(&mut self, flags_obj: &Value) {
+        if let Some(complex) = flags_obj.get("complex").and_then(Value::as_object) {
+            if let Some(enabled) = complex.get("enabled").and_then(Value::as_bool) {
+                self.complex.enabled = enabled;
+                if enabled && self.complex.level == 0 {
+                    self.complex.level = DEFAULT_COMPLEX_LEVEL;
+                }
+            }
+            if let Some(level) = complex
+                .get("level")
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+            {
+                if level == 0 {
+                    self.complex.enabled = false;
+                    self.complex.level = 0;
+                } else {
+                    self.complex.enabled = true;
+                    self.complex.level = level.clamp(1, MAX_COMPLEX_LEVEL);
+                }
+            }
+            if let Some(raw_depth) = complex.get("maxDepth").or_else(|| complex.get("max_depth")) {
+                if raw_depth.is_null() {
+                    self.complex.max_depth = None;
+                } else if let Some(depth) = raw_depth.as_u64().and_then(|v| u32::try_from(v).ok()) {
+                    self.complex.max_depth = Some(depth.clamp(1, MAX_OVERRIDE_DEPTH));
+                }
+            }
+        }
+        if let Some(heavy) = flags_obj.get("heavy").and_then(Value::as_object) {
+            if let Some(enabled) = heavy.get("enabled").and_then(Value::as_bool) {
+                self.heavy.enabled = enabled;
+            }
+            if let Some(primary) = heavy.get("primary").and_then(Value::as_bool) {
+                self.heavy.primary = primary;
+            }
+        }
+    }
+
+    /// Apply an explicit HTTP/UI patch onto this flag state.
+    pub fn apply_patch(&mut self, patch: &SessionFlagsPatch) {
+        if let Some(complex) = &patch.complex {
+            if let Some(enabled) = complex.enabled {
+                self.complex.enabled = enabled;
+                if enabled && complex.level.is_none() && self.complex.level == 0 {
+                    self.complex.level = DEFAULT_COMPLEX_LEVEL;
+                }
+                if !enabled {
+                    self.complex.max_depth = None;
+                }
+            }
+            if let Some(level) = complex.level {
+                if level == 0 {
+                    self.complex.enabled = false;
+                    self.complex.level = 0;
+                    self.complex.max_depth = None;
+                } else {
+                    self.complex.enabled = true;
+                    self.complex.level = level.clamp(1, MAX_COMPLEX_LEVEL);
+                    self.complex.max_depth = None;
+                }
+            }
+            if let Some(max_depth) = complex.max_depth {
+                self.complex.max_depth = max_depth.map(|d| d.clamp(1, MAX_OVERRIDE_DEPTH));
+            }
+        }
+        if let Some(heavy) = &patch.heavy {
+            if let Some(enabled) = heavy.enabled {
+                self.heavy.enabled = enabled;
+            }
+            if let Some(primary) = heavy.primary {
+                self.heavy.primary = primary;
+            }
+        }
+        *self = self.normalized();
+    }
+
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        Self {
+            complex: self.complex.normalized(),
+            heavy: self.heavy,
+        }
+    }
+
+    /// Project canonical `flags`, legacy `subagentMode`, and `maxDepth` onto a
+    /// session metadata map so all subsystems stay synchronized.
+    pub fn write_metadata(&self, metadata: &mut Map<String, Value>) {
+        let norm = self.normalized();
+        metadata.insert("flags".to_owned(), json!(norm));
+        metadata.insert(
+            "subagentMode".to_owned(),
+            Value::String(if norm.complex.enabled {
+                "complex".to_owned()
+            } else {
+                "basic".to_owned()
+            }),
+        );
+        metadata.insert(
+            "maxDepth".to_owned(),
+            json!(norm.complex.effective_max_depth()),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_config_legacy_and_structured_flags() {
+        let config = json!({
+            "subagents": { "mode": "complex", "heavy": false },
+            "flags": { "heavy": { "primary": true } }
+        });
+        let base = SessionFlags::resolve(None, &config);
+        assert!(base.complex.enabled);
+        assert_eq!(base.complex.level, 2);
+        assert!(!base.heavy.enabled);
+        assert!(base.heavy.primary);
+
+        let override_meta = json!({
+            "flags": {
+                "complex": { "enabled": true, "level": 4 },
+                "heavy": { "enabled": true, "primary": false }
+            }
+        });
+        let resolved = SessionFlags::resolve(Some(&override_meta), &config);
+        assert_eq!(resolved.complex.level, 4);
+        assert_eq!(resolved.complex.effective_max_depth(), 5);
+        assert!(resolved.heavy.enabled);
+        assert!(!resolved.heavy.primary);
+    }
+
+    #[test]
+    fn patch_syncs_legacy_metadata_and_clears_stale_max_depth() {
+        let mut flags = SessionFlags::default();
+        flags.complex.max_depth = Some(7);
+        flags.apply_patch(&SessionFlagsPatch {
+            complex: Some(ComplexFlagPatch {
+                enabled: Some(true),
+                level: Some(3),
+                max_depth: None,
+            }),
+            heavy: Some(HeavyFlagPatch {
+                enabled: Some(true),
+                primary: Some(true),
+            }),
+        });
+        assert_eq!(flags.complex.effective_max_depth(), 4);
+        let mut meta = Map::new();
+        flags.write_metadata(&mut meta);
+        assert_eq!(meta["subagentMode"], "complex");
+        assert_eq!(meta["maxDepth"], 4);
+        assert_eq!(meta["flags"]["complex"]["level"], 3);
+        assert_eq!(meta["flags"]["heavy"]["primary"], true);
+    }
+}

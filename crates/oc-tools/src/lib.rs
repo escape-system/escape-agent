@@ -68,6 +68,9 @@ pub struct ToolContext {
     /// detached helpers (the subagent wait does) uses it to stop them instead
     /// of orphaning work when the caller drops the tool future.
     pub cancel: Option<CancellationToken>,
+    /// Read files completely without default 50 KB / 2000-line pagination when
+    /// `offset` and `limit` are omitted (heavy agent / primary heavy mode).
+    pub whole_read: bool,
 }
 
 /// Result of a successful tool call.

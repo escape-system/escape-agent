@@ -73,7 +73,7 @@ fi
 # ── 3. Install dependencies ────────────────────────────────────────────
 info "Installing dependencies (this may take a minute) ..."
 cd "$OPENCODE_SRC"
-bun install --frozen-lockfile 2>/dev/null || bun install
+bun install --frozen-lockfile --ignore-scripts 2>/dev/null || bun install --ignore-scripts
 
 # ── 4. Build (current platform only) ──────────────────────────────────
 info "Building opencode for current platform ..."

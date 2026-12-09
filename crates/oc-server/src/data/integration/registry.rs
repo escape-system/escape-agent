@@ -133,6 +133,28 @@ fn provider_rows(state: &AppState) -> Vec<IntegrationRow> {
             ),
         });
     }
+    if state.antigravity_acp().is_some() && rows.iter().all(|row| row.id != "antigravity-acp") {
+        rows.push(IntegrationRow {
+            id: "antigravity-acp".to_owned(),
+            name: "Google Antigravity (ACP)".to_owned(),
+            metadata: Some(json!({
+                "tosSafe": true,
+                "controlPlaneRoute": "/api/antigravity/acp"
+            })),
+            methods: vec![
+                json!({
+                    "id": "oauth-personal",
+                    "type": "oauth",
+                    "label": "Google account (Antigravity ACP)"
+                }),
+                json!({
+                    "id": "gemini-api-key",
+                    "type": "key",
+                    "label": "Gemini API key"
+                }),
+            ],
+        });
+    }
     rows
 }
 

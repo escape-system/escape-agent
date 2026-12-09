@@ -416,6 +416,7 @@ async fn mcp_adapter_schema_execute_and_provider_snapshot() {
         directory: PathBuf::from("."),
         cwd: PathBuf::from("."),
         cancel: None,
+        whole_read: false,
     };
     let result = adapter
         .execute(
@@ -913,6 +914,7 @@ async fn lsp_edit_diagnostics_hook_and_semantic_oracle_bridge() {
         directory: canon_root.clone(),
         cwd: canon_root,
         cancel: None,
+        whole_read: false,
     };
     let out = oc_tools::code_map::with_semantic_oracle(Some(oracle), async {
         oc_tools::CodeMapTool

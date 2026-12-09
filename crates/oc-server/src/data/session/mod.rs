@@ -12,6 +12,7 @@
 mod bodies;
 mod crud;
 mod events;
+mod flags;
 mod prompt;
 mod run;
 mod select;
@@ -24,6 +25,7 @@ pub use bodies::{
 pub(crate) use crud::project_session;
 pub use crud::{active, create, delete, get, list, patch};
 pub(crate) use events::{notify, publish_enqueued};
+pub use flags::{FlagsBody, get_flags, put_flags};
 pub use prompt::{command, compact, prompt, synthetic};
 pub use run::{background, interrupt};
 pub use select::{move_session, select_agent, select_model};

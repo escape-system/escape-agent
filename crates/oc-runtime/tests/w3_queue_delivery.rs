@@ -299,6 +299,7 @@ impl Harness {
             directory: self.work.clone(),
             cwd: self.work.clone(),
             cancel: None,
+            whole_read: false,
         }
     }
 }

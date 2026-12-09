@@ -7,6 +7,7 @@
 mod cell;
 mod convert;
 mod cost;
+pub mod discovery;
 mod overlay;
 mod reference;
 pub mod refresh;

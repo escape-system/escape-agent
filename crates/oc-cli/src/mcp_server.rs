@@ -125,6 +125,7 @@ impl OpencodeMcpServer {
             directory: self.workspace_root.clone(),
             cwd: self.workspace_root.clone(),
             cancel: None,
+            whole_read: false,
         };
         let shell_cfg = ShellRunConfig {
             sandbox: self.sandbox_mode,

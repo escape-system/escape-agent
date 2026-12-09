@@ -88,7 +88,7 @@ fn find_credential_method<'a>(provider_id: &str, credentials: &'a [Value]) -> Op
     None
 }
 
-pub(super) fn resolve_provider_api_key(
+pub(crate) fn resolve_provider_api_key(
     provider_id: &str,
     catalog: Option<&Catalog>,
     config: Option<&ConfigService>,
@@ -185,7 +185,7 @@ pub(super) fn extract_credential_secret(value: &Value) -> Option<String> {
     .map(str::to_owned)
 }
 
-pub(super) fn resolve_provider_base_url(
+pub(crate) fn resolve_provider_base_url(
     provider_id: &str,
     catalog: Option<&Catalog>,
     config: Option<&ConfigService>,

@@ -13,6 +13,7 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 http.workspace = true
@@ -20,9 +21,11 @@ jsonc-parser.workspace = true
 oc-llm.workspace = true
 oc-store.workspace = true
 oc-tools.workspace = true
+oc-types.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -31,9 +34,15 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[bin]]
+name = "fake_acp_agent"
+path = "src/bin/fake_acp_agent.rs"
+test = false
 
 [lints]
 workspace = true

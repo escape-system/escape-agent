@@ -14,6 +14,7 @@ pub(super) const PREWARM_TTL_MS: i64 = 10_000;
 pub(crate) struct WarmCallerData {
     pub(crate) parent: oc_subagents::SessionNode,
     pub(crate) parent_info: oc_types::SessionInfo,
+    pub(crate) flags: oc_config::SessionFlags,
     pub(crate) settings: SubagentSettings,
     pub(crate) available_agents: Vec<String>,
     pub(crate) primary_only: Vec<String>,

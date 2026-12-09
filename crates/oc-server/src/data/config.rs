@@ -276,11 +276,15 @@ pub async fn commands(
     for (name, description) in [
         (
             "complex",
-            "Switch session to complex 3-level multi-agent orchestrator mode (max_depth = 3)",
+            "Switch session to complex multi-agent orchestrator mode (or pass level/depth or `off`)",
         ),
         (
             "basic",
             "Switch session to basic single-level subagent mode (max_depth = 1)",
+        ),
+        (
+            "heavy",
+            "Toggle Heavy whole-file mode (`on`, `off`, `primary`, `subagent`)",
         ),
     ] {
         if !scoped_commands

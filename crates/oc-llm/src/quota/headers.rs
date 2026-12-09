@@ -120,7 +120,7 @@ pub fn extract_rate_limit(
         || tokens_limit.is_some()
         || tokens_remaining.is_some()
         || retry_after_ms.is_some()
-        || matches!(status, 402 | 429);
+        || status == 429;
 
     if !has_any_limit {
         return None;

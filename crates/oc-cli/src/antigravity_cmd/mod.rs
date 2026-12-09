@@ -6,6 +6,7 @@
 //! quota rendering in [`quota`], account/model formatting in [`format`] and
 //! the `/ag` help text in [`chat`].
 
+pub(crate) mod acp;
 mod auth;
 mod chat;
 mod format;
@@ -20,6 +21,7 @@ use oc_antigravity::AntigravityService;
 use crate::bootstrap::open_store;
 use crate::cli::{AuthArgs, AuthCommand};
 
+use self::acp::run_acp_auth;
 use self::auth::{
     cmd_login_antigravity, cmd_login_api_key, is_antigravity_alias, normalize_provider_name,
     open_antigravity, resolve_auth_directory,
@@ -114,6 +116,7 @@ pub(crate) async fn run_auth(args: AuthArgs) -> anyhow::Result<()> {
             let svc = open_antigravity(&store, &dir).await?;
             cmd_models(&svc, refresh, json_mode).await
         }
+        AuthCommand::Acp { command } => run_acp_auth(&dir, command, json_mode).await,
     }
 }
 

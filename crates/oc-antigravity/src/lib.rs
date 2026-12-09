@@ -3,6 +3,7 @@
 //! grounding tool for `opencode-rust`.
 
 pub mod accounts;
+pub mod acp;
 pub mod auth;
 pub mod config;
 pub mod constants;

@@ -19,6 +19,7 @@ fn ctx(session: &str) -> ToolContext {
         directory: PathBuf::new(),
         cwd: PathBuf::new(),
         cancel: None,
+        whole_read: false,
     }
 }
 

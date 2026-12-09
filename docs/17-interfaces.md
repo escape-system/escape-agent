@@ -189,6 +189,13 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `fetch_provider_quotas`, `parse_reset_timestamp` are re-exported at the
   crate root; `parse_rfc3339_ms`, `default_http_client` and `now_epoch_ms` are
   public but only as `oc_llm::quota::*`.
+- `catalog::discovery` (provider-independent discovery, landed):
+  `DiscoveryApi`/`DiscoveryAuth`/`DiscoveryTarget`/`DiscoveredModels`/
+  `DiscoveryApplied`, `fetch_discovery`, `parse_discovery_body`,
+  `apply_discovered_models`, `is_plausible_discovery`, `discovery_cache_path`,
+  `MAX_DISCOVERY_PAGES`, `DEFAULT_ANTHROPIC_PACKAGE`/`DEFAULT_GEMINI_PACKAGE`/
+  `DEFAULT_OPENROUTER_PACKAGE`. Discovery is additive and never prunes; the
+  contract is in the `## oc-llm` section below.
 - `LlmEvent`/`LlmMessage`/`ToolDef`/`LlmOptions`/`Usage` in `event.rs`;
   `Protocol::Unsupported` for providers not yet implemented.
 - Retries 2s→10s, 10 attempts, jitter ±25% on the exponential term only;
@@ -224,7 +231,9 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
 - `McpConfig::from_value`, `McpClient::{connect, list_tools, call_tool,
   read_resource, get_prompt, ping, shutdown}`, `McpTool` (schema already
   patched with `expectation`, execute strips it), `map_call_result`,
-  `sanitize/effective_name`, `McpStatus`.
+  `sanitize/effective_name` (deterministically hashes `<server>_<tool>` above
+  `MAX_EFFECTIVE_NAME_LEN = 64` chars so LLM APIs never reject long MCP names),
+  `McpStatus`.
 - Transports: stdio + streamable HTTP (+ external `Transport` trait for future
   WS attach). Legacy HTTP+SSE is not implemented. OAuth PKCE helpers exist;
   the host supplies the browser callback and injects credentials.
@@ -459,6 +468,33 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
 - Exposes `GoogleSearchTool` (`google_search`, `oc_tools::Tool`) and V4
   `antigravity-accounts.json` persistence with V1–V3 migration. See
   [doc 26](26-antigravity-auth.md).
+- ACP control plane (`acp`, ToS-safe path, see [doc 31](31-antigravity-acp.md)):
+  - `RuntimeDiscovery::resolve() -> AntigravityRuntime` (configured path →
+    managed runtime → `agy` on PATH, `--version` gate at `MIN_RUNTIME` 1.5.1,
+    `RECOMMENDED_RUNTIME` 1.5.22), `managed_child_env` (strips leaked cloud/key
+    env vars, resolves Linux `SSL_CERT_FILE`), `client_info`.
+  - `RuntimeProcess::{spawn, shutdown, kill}` (process group, EOF → SIGTERM →
+    SIGKILL).
+  - `AcpClient::{connect, connect_with_options, capabilities, auth_methods,
+    subscribe, authenticate, logout, new_session, load_session, resume_session,
+    list_sessions, set_mode, prompt, cancel, close_session, set_config_option,
+    shutdown}` returning typed responses (`write_text_file: false` default for
+    Antigravity so `agy` preserves diff edits).
+  - `AcpClientHandler` trait with `DenyAllClient` (fail-closed default) and
+    `AutoApproveClient`; symlink-aware `confine_path` canonicalizes deepest
+    existing ancestor under session roots; 8 MiB regular-file read cap.
+  - Profile, auth, installer, quirk normalizer, outcome watcher, quota &
+    manager layers: `profile` (isolated `--gemini-dir`/`--app-data-dir`,
+    `AGY_ACP_FORCE_FILE_STORAGE=1`, `SSH_CONNECTION` loopback pin, `BROWSER`
+    suppression, `~/.gemini` config linking, `GetMcpServerStates` polling,
+    `agy acp --login` & OAuth URL validation), `archive` & `install` (explicit
+    Google manifest SHA-512 / ACP Registry SHA-256 installer, ≥ 1.25 GiB check,
+    zip-slip/symlink safe extract, read-only locking), `normalize` &
+    `edit_location` (`ReadRepair`, `update_steps` → plan, non-zero `run_command`
+    → `failed`, `interaction_*`/`ask_question`, pre-edit hunk placement),
+    `outcome` & `usage` (read-only `conversations/<id>.db` error classification,
+    `agy usage --json`), and `AntigravityAcpManager` (multi-session reuse,
+    permission/question round-trips, `escape-agent mcp` bridge).
 
 ### `oc-server` route modules
 Every route group is a module under `crates/oc-server/src/data/` exposing
@@ -469,7 +505,7 @@ pub fn routes() -> axum::Router<crate::AppState>;
 
 plus its handlers. `lib.rs` builds one protected router and `.merge()`s the
 modules (`session_ext`, `shells`, `experimental`, `mcp`, `lsp`, `plugin`,
-`lane`, `observer`, `integration`, `antigravity`, `quotas`, `worktree`), then
+`lane`, `observer`, `integration`, `antigravity`, `antigravity_acp`, `quotas`, `worktree`), then
 applies the auth middleware. Rules:
 
 - a route is registered exactly once; a module never owns a stateful router;
@@ -505,7 +541,8 @@ entry whose link target is missing (or is not a file/directory) is skipped.
 - One cloneable struct; every heavy field is `Option<Arc<…>>` and has a
   `with_*` builder plus accessor: `store`, `config`, `catalog`, `runtime`,
   `observer`, `permissions`, `pty`, `mcp`, `lsp`, `plugins`,
-  `lanes`, `tickets`, `antigravity` (`with_antigravity`/`antigravity`), `llm`
+  `lanes`, `tickets`, `antigravity` (`with_antigravity`/`antigravity`),
+  `antigravity_acp` (`with_antigravity_acp`/`antigravity_acp`), `llm`
   (`with_llm`/`llm`, the shared `SharedLlmClient` whose HTTP pool and captured
   rate-limit headers feed `/api/quotas`). `quota_cache` is not optional: it is
   an always-present `Arc<RwLock<QuotaCache>>` with a crate-private accessor.
@@ -704,7 +741,11 @@ message into one of these kinds (lowercase substring rules, first group wins:
 model unavailable → quota → rate limit → auth → invalid request → `unknown`), and
 the runtime raises `LlmError::Failure { kind, message }` instead of
 `LlmError::Provider` for a known kind. `oc_llm::ModelHealth` remains shared
-with `AppState::model_health()` for explicit control-plane reporting.
+with `AppState::model_health()` for explicit control-plane reporting. Additionally,
+HTTP `402` (empty balance) maps to `QuotaTerminal` without transport retries or
+reset-window rate-limit records (rotating across backup keys only via `KeyPool`),
+and `oc_llm::sniff_image_mime` / `is_svg_mime` identify real `png`/`jpeg`/`gif`/`webp`
+magic bytes so mismatched extensions or SVG payloads never trigger upstream 400s.
 
 ### Event `session.request.envelope` (`oc-types`, `oc-runtime`)
 
@@ -819,7 +860,79 @@ other group (`docs/17` "oc-server route modules"). `PUT /api/config/models`
 stays in `data/config_patch.rs` next to the existing allowlist, and `lib.rs`
 route registration is the integration owner's edit only.
 
+Model acquisition is orchestrated in `crates/oc-server/src/data/model/`: that
+module owns the catalog swap. `prepare_refreshed_catalog` (module-private)
+assembles one generation in the documented order — the `opencode-go`/`nous`
+membership feeds, then generic discovery, then the config `providers` overlay,
+then the Antigravity overlay — and `finalize_refreshed_catalog` (module-private)
+publishes it through `CatalogCell::replace` plus `models-dev.refreshed`.
+`POST /api/model/refresh` goes through that pair, so a discovered id stays
+additive and a manual `providers.<id>.models` entry still wins.
 
+Discovery is exported from the same module with these signatures:
+
+```rust
+pub struct ProviderDiscoveryReport {
+    pub provider_id: String,      // catalog provider the poll targeted
+    pub added: usize,             // ids the catalog did not serve and now does
+    pub skipped_existing: usize,  // ids already served, left untouched
+    pub error: Option<String>,    // why the poll produced nothing; catalog unchanged
+}
+pub async fn discover_provider_models(state: &AppState, catalog: &mut Catalog,
+    use_cache_only: bool) -> Vec<ProviderDiscoveryReport>;
+pub async fn apply_discovery_targets(catalog: &mut Catalog, credentials: &[Value],
+    config: Option<&oc_config::ConfigService>, use_cache_only: bool)
+    -> Vec<ProviderDiscoveryReport>;
+pub async fn apply_discovery_targets_skipping(catalog: &mut Catalog,
+    credentials: &[Value], config: Option<&oc_config::ConfigService>,
+    use_cache_only: bool, skip: &BTreeSet<String>)
+    -> Vec<ProviderDiscoveryReport>;
+```
+
+`discover_provider_models` is the stateful wrapper: it loads the credential rows,
+adds `google` to `skip` while an Antigravity service is attached (that account
+pool owns the provider), then delegates. `apply_discovery_targets` is the
+stateless form the CLI uses; `apply_discovery_targets_skipping` is the shared
+body, and `prepare_refreshed_catalog` is its in-server caller. One provider's
+failure becomes that provider's `error` report and never
+touches the catalog or stops the next target; `use_cache_only` reads the
+per-provider cache and never opens a socket. The rules live in module-private
+helpers: `discovery_targets`, `discovery_target_for`, `discovery_api`,
+`discovery_base_url`, `config_disables_provider`, `discovery_provider_available`
+and `apply_cached_discovery`.
+
+`SPECIALIZED_DISCOVERY_PROVIDERS` (private) lists `opencode`, `opencode-go` and
+`nous`: their feeds are authoritative for membership and do their own pruning, so
+generic discovery never polls them. Two more exceptions: `google-vertex` is
+skipped because its base URL carries `${project}`/`${location}` placeholders the
+discovery path appends to verbatim, and `google` is skipped whenever an
+Antigravity service is attached. A provider is targeted only when a `providers`
+entry, a stored credential row or a non-empty environment variable proves it
+reachable, and neither the catalog activation nor the config document disables it.
+Endpoint shape comes from the provider id and its SDK package, the base URL from
+`providers.<id>.settings.baseURL`/`options.baseURL`, then the catalog, then a
+small well-known table; a keyless poll is attempted only for a local endpoint or
+`openrouter`.
+
+`add_subscription_alias` (private, same module) makes `opencode` and
+`opencode-go` availability mirror each other: the auth flow writes
+`integrationID = "opencode-go"`, so without the alias `GET /api/model` would drop
+every `opencode/*` row and `GET /api/provider/opencode` would answer 404 for a
+connected subscription. The alias only adds a provider that exists in the catalog
+and is not `Disabled`, so it can neither resurrect a disabled provider nor invent
+one; it is not a config key and writes nothing.
+
+Credential material stays in `oc-server`; `oc-llm` only receives `DiscoveryAuth`
+whose `Debug` is redacted. The CLI drives the pass twice
+(`crates/oc-cli/src/bootstrap/`): cache-only inside `open_services` with an
+empty credential slice, so boot never touches the network, and live inside
+`refresh_catalog_once`, which `spawn_catalog_refresh_loop` runs 30 s after boot
+and every 6 h (`refresh::BOOT_DELAY` / `refresh::REFRESH_INTERVAL`); only the
+live pass loads the credential rows. Re-applying the config overlay is not a
+fetch, so a `PUT /api/config/models` never triggers discovery. A failed fetch,
+parse, `401` or `429` skips that provider: the previous catalog keeps being
+served, no new wire event is defined, and only a successful swap publishes
+`models-dev.refreshed`.
 
 `Session.Metadata` is the only open object on the upstream wire
 (`types.ts:65`, `openapi.json:22808-22809`; `Session.Info` itself is closed at
@@ -1046,9 +1159,9 @@ pub enum Effect { Allow, Deny, Ask }
 ```
 
 Must implement: file discovery order, JSONC parse, `{env:}`/`{file:}`, V1
-aliases, agent builtins (engineer/architect/review/general/explore/ui/docs/organizer/builder
+aliases, agent builtins (engineer/architect/review/general/explore/ui/docs/organizer/builder/heavy
 plus the hidden compaction/title/summary; legacy ids build/plan/reviewer
-normalize to engineer/architect/review),
+normalize to engineer/architect/review), `flags::{SessionFlags, ComplexFlag, HeavyFlag}` (`oc-config/src/flags.rs`),
 last-match-wins glob permissions, agent permission composition. Tests for each.
 No network. `ConfigService::load` must not block on well-known/Console; those
 are out of scope in phase 1.
@@ -1152,24 +1265,148 @@ published model appears because the feed lists it, and disappears only when the
 feed stops listing it. `models.hidden` still governs picker visibility per
 `AGENTS.md`.
 
+**Feed bridge (`opencode` → `opencode-go`).** The picker groups by
+`providerID`, and a row the models.dev feed publishes only under `opencode`
+(Zen route `https://opencode.ai/inference/openai/v1`) lands in the "`OpenCode`"
+group even when the connected credential is `opencode-go`. For the narrow,
+explicit list `OPENCODE_GO_FEED_BRIDGE_IDS` (today `muse-ember-1.1-free`, a
+Zen-published free row) `apply_provider_models` mirrors the feed row under
+`opencode-go` — provider id changed, inference origin rewritten onto
+`https://opencode.ai/inference/go/openai/v1`, everything else verbatim — and
+adds the id to the membership set *before* the prune, so it survives while the
+Go list remains the authority for every other id. An id not listed is never
+bridged, and the plausibility gate is decided before any upsert, so a
+truncated list changes nothing, bridge included.
+
+**Provider-independent discovery (`catalog::discovery`).** `opencode-go` and
+`nous` are the two feeds this repository ships with. Every other provider that
+publishes a model list used to need a hand-written `providers.<id>.models`
+overlay; `catalog::discovery` is the generic path. Given a target it fetches the
+provider's list in its native shape, converts the rows to `ModelInfo`, and adds
+only the ids the catalog does not already serve.
+
+```rust
+pub const MAX_DISCOVERY_PAGES: usize = 20;
+pub const DEFAULT_ANTHROPIC_PACKAGE: &str = "@ai-sdk/anthropic";
+pub const DEFAULT_GEMINI_PACKAGE: &str = "@ai-sdk/google";
+pub const DEFAULT_OPENROUTER_PACKAGE: &str = "@opencode/ai/providers/openrouter";
+
+pub enum DiscoveryApi { OpenAiCompatible, OpenRouter, Anthropic, Gemini }
+pub enum DiscoveryAuth {
+    Bearer(Zeroizing<String>),
+    Header { name: String, value: Zeroizing<String> },
+    Query  { name: String, value: Zeroizing<String> },
+}
+pub struct DiscoveryTarget {
+    pub provider_id: String,
+    pub api: DiscoveryApi,
+    pub base_url: String,                 // inference URL; discovery appends its own path
+    pub package: Option<String>,          // SDK package used to synthesize a bare route
+    pub auth: Option<DiscoveryAuth>,
+    pub extra_headers: Vec<(String, String)>,
+}
+impl DiscoveryTarget {
+    pub fn new(provider_id: impl Into<String>, api: DiscoveryApi,
+        base_url: impl Into<String>) -> Self;
+    pub fn with_package(self, package: impl Into<String>) -> Self;
+    pub fn with_auth(self, auth: DiscoveryAuth) -> Self;
+    pub fn with_header(self, name: impl Into<String>,
+        value: impl Into<String>) -> Self;
+}
+pub struct DiscoveredModels { pub raw_body: String, pub models: Vec<ModelInfo> }
+pub struct DiscoveryApplied { pub added: usize, pub skipped_existing: usize }
+
+pub async fn fetch_discovery(client: &Client, target: &DiscoveryTarget)
+    -> Result<DiscoveredModels, LlmError>;
+pub fn parse_discovery_body(body: &str, target: &DiscoveryTarget)
+    -> Result<Vec<ModelInfo>, LlmError>;
+pub fn apply_discovered_models(catalog: &mut Catalog, provider_id: &str,
+    models: Vec<ModelInfo>) -> DiscoveryApplied;
+pub fn is_plausible_discovery(fetched: usize) -> bool;
+pub fn discovery_cache_path(provider_id: &str) -> std::path::PathBuf;
+```
+
+Endpoint shapes, one per `DiscoveryApi`: OpenAI-compatible `GET /models`
+(`{"data":[{"id":…}]}`), `OpenRouter` `GET /models` (also carries prices,
+modalities and parameters), Anthropic `GET /v1/models` (`x-api-key` or Bearer
+plus a default `anthropic-version: 2023-06-01`; a base URL already ending in a
+`/vN` segment is used as-is), Gemini `GET /models` (key header or `?key=`; only
+rows advertising `generateContent` become chat models). Anthropic follows
+`has_more`/`last_id` and Gemini follows `nextPageToken`, both bounded by
+`MAX_DISCOVERY_PAGES = 20`; the pages are merged into one normalized body that
+`parse_discovery_body` re-parses identically, so a cache hit and a network hit
+produce the same models. A row that publishes only an id gets a route
+synthesized from the target's `package` and `base_url`; a row whose route this
+client cannot speak keeps `Protocol::Unsupported` instead of being guessed at.
+
+**Additive, never authoritative.** `apply_discovered_models` only inserts ids the
+catalog does not already serve (`DiscoveryApplied::added`), leaves every existing
+entry exactly as it is (`skipped_existing`), and models whose `provider_id` does
+not match are skipped rather than attached to the wrong provider. Nothing is
+removed: discovery has no membership authority. Pruning stays an explicit,
+provider-owned decision in `refresh::apply_provider_models`, whose
+`is_plausible_provider_list` relative gate is unchanged.
+
+Layering, low to high:
+
+```text
+embedded snapshot < live models.dev feed < discovery < providers.<id>.models overlay < antigravity
+```
+
+So a bare provider list can never downgrade a richer models.dev entry (price
+band, variants, canonical route), and an operator can still override any
+discovered id from config: the module contract is that callers run the
+`providers` overlay **after** discovery.
+
+`is_plausible_discovery` is a flat floor of `MIN_PLAUSIBLE_PROVIDER_MODELS` (1),
+not the relative membership gate the shipped feeds use: an empty body is a bad
+response, but a short one is not evidence of a withdrawal when nothing can be
+withdrawn. Every fetch failure (transport, HTTP status, malformed body, empty
+list) is an `Err` and the caller keeps serving its current catalog.
+
+The cache is `<data dir>/<sanitize(provider_id)>-models-cache.json`
+(`discovery_cache_path`); the provider id is slugged to `[a-z0-9._-]` with every
+other character replaced by `-` and an empty id falling back to `provider`, so
+an id cannot escape the data directory. The directory follows the catalog
+cache's precedence (`ESCAPE_DATA_DIR`, `OPENCODE_DATA_DIR`, `XDG_DATA_HOME`,
+`HOME`), and writes go through `refresh::write_cache` (temp file + rename), so
+`kill -9` leaves either the old or the new body.
+
+Credentials never enter the config document, a log line or an error message:
+`DiscoveryAuth`'s `Debug` is redacted (`Bearer(<redacted>)`, header/query values
+replaced with `<redacted>`), transport errors are stripped of their URL, and a
+URL echoed in an HTTP error is truncated at `?` so a query credential cannot
+leak.
+
+**Call sites.** `oc-llm` owns the transport and parsing; target selection,
+credential resolution and the merge order live in `oc-server`. The server
+orchestration API is documented under "Server modules" above:
+`discover_provider_models`, `apply_discovery_targets`,
+`apply_discovery_targets_skipping` and `ProviderDiscoveryReport` in
+`crates/oc-server/src/data/model/`. `crates/oc-cli/src/bootstrap/` calls
+`apply_discovery_targets` cache-only at boot and live in `refresh_catalog_once`.
+
 A background loop refreshes the published catalog 30 s after boot (startup stays
-offline, per `docs/15-performance.md`) and every 6 h, and a **second** loop on
-the same cadence refreshes the `opencode-go` provider list
-(`spawn_opencode_go_refresh_loop`), caching the raw body in
-`opencode-go-models-cache.json`. Both loops re-apply the config `providers`
-overlay and Antigravity discovery before swapping the cell, then publish
-`models-dev.refreshed`. At startup the cached bodies are applied under the same
-gates, so an offline restart serves the last fetched membership *and* stops
-offering models withdrawn since the previous run. `refresh_now` is the one-shot
-form: it fetches an **explicit** URL (never mutating process environment),
-atomically caches the raw body and only then invokes `apply`; a failed fetch
-never calls `apply`.
+offline, per `docs/15-performance.md`) and every 6 h: `spawn_catalog_refresh_loop`
+runs `refresh_catalog_once`, which fetches the live feed, the `opencode-go` body
+and the `nous` body, then discovery, then the config `providers` overlay and the
+Antigravity overlay, and only then swaps the cell and publishes
+`models-dev.refreshed`; it returns without a swap when no feed produced a payload
+and discovery added nothing. The `opencode-go` and `nous` raw bodies are cached in
+`opencode-go-models-cache.json` and `nous-models-cache.json`. At startup the
+cached bodies are applied under the same gates, so an offline restart serves the
+last fetched membership *and* stops offering models withdrawn since the previous
+run. `refresh_now` is the one-shot form: it fetches an **explicit** URL (never
+mutating process environment), atomically caches the raw body and only then
+invokes `apply`; a failed fetch never calls `apply`.
 
 `POST /api/model/refresh` (oc-server, additive local route) invokes that
 one-shot path with `refresh::models_url()` and `refresh::cache_path()`. Its
-`apply` closure uses the same layering as the CLI boot refresh: `parse_live`,
-the `is_plausible` gate, config `providers` overlay, Antigravity discovery
-overlay, `CatalogCell::replace`, then publish `models-dev.refreshed`. It answers
+synchronous `apply` closure only validates the body (`parse_live`, the
+`is_plausible` gate, `apply_builtin_providers`) and parks it; the layered merge
+then runs over the parked catalog — discovery, config `providers` overlay,
+Antigravity overlay, `CatalogCell::replace`, then publish `models-dev.refreshed`.
+It answers
 `{"data":{"modelCount":N,"refreshed":true}}` only when the swap really happened;
 a missing catalog cell is `503 ServiceUnavailableError`, while fetch, parse,
 plausibility and overlay failures are `502 ProviderError` and neither swap the
@@ -1259,6 +1496,9 @@ pub struct ToolContext {
     /// Cancelled when the owning execution is interrupted; detached helpers
     /// (the foreground subagent wait) stop through it instead of being orphaned.
     pub cancel: Option<CancellationToken>,
+    /// True for `heavy` workers and primary sessions with `flags.heavy.primary`;
+    /// lifts default `read` line/byte caps unless overridden explicitly.
+    pub whole_read: bool,
 }
 #[derive(Default)]
 pub struct ToolResult { pub output: Option<String>, pub content: Option<Value>, pub metadata: Option<Value> }
@@ -1312,16 +1552,16 @@ across sibling modules are `pub(super)`.
 |---|---|
 | `oc-types` | `payload` → `lifecycle, compaction, meta, message, trace, step` |
 | `oc-runtime` | `turn` → `types, assistant, budget, stats, session, stream, finalize, tools, permissions, compaction, pressure, repetition, stall, verify, run, settle`; `turn/tools` → `run, outcome, spill`; `subagent` → `settings, state, tree, protocol, wait, spawn, talk, roster, write, digest`; `subagent/spawn` → `continue_child, partition, prepare`; `observer` → `advice, repair, host, tick, repair_worker, strips`; `lane` → `runner, output, shell_tool, tool`; `prompt` → `sources, transcript, model, tests`; `skill` → `activate, write, lint, util, tests`; `runtime` → `traits, actor, interrupt, state` |
-| `oc-server` | `data/session_ext` → `common, fork, revert, context, diff, view, forms, saved_permissions, export, import, stats, skill, instructions`; `data/session` → `bodies, crud, select, run, prompt, wait, events`; `data/integration` → `bodies, command, connect, credential, errors, registry, view`; `permission` → `state, rules, tests`; `observer_host` → `model, notifier, tests`; `data/shells` → `util, selection, http, persistent, manager/{output,process}`; `data/worktree` → `git, paths, plan, http`; `data/vcs` → `git, refs, status, diff, http`; shared `data/git.rs`; `data/antigravity.rs`, `data/quotas.rs` |
-| `oc-llm` | `catalog` → `types, resolved, snapshot, overlay, resolve, reference, cost, source, convert, v1, variants, util, time, tests`; `quota` → `headers, time, types, util, probes/{mod,openrouter,deepseek,minimax,moonshot,opencode_go,siliconflow,zai}` |
+| `oc-server` | `data/model` → `availability, discovery, refresh`; `data/antigravity_acp` → `handlers, pool`; `data/session_ext` → `common, fork, revert, context, diff, view, forms, saved_permissions, export, import, stats, skill, instructions`; `data/session` → `bodies, crud, select, run, prompt/{mod,command,slash}, wait, events, flags`; `data/integration` → `bodies, command, connect, credential, errors, registry, view`; `permission` → `state, rules, tests`; `observer_host` → `model, notifier, tests`; `data/shells` → `util, selection, http, persistent, manager/{output,process}`; `data/worktree` → `git, paths, plan, http`; `data/vcs` → `git, refs, status, diff, http`; shared `data/git.rs`; `data/antigravity.rs`, `data/quotas.rs`; `router.rs` |
+| `oc-llm` | `catalog` → `types, resolved, snapshot, overlay, resolve, reference, cost, source, convert, v1, variants, util, time, tests`; `catalog/discovery` → `fetch, parsers, tests`; `catalog/refresh` → `providers, frontier, openrouter, tests, tests_feeds`; `quota` → `headers, time, types, util, probes/{mod,openrouter,deepseek,minimax,moonshot,opencode_go,siliconflow,zai}` |
 | `oc-config` | `normalize` → `ctx, keys, root, copy, permissions, policies, model, agents, commands, resources, skills, compaction, mcp, providers, experimental`; `service` → `agents, commands, ctor, misc, skills`; `jsonc.rs`, `merge.rs` |
 | `oc-store` | `schedule` → `when, ends, model, row, repo, zone, cron` |
 | `oc-plugin` | `sidecar` → `config, status, process, inner, dispatch, register, error` |
-| `oc-mcp` | `client` → `types, handler, session, request, catalog, accessors, handshake` |
+| `oc-mcp` | `client` → `types, handler, session, request, catalog, accessors, handshake`; `tool` → `mapping, tests` |
 | `oc-lsp` | `client` → `types, spawn, accessors, handshake, request, sync, diagnostics, lifecycle, dispatch, io, json` |
 | `oc-observer` | `registry` → `strip, caps, store` |
-| `oc-cli` | `cli, serve, bootstrap, schedule, lane, paths, auth, net, scribe, service, antigravity_cmd, run`; `antigravity_cmd` → `auth, pool, quota, format, chat`; `run` → `host, stream, permission, status` |
-| `oc-antigravity` | `accounts, auth, config, constants, error, fingerprint, gateway, oauth, oauth_server, project, quota, rotation, schema, search, service, signature_cache, storage, stream, thinking, token, version`; `models` → `builtin, discovery, overlay`; `service` → `accounts, oauth, quotas, rotation, sync, token, types`; `gateway` → `pool, single, stream, validation`; `transform` → `request, gemini, claude, cross_model, model_resolver` |
+| `oc-cli` | `cli, serve, schedule, lane, paths, auth, net, scribe, service, run`; `bootstrap` → `catalog, tests`; `antigravity_cmd` → `acp, auth, pool, quota, format, chat`; `run` → `host, stream, permission, status` |
+| `oc-antigravity` | `accounts, auth, config, constants, error, fingerprint, gateway, oauth, oauth_server, project, quota, rotation, schema, search, service, signature_cache, storage, stream, thinking, token, version`; `acp/archive` → `tar, zip, tests`; `acp/edit_location` → `diff, tests`; `acp/install` → `channel, storage, tests`; `acp/manager` → `types, handler, auth_ops, session_ops, attachments`; `acp/normalize` → `payload, interaction, tests`; `acp/outcome` → `parse, tests`; `acp/profile` → `mcp_links, oauth, tests`; `acp/protocol` → `rpc, capabilities, session_types, updates, tests`; `acp/session` → `connection`; `models` → `builtin, discovery, overlay`; `service` → `accounts, oauth, quotas, rotation, sync, token, types`; `gateway` → `pool, single, stream, validation`; `transform` → `request, gemini, claude, cross_model, model_resolver` |
 | `oc-tools` | `code_map` → `files, graph_ops, map, native_index, outline, parsers, precision, radar, ripwire, ripwire_mcp`; `code_map/native_index` → `index, parse, ops_map, ops_symbol, ops_graph, ops_affected, ops_deep, pack, quality`; `code_map/graph_ops` → `mcp, exec_query, exec_deep, exec_batch`; `code_map/ripwire_mcp` → `pool, daemon, wire`; `symbol_edit` → `file, resolve, native, ripwire` |
 
 Rules for future splits: move item bodies byte-identically; keep serde shapes,

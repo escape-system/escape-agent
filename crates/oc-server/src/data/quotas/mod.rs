@@ -43,6 +43,11 @@ use openrouter::{
 };
 use usage::UsageCache;
 
+/// Re-exported for the provider-independent discovery orchestration in
+/// [`crate::data::model`], which must resolve the same credential and base URL
+/// the quota probes use.
+pub(crate) use credentials::{resolve_provider_api_key, resolve_provider_base_url};
+
 /// Synthetic credential integration ID used when only `OPENROUTER_API_KEY` env var
 /// is present and the user saves an `OpenRouter` Management Key via `/api/quotas`.
 pub(crate) const OPENROUTER_MGMT_INTEGRATION_ID: &str = "openrouter-management";

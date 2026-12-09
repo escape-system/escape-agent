@@ -450,6 +450,14 @@ async fn classify_http_error(response: Response) -> LlmError {
         };
         return LlmError::QuotaTerminal { message: reason };
     }
+    if status.as_u16() == 402 {
+        let message = if body.is_empty() {
+            "HTTP 402 Payment Required (account balance exhausted)".to_owned()
+        } else {
+            format!("HTTP 402: {body}")
+        };
+        return LlmError::QuotaTerminal { message };
+    }
     if (body.contains("PROHIBITED_CONTENT") || body.contains("SAFETY")) && status.as_u16() == 400 {
         return LlmError::PolicyBlocked {
             message: format!("HTTP {status}: {body}"),

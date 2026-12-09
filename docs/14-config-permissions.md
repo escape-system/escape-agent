@@ -102,6 +102,55 @@ a config key. A provider's keys are `credential` rows (one row per key), and the
 config only names providers and their environment variables
 (`providers.<id>.env`).
 
+#### `providers.<id>.models` — override, not requirement
+
+A hand-written `providers.<id>.models` map is not the intended way to populate a
+provider, only to **override** one. Discovery runs: `oc-llm`'s
+provider-independent pass (`catalog::discovery`) is called from
+`crates/oc-server/src/data/model/` on refresh and from
+`crates/oc-cli/src/bootstrap/` at boot (cache only) and in the 6 h loop, so a
+provider that publishes a model list contributes the ids the catalog does not
+already serve without any config entry. The map is the top layer below
+Antigravity, used to pin a model the provider does not publish, correct
+metadata, or add a route discovery cannot infer; it is fully supported and wins
+over a discovered entry. The orchestration API and its exceptions
+(`SPECIALIZED_DISCOVERY_PROVIDERS`, `google-vertex`, `google` under Antigravity)
+are in [17](17-interfaces.md#server-modules).
+
+Discovery sources, one per endpoint shape (`DiscoveryApi`):
+
+| Provider shape | Endpoint | Notes |
+|---|---|---|
+| OpenAI-compatible | `GET <base_url>/models` | `{"data":[{"id":…}]}`; rows shaped like models.dev v2 records keep their route, prices and variants |
+| `OpenRouter` | `GET <base_url>/models` | same body plus prices, modalities and parameters; defaults to the `@opencode/ai/providers/openrouter` package |
+| Anthropic | `GET <base_url>/v1/models` | `x-api-key`/Bearer plus `anthropic-version`; `has_more`/`last_id` pagination |
+| Gemini | `GET <base_url>/models` (base URL is the `/v1beta` root) | key header or `?key=`; `nextPageToken` pagination; only `generateContent` rows become chat models |
+
+Precedence, low to high — discovery adds, it never replaces:
+
+1. embedded models.dev snapshot (cold-start floor);
+2. live models.dev feed (replaces the snapshot);
+3. provider discovery (`catalog::discovery`, additive only);
+4. `providers.<id>.models` (this overlay — override, wins);
+5. Antigravity's own catalog overlay (highest).
+
+`opencode-go` and `nous` are unchanged: they keep their dedicated feeds and
+`refresh::apply_provider_models`, where the provider list is authoritative for
+**membership** and a dropped id is withdrawn. Generic discovery makes no such
+claim: it only adds ids the catalog does not serve, never downgrades an existing
+entry, and never prunes, so a bad or truncated list cannot remove a model.
+`opencode` and `opencode-go` are two catalog views of the same subscription: a
+credential connected as either marks both available, so the `opencode/*` feed
+rows show up for an `opencode-go` subscriber (the auth flow writes
+`integrationID = "opencode-go"`). That alias only adds a provider already in the
+catalog and not disabled; it is not a config key and has no config surface.
+Discovery never writes this config document: no `providers` entry appears behind
+the user's back.
+
+Neither of these changes picker visibility: it stays exactly
+`!models.hidden[ref] && providerConnected`, and `chain`/`chains` still only order
+the list (see the `models` section below).
+
 #### Backup keys (several credentials per provider)
 
 - Multiple credentials per provider are supported; they are ordinary
@@ -236,6 +285,12 @@ Rules:
   reports `cost: 0` until the user overrides it here. Builtin prices are not
   edited: existing users keep their zero-cost defaults, and the override is
   explicit and per model.
+- Automatic model discovery does **not** touch this block. A model that enters
+  the catalog through `catalog::discovery` is a normal catalog row: it is
+  visible under the same rule (`!models.hidden[ref] && providerConnected`), it is
+  ordered by the same `favorites` first, then `chain` index, then name, and it is
+  not added to `chain`, `chains` or `hidden`. Discovery changes what the catalog
+  contains, never which models the picker shows or in what order.
 
 ### Our additive keys
 
@@ -243,6 +298,7 @@ Rules:
 {
   "models":    { /* see below and 02 */ },
   "subagents": { /* see 05 */ },
+  "flags":     { "complex": { "enabled": false, "level": 0 }, "heavy": { "enabled": true, "primary": false } },
   "observer":  { /* see 08 */ },
   "goal":      { /* see 08 */ },
   "lsp_install": false,
@@ -250,6 +306,19 @@ Rules:
   "events":    { "persist": true }
 }
 ```
+
+Execution flags resolve config defaults (`flags`) merged with session/root metadata
+(`metadata.flags` and legacy `subagentMode` / `maxDepth`) via
+`oc_config::SessionFlags` and `GET`/`PUT /api/session/{sid}/flags`:
+
+- `flags.complex.{enabled, level: 0..=4, maxDepth?}` grades orchestration depth
+  (`maxDepth = level + 1`, overrideable explicitly via `maxDepth`) and children
+  budget; Level ≥ 2 keeps primary/root delegation focused unless `heavy.primary`
+  is active.
+- `flags.heavy.{enabled, primary}` controls spawning the `heavy` whole-file
+  worker (120 steps, `whole = true` default on `read`) and optionally promotes the
+  primary/root agent into whole-file mode (untruncated `read` outputs past
+  48 KiB and direct `read`/`glob`/`grep` retained on root).
 
 These are served in `GET /api/config`. `shell`, `subagents`, `observer`,
 `goal`, `lanes`, `lsp_install`, `events` and `models` are written via

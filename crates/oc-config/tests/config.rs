@@ -13,7 +13,7 @@ struct Fixture {
 }
 
 /// The contract order of the builtin agents (`contract-agents`).
-const CONTRACT_ORDER: [&str; 12] = [
+const CONTRACT_ORDER: [&str; 13] = [
     "engineer",
     "architect",
     "review",
@@ -23,6 +23,7 @@ const CONTRACT_ORDER: [&str; 12] = [
     "docs",
     "organizer",
     "builder",
+    "heavy",
     "compaction",
     "title",
     "summary",
@@ -469,7 +470,7 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
     let service = fixture.load(&project);
 
     let agents = service.agents();
-    assert_eq!(agents.len(), 12, "the contract builtin set");
+    assert_eq!(agents.len(), 13, "the contract builtin set");
     assert_eq!(
         agents[0]["id"], "architect",
         "the configured default agent is listed first"
@@ -685,6 +686,31 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
             "builder keeps {action}"
         );
     }
+
+    // heavy: deep whole-file specialist with edit/read/shell access and 120-step budget.
+    let heavy = service.agent("heavy").expect("heavy");
+    assert_eq!(heavy["mode"], "subagent");
+    assert_eq!(heavy["hidden"], false);
+    assert_eq!(heavy["steps"], 120);
+    assert!(
+        heavy["system"]
+            .as_str()
+            .expect("heavy prompt")
+            .contains("whole"),
+        "heavy prompt instructs whole-file analysis"
+    );
+    for action in ["read", "edit", "write", "patch", "shell", "glob", "grep"] {
+        assert_eq!(
+            service.evaluate(Some("heavy"), action, "crates/oc-config/src/lib.rs"),
+            Effect::Allow,
+            "heavy allows {action}"
+        );
+    }
+    assert_eq!(
+        service.evaluate(Some("heavy"), "question", "*"),
+        Effect::Deny,
+        "heavy subagent delegates user questions upward"
+    );
 }
 
 /// `code_map` is a read-only search tool; the explore subagent must be able to

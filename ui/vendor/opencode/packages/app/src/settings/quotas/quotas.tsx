@@ -725,7 +725,10 @@ const ProviderQuotaRow: Component<{
         <span class={`shrink-0 text-v2-icon-icon-muted transition-transform ${open() ? "rotate-90" : ""}`}>
           <Icon name="chevron-right" size="small" />
         </span>
-        <ProviderIcon id={e().providerID} class="size-4 shrink-0 text-v2-text-text-base" />
+        <ProviderIcon
+          id={e().providerID.startsWith("antigravity") ? "google" : e().providerID}
+          class="size-4 shrink-0 text-v2-text-text-base"
+        />
         <span class="min-w-0 flex-1 truncate text-13-regular text-v2-text-text-base">{e().name}</span>
         <Show when={limited()}>
           <Badge variant="neutral">{language.t("settings.quotas.window.limited")}</Badge>

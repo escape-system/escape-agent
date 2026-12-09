@@ -284,6 +284,10 @@ struct TerminalHost {
 
 impl TerminalHost {
     async fn shutdown(self) {
+        if let Some(handle) = &self.extensions.acp_bridge {
+            handle.abort();
+        }
+        self.extensions.antigravity_acp.shutdown().await;
         self.extensions.lsp.shutdown_all().await;
         self.extensions.lanes.shutdown().await;
         self.runtime.shutdown().await;

@@ -361,6 +361,9 @@ impl LlmError {
                 message,
                 retry_after_ms,
             } => {
+                if *status == 402 {
+                    return false;
+                }
                 if *status == 429 {
                     if retry_after_ms.is_some_and(|ms| ms > 60_000) {
                         return false;
@@ -895,5 +898,13 @@ mod tests {
             FailureKind::PolicyBlocked
         );
         assert!(!FailureKind::PolicyBlocked.is_retryable());
+        assert!(
+            !LlmError::Http {
+                status: 402,
+                message: "Payment Required".to_owned(),
+                retry_after_ms: None,
+            }
+            .is_retryable()
+        );
     }
 }

@@ -752,6 +752,7 @@ pub(crate) fn tool_context(harness: &Harness, session: &str) -> ToolContext {
         directory: harness.work.clone(),
         cwd: harness.work.clone(),
         cancel: None,
+        whole_read: false,
     }
 }
 

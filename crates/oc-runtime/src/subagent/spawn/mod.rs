@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use oc_tools::{Tool, ToolContext, ToolError, ToolResult};
 use serde_json::{Value, json};
 
@@ -25,6 +28,8 @@ pub(super) struct SubagentTool {
     /// `subagents.background_default` captured when the tool was built, so the
     /// schema states the default the execution path will actually use.
     pub(super) background_default: bool,
+    /// Whether `heavy` subagent spawning is enabled in active session flags.
+    pub(super) heavy_enabled: Arc<AtomicBool>,
 }
 
 impl SubagentTool {
@@ -53,7 +58,10 @@ impl SubagentTool {
             .pointer("/subagents/default_agent")
             .and_then(Value::as_str)
             .unwrap_or("general");
-        let available = available_agents(config);
+        let mut available = available_agents(config);
+        if !self.heavy_enabled.load(Ordering::Relaxed) {
+            available.retain(|id| id != "heavy");
+        }
         if available.is_empty() {
             format!(
                 "Subagent id to spawn. Omit it to use the configured default `{default_agent}`."

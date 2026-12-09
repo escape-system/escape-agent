@@ -263,6 +263,7 @@ mod tests {
             directory: dir.to_path_buf(),
             cwd: dir.to_path_buf(),
             cancel: None,
+            whole_read: false,
         }
     }
 

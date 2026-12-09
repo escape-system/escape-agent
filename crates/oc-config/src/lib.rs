@@ -13,6 +13,7 @@ mod agents;
 mod commands;
 mod diagnostic;
 mod discovery;
+pub mod flags;
 mod free;
 mod instructions;
 mod jsonc;
@@ -37,6 +38,10 @@ use serde_json::{Map, Value};
 pub use commands::CommandInfo;
 pub use diagnostic::{Diagnostic, DiagnosticKind};
 use discovery::Discovery;
+pub use flags::{
+    ComplexFlag, ComplexFlagPatch, DEFAULT_COMPLEX_LEVEL, HeavyFlag, HeavyFlagPatch,
+    MAX_COMPLEX_LEVEL, MAX_OVERRIDE_DEPTH, SessionFlags, SessionFlagsPatch,
+};
 pub use instructions::InstructionFile;
 pub(crate) use jsonc::parse_jsonc;
 /// Frontmatter reader shared with callers that validate a skill file before

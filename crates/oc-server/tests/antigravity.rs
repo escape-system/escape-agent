@@ -564,6 +564,7 @@ async fn verify_google_search_and_cleanup(harness: &TestHarness, app: &Router, s
         directory: harness.cfg_dir.path().to_path_buf(),
         cwd: harness.cfg_dir.path().to_path_buf(),
         cancel: None,
+        whole_read: false,
     };
     let tool_res = tools[0]
         .execute(&ctx, json!({ "query": "rust edition 2024" }))

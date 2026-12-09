@@ -57,20 +57,35 @@ impl CatalogCell {
         self.replace_arc(Arc::new(catalog));
     }
 
+    /// Replace the catalog, bump the revision, and return the previous `Arc<Catalog>`
+    /// so callers running bulk refreshes on a disposable worker thread can drop it there.
+    #[must_use]
+    pub fn swap(&self, catalog: Catalog) -> Arc<Catalog> {
+        self.swap_arc(Arc::new(catalog))
+    }
+
     /// Replace the catalog with an already-shared one and bump the revision.
     pub fn replace_arc(&self, catalog: Arc<Catalog>) {
-        {
+        let _ = self.swap_arc(catalog);
+    }
+
+    /// Replace the catalog with an already-shared one, bump the revision, and
+    /// return the previous generation.
+    #[must_use]
+    pub fn swap_arc(&self, catalog: Arc<Catalog>) -> Arc<Catalog> {
+        let previous = {
             let mut current = self
                 .current
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *current = catalog;
-        }
+            std::mem::replace(&mut *current, catalog)
+        };
         let mut revision = self
             .revision
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *revision = revision.wrapping_add(1);
+        previous
     }
 
     /// Mutate the live catalog in place, keeping one generation.

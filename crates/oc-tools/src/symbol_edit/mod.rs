@@ -211,6 +211,7 @@ mod tests {
             directory: dir.path().to_path_buf(),
             cwd: dir.path().to_path_buf(),
             cancel: None,
+            whole_read: false,
         };
 
         // Test pure-Rust span engine directly so results are 100% deterministic
@@ -299,6 +300,7 @@ mod tests {
             directory: dir.path().to_path_buf(),
             cwd: dir.path().to_path_buf(),
             cancel: None,
+            whole_read: false,
         };
         let err = execute_native_symbol_edit(
             &ctx,

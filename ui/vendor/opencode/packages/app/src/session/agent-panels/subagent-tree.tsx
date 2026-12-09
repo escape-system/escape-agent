@@ -1,12 +1,15 @@
 import { Icon } from "@opencode/ui/icon"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
 import { formatElapsed } from "@/session/composer/activity-chips"
+import { useSessionFlags } from "@/session/composer/session-flags-api"
 import { useOpenSessionRoute } from "@/session/session-identity-header"
 import { sessionParentID } from "@/shell/routes/session"
 import { useSubagentTreeQuery } from "./agent-queries"
 import type { SubagentNode } from "./agent-wire"
+import { SubagentTreeRow, type TreeRelation } from "./subagent-tree-row"
 import {
   readSubagentTreeCollapsed,
   subagentCount,
@@ -15,29 +18,16 @@ import {
   writeSubagentTreeCollapsed,
 } from "./subagent-tree-state"
 
-type Relation = "current" | "parent" | "ancestor" | "sibling" | "child" | "descendant"
 type FilterMode = "all" | "busy" | "failed" | "completed"
 
-function shortModelName(model: string): string {
-  const afterSlash = model.includes("/") ? model.split("/").slice(1).join("/") : model
-  return afterSlash.replace(/^antigravity-/, "")
-}
-
-/**
- * The session tree above the timeline (`docs/13-ui.md`): parent, children and
- * siblings with the agent, model, depth, state and elapsed time. A row opens
- * that session in the current tab; the routed session is marked and is not a
- * link to itself.
- */
 export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }) {
   const language = useLanguage()
+  const ext = useExtText()
   const server = useServer()
   const open = useOpenSessionRoute()
   const tree = useSubagentTreeQuery(() => props.sessionID)
+  const sessionFlags = useSessionFlags(() => props.sessionID)
 
-  // The desktop header is the only surface that lists every subagent, so the strip starts open
-  // there. Only an explicit collapse under the current key is remembered; the previous key's value
-  // is ignored because that release wrote collapsed as its default (see `subagent-tree-state.ts`).
   const [collapsed, setCollapsed] = createSignal(readSubagentTreeCollapsed())
   const [filter, setFilter] = createSignal<FilterMode>("all")
   const [search, setSearch] = createSignal("")
@@ -54,35 +44,26 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
 
   const [now, setNow] = createSignal(Date.now())
 
-  // Rows still show the whole tree, including the routed session marked "current". The counts do
-  // not: the family root is the routed session itself, not a subagent. The mobile sheet reads the
-  // same helpers, so both surfaces report the same total.
   const nodes = createMemo(() => (tree.data?.available ? tree.data.value.nodes : []))
   const rootID = createMemo(() => (tree.data?.available ? tree.data.value.root : undefined))
   const byID = createMemo(() => new Map(nodes().map((node) => [node.id, node])))
   const count = createMemo(() => subagentCount(nodes(), rootID()))
-  // A refused read (401/403/503) or a failed one explains itself instead of rendering nothing.
   const notice = createMemo(() => subagentTreeNotice({ isError: tree.isError, error: tree.error, data: tree.data }))
 
   const visualParent = (node: SubagentNode) => node.parentID ?? node.peerID
   const visualDepth = (node: SubagentNode) => (node.peerID ? Math.max(node.depth, 1) : node.depth)
 
-  // Direct children count and total descendant count for each branch node.
   const childCountByParent = createMemo(() => {
     const counts = new Map<string, number>()
     for (const node of nodes()) {
       const parent = visualParent(node)
-      if (parent) {
-        counts.set(parent, (counts.get(parent) ?? 0) + 1)
-      }
+      if (parent) counts.set(parent, (counts.get(parent) ?? 0) + 1)
     }
     return counts
   })
 
   const hasGrandchildren = createMemo(() => nodes().some((n) => visualDepth(n) >= 2))
 
-  // Ancestors of the routed session, from the same tree, so the panel can label
-  // each row without a second request.
   const ancestors = createMemo(() => {
     const map = byID()
     const path = new Set<string>()
@@ -95,12 +76,9 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
       const parent = map.get(id)
       id = parent ? visualParent(parent) : undefined
     }
-
     return path
   })
 
-  // A branch at depth >= 1 (which owns depth >= 2 grandchildren) starts collapsed
-  // by default unless it is on the active session's ancestor path or explicitly opened.
   const isBranchExpanded = (branchId: string) => {
     const explicit = expandedBranches()[branchId]
     if (explicit !== undefined) return explicit
@@ -132,7 +110,7 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     return true
   }
 
-  const relation = (node: SubagentNode): Relation => {
+  const relation = (node: SubagentNode): TreeRelation => {
     if (node.id === props.sessionID) return "current"
     const current = byID().get(props.sessionID)
     const selfParent =
@@ -141,11 +119,9 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     if (ancestors().has(node.id)) return selfParent === node.id ? "parent" : "ancestor"
     if (visualParent(node) === props.sessionID) return "child"
     if (selfParent && visualParent(node) === selfParent) return "sibling"
-
     return "descendant"
   }
 
-  // Only tick elapsed durations while the tree panel is open and has active nodes.
   createEffect(() => {
     if (collapsed() || !nodes().some((node) => node.state === "busy")) return
     setNow(Date.now())
@@ -157,7 +133,6 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     const info = server.ctx.data.session.get(node.id)
     if (!info) return undefined
     const end = node.state === "busy" ? now() : (info.time.idle ?? info.time.updated)
-
     return Math.max(0, end - info.time.created)
   }
 
@@ -191,8 +166,6 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     })
   })
 
-  // Key `<For>` by primitive session ID strings so the 2-second background poll
-  // updates rows in-place instead of recreating DOM nodes and resetting scrollTop.
   const filteredIds = createMemo<string[]>(
     () => filteredNodes().map((n) => n.id),
     [],
@@ -206,9 +179,9 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     }
   }
 
-  // A refused or failed read used to render nothing at all, which is indistinguishable from "this
-  // session has no subagents". One short line names the cause instead.
   const unavailable = createMemo(() => (tree.data?.available ? undefined : notice()))
+  const activeComplexLevel = () =>
+    sessionFlags.flags().complex.enabled ? sessionFlags.flags().complex.level || 2 : 0
 
   return (
     <>
@@ -225,9 +198,6 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
           </div>
         )}
       </Show>
-      {/* Reachability must match the mobile sheet (`agent-drawer.tsx`): the strip is gated on the rows it
-          has, never on `available` alone. A false `available` means the read was refused or failed — the
-          error line above already explains that — and it must not remove a list this tab can still show. */}
       <Show when={nodes().length > 1}>
         <div
           data-component="session-agent-tree"
@@ -245,6 +215,16 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
             <span class="shrink-0 rounded-full bg-v2-surface-surface-muted px-2 py-0.5 text-[11px] tabular-nums text-v2-text-text-muted">
               {language.t("session.agentPanels.tree.count", { count: String(count()) })}
             </span>
+            <Show when={activeComplexLevel() > 0}>
+              <span class="shrink-0 rounded-full bg-v2-overlay-simple-overlay-active px-2 py-0.5 text-[11px] font-medium text-v2-text-text-base">
+                {ext("flags.tree.complexBadge", { level: activeComplexLevel() })}
+              </span>
+            </Show>
+            <Show when={sessionFlags.flags().heavy.primary}>
+              <span class="shrink-0 rounded-full bg-v2-state-bg-warning/20 px-2 py-0.5 text-[11px] font-medium text-v2-state-fg-warning">
+                {ext("flags.heavy.main")}
+              </span>
+            </Show>
             <Show when={busyCount() > 0}>
               <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-v2-surface-surface-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-v2-state-fg-success">
                 <span class="size-1.5 rounded-full bg-current animate-pulse" />
@@ -364,9 +344,7 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                 data-scrollable={props.inline ? undefined : ""}
                 data-testid="session-agent-tree-nodes"
                 class="py-1"
-                classList={{
-                  "max-h-[min(320px,50vh)] overflow-y-auto": !props.inline,
-                }}
+                classList={{ "max-h-[min(320px,50vh)] overflow-y-auto": !props.inline }}
               >
                 <For each={filteredIds()}>
                   {(nodeId) => {
@@ -374,141 +352,26 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                     return (
                       <Show when={node()}>
                         {(item) => {
-                          const kind = () => relation(item())
-                          const current = () => kind() === "current"
-                          const childCount = () => childCountByParent().get(item().id) ?? 0
+                          const rel = () => relation(item())
                           const rowDepth = () => visualDepth(item())
-                          const isExpandableBranch = () => rowDepth() >= 1 && childCount() > 0
-                          const branchOpen = () => isBranchExpanded(item().id)
-
+                          const childCount = () => childCountByParent().get(item().id) ?? 0
+                          const ms = () => elapsed(item())
                           return (
-                            <div
-                              role="treeitem"
-                              aria-current={current() ? "true" : undefined}
-                              aria-selected={current() ? "true" : undefined}
-                              aria-expanded={isExpandableBranch() ? branchOpen() : undefined}
-                              data-session-id={item().id}
-                              data-relation={kind()}
-                              class="flex h-7 w-full items-center gap-1.5 pe-4 text-left text-12-regular transition-colors hover:bg-v2-overlay-simple-overlay-hover"
-                              classList={{
-                                "font-[530] text-v2-text-text-base bg-v2-overlay-simple-overlay-active/50": current(),
-                                "text-v2-text-text-muted": !current(),
+                            <SubagentTreeRow
+                              item={item()}
+                              relation={rel()}
+                              rowDepth={rowDepth()}
+                              isExpandableBranch={rowDepth() >= 1 && childCount() > 0}
+                              branchOpen={isBranchExpanded(item().id)}
+                              childCount={childCount()}
+                              title={title(item())}
+                              elapsedText={ms() !== undefined ? elapsedLabel(ms()!) : undefined}
+                              onToggleBranch={() => toggleBranch(item().id)}
+                              onOpen={() => {
+                                setCollapsed(true)
+                                open(props.sessionID, item().id)
                               }}
-                              style={{ "padding-inline-start": `${16 + Math.min(rowDepth(), 6) * 18}px` }}
-                            >
-                              <Show when={rowDepth() > 0}>
-                                <span
-                                  class="shrink-0 select-none font-mono text-[11px] text-v2-text-text-faint/60"
-                                  aria-hidden="true"
-                                >
-                                  └─
-                                </span>
-                              </Show>
-                              <Show when={isExpandableBranch()}>
-                                <button
-                                  type="button"
-                                  aria-label={language.t(
-                                    branchOpen()
-                                      ? "session.agentPanels.tree.collapseBranches"
-                                      : "session.agentPanels.tree.expandBranches",
-                                  )}
-                                  class="inline-flex h-5 shrink-0 items-center gap-0.5 rounded bg-v2-surface-surface-muted px-1.5 font-mono text-[10px] tabular-nums text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-active hover:text-v2-text-text-base"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    toggleBranch(item().id)
-                                  }}
-                                >
-                                  <Icon
-                                    name={branchOpen() ? "chevron-down" : "outline-chevron-right"}
-                                    size="small"
-                                    class="shrink-0"
-                                  />
-                                  <span>{branchOpen() ? childCount() : `+${childCount()}`}</span>
-                                </button>
-                              </Show>
-                              <button
-                                type="button"
-                                disabled={current()}
-                                title={language.t("session.agentPanels.tree.open", { title: title(item()) })}
-                                class="flex h-full min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-100"
-                                onClick={() => {
-                                  if (!current()) {
-                                    setCollapsed(true)
-                                    open(props.sessionID, item().id)
-                                  }
-                                }}
-                              >
-                                <span
-                                  class="size-1.5 shrink-0 rounded-full"
-                                  classList={{
-                                    "bg-v2-state-fg-success animate-pulse": item().state === "busy",
-                                    "bg-v2-state-fg-danger":
-                                      item().state === "failed" || item().state === "interrupted",
-                                    "bg-v2-state-fg-warning": item().state === "suspended",
-                                    "bg-v2-text-text-faint/40":
-                                      item().state !== "busy" &&
-                                      item().state !== "failed" &&
-                                      item().state !== "interrupted" &&
-                                      item().state !== "suspended",
-                                  }}
-                                />
-                                <span
-                                  class="w-16 shrink-0 truncate text-11-regular capitalize"
-                                  classList={{
-                                    "font-semibold text-v2-text-text-base": current(),
-                                    "text-v2-text-text-faint": !current(),
-                                  }}
-                                >
-                                  {language.t(`session.agentPanels.relation.${kind()}`)}
-                                </span>
-                                <Show when={rowDepth() > 0}>
-                                  <span class="shrink-0 rounded bg-v2-surface-surface-muted px-1 font-mono text-[10px] tabular-nums text-v2-text-text-faint">
-                                    {language.t("session.agentPanels.tree.depth", { depth: String(item().depth) })}
-                                  </span>
-                                </Show>
-                                <span class="min-w-0 flex-1 truncate" dir="auto">
-                                  {title(item())}
-                                </span>
-                                <Show when={item().agent}>
-                                  <span class="hidden shrink-0 rounded bg-v2-surface-surface-muted px-1.5 py-0.5 text-[11px] capitalize text-v2-text-text-muted sm:inline-block">
-                                    {item().agent}
-                                  </span>
-                                </Show>
-                                <Show when={item().model}>
-                                  {(model) => (
-                                    <span
-                                      title={model()}
-                                      class="hidden max-w-[160px] shrink-0 truncate font-mono text-[11px] text-v2-text-text-faint md:inline-block"
-                                    >
-                                      {shortModelName(model())}
-                                    </span>
-                                  )}
-                                </Show>
-                                <span
-                                  class="w-20 shrink-0 text-end text-11-regular"
-                                  classList={{
-                                    "font-medium text-v2-state-fg-success": item().state === "busy",
-                                    "font-medium text-v2-state-fg-danger":
-                                      item().state === "failed" || item().state === "interrupted",
-                                    "text-v2-state-fg-warning": item().state === "suspended",
-                                    "text-v2-text-text-faint":
-                                      item().state !== "busy" &&
-                                      item().state !== "failed" &&
-                                      item().state !== "interrupted" &&
-                                      item().state !== "suspended",
-                                  }}
-                                >
-                                  {language.t(`session.agentPanels.state.${item().state}`)}
-                                </span>
-                                <Show when={elapsed(item())}>
-                                  {(ms) => (
-                                    <span class="w-16 shrink-0 text-end text-11-regular tabular-nums whitespace-nowrap text-v2-text-text-faint">
-                                      {elapsedLabel(ms())}
-                                    </span>
-                                  )}
-                                </Show>
-                              </button>
-                            </div>
+                            />
                           )
                         }}
                       </Show>

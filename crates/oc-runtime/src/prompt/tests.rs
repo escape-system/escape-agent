@@ -171,6 +171,42 @@ fn tool_file_data_uri_does_not_inline_base64_into_tool_text_and_emits_image_part
 }
 
 #[test]
+fn attachment_parts_sniff_image_bytes_and_downgrade_svg_to_text() {
+    // `\xff\xd8\xff\xe0\x00\x10JFIF` and `<svg/>` encoded in base64.
+    let jpeg_b64 = "/9j/4AAQSkZJRg==";
+    let svg_b64 = "PHN2Zy8+";
+    let messages = vec![json!({
+        "id": "msg_att",
+        "type": "user",
+        "time": {"created": 1},
+        "text": "check these",
+        "files": [
+            {
+                "name": "mislabeled.png",
+                "mime": "image/png",
+                "data": jpeg_b64,
+                "source": {"type": "inline"}
+            },
+            {
+                "name": "logo.svg",
+                "mime": "image/svg+xml",
+                "data": svg_b64,
+                "source": {"type": "inline"}
+            }
+        ]
+    })];
+    let converted = messages_from_store(&messages);
+    assert_eq!(converted.len(), 1);
+    assert_eq!(
+        converted[0].content[1],
+        oc_llm::ContentPart::image("image/jpeg", jpeg_b64)
+    );
+    assert!(
+        matches!(&converted[0].content[2], oc_llm::ContentPart::Text { text } if text.contains("logo.svg"))
+    );
+}
+
+#[test]
 fn model_references_parse_both_shapes() {
     assert_eq!(
         model_ref(&json!("test/alpha#fast")),

@@ -84,6 +84,7 @@ pub(super) fn classify_llm_error(error: oc_llm::LlmError) -> oc_llm::LlmError {
             let mapped = if msg_kind == oc_llm::FailureKind::Unknown {
                 match status {
                     401 | 403 => Some(oc_llm::FailureKind::Auth),
+                    402 => Some(oc_llm::FailureKind::Quota),
                     429 => Some(oc_llm::FailureKind::RateLimit),
                     408 | 425 | 500..=599 => Some(oc_llm::FailureKind::Transport),
                     _ => None,
@@ -154,7 +155,8 @@ pub(super) fn is_key_rotatable(error: &oc_llm::LlmError) -> Option<oc_llm::Failu
         )
         .then_some(*kind),
         oc_llm::LlmError::Http { status, .. } => match status {
-            401..=403 => Some(oc_llm::FailureKind::Auth),
+            401 | 403 => Some(oc_llm::FailureKind::Auth),
+            402 => Some(oc_llm::FailureKind::Quota),
             429 => Some(oc_llm::FailureKind::RateLimit),
             408 | 425 | 500..=599 => Some(oc_llm::FailureKind::Transport),
             _ => None,

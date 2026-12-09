@@ -10,28 +10,26 @@ pub mod error;
 pub mod observer_host;
 pub mod pairing;
 pub mod permission;
+pub mod router;
 pub mod routes;
+
+pub use router::{bind, catalog_from_config, router, serve};
 pub mod session_token;
 pub mod static_files;
 
 pub use bus::BusSink;
 pub use permission::PermissionBroker;
 
+use axum::http::{HeaderMap, Method};
+use axum::response::Response;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use axum::Router;
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, Method};
-use axum::middleware;
-use axum::response::Response;
-use axum::routing::{get, patch as patch_route, post, put};
 use oc_antigravity::AntigravityService;
+use oc_antigravity::acp::AntigravityAcpManager;
 use oc_config::ConfigService;
 use oc_lanes::LaneService;
-use oc_llm::{Catalog, CatalogCell, LlmError, SharedLlmClient};
+use oc_llm::{Catalog, CatalogCell, SharedLlmClient};
 use oc_lsp::LspSupervisor;
 use oc_observer::ObserverEngine;
 use oc_plugin::PluginRegistry;
@@ -39,14 +37,9 @@ use oc_pty::PtyManager;
 use oc_runtime::Runtime;
 use oc_store::Store;
 use oc_types::{EventEnvelope, ServerInfo};
-use tokio::net::{TcpListener, ToSocketAddrs};
+
 use tokio::sync::RwLock;
 use tokio::sync::broadcast;
-use tower_http::compression::CompressionLayer;
-use tower_http::compression::CompressionLevel;
-use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
-use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
-use tower_http::trace::TraceLayer;
 
 use crate::data::mcp::McpManager;
 use crate::data::pty::TicketStore;
@@ -78,6 +71,7 @@ pub struct AppState {
     plugins: Option<Arc<PluginRegistry>>,
     lanes: Option<Arc<LaneService>>,
     antigravity: Option<Arc<AntigravityService>>,
+    antigravity_acp: Option<Arc<AntigravityAcpManager>>,
     llm: Option<Arc<SharedLlmClient>>,
     quota_cache: Arc<RwLock<data::quotas::QuotaCache>>,
     static_cache: Arc<static_files::StaticCache>,
@@ -134,6 +128,7 @@ impl AppState {
             plugins: None,
             lanes: None,
             antigravity: None,
+            antigravity_acp: None,
             llm: None,
             quota_cache: data::quotas::new_quota_cache(),
             static_cache: Arc::new(static_files::StaticCache::default()),
@@ -386,6 +381,18 @@ impl AppState {
         self.antigravity.as_ref()
     }
 
+    /// Attach the ToS-safe Antigravity ACP control-plane manager (`agy acp`).
+    #[must_use]
+    pub fn with_antigravity_acp(mut self, antigravity_acp: Arc<AntigravityAcpManager>) -> Self {
+        self.antigravity_acp = Some(antigravity_acp);
+        self
+    }
+
+    #[must_use]
+    pub fn antigravity_acp(&self) -> Option<&Arc<AntigravityAcpManager>> {
+        self.antigravity_acp.as_ref()
+    }
+
     /// Attach the shared LLM client so HTTP rate-limit headers and connection pools
     /// can be queried by control-plane routes.
     #[must_use]
@@ -484,285 +491,4 @@ impl AppState {
     pub fn publish(&self, event: EventEnvelope) {
         let _ = self.bus.send(Arc::new(event));
     }
-}
-
-/// Build the model catalog from the embedded models.dev snapshot plus the
-/// merged `providers` configuration object.
-///
-/// Call once at startup and attach it with [`AppState::with_catalog`]; parsing
-/// the 7.9 MB snapshot is too expensive for a request handler.
-pub fn catalog_from_config(config: &ConfigService) -> Result<Catalog, LlmError> {
-    let mut catalog = Catalog::from_snapshot(oc_llm::catalog::EMBEDDED_SNAPSHOT)?;
-    oc_llm::catalog::refresh::apply_builtin_providers(&mut catalog);
-    if let Some(providers) = config.merged().get("providers") {
-        catalog.apply_config(providers)?;
-    }
-    Ok(catalog)
-}
-
-/// Build the full router.
-#[allow(clippy::too_many_lines)] // the route table is one linear list
-pub fn router(state: AppState) -> Router {
-    let public = Router::new()
-        .route("/auth/connect/{code}", get(routes::connect))
-        // The WebSocket handshake authenticates with a single-use ticket, not
-        // Basic auth, so it bypasses the protected layer like upstream.
-        .route("/api/pty/{id}/connect", get(data::pty::connect))
-        .route(
-            "/api/experimental/persistent-pty/{id}/connect",
-            get(data::pty::connect),
-        );
-
-    let protected = Router::new()
-        // Minting a pairing code hands out a session token, so it must not be
-        // reachable without the password.
-        .route("/api/pair", post(routes::pair))
-        .route("/api/info", get(routes::info))
-        .route("/api/location", get(routes::location))
-        .route("/api/event", get(routes::events))
-        .route("/api/pty", get(data::pty::list).post(data::pty::create))
-        .route(
-            "/api/pty/{id}",
-            get(data::pty::get)
-                .put(data::pty::update)
-                .delete(data::pty::remove),
-        )
-        .route(
-            "/api/pty/{id}/connect-token",
-            post(data::pty::connect_token),
-        )
-        .route(
-            "/api/session",
-            get(data::session::list).post(data::session::create),
-        )
-        .route("/api/session/active", get(data::session::active))
-        .route(
-            "/api/session/{sid}",
-            get(data::session::get)
-                .patch(data::session::patch)
-                .delete(data::session::delete),
-        )
-        .route(
-            "/api/session/{sid}/agent",
-            post(data::session::select_agent),
-        )
-        .route(
-            "/api/session/{sid}/model",
-            post(data::session::select_model),
-        )
-        .route("/api/session/{sid}/move", post(data::session::move_session))
-        .route(
-            "/api/session/{sid}/interrupt",
-            post(data::session::interrupt),
-        )
-        .route(
-            "/api/session/{sid}/background",
-            post(data::session::background),
-        )
-        .route("/api/session/{sid}/prompt", post(data::session::prompt))
-        .route(
-            "/api/session/{sid}/synthetic",
-            post(data::session::synthetic),
-        )
-        .route("/api/session/{sid}/compact", post(data::session::compact))
-        .route("/api/session/{sid}/command", post(data::session::command))
-        .route(
-            "/api/session/{sid}/permission",
-            get(data::permission::list).post(data::permission::evaluate),
-        )
-        .route(
-            "/api/session/{sid}/permission/{request_id}",
-            get(data::permission::get),
-        )
-        .route(
-            "/api/session/{sid}/permission/{request_id}/reply",
-            post(data::permission::reply),
-        )
-        .route(
-            "/api/experimental/session/{sid}/wait",
-            post(data::session::wait),
-        )
-        .route("/api/permission/request", get(data::permission::pending))
-        .route("/api/skill", get(data::config::skills))
-        .route("/api/command", get(data::config::commands))
-        .route("/api/reference", get(data::config::references))
-        .route("/api/session/{sid}/message", get(data::message::list))
-        .route("/api/session/{sid}/message/{mid}", get(data::message::get))
-        .route("/api/session/{sid}/inbox", get(data::inbox::list))
-        .route(
-            "/api/session/{sid}/inbox/{id}",
-            axum::routing::patch(data::inbox::update).delete(data::inbox::delete),
-        )
-        .route("/api/session/{sid}/log", get(data::log::stream))
-        .route(
-            "/api/experimental/session/{sid}/log",
-            get(data::log::stream),
-        )
-        .route("/api/config", get(data::config::entries))
-        .route("/api/config/shell", get(data::config::shells))
-        .route(
-            "/api/experimental/config",
-            patch_route(data::config_patch::patch),
-        )
-        .route("/api/agent", get(data::config::agents))
-        .route("/api/agent/{id}", get(data::config::agent))
-        .route("/api/model", get(data::model::models))
-        .route("/api/model/default", get(data::model::default_model))
-        .route("/api/model/refresh", post(data::model::refresh_models))
-        .route("/api/models/registry", get(data::models_registry::registry))
-        .route("/api/config/models", put(data::models_registry::put_models))
-        .route(
-            "/api/experimental/usage/models",
-            get(data::usage_models::usage_models),
-        )
-        .route("/api/provider", get(data::model::providers))
-        .route("/api/provider/{id}", get(data::model::provider))
-        .route("/api/project", get(data::project::list))
-        .route(
-            "/api/project/{id}",
-            axum::routing::patch(data::project::update),
-        )
-        .route("/api/vcs", get(data::vcs::info))
-        .route("/api/vcs/base", get(data::vcs::base))
-        .route("/api/vcs/status", get(data::vcs::status))
-        .route("/api/vcs/branch", get(data::vcs::branches))
-        .route("/api/vcs/diff", get(data::vcs::diff))
-        .route("/api/vcs/init", post(data::vcs::init))
-        .route("/api/form", get(data::lists::forms))
-        .route(
-            "/api/experimental/usage/limits",
-            get(data::lists::usage_limits),
-        )
-        .route(
-            "/api/websearch/provider",
-            get(data::lists::websearch_providers),
-        )
-        .route("/api/fs/read/{*path}", get(data::fs::read))
-        .route("/api/fs/list", get(data::fs::list))
-        .route("/api/fs/find", get(data::fs::find))
-        .route(
-            "/api/experimental/boxes",
-            get(data::boxes::list).post(data::boxes::write),
-        )
-        .route(
-            "/api/experimental/boxes/{id}",
-            axum::routing::delete(data::boxes::remove),
-        )
-        .route(
-            "/api/experimental/goal",
-            get(data::goal::get).post(data::goal::set),
-        )
-        .route(
-            "/api/experimental/goal/{id}",
-            axum::routing::patch(data::goal::patch),
-        )
-        .route("/api/experimental/goal/history", get(data::goal::history))
-        .route("/api/experimental/subagent/tree", get(data::subagent::tree))
-        .route(
-            "/api/experimental/subagent/{sid}/message",
-            post(data::subagent::message),
-        )
-        .merge(data::session_ext::routes())
-        .merge(data::shells::routes())
-        .merge(data::experimental::routes())
-        .merge(data::mcp::routes())
-        .merge(data::lsp::routes())
-        .merge(data::plugin::routes())
-        .merge(data::lane::routes())
-        .merge(data::integration::routes())
-        .merge(data::antigravity::routes())
-        .merge(data::quotas::routes())
-        .merge(data::worktree::routes())
-        .merge(data::observer::routes())
-        .merge(data::schedule::routes())
-        .layer(middleware::from_fn_with_state(state.clone(), auth::require));
-
-    // Compression covers the static shell only. `/api` is deliberately outside
-    // this router: SSE must never be compressed or buffered (`docs/13-ui.md`),
-    // and JSON API payloads are not the first-load cost this targets.
-    //
-    // The fallback is a custom fallback, so it must live on exactly one router:
-    // `axum` panics when two routers with custom fallbacks are merged. The API
-    // routers below only add routes (`Router::new()` default fallback), which
-    // `Router::merge` adopts without conflict.
-    let statics = Router::new().fallback(routes::fallback).layer(
-        CompressionLayer::new()
-            // `Fastest` keeps the 34 MiB of wasm modules from turning a
-            // static request into a CPU amplifier.
-            .quality(CompressionLevel::Fastest)
-            .compress_when(
-                SizeAbove::new(1024)
-                    .and(NotForContentType::SSE)
-                    .and(NotForContentType::IMAGES)
-                    .and(NotForContentType::new("font/"))
-                    .and(NotForContentType::new("audio/"))
-                    .and(NotForContentType::new("video/")),
-            ),
-    );
-
-    statics
-        .merge(public)
-        .merge(protected)
-        .layer(middleware::from_fn_with_state(state.clone(), inject_state))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::host_guard,
-        ))
-        .layer(cors(&state))
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
-}
-
-/// Make the state available to the request-only fallback handler.
-async fn inject_state(
-    State(state): State<AppState>,
-    mut req: Request,
-    next: middleware::Next,
-) -> Response {
-    req.extensions_mut().insert(state);
-    next.run(req).await
-}
-
-fn cors(state: &AppState) -> CorsLayer {
-    let extra = state.cors_origins().to_vec();
-    CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(move |origin, _| {
-            origin.to_str().is_ok_and(|origin| {
-                origin.starts_with("http://localhost:")
-                    || origin.starts_with("http://127.0.0.1:")
-                    || origin.starts_with("http://[::1]:")
-                    || origin == "oc://renderer"
-                    || origin == "tauri://localhost"
-                    || extra.iter().any(|allowed| allowed == origin)
-            })
-        }))
-        .allow_methods(AllowMethods::list([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-            Method::HEAD,
-            Method::OPTIONS,
-        ]))
-        .allow_headers(AllowHeaders::list([
-            AUTHORIZATION,
-            CONTENT_TYPE,
-            HeaderName::from_static("x-opencode-directory"),
-            HeaderName::from_static("x-opencode-capabilities"),
-            HeaderName::from_static("x-opencode-ticket"),
-        ]))
-        .allow_credentials(true)
-        .max_age(Duration::from_secs(86_400))
-}
-
-/// Bind a TCP listener.
-pub async fn bind(address: impl ToSocketAddrs) -> std::io::Result<TcpListener> {
-    TcpListener::bind(address).await
-}
-
-/// Serve until the process is stopped.
-pub async fn serve(listener: TcpListener, state: AppState) -> std::io::Result<()> {
-    axum::serve(listener, router(state)).await
 }

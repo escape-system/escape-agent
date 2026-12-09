@@ -25,6 +25,7 @@ use oc_tools::ToolRegistry;
 use crate::runtime::Runtime;
 
 mod digest;
+pub(crate) mod flags;
 pub(crate) mod protocol;
 mod roster;
 pub(crate) mod settings;
@@ -35,9 +36,12 @@ mod tree;
 mod wait;
 mod write;
 
-pub(crate) use settings::{load_settings, session_subagent_mode};
+pub(crate) use flags::session_flags;
+pub(crate) use settings::load_settings;
 pub(crate) use state::SubagentState;
 pub(crate) use wait::deliver_subagent_result;
+
+use std::sync::atomic::AtomicBool;
 
 use digest::DigestTool;
 use roster::RosterTool;
@@ -49,12 +53,25 @@ use write::WriteSessionTool;
 #[derive(Debug, Clone)]
 pub struct SubagentTools {
     runtime: Runtime,
+    heavy_enabled: bool,
 }
 
 impl SubagentTools {
     #[must_use]
     pub fn new(runtime: Runtime) -> Self {
-        Self { runtime }
+        let defaults = oc_config::SessionFlags::from_config(runtime.inner.config.config.merged());
+        Self {
+            runtime,
+            heavy_enabled: defaults.heavy.enabled,
+        }
+    }
+
+    #[must_use]
+    pub fn new_with_flags(runtime: Runtime, flags: oc_config::SessionFlags) -> Self {
+        Self {
+            runtime,
+            heavy_enabled: flags.heavy.enabled,
+        }
     }
 
     /// The five tools: `subagent`, `talk`, `roster`, `session_write`, `digest`.
@@ -64,6 +81,7 @@ impl SubagentTools {
         registry.register(Arc::new(SubagentTool {
             runtime: self.runtime.clone(),
             background_default: load_settings(&self.runtime.inner.config.config).background_default,
+            heavy_enabled: Arc::new(AtomicBool::new(self.heavy_enabled)),
         }));
         registry.register(Arc::new(TalkTool {
             runtime: self.runtime.clone(),

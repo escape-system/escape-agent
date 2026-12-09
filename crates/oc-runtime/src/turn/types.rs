@@ -129,6 +129,8 @@ pub(super) struct ResolvedTurn {
     pub(super) max_steps: usize,
     pub(super) session_rules: Vec<PermissionRule>,
     pub(super) context_window: u64,
+    pub(super) flags: oc_config::SessionFlags,
+    pub(super) heavy_mode: bool,
 }
 
 /// `session.instructions.updated` (durable, v2).
