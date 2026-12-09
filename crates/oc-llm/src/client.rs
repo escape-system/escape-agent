@@ -78,6 +78,16 @@ impl LlmClient {
         self.rate_limiter.set_policy(provider, policy);
     }
 
+    /// Install default rate-limit policies declared by `registry` for any provider
+    /// that does not already have an explicit policy configured.
+    pub fn apply_default_rate_policies(&self, registry: &crate::registry::ProviderRegistry) {
+        for desc in registry.list() {
+            if let Some(rate) = desc.rate_defaults {
+                self.rate_limiter.set_policy_if_unset(&desc.id, rate.into());
+            }
+        }
+    }
+
     /// Borrow the GCP ADC token cache client.
     #[must_use]
     pub fn adc(&self) -> &Arc<GoogleAdcClient> {

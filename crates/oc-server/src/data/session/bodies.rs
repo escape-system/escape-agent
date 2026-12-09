@@ -136,6 +136,10 @@ pub struct CompactBody {
     pub(super) id: Option<String>,
     #[serde(default)]
     pub(super) delivery: Option<String>,
+    #[serde(default)]
+    pub(super) level: Option<Value>,
+    #[serde(default)]
+    pub(super) note: Option<String>,
 }
 
 /// `POST /api/session/:sid/command`

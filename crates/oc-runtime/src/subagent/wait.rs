@@ -220,20 +220,30 @@ pub(super) fn spawn_watcher(
     prompt_id: String,
     timeout: Duration,
 ) {
-    let should_watch = {
+    let Some(watcher_id) = ({
         let mut state = runtime.inner.subagents.lock().expect("subagent state");
-        state
+        let key = (parent.clone(), child.clone());
+        let same_prompt = state
             .active_watchers
-            .insert((parent.clone(), child.clone()))
-    };
-    if !should_watch {
+            .get(&key)
+            .is_some_and(|(_, existing_prompt)| existing_prompt == &prompt_id);
+        if same_prompt {
+            None
+        } else {
+            let watcher_id = state.alloc_watcher_id();
+            state
+                .active_watchers
+                .insert(key, (watcher_id, prompt_id.clone()));
+            Some(watcher_id)
+        }
+    }) else {
         tracing::debug!(
             parent = %parent,
             child = %child,
             "watcher already active for child; skipping duplicate watcher"
         );
         return;
-    }
+    };
 
     tokio::spawn(async move {
         let outcome = match wait_child(&runtime, &child, &prompt_id, Some(timeout), None).await {
@@ -250,9 +260,14 @@ pub(super) fn spawn_watcher(
         deliver_subagent_result(&runtime, &parent, &child, &agent, &description, outcome).await;
         {
             let mut state = runtime.inner.subagents.lock().expect("subagent state");
-            state
+            let key = (parent.clone(), child.clone());
+            if state
                 .active_watchers
-                .remove(&(parent.clone(), child.clone()));
+                .get(&key)
+                .is_some_and(|(id, _)| *id == watcher_id)
+            {
+                state.active_watchers.remove(&key);
+            }
         }
         runtime.inner.roster_wake.notify_waiters();
     });
@@ -272,15 +287,25 @@ fn spawn_timeout_watcher(
     prompt_id: String,
     timeout: Duration,
 ) {
-    let should_watch = {
+    let Some(watcher_id) = ({
         let mut state = runtime.inner.subagents.lock().expect("subagent state");
-        state
+        let key = (parent.clone(), child.clone());
+        let same_prompt = state
             .active_watchers
-            .insert((parent.clone(), child.clone()))
-    };
-    if !should_watch {
+            .get(&key)
+            .is_some_and(|(_, existing_prompt)| existing_prompt == &prompt_id);
+        if same_prompt {
+            None
+        } else {
+            let watcher_id = state.alloc_watcher_id();
+            state
+                .active_watchers
+                .insert(key, (watcher_id, prompt_id.clone()));
+            Some(watcher_id)
+        }
+    }) else {
         return;
-    }
+    };
     tokio::spawn(async move {
         let _ = wait_child(
             &runtime,
@@ -301,9 +326,14 @@ fn spawn_timeout_watcher(
         .await;
         {
             let mut state = runtime.inner.subagents.lock().expect("subagent state");
-            state
+            let key = (parent.clone(), child.clone());
+            if state
                 .active_watchers
-                .remove(&(parent.clone(), child.clone()));
+                .get(&key)
+                .is_some_and(|(id, _)| *id == watcher_id)
+            {
+                state.active_watchers.remove(&key);
+            }
         }
         runtime.inner.roster_wake.notify_waiters();
     });

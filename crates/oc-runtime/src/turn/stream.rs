@@ -263,6 +263,14 @@ impl Runtime {
             StepAttempt::Done(run) => return Ok(run),
             StepAttempt::Retry(failure) => failure,
         };
+        if failure.kind == oc_llm::FailureKind::ModelUnavailable {
+            self.model_health().mark(
+                &format!("{}/{}", turn.model_ref.provider_id, turn.model_ref.id),
+                oc_llm::FailureKind::ModelUnavailable,
+                oc_types::now_millis(),
+                Some(failure.error.to_string()),
+            );
+        }
         let StreamFailure {
             error,
             state,
@@ -1262,7 +1270,13 @@ impl Runtime {
             session = %session,
             "gen_ai.chat.completed"
         );
-        let cred_slot = turn.model_ref.credential_id.as_deref().unwrap_or("default");
+        let cred_slot = step
+            .state
+            .model
+            .credential_id
+            .as_deref()
+            .or(turn.model_ref.credential_id.as_deref())
+            .unwrap_or("default");
         self.inner.config.client.0.rate_limiter().record_spend(
             &turn.model_ref.provider_id,
             cred_slot,

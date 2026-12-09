@@ -29,6 +29,18 @@ pub(super) fn protocol_for_route(api_name: &str, package: &str) -> Protocol {
 
 pub(super) fn protocol_for(package: &str) -> Protocol {
     let package = package.to_ascii_lowercase();
+    if package.ends_with("/images")
+        || package.ends_with("/embeddings")
+        || package.ends_with("/speech")
+        || package.ends_with("/transcriptions")
+        || package.ends_with("/videos")
+        || package.ends_with("/decisions")
+        || package.ends_with("/realtime")
+        || package.ends_with("-decisions")
+        || package.ends_with("/systemone")
+    {
+        return Protocol::Unsupported;
+    }
     if package.ends_with("/messages") || package.contains("anthropic") {
         Protocol::AnthropicMessages
     } else if package.ends_with("/interactions") {

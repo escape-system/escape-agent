@@ -191,12 +191,20 @@ pub struct AcpProfileSnapshot {
     /// Epoch ms until which this profile is cooling down due to quota/rate limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_until_ms: Option<i64>,
-    /// Optional cooldown cause (`quota_exhausted`, `rate_limited`).
+    /// Optional cooldown cause (`quota_exhausted`, `rate_limited`, `validation_required`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_reason: Option<String>,
+    /// Failure count recorded while cooling down (omitted when zero).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub failures: u32,
     /// Cached quota usage report for this profile, if probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<AntigravityUsageReport>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// OAuth / login progress state.

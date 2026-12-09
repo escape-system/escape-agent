@@ -1,15 +1,17 @@
 use oc_subagents::Policy;
 use oc_tools::{ToolError, ToolResult};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::Runtime;
 
-use super::super::settings::SubagentSettings;
-use super::super::tree::{load_node, load_tree, runtime_error, write_error};
+use super::super::state::WarmCallerData;
+use super::super::tree::{
+    load_info, load_node, load_tree, optional_str, runtime_error, store_error, write_error,
+};
 use super::super::wait::{enqueue_prompt, finish_foreground, spawn_watcher};
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) async fn continue_child(
     runtime: &Runtime,
     caller: &str,
@@ -17,15 +19,114 @@ pub(super) async fn continue_child(
     prompt: &str,
     description: &str,
     background: bool,
-    settings: &SubagentSettings,
+    input: &Value,
+    warm: &WarmCallerData,
     cancel: Option<&CancellationToken>,
 ) -> Result<ToolResult, ToolError> {
+    let settings = &warm.settings;
     let caller_node = load_node(runtime, caller).await?;
-    let target_node = load_node(runtime, target).await?;
+    let mut target_node = load_node(runtime, target).await?;
+    let target_info = load_info(runtime, target).await?;
     let tree = load_tree(runtime, &[caller.to_owned(), target.to_owned()]).await?;
     Policy::new(settings.limits.clone())
         .can_write(&caller_node, &target_node, &tree)
         .map_err(|error| write_error(&error))?;
+
+    let requested_agent = optional_str(input, "agent");
+    if let Some(req_agent) = requested_agent.as_deref() {
+        if req_agent == "heavy" && !warm.flags.heavy.enabled {
+            return Err(ToolError::new(
+                "HeavyAgentDisabledError: `heavy` subagent is disabled in session flags (enable `flags.heavy.enabled` or run `/heavy on`)",
+            ));
+        }
+        if warm.primary_only.iter().any(|primary| primary == req_agent) {
+            return Err(ToolError::new(format!(
+                "SpawnForbiddenError: agent `{req_agent}` cannot run as a subagent"
+            )));
+        }
+        if !warm.available_agents.is_empty()
+            && !warm.available_agents.iter().any(|agent| agent == req_agent)
+        {
+            return Err(ToolError::new(format!(
+                "SpawnForbiddenError: agent `{req_agent}` is not available for subagent continuation"
+            )));
+        }
+    }
+    let effective_agent = requested_agent
+        .clone()
+        .unwrap_or_else(|| target_node.agent.clone());
+
+    let model_override = super::prepare::model_select::resolve_continuation_model(
+        runtime,
+        warm,
+        &caller_node,
+        &target_info,
+        &effective_agent,
+        input,
+    )
+    .await?;
+
+    if let Some(requested_role) = optional_str(input, "role") {
+        let (store_role, parsed_role) = match requested_role.trim() {
+            "worker" | "subagent" => ("subagent", oc_subagents::Role::Subagent),
+            "coordinator" => ("coordinator", oc_subagents::Role::Coordinator),
+            other => {
+                return Err(ToolError::new(format!(
+                    "InvalidToolInput: role must be \"worker\" or \"coordinator\", got {other:?}"
+                )));
+            }
+        };
+        let next_spawn_allowed = store_role == "coordinator" && caller_node.spawn_allowed;
+        runtime
+            .inner
+            .config
+            .store
+            .set_session_policy(target, store_role, next_spawn_allowed)
+            .await
+            .map_err(|error| store_error(&error))?;
+        target_node.role = parsed_role;
+    }
+
+    let requested_lane = optional_str(input, "lane");
+    let requested_group = optional_str(input, "group").and_then(|g| {
+        let trimmed = g.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    });
+    let metadata_patch = if requested_lane.is_some() || requested_group.is_some() {
+        let mut map = target_info.metadata.clone().unwrap_or_default();
+        if let Some(lane) = requested_lane {
+            map.insert("lane".to_owned(), Value::String(lane));
+        }
+        if let Some(group) = requested_group {
+            map.insert("group".to_owned(), Value::String(group));
+        }
+        Some(Value::Object(map))
+    } else {
+        None
+    };
+
+    if requested_agent.is_some() || model_override.is_some() || metadata_patch.is_some() {
+        runtime
+            .inner
+            .config
+            .store
+            .patch_session(
+                target,
+                oc_store::SessionPatch {
+                    agent: requested_agent,
+                    model: model_override.clone(),
+                    metadata: metadata_patch,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| store_error(&error))?;
+    }
+
     let prompt_id = enqueue_prompt(runtime, target, prompt, caller, None).await?;
     runtime
         .notify(target)
@@ -33,20 +134,30 @@ pub(super) async fn continue_child(
         .map_err(|error| runtime_error(&error))?;
     let child_timeout =
         super::super::wait::effective_child_timeout(settings.timeout, target_node.role);
+    let report_target = target_info
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("coordinatorID"))
+        .and_then(Value::as_str)
+        .map_or_else(|| caller.to_owned(), str::to_owned);
     if background {
         spawn_watcher(
             runtime.clone(),
-            caller.to_owned(),
+            report_target,
             target.to_owned(),
-            target_node.agent.clone(),
+            effective_agent,
             description.to_owned(),
             prompt_id,
             child_timeout,
         );
-        return Ok(ToolResult::text(
-            json!({ "sessionID": target, "status": "running" }).to_string(),
-        )
-        .with_metadata(json!({ "sessionID": target, "status": "running" })));
+        let mut meta = serde_json::Map::new();
+        meta.insert("sessionID".to_owned(), Value::String(target.to_owned()));
+        meta.insert("status".to_owned(), Value::String("running".to_owned()));
+        if let Some(model) = model_override {
+            meta.insert("model".to_owned(), model);
+        }
+        let payload = Value::Object(meta);
+        return Ok(ToolResult::text(payload.to_string()).with_metadata(payload));
     }
     let mut running_meta = serde_json::Map::new();
     running_meta.insert("sessionID".to_owned(), Value::String(target.to_owned()));
@@ -54,15 +165,24 @@ pub(super) async fn continue_child(
     crate::turn::report_tool_progress(running_meta);
     let mut foreground_settings = settings.clone();
     foreground_settings.timeout = child_timeout;
-    finish_foreground(
+    let mut result = finish_foreground(
         runtime,
         caller,
         target,
-        &target_node.agent,
+        &effective_agent,
         description,
         &prompt_id,
         &foreground_settings,
         cancel,
     )
-    .await
+    .await?;
+    if let Some(model) = model_override {
+        let mut map = match result.metadata.take() {
+            Some(Value::Object(existing)) => existing,
+            _ => serde_json::Map::new(),
+        };
+        map.insert("model".to_owned(), model);
+        result.metadata = Some(Value::Object(map));
+    }
+    Ok(result)
 }

@@ -3,16 +3,20 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 use oc_llm::{LlmMessage, LlmOptions, LlmRequest};
-use oc_store::NewMessage;
+use oc_store::{NewMessage, SessionPatch};
 use oc_types::message::StructuredError;
 use oc_types::payload::{
     CompactionTrigger, SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
-    SessionStatusUpdated,
+    SessionInboxDelivered, SessionStatusUpdated,
 };
-use oc_types::{MessageId, ModelRef, SessionStatus};
+use oc_types::{CompactionLevel, MessageId, ModelRef, SessionStatus};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
-use crate::runtime::{CancelToken, Runtime, RuntimeError};
+use crate::runtime::{
+    CancelToken, HarnessStreamEvent, HarnessTurnHook, HarnessTurnRequest, Runtime, RuntimeError,
+};
 use crate::subagent::settings::models_policy;
 use crate::tokens;
 
@@ -37,71 +41,25 @@ impl Runtime {
         item: &Value,
         cancel: &Arc<CancelToken>,
     ) -> Result<(), RuntimeError> {
-        let note = item
-            .pointer("/payload/note")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let reason = item
-            .pointer("/payload/reason")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("manual");
-        let trigger = trigger_for_reason(reason).unwrap_or(CompactionTrigger::Manual);
-        let inbox_id = item.get("id").and_then(Value::as_str).map(str::to_owned);
+        let parsed = parse_compaction_inbox_item(item);
         let store = &self.inner.config.store;
-        if let Some(id) = &inbox_id {
-            match store.consume_inbox(session, id).await {
-                Ok(true) => {
-                    // The badge retires on the same `inboxID` the compaction
-                    // event will name, so a client can correlate the two.
-                    if let Some(directory) = self.session_directory(session).await
-                        && let Err(error) = self
-                            .emit(
-                                session,
-                                &directory,
-                                oc_types::payload::SessionInboxDelivered {
-                                    session_id: Runtime::session_id(session),
-                                    inbox_id: MessageId::from_wire(id.clone()),
-                                },
-                            )
-                            .await
-                    {
-                        tracing::warn!(
-                            session = %session,
-                            inbox_id = %id,
-                            error = %error,
-                            "could not publish session.inbox.delivered for a consumed compaction row"
-                        );
-                    }
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        session = %session,
-                        inbox_id = %id,
-                        error = %error,
-                        "could not consume the compaction inbox row before running it"
-                    );
-                }
-            }
+        if let Some(id) = &parsed.inbox_id {
+            self.consume_compaction_inbox_row(session, id).await;
         }
-        let request = CompactionRequest::new(trigger)
-            .with_note(note.as_deref())
-            .with_inbox(inbox_id.as_deref());
+        let request = CompactionRequest::new(parsed.trigger)
+            .with_level(parsed.level)
+            .with_note(parsed.note.as_deref())
+            .with_inbox(parsed.inbox_id.as_deref());
         let outcome = self.compact_from_inbox(session, request, cancel).await;
-        if let Some(id) = &inbox_id {
-            match store.consume_inbox(session, id).await {
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    session = %session,
-                    inbox_id = %id,
-                    error = %error,
-                    "could not retire the compaction inbox row after the attempt"
-                ),
-            }
+        if let Some(id) = &parsed.inbox_id
+            && let Err(error) = store.consume_inbox(session, id).await
+        {
+            tracing::warn!(
+                session = %session,
+                inbox_id = %id,
+                error = %error,
+                "could not retire the compaction inbox row after the attempt"
+            );
         }
         match outcome {
             Ok(()) => {
@@ -121,6 +79,140 @@ impl Runtime {
         Ok(())
     }
 
+    /// Consumes and executes any pending `type == "compaction"` inbox rows whose
+    /// `delivery == "steer"` at a step boundary inside an active turn.
+    ///
+    /// This runs before [`Runtime::promote_steers`] so any steered prompt
+    /// queued alongside or right after `/compact` stays verbatim after the
+    /// compacted summary instead of getting folded into the pre-compaction
+    /// transcript.
+    pub(super) async fn run_boundary_steered_compactions(
+        &self,
+        session: &str,
+        turn: &mut ResolvedTurn,
+        context: &mut Vec<LlmMessage>,
+        compacted_at_estimate: &mut Option<u64>,
+        cancel: &Arc<CancelToken>,
+    ) -> Result<bool, RuntimeError> {
+        let rows = self.inner.config.store.list_inbox(session).await?;
+        let mut ran = false;
+        for item in rows {
+            if item.get("type").and_then(Value::as_str) != Some("compaction")
+                || item.get("delivery").and_then(Value::as_str) != Some("steer")
+            {
+                continue;
+            }
+            let parsed = parse_compaction_inbox_item(&item);
+            if let Some(id) = &parsed.inbox_id {
+                self.consume_compaction_inbox_row(session, id).await;
+            }
+            if ran {
+                *context = self.load_context(session).await?;
+            }
+            let mut request = CompactionRequest::new(parsed.trigger)
+                .with_level(parsed.level)
+                .with_note(parsed.note.as_deref())
+                .with_inbox(parsed.inbox_id.as_deref());
+            if turn.context_window > 0 {
+                let estimate = self.estimate_turn_tokens(session, turn, context).await?;
+                let compaction = self.compaction_config();
+                let ceiling = tokens::ceiling(turn.context_window, compaction.ceiling_tokens);
+                let trigger_tokens =
+                    tokens::trigger(ceiling, turn.context_window, compaction.buffer);
+                request = request.with_pressure(estimate, trigger_tokens, Some(ceiling));
+            }
+            let mut failure_recorded = false;
+            match self
+                .compact_with_note_tracked(
+                    session,
+                    turn,
+                    context,
+                    cancel,
+                    request,
+                    &mut failure_recorded,
+                )
+                .await
+            {
+                Ok(()) => {
+                    *context = self.load_context(session).await?;
+                    self.refresh_turn_instructions(session, turn).await?;
+                    if turn.context_window > 0 {
+                        let post_estimate =
+                            self.estimate_turn_tokens(session, turn, context).await?;
+                        *compacted_at_estimate = Some(post_estimate);
+                    }
+                    ran = true;
+                }
+                Err(error) => {
+                    if !failure_recorded {
+                        let msg = compaction_error_message(&error);
+                        if let Err(record_err) = self
+                            .record_prestart_compaction_failure(
+                                session,
+                                Some(&turn.directory),
+                                request,
+                                &msg,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                session = %session,
+                                error = %record_err,
+                                "could not record pre-start failure for steered boundary compaction"
+                            );
+                        }
+                    }
+                    if matches!(error, RuntimeError::Cancelled) {
+                        return Err(RuntimeError::Cancelled);
+                    }
+                    tracing::warn!(
+                        session = %session,
+                        %error,
+                        "steered boundary compaction failed; continuing turn"
+                    );
+                }
+            }
+        }
+        Ok(ran)
+    }
+
+    async fn consume_compaction_inbox_row(&self, session: &str, id: &str) {
+        match self.inner.config.store.consume_inbox(session, id).await {
+            Ok(true) => {
+                // The badge retires on the same `inboxID` the compaction event
+                // will name, so a client can correlate the two.
+                if let Some(directory) = self.session_directory(session).await
+                    && let Err(error) = self
+                        .emit(
+                            session,
+                            &directory,
+                            SessionInboxDelivered {
+                                session_id: Runtime::session_id(session),
+                                inbox_id: MessageId::from_wire(id.to_owned()),
+                            },
+                        )
+                        .await
+                {
+                    tracing::warn!(
+                        session = %session,
+                        inbox_id = %id,
+                        error = %error,
+                        "could not publish session.inbox.delivered for a consumed compaction row"
+                    );
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    session = %session,
+                    inbox_id = %id,
+                    error = %error,
+                    "could not consume the compaction inbox row before running it"
+                );
+            }
+        }
+    }
+
     async fn compact_from_inbox(
         &self,
         session: &str,
@@ -134,7 +226,74 @@ impl Runtime {
             .get_session(session)
             .await?
             .ok_or_else(|| RuntimeError::SessionNotFound(session.to_owned()))?;
-        let info = Runtime::parse_session(&info_value)?;
+        let directory_hint = info_value
+            .pointer("/location/directory")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let prepared = self
+            .prepare_inbox_compaction(session, &info_value, &mut request)
+            .await;
+        let (directory, turn, context) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let message = compaction_error_message(&error);
+                if let Err(record_err) = self
+                    .record_prestart_compaction_failure(
+                        session,
+                        directory_hint.as_deref(),
+                        request,
+                        &message,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        session = %session,
+                        error = %record_err,
+                        "could not record pre-start failure for inbox compaction"
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let owns_status = self.begin_compaction_activity(session, &directory).await;
+        let mut failure_recorded = false;
+        let outcome = self
+            .compact_with_note_tracked(
+                session,
+                &turn,
+                &context,
+                cancel,
+                request,
+                &mut failure_recorded,
+            )
+            .await;
+        if let Err(ref error) = outcome
+            && !failure_recorded
+        {
+            let message = compaction_error_message(error);
+            if let Err(record_err) = self
+                .record_prestart_compaction_failure(session, Some(&directory), request, &message)
+                .await
+            {
+                tracing::warn!(
+                    session = %session,
+                    error = %record_err,
+                    "could not record pre-start failure for inbox compaction"
+                );
+            }
+        }
+        self.end_compaction_activity(session, &directory, owns_status)
+            .await;
+        outcome
+    }
+
+    async fn prepare_inbox_compaction(
+        &self,
+        session: &str,
+        info_value: &Value,
+        request: &mut CompactionRequest<'_>,
+    ) -> Result<(String, ResolvedTurn, Vec<LlmMessage>), RuntimeError> {
+        let info = Runtime::parse_session(info_value)?;
         let directory = info.location.directory.clone();
         let mut turn = self.resolve_turn(&info, &directory)?;
         if let Some(handle) = self
@@ -167,15 +326,9 @@ impl Runtime {
             let compaction = self.compaction_config();
             let ceiling = tokens::ceiling(turn.context_window, compaction.ceiling_tokens);
             let trigger = tokens::trigger(ceiling, turn.context_window, compaction.buffer);
-            request = request.with_pressure(estimate, trigger, Some(ceiling));
+            *request = request.with_pressure(estimate, trigger, Some(ceiling));
         }
-        let owns_status = self.begin_compaction_activity(session, &directory).await;
-        let outcome = self
-            .compact_with_note(session, &turn, &context, cancel, request)
-            .await;
-        self.end_compaction_activity(session, &directory, owns_status)
-            .await;
-        outcome
+        Ok((directory, turn, context))
     }
 
     pub(super) async fn compact(
@@ -186,8 +339,16 @@ impl Runtime {
         cancel: &Arc<CancelToken>,
         request: CompactionRequest<'_>,
     ) -> Result<(), RuntimeError> {
-        self.compact_with_note(session, turn, context, cancel, request)
-            .await
+        let mut failure_recorded = false;
+        self.compact_with_note_tracked(
+            session,
+            turn,
+            context,
+            cancel,
+            request,
+            &mut failure_recorded,
+        )
+        .await
     }
 
     /// Marks the session busy for the whole compaction when no execution owns
@@ -303,16 +464,18 @@ impl Runtime {
     /// decision. `reason` is derived from the trigger and kept for upstream
     /// compatibility only.
     #[allow(clippy::too_many_lines)]
-    async fn compact_with_note(
+    async fn compact_with_note_tracked(
         &self,
         session: &str,
         turn: &ResolvedTurn,
         context: &[LlmMessage],
         cancel: &Arc<CancelToken>,
         request: CompactionRequest<'_>,
+        failure_recorded: &mut bool,
     ) -> Result<(), RuntimeError> {
         let CompactionRequest {
             trigger,
+            level,
             note,
             inbox_id,
             estimate_tokens,
@@ -320,10 +483,20 @@ impl Runtime {
             ceiling_tokens,
         } = request;
         let reason = event_reason(trigger);
+        // Resolve the tree root and `keepID` before writing the durable
+        // `"running"` compaction row, so pre-start store errors leave no
+        // orphaned running row and are reported via `record_prestart_compaction_failure`.
+        let root_id = self
+            .inner
+            .config
+            .store
+            .session_node(session)
+            .await?
+            .map_or_else(|| session.to_owned(), |node| node.root_id);
+        let keep_tokens = level.keep_tokens(self.compaction_keep_tokens());
+        let keep_id = self.compaction_keep_id(session, keep_tokens).await?;
         let created = oc_types::now_millis();
         let id = MessageId::new();
-        let keep_tokens = self.compaction_keep_tokens();
-        let keep_id = self.compaction_keep_id(session, keep_tokens).await?;
         let mut running = json!({
             "time": {"created": created},
             "status": "running",
@@ -331,6 +504,9 @@ impl Runtime {
             "trigger": trigger,
             "summary": ""
         });
+        if level != CompactionLevel::Standard {
+            running["level"] = json!(level.as_str());
+        }
         if let Some(keep_id) = &keep_id {
             running["keepID"] = json!(keep_id);
         }
@@ -357,21 +533,36 @@ impl Runtime {
                 time_created: created,
             })
             .await?;
-        self.emit(
-            session,
-            &turn.directory,
-            SessionCompactionStarted {
-                session_id: Runtime::session_id(session),
-                reason: reason.to_owned(),
-                input_id: Some(id.clone()),
-                inbox_id: inbox_id.map(|id| MessageId::from_wire(id.to_owned())),
-                trigger: Some(trigger),
-                estimate_tokens,
-                trigger_tokens,
-                ceiling_tokens,
-            },
-        )
-        .await?;
+        if let Err(error) = self
+            .emit(
+                session,
+                &turn.directory,
+                SessionCompactionStarted {
+                    session_id: Runtime::session_id(session),
+                    reason: reason.to_owned(),
+                    input_id: Some(id.clone()),
+                    inbox_id: inbox_id.map(|id| MessageId::from_wire(id.to_owned())),
+                    trigger: Some(trigger),
+                    estimate_tokens,
+                    trigger_tokens,
+                    ceiling_tokens,
+                },
+            )
+            .await
+        {
+            *failure_recorded = true;
+            let _ = self
+                .fail_compaction(
+                    session,
+                    &turn.directory,
+                    request,
+                    &id,
+                    created,
+                    &error.to_string(),
+                )
+                .await;
+            return Err(error);
+        }
 
         let system = if turn.system.is_empty() {
             crate::prompt::system_parts(
@@ -384,13 +575,6 @@ impl Runtime {
         };
         // The summary request carries the live box index so the model points at
         // keys instead of restating stable content (`docs/25-context-boxes.md`).
-        let root_id = self
-            .inner
-            .config
-            .store
-            .session_node(session)
-            .await?
-            .map_or_else(|| session.to_owned(), |node| node.root_id);
         let box_index = match self.box_index_rows_for(&root_id, session).await {
             Ok(rows) => crate::context_box::render_box_index(
                 &root_id,
@@ -406,14 +590,17 @@ impl Runtime {
                 String::new()
             }
         };
-        let summary_instruction = compaction_summary_instruction_with_note(
+        let summary_instruction = compaction_summary_instruction_with_options(
             keep_id.as_deref(),
             trigger_wire(trigger),
             keep_tokens,
             &box_index,
             note,
+            level,
         );
-        let mut messages = microcompact_stale_tool_results(context, 6, 4_000);
+        let (micro_keep_recent, micro_min_chars) = level.microcompact_params();
+        let mut messages =
+            microcompact_stale_tool_results(context, micro_keep_recent, micro_min_chars);
         messages.push(LlmMessage::user(summary_instruction.clone()));
         // Compaction selects a model from `models.chains.compaction` (else
         // `models.chain`), then the turn's current model. Automatic model
@@ -432,12 +619,7 @@ impl Runtime {
             }
             // A reference the catalog cannot run is skipped without spending
             // the single attempt, so a retired entry does not stall compaction.
-            let Ok(model) = self
-                .inner
-                .config
-                .client
-                .resolve_model(&self.inner.config.catalog.current(), reference)
-            else {
+            let Some(model) = self.resolve_compaction_model(reference) else {
                 tracing::debug!(
                     session = %session,
                     reference = %reference,
@@ -469,6 +651,7 @@ impl Runtime {
                     break;
                 }
                 CompactionOutcome::Cancelled => {
+                    *failure_recorded = true;
                     self.fail_compaction(
                         session,
                         &turn.directory,
@@ -497,6 +680,7 @@ impl Runtime {
                         );
                         continue;
                     }
+                    *failure_recorded = true;
                     self.fail_compaction(
                         session,
                         &turn.directory,
@@ -524,6 +708,7 @@ impl Runtime {
                     }
                     let last = attempted >= COMPACTION_MAX_ATTEMPTS;
                     if last || !policy.fallback().allows(failure.kind) {
+                        *failure_recorded = true;
                         self.fail_compaction(
                             session,
                             &turn.directory,
@@ -545,6 +730,7 @@ impl Runtime {
             }
         }
         let Some((summary, usage, model_ref)) = produced else {
+            *failure_recorded = true;
             self.fail_compaction(
                 session,
                 &turn.directory,
@@ -571,6 +757,9 @@ impl Runtime {
             "model": model_ref,
             "summary": summary
         });
+        if level != CompactionLevel::Standard {
+            completed["level"] = json!(level.as_str());
+        }
         if let Some(keep_id) = &keep_id {
             completed["keepID"] = json!(keep_id);
         }
@@ -591,6 +780,48 @@ impl Runtime {
             .store
             .update_message(session, id.as_str(), completed)
             .await?;
+        let actor_handle = self
+            .inner
+            .actors
+            .lock()
+            .expect("actor map")
+            .get(session)
+            .cloned();
+        if let Some(handle) = actor_handle {
+            *handle.instructions.lock().expect("instruction set") = None;
+        }
+        // Invalidate any upstream external harness session (e.g. `acpSessionID`)
+        // so the next harness turn begins fresh with the compacted summary +
+        // `keepID` tail instead of continuing the pre-compaction upstream state.
+        if let Ok(Some(value)) = self.inner.config.store.get_session(session).await
+            && let Some(mut meta) = value.get("metadata").and_then(Value::as_object).cloned()
+            && meta.remove("acpSessionID").is_some()
+        {
+            let metadata = if meta.is_empty() {
+                Value::Null
+            } else {
+                Value::Object(meta)
+            };
+            if let Err(error) = self
+                .inner
+                .config
+                .store
+                .patch_session(
+                    session,
+                    SessionPatch {
+                        metadata: Some(metadata),
+                        ..SessionPatch::default()
+                    },
+                )
+                .await
+            {
+                tracing::warn!(
+                    session = %session,
+                    error = %error,
+                    "could not clear acpSessionID metadata after compaction"
+                );
+            }
+        }
         // Expire temporary boxes only after the completed row is durable and
         // before `session.compaction.ended` is published. A failure is logged
         // and must not fail the compaction itself.
@@ -691,12 +922,145 @@ impl Runtime {
     /// mid-attempt), and a single shortened retry when the request itself
     /// overflows the context window. The shortened retry stays on the SAME
     /// candidate: the model did not fail, the prompt was too large.
+    fn resolve_compaction_model(&self, reference: &str) -> Option<oc_llm::ResolvedModel> {
+        let catalog = self.inner.config.catalog.current();
+        if let Ok(model) = self.inner.config.client.resolve_model(&catalog, reference) {
+            return Some(model);
+        }
+        let parsed_ref = crate::prompt::model_ref(&Value::String(reference.to_owned()))?;
+        let hook = self.harness_turn()?;
+        if hook.handles(&parsed_ref) {
+            return hook.resolve_model(&catalog, reference);
+        }
+        None
+    }
+
     async fn compaction_attempt(&self, attempt: &CompactionAttempt<'_>) -> CompactionOutcome {
+        let model_ref = ModelRef {
+            id: attempt.model.model.id.clone(),
+            provider_id: attempt.model.model.provider_id.clone(),
+            variant: attempt
+                .model
+                .variant
+                .as_ref()
+                .map(|variant| variant.id.clone()),
+            credential_id: None,
+        };
+        if let Some(hook) = self.harness_turn().filter(|h| h.handles(&model_ref)) {
+            return self
+                .compaction_harness_attempt(attempt, &model_ref, hook)
+                .await;
+        }
         let (stream, credential) = match self.open_compaction_stream(attempt).await {
             Ok(opened) => opened,
             Err(outcome) => return *outcome,
         };
         read_compaction_summary(stream, attempt.cancel, credential).await
+    }
+
+    async fn compaction_harness_attempt(
+        &self,
+        attempt: &CompactionAttempt<'_>,
+        model_ref: &ModelRef,
+        hook: Arc<dyn HarnessTurnHook>,
+    ) -> CompactionOutcome {
+        let request = self.build_harness_compaction_request(attempt, model_ref);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let bridge_cancel = CancellationToken::new();
+        let run_cancel = bridge_cancel.clone();
+        let mut handle = tokio::spawn(async move { hook.run_turn(request, run_cancel, tx).await });
+
+        let mut summary = String::new();
+        let mut event_usage: Option<oc_llm::Usage> = None;
+        let mut cancelled = false;
+        loop {
+            tokio::select! {
+                biased;
+                () = attempt.cancel.cancelled(), if !cancelled => {
+                    cancelled = true;
+                    bridge_cancel.cancel();
+                    break;
+                }
+                maybe_event = rx.recv() => {
+                    let Some(event) = maybe_event else {
+                        break;
+                    };
+                    apply_harness_compaction_event(event, &mut summary, &mut event_usage);
+                }
+            }
+        }
+        if cancelled {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut handle).await;
+            return CompactionOutcome::Cancelled;
+        }
+        let outcome = match handle.await {
+            Ok(outcome) => outcome,
+            Err(join_err) => {
+                return CompactionOutcome::Failed(compaction_failure(
+                    oc_llm::LlmError::Provider {
+                        message: format!("external harness compaction task failed: {join_err}"),
+                    },
+                    None,
+                    RecordPolicy::ModelAndKey,
+                ));
+            }
+        };
+        while let Ok(event) = rx.try_recv() {
+            apply_harness_compaction_event(event, &mut summary, &mut event_usage);
+        }
+        finish_harness_compaction(outcome, summary, event_usage)
+    }
+
+    fn build_harness_compaction_request(
+        &self,
+        attempt: &CompactionAttempt<'_>,
+        model_ref: &ModelRef,
+    ) -> HarnessTurnRequest {
+        let CompactionAttempt {
+            session,
+            turn,
+            model,
+            messages,
+            ..
+        } = *attempt;
+        let prompt_text = messages
+            .last()
+            .and_then(|msg| {
+                let text = msg
+                    .content
+                    .iter()
+                    .filter_map(oc_llm::ContentPart::as_text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                (!text.trim().is_empty()).then_some(text)
+            })
+            .unwrap_or_else(|| "Summarize the conversation above cleanly.".to_owned());
+        let history = &messages[..messages.len().saturating_sub(1)];
+        let transcript_summary = super::acp::format_transcript_summary(history);
+        let existing_acp_session_id = turn
+            .info
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("acpSessionID"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        HarnessTurnRequest {
+            session_id: session.to_owned(),
+            assistant_message_id: MessageId::new().as_str().to_owned(),
+            directory: turn.directory.clone(),
+            agent_id: turn.agent_id.clone(),
+            model: model_ref.clone(),
+            resolved_model: (*model).clone(),
+            prompt_text,
+            attachments: Vec::new(),
+            transcript_summary,
+            system_append: turn.agent_system.clone(),
+            acp_session_id: existing_acp_session_id,
+            permissions: Arc::clone(&self.inner.config.permissions),
+            permission_auto_allow: false,
+        }
     }
 
     /// Open the summary stream for one candidate, selecting exactly one key.
@@ -935,6 +1299,15 @@ impl Runtime {
                 queue.push_back(child.id.clone());
                 owners.push(child.id);
             }
+            if let Ok(peers) = self.inner.config.store.peers(&parent).await {
+                for peer in peers {
+                    if !seen.insert(peer.id.clone()) {
+                        continue;
+                    }
+                    queue.push_back(peer.id.clone());
+                    owners.push(peer.id);
+                }
+            }
         }
         owners
     }
@@ -1045,24 +1418,68 @@ impl Runtime {
             trigger, inbox_id, ..
         } = request;
         let reason = event_reason(trigger);
-        let mut failed = json!({
-            "time": {"created": created},
-            "status": "failed",
-            "reason": reason,
-            "trigger": trigger,
-            "error": {
-                "type": "CompactionError",
-                "message": message
-            }
-        });
-        if let Some(inbox_id) = inbox_id {
-            failed["inboxID"] = json!(inbox_id);
-        }
+        let failed = build_failed_compaction_row(created, reason, trigger, inbox_id, message);
         self.inner
             .config
             .store
             .update_message(session, id.as_str(), failed)
             .await?;
+        self.emit_compaction_failed(session, directory, reason, trigger, inbox_id, id, message)
+            .await
+    }
+
+    async fn record_prestart_compaction_failure(
+        &self,
+        session: &str,
+        directory: Option<&str>,
+        request: CompactionRequest<'_>,
+        message: &str,
+    ) -> Result<(), RuntimeError> {
+        let created = oc_types::now_millis();
+        let id = MessageId::new();
+        let resolved_dir = match directory {
+            Some(dir) if !dir.is_empty() => dir.to_owned(),
+            _ => self.session_directory(session).await.unwrap_or_default(),
+        };
+        let CompactionRequest {
+            trigger, inbox_id, ..
+        } = request;
+        let reason = event_reason(trigger);
+        let failed = build_failed_compaction_row(created, reason, trigger, inbox_id, message);
+        self.inner
+            .config
+            .store
+            .append_message(NewMessage {
+                id: id.as_str().to_owned(),
+                session_id: session.to_owned(),
+                kind: "compaction".to_owned(),
+                data: failed,
+                time_created: created,
+            })
+            .await?;
+        self.emit_compaction_failed(
+            session,
+            &resolved_dir,
+            reason,
+            trigger,
+            inbox_id,
+            &id,
+            message,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn emit_compaction_failed(
+        &self,
+        session: &str,
+        directory: &str,
+        reason: &str,
+        trigger: CompactionTrigger,
+        inbox_id: Option<&str>,
+        id: &MessageId,
+        message: &str,
+    ) -> Result<(), RuntimeError> {
         self.emit(
             session,
             directory,
@@ -1080,6 +1497,157 @@ impl Runtime {
         .await?;
         Ok(())
     }
+}
+
+struct ParsedCompactionInboxItem {
+    level: CompactionLevel,
+    note: Option<String>,
+    trigger: CompactionTrigger,
+    inbox_id: Option<String>,
+}
+
+fn parse_compaction_inbox_item(item: &Value) -> ParsedCompactionInboxItem {
+    let level = item
+        .pointer("/payload/level")
+        .and_then(CompactionLevel::parse_value)
+        .unwrap_or(CompactionLevel::Standard);
+    let note = item
+        .pointer("/payload/note")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let reason = item
+        .pointer("/payload/reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("manual");
+    let trigger = trigger_for_reason(reason).unwrap_or(CompactionTrigger::Manual);
+    let inbox_id = item.get("id").and_then(Value::as_str).map(str::to_owned);
+    ParsedCompactionInboxItem {
+        level,
+        note,
+        trigger,
+        inbox_id,
+    }
+}
+
+fn compaction_error_message(error: &RuntimeError) -> String {
+    match error {
+        RuntimeError::Cancelled => "compaction was cancelled".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn apply_harness_compaction_event(
+    event: HarnessStreamEvent,
+    summary: &mut String,
+    usage: &mut Option<oc_llm::Usage>,
+) {
+    match event {
+        HarnessStreamEvent::TextDelta(delta) => summary.push_str(&delta),
+        HarnessStreamEvent::TextEnd(text) if !text.is_empty() => *summary = text,
+        HarnessStreamEvent::Usage {
+            input,
+            output,
+            reasoning,
+            cache_read,
+            cost,
+        } => {
+            *usage = Some(harness_usage(input, output, reasoning, cache_read, cost));
+        }
+        HarnessStreamEvent::TextEnd(_)
+        | HarnessStreamEvent::ReasoningDelta(_)
+        | HarnessStreamEvent::ReasoningEnd
+        | HarnessStreamEvent::ToolCallStart { .. }
+        | HarnessStreamEvent::ToolCallUpdate { .. } => {}
+    }
+}
+
+fn harness_usage(
+    input: i64,
+    output: i64,
+    reasoning: i64,
+    cache_read: i64,
+    cost: f64,
+) -> oc_llm::Usage {
+    oc_llm::Usage {
+        input_tokens: u64::try_from(input).ok(),
+        output_tokens: u64::try_from(output).ok(),
+        cache_read_input_tokens: u64::try_from(cache_read).ok(),
+        reasoning_tokens: u64::try_from(reasoning).ok(),
+        total_tokens: u64::try_from(
+            input
+                .saturating_add(output)
+                .saturating_add(reasoning)
+                .saturating_add(cache_read),
+        )
+        .ok(),
+        cost: (cost > 0.0).then_some(cost),
+        ..oc_llm::Usage::default()
+    }
+}
+
+fn finish_harness_compaction(
+    outcome: crate::runtime::HarnessTurnOutcome,
+    summary: String,
+    event_usage: Option<oc_llm::Usage>,
+) -> CompactionOutcome {
+    if outcome.interrupted {
+        return CompactionOutcome::Cancelled;
+    }
+    if let Some(error) = outcome.error {
+        let classified = super::stream::classified_provider_error(&error.message);
+        return CompactionOutcome::Failed(compaction_failure(
+            classified,
+            None,
+            RecordPolicy::ModelAndKey,
+        ));
+    }
+    let usage = if outcome.input_tokens > 0
+        || outcome.output_tokens > 0
+        || outcome.reasoning_tokens > 0
+        || outcome.cache_read_tokens > 0
+        || outcome.cost > 0.0
+    {
+        Some(harness_usage(
+            outcome.input_tokens,
+            outcome.output_tokens,
+            outcome.reasoning_tokens,
+            outcome.cache_read_tokens,
+            outcome.cost,
+        ))
+    } else {
+        event_usage
+    };
+    if summary.trim().is_empty() {
+        return CompactionOutcome::Empty;
+    }
+    CompactionOutcome::Produced { summary, usage }
+}
+
+fn build_failed_compaction_row(
+    created: i64,
+    reason: &str,
+    trigger: CompactionTrigger,
+    inbox_id: Option<&str>,
+    message: &str,
+) -> Value {
+    let mut failed = json!({
+        "time": {"created": created},
+        "status": "failed",
+        "reason": reason,
+        "trigger": trigger,
+        "error": {
+            "type": "CompactionError",
+            "message": message
+        }
+    });
+    if let Some(inbox_id) = inbox_id {
+        failed["inboxID"] = json!(inbox_id);
+    }
+    failed
 }
 
 /// Build the compaction summary instruction, including the preservation
@@ -1107,6 +1675,24 @@ fn compaction_summary_instruction_with_note(
     box_index: &str,
     note: Option<&str>,
 ) -> String {
+    compaction_summary_instruction_with_options(
+        keep_id,
+        reason,
+        keep_tokens,
+        box_index,
+        note,
+        CompactionLevel::Standard,
+    )
+}
+
+fn compaction_summary_instruction_with_options(
+    keep_id: Option<&str>,
+    reason: &str,
+    keep_tokens: u64,
+    box_index: &str,
+    note: Option<&str>,
+    level: CompactionLevel,
+) -> String {
     let mut instruction = format!(
         "{}\n\nPreserve across this compaction: the selected model and variant; tool state \
          (pending and cancelled calls, lanes and diagnostics); open goals (id, status, criteria \
@@ -1115,6 +1701,24 @@ fn compaction_summary_instruction_with_note(
          {keep_tokens} tokens.",
         crate::compaction::summary_prompt(None)
     );
+    if level != CompactionLevel::Standard {
+        let guidance = match level {
+            CompactionLevel::Light => {
+                "Compaction level: light (1/4) — preserve broad detail and active context while \
+                 trimming stale tool output noise."
+            }
+            CompactionLevel::Standard => "",
+            CompactionLevel::Deep => {
+                "Compaction level: deep (3/4) — compress aggressively into a dense, minimal \
+                 state-and-decision handoff."
+            }
+            CompactionLevel::Full => {
+                "Compaction level: full (4/4) — clean-slate checkpoint; no prior messages remain \
+                 verbatim after this summary, so capture every essential invariant concisely."
+            }
+        };
+        let _ = write!(instruction, "\n{guidance}");
+    }
     if let Some(note) = note.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = write!(instruction, "\nFocus / handoff note: {note}");
     }
@@ -1390,6 +1994,8 @@ fn trigger_for_reason(reason: &str) -> Option<CompactionTrigger> {
 pub(super) struct CompactionRequest<'a> {
     /// True cause of this compaction.
     pub(super) trigger: CompactionTrigger,
+    /// Graded compaction intensity (defaults to [`CompactionLevel::Standard`]).
+    pub(super) level: CompactionLevel,
     /// Optional focused handoff note.
     pub(super) note: Option<&'a str>,
     /// Inbox row that admitted this run, when there is one.
@@ -1406,12 +2012,18 @@ impl<'a> CompactionRequest<'a> {
     pub(super) fn new(trigger: CompactionTrigger) -> Self {
         Self {
             trigger,
+            level: CompactionLevel::Standard,
             note: None,
             inbox_id: None,
             estimate_tokens: None,
             trigger_tokens: None,
             ceiling_tokens: None,
         }
+    }
+
+    pub(super) fn with_level(mut self, level: CompactionLevel) -> Self {
+        self.level = level;
+        self
     }
 
     pub(super) fn with_note(mut self, note: Option<&'a str>) -> Self {
@@ -1548,8 +2160,8 @@ pub(super) fn shorten_messages_for_compaction_to_limit(
         let mut omitted_turns = 0_usize;
         while shortened.len() > 3 && oc_llm::estimate_messages_tokens(&shortened) > max_input_tokens
         {
-            shortened.remove(1);
-            omitted_turns += 1;
+            let dropped = remove_logical_exchange_at(&mut shortened, 1);
+            omitted_turns = omitted_turns.saturating_add(dropped);
         }
         if omitted_turns > 0 {
             shortened.insert(
@@ -1562,6 +2174,30 @@ pub(super) fn shorten_messages_for_compaction_to_limit(
         }
     }
     shortened
+}
+
+/// Remove one logical conversation exchange starting at `index`, keeping
+/// `Assistant(ToolCall)` paired with its trailing `Role::Tool` results so
+/// fallback requests never contain orphaned tool call/result items.
+fn remove_logical_exchange_at(messages: &mut Vec<LlmMessage>, index: usize) -> usize {
+    if index >= messages.len() {
+        return 0;
+    }
+    let keep_tail = 1usize;
+    let first = messages.remove(index);
+    let mut removed = 1usize;
+    let had_tool_call = first.role == oc_llm::Role::Assistant
+        && first
+            .content
+            .iter()
+            .any(|part| matches!(part, oc_llm::ContentPart::ToolCall { .. }));
+    if had_tool_call {
+        while index + keep_tail < messages.len() && messages[index].role == oc_llm::Role::Tool {
+            messages.remove(index);
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -1687,5 +2323,52 @@ mod tests {
             panic!("expected recent ToolResult");
         };
         assert_eq!(recent_c, &recent_payload);
+    }
+
+    #[test]
+    fn shorten_messages_removes_tool_call_and_result_atomically() {
+        let mut msgs = vec![LlmMessage::user("Objective: audit compaction exchange")];
+        for i in 0..5 {
+            let call_id = format!("call_{i}");
+            msgs.push(LlmMessage::new(
+                oc_llm::Role::Assistant,
+                vec![oc_llm::ContentPart::tool_call(
+                    call_id.clone(),
+                    "read",
+                    serde_json::json!({"path": format!("file_{i}.rs")}),
+                )],
+            ));
+            msgs.push(LlmMessage::tool_result(
+                call_id,
+                Some("read".to_owned()),
+                format!("payload-{i}: {}", "z".repeat(8_000)),
+                false,
+            ));
+        }
+        msgs.push(LlmMessage::user("Latest state right now"));
+
+        let bounded = shorten_messages_for_compaction_to_limit(&msgs, 6_000);
+        let call_ids: std::collections::HashSet<&str> = bounded
+            .iter()
+            .filter(|msg| msg.role == oc_llm::Role::Assistant)
+            .flat_map(|msg| msg.content.iter())
+            .filter_map(|part| match part {
+                oc_llm::ContentPart::ToolCall { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let result_ids: std::collections::HashSet<&str> = bounded
+            .iter()
+            .filter(|msg| msg.role == oc_llm::Role::Tool)
+            .flat_map(|msg| msg.content.iter())
+            .filter_map(|part| match part {
+                oc_llm::ContentPart::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            call_ids, result_ids,
+            "trimming must drop Assistant(ToolCall) and paired ToolResult together without leaving orphans"
+        );
     }
 }

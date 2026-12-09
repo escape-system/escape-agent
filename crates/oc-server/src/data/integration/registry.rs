@@ -83,6 +83,9 @@ fn provider_rows(state: &AppState) -> Vec<IntegrationRow> {
             if provider.activation == Activation::Disabled {
                 continue;
             }
+            if provider.id == "antigravity-acp" && state.antigravity_acp().is_some() {
+                continue;
+            }
             let env: Vec<&str> = provider.env.iter().map(String::as_str).collect();
             let mut row = IntegrationRow {
                 id: provider.id.clone(),

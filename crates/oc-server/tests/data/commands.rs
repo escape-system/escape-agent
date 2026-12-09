@@ -607,3 +607,138 @@ async fn location_reload_invalidates_commands_and_command_agent_applies() {
     let (_, body) = call(&app, Method::GET, &format!("/api/session/{sid_b}"), None).await;
     assert_eq!(body.unwrap()["data"]["agent"], "architect");
 }
+
+/// Coalescing `POST /compact` with `delivery: "steer"` onto an already-pending
+/// `queue` compaction row must upgrade its delivery in place without minting a
+/// duplicate inbox item or a second `session.inbox.enqueued` event.
+#[tokio::test]
+async fn post_compact_coalescing_upgrades_queued_compaction_to_steer() {
+    let harness = harness().await;
+    let app = router(harness.state.clone());
+    let sid = session_id(&create_session(&app, json!({})).await);
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{sid}/compact"),
+        Some(json!({"id": "msg_cmp_queue", "delivery": "queue"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let first = body.unwrap();
+    assert_eq!(first["data"]["delivery"], "queue");
+    assert_eq!(first["data"]["coalesced"], false);
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{sid}/compact"),
+        Some(json!({"id": "msg_cmp_steer", "delivery": "steer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let second = body.unwrap();
+    assert_eq!(second["data"]["id"], "msg_cmp_queue");
+    assert_eq!(second["data"]["coalesced"], true);
+    assert_eq!(
+        second["data"]["delivery"], "steer",
+        "coalescing a steered compaction must upgrade the pending row: {second:?}"
+    );
+
+    let store = harness.state.store().expect("store");
+    let inbox = store.list_inbox(&sid).await.expect("inbox");
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert_eq!(inbox[0]["delivery"], "steer", "{inbox:?}");
+
+    let enqueued = store
+        .events_after(&sid, 0, 1_000)
+        .await
+        .expect("event log")
+        .into_iter()
+        .filter(|event| event.kind == "session.inbox.enqueued")
+        .count();
+    assert_eq!(
+        enqueued, 1,
+        "upgrading delivery must not duplicate session.inbox.enqueued"
+    );
+}
+
+/// `/compact`, `/compaction`, and `/compress` resolve through one unified graded
+/// pipeline across `/prompt`, `/command`, and `/compact`, merging grade/note
+/// updates cleanly when coalescing onto a pending row and rejecting invalid grades.
+#[tokio::test]
+async fn unified_compaction_aliases_and_graded_levels() {
+    let harness = harness().await;
+    let app = router(harness.state.clone());
+    let sid = session_id(&create_session(&app, json!({})).await);
+
+    // Invalid grade on POST /compact fails with 400 BadRequestError.
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{sid}/compact"),
+        Some(json!({"level": 9})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body.unwrap()["_tag"], "BadRequestError");
+
+    // `/compaction 3 preserve schema` via /prompt admits level=deep + note.
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{sid}/prompt"),
+        Some(json!({"text": "/compaction 3 preserve schema"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let first = body.unwrap();
+    assert_eq!(first["data"]["type"], "compaction");
+    assert_eq!(first["data"]["payload"]["level"], "deep");
+    assert_eq!(first["data"]["payload"]["note"], "preserve schema");
+
+    // `/compact full` coalesces and upgrades grade to level=full while preserving existing note.
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{sid}/prompt"),
+        Some(json!({"text": "/compact full", "delivery": "steer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let second = body.unwrap();
+    assert_eq!(second["data"]["coalesced"], true);
+    assert_eq!(second["data"]["delivery"], "steer");
+    assert_eq!(second["data"]["payload"]["level"], "full");
+    assert_eq!(second["data"]["payload"]["note"], "preserve schema");
+
+    // `POST /command` accepts `compaction` / `compact` / `compress` with level arguments.
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{sid}/command"),
+        Some(json!({"name": "compaction", "text": "light recent focus"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let store = harness.state.store().expect("store");
+    let inbox = store.list_inbox(&sid).await.expect("inbox");
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert_eq!(inbox[0]["payload"]["level"], "light");
+    assert_eq!(inbox[0]["payload"]["note"], "recent focus");
+
+    // Never persisted any slash alias as a user prompt message.
+    let (_, msg_body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/session/{sid}/message?order=asc"),
+        None,
+    )
+    .await;
+    let items = msg_body.unwrap()["data"].as_array().unwrap().clone();
+    assert!(
+        items.is_empty(),
+        "compaction slash commands must not materialize user rows: {items:?}"
+    );
+}

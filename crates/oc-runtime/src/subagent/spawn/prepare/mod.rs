@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::runtime::Runtime;
 
-mod model_select;
+pub(in crate::subagent::spawn) mod model_select;
 mod notify;
 
 pub(in crate::subagent::spawn) use notify::{create_and_notify_child, reserve_spawn_slots};

@@ -114,6 +114,9 @@ pub(crate) async fn output(
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    if !manager().owned_by(&id, &resolved.directory) {
+        return Err(ErrorResponse::from(shell_not_found(&id)));
+    }
     let cursor = parse_number(params.cursor.as_deref(), "cursor")?;
     let limit = match params.limit.as_deref() {
         Some(raw) => usize::try_from(parse_number(Some(raw), "limit")?).map_err(|_| {

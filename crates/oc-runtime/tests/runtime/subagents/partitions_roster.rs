@@ -893,3 +893,95 @@ async fn roster_wait_all_suppresses_peer_notes_and_unrelated_sibling_completions
     let meta = result.metadata.expect("meta");
     assert_eq!(meta["wakeReason"], "all_settled");
 }
+
+#[tokio::test]
+async fn roster_wait_all_ignores_first_child_subagent_inbox_until_second_settles() {
+    use oc_runtime::Runtime;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    let (gate1_tx, gate1_rx) = tokio::sync::oneshot::channel();
+    let (gate2_tx, gate2_rx) = tokio::sync::oneshot::channel();
+    let harness = Harness::new(
+        vec![],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+    let model = Arc::new(GatedPairModel {
+        gate1: Mutex::new(Some(gate1_rx)),
+        gate2: Mutex::new(Some(gate2_rx)),
+        step: AtomicUsize::new(0),
+    });
+    let runtime = Runtime::new_with_model_client(harness.config.clone(), model);
+    let registry = SubagentTools::new(runtime).registry();
+    let spawn = registry.get("subagent").expect("subagent");
+    let roster = registry.get("roster").cloned().expect("roster");
+
+    let mut ids = Vec::new();
+    for i in 1..=2 {
+        let out = spawn
+            .execute(
+                &tool_context(&harness, &harness.session),
+                json!({
+                    "description": format!("pair worker {i}"),
+                    "prompt": "work",
+                    "background": true,
+                }),
+            )
+            .await
+            .expect("spawn bg");
+        ids.push(
+            out.metadata.expect("meta")["sessionID"]
+                .as_str()
+                .expect("id")
+                .to_owned(),
+        );
+    }
+
+    let ctx = tool_context(&harness, &harness.session);
+    let wait_ids = ids.clone();
+    let wait_task = tokio::spawn(async move {
+        roster
+            .execute(
+                &ctx,
+                json!({ "wait_seconds": 10, "wait_all": true, "session_ids": wait_ids }),
+            )
+            .await
+    });
+
+    // Release worker 1 and wait until its watcher actually delivers the
+    // `source: "subagent"` synthetic completion message to caller's inbox/transcript.
+    let _ = gate1_tx.send(());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut delivered_w1 = false;
+    while tokio::time::Instant::now() < deadline {
+        let messages = session_messages(&harness.store, &harness.session).await;
+        if messages.iter().any(|msg| {
+            msg["type"] == "synthetic"
+                && msg["metadata"]["source"] == "subagent"
+                && msg["metadata"]["childID"] == ids[0].as_str()
+        }) {
+            delivered_w1 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(delivered_w1, "worker 1 subagent completion delivered");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !wait_task.is_finished(),
+        "wait_all must NOT wake on worker 1's subagent inbox completion while worker 2 is still running"
+    );
+
+    let _ = gate2_tx.send(());
+    let result = tokio::time::timeout(IDLE_WAIT, wait_task)
+        .await
+        .expect("roster finished")
+        .expect("join")
+        .expect("roster ok");
+    let meta = result.metadata.expect("meta");
+    assert_eq!(meta["wakeReason"], "all_settled");
+    assert_eq!(meta["settledIDs"].as_array().expect("settled").len(), 2);
+}

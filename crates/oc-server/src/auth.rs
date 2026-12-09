@@ -166,33 +166,55 @@ fn cookie_matches(req: &Request, password: &str, port: u16) -> bool {
 
 /// Browsers must not be able to use a cookie minted for another origin.
 fn same_origin(req: &Request) -> bool {
-    let Some(origin) = req
+    if req
         .headers()
-        .get(ORIGIN)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return true;
-    };
-    let Ok(origin) = url::Url::parse(origin) else {
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
+    {
         return false;
-    };
+    }
     let Some(host) = req
         .headers()
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
     else {
-        return false;
+        return req.headers().get(ORIGIN).is_none();
     };
     let (host_name, host_port) = split_host(host);
+    let Some(origin) = req
+        .headers()
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        if let Some(referer) = req
+            .headers()
+            .get(axum::http::header::REFERER)
+            .and_then(|value| value.to_str().ok())
+            && let Ok(parsed) = url::Url::parse(referer)
+        {
+            return origin_url_matches_host(&parsed, host_name, host_port);
+        }
+        return true;
+    };
+    let Ok(origin) = url::Url::parse(origin) else {
+        return false;
+    };
+    origin_url_matches_host(&origin, host_name, host_port)
+}
+
+fn origin_url_matches_host(origin: &url::Url, host_name: &str, host_port: Option<u16>) -> bool {
     if !origin
         .host_str()
         .is_some_and(|name| name.eq_ignore_ascii_case(host_name))
     {
         return false;
     }
-    match (origin.port(), host_port) {
-        (Some(origin_port), Some(host_port)) => origin_port == host_port,
-        (Some(_), None) | (None, _) => true,
+    match (origin.port_or_known_default(), host_port) {
+        (Some(origin_port), Some(expected_port)) => origin_port == expected_port,
+        (None, Some(_)) => false,
+        (Some(origin_port), None) => matches!(origin_port, 80 | 443),
+        (None, None) => true,
     }
 }
 

@@ -153,6 +153,48 @@ fn lower_interaction_message(message: &LlmMessage, out: &mut Vec<Value>) {
     }
 }
 
+fn usage_u64(usage: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|k| usage.get(*k).and_then(Value::as_u64))
+}
+
+/// Normalize Google Interactions API usage objects (`total_input_tokens`,
+/// `total_output_tokens`, `total_cached_tokens`, `total_thought_tokens`,
+/// `total_tokens`) while remaining backwards-compatible with standard
+/// `usageMetadata` payloads.
+fn map_interactions_usage(usage: &Value) -> Usage {
+    if usage.get("promptTokenCount").is_some()
+        || usage.get("candidatesTokenCount").is_some()
+        || usage.get("totalTokenCount").is_some()
+    {
+        return map_usage(usage);
+    }
+    let input = usage_u64(usage, &["total_input_tokens", "input_tokens"]);
+    let output = usage_u64(usage, &["total_output_tokens", "output_tokens"]);
+    let cache_read = usage_u64(usage, &["total_cached_tokens", "cached_tokens"]);
+    let reasoning = usage_u64(
+        usage,
+        &[
+            "total_thought_tokens",
+            "thought_tokens",
+            "total_reasoning_tokens",
+        ],
+    );
+    let total = usage_u64(usage, &["total_tokens"]);
+    Usage {
+        input_tokens: input,
+        output_tokens: output,
+        non_cached_input_tokens: input
+            .map(|total_in| total_in.saturating_sub(cache_read.unwrap_or(0))),
+        cache_read_input_tokens: cache_read,
+        cache_write_input_tokens: None,
+        reasoning_tokens: reasoning,
+        total_tokens: total,
+        cost: None,
+        requests: Some(1),
+    }
+}
+
 /// Interactions API SSE stream state.
 #[derive(Debug, Default)]
 pub(crate) struct Decoder {
@@ -190,7 +232,7 @@ impl Decoder {
             .or_else(|| value.get("usage"))
             .or_else(|| value.pointer("/interaction/usage"))
         {
-            self.usage = map_usage(usage);
+            self.usage = map_interactions_usage(usage);
         }
         if let Some(reason) = value
             .pointer("/promptFeedback/blockReason")

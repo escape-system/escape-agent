@@ -211,6 +211,11 @@ pub trait HarnessTurnHook: Send + Sync {
         None
     }
 
+    /// Snapshot isolated harness credential/profile pool health (such as `antigravity-acp` profiles).
+    fn pool_health(&self, _now_ms: i64) -> Vec<oc_tools::key_health::KeyHealthProvider> {
+        Vec::new()
+    }
+
     /// Executes one full conversational turn and streams normalized updates.
     async fn run_turn(
         &self,

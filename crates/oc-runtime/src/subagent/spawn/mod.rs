@@ -169,7 +169,8 @@ impl Tool for SubagentTool {
                 &prompt,
                 &description,
                 background,
-                &settings,
+                &input,
+                &warm,
                 ctx.cancel.as_ref(),
             )
             .await;

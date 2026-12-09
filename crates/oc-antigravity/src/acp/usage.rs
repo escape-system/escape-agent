@@ -6,7 +6,7 @@
 //! so the live daemon directory is never mutated or raced.
 
 use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -241,17 +241,27 @@ pub async fn probe_usage(
 
     let mut env = profile.usage_env();
     env.extend(extra_env.iter().cloned());
-    let output = Command::new(&runtime.program)
-        .args(["usage", "--json"])
-        .current_dir(&profile.usage_home)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await;
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(&runtime.program)
+            .args(["usage", "--json"])
+            .current_dir(&profile.usage_home)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await;
 
+    let Ok(output) = output else {
+        return unavailable(
+            checked_at,
+            "probe_failed",
+            "Antigravity usage probe timed out.",
+        );
+    };
     let Ok(out) = output else {
         return unavailable(
             checked_at,

@@ -11,9 +11,12 @@ use super::super::error::{AcpError, Result};
 use super::super::normalize::{
     resolve_elicitation_answers, resolve_user_input_answer, wire_session_mode,
 };
-use super::super::outcome::{PromptOutcomeBaseline, SessionDisposition};
+use super::super::outcome::{
+    PromptOutcomeBaseline, SessionDisposition, TurnFailureKind, TurnOutcomeClassification,
+};
 use super::super::profile::{
-    filter_duplicate_mcp_servers, read_profile_mcp_names, wait_for_profile_mcp_servers,
+    AntigravityProfile, filter_duplicate_mcp_servers, read_profile_mcp_names,
+    wait_for_profile_mcp_servers,
 };
 use super::super::protocol::{
     InitializeResponse, PromptResponse, RequestPermissionOutcome, SessionInfoEntry,
@@ -39,18 +42,15 @@ impl AntigravityAcpManager {
         let client = self.ensure_connected(&abs_cwd).await?;
         let init = client.initialize_response().clone();
         let mcp_servers = self.build_session_mcp_servers(&abs_cwd).await;
-        let meta = if client.capabilities().can_append_system_prompt()
-            && let Some(append) = system_prompt_append.filter(|s| !s.trim().is_empty())
-        {
-            Some(json!({ "systemPromptAppend": append }))
-        } else {
-            None
-        };
+        let meta = AntigravityProfile::session_meta(
+            system_prompt_append,
+            client.capabilities().can_append_system_prompt(),
+        );
         let resp = client
             .new_session_with_meta(&abs_cwd, mcp_servers, meta, CONNECT_TIMEOUT)
             .await?;
         let requested_mode = mode_id.unwrap_or("default");
-        Self::apply_wire_mode(&client, &resp.session_id, &init).await;
+        Self::apply_wire_mode(&client, &resp.session_id, requested_mode, &init).await;
 
         let config_options = extract_config_options(resp.config_options.as_ref());
         let summary = AcpSessionSummary {
@@ -73,8 +73,13 @@ impl AntigravityAcpManager {
         Ok(summary)
     }
 
-    async fn apply_wire_mode(client: &AcpClient, session_id: &str, _init: &InitializeResponse) {
-        let mode = wire_session_mode("default");
+    async fn apply_wire_mode(
+        client: &AcpClient,
+        session_id: &str,
+        requested_mode: &str,
+        _init: &InitializeResponse,
+    ) {
+        let mode = wire_session_mode(requested_mode);
         let _ = client
             .set_mode(session_id, mode, DEFAULT_REQUEST_TIMEOUT)
             .await;
@@ -322,7 +327,29 @@ impl AntigravityAcpManager {
             .ok_or(AcpError::Closed)?;
         let blocks = prepare_prompt_blocks(client.capabilities(), text, attachments)?;
         let baseline = PromptOutcomeBaseline::capture(&self.profile().gemini_home, &effective_id);
-        let resp: PromptResponse = client.prompt(&effective_id, blocks, PROMPT_TIMEOUT).await?;
+        let resp: PromptResponse = match client.prompt(&effective_id, blocks, PROMPT_TIMEOUT).await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                if let Some(fail) = classify_prompt_rpc_error(&err) {
+                    self.shared.emit(AcpManagerEvent::TurnFailed {
+                        session_id: effective_id.clone(),
+                        failure: fail.clone(),
+                    });
+                    let rotated_to_profile = self
+                        .handle_turn_failure_rotation(fail.kind, fail.reset_at.as_deref())
+                        .await;
+                    return Ok(AcpPromptOutcome {
+                        session_id: effective_id,
+                        stop_reason: "error".to_owned(),
+                        recovered_from_broken,
+                        failure: Some(fail),
+                        rotated_to_profile,
+                    });
+                }
+                return Err(err);
+            }
+        };
 
         let failure = baseline.classify(&resp.stop_reason, None);
         let mut rotated_to_profile = None;
@@ -336,7 +363,9 @@ impl AntigravityAcpManager {
                 session_id: effective_id.clone(),
                 failure: fail.clone(),
             });
-            rotated_to_profile = self.handle_turn_failure_rotation(fail.kind).await;
+            rotated_to_profile = self
+                .handle_turn_failure_rotation(fail.kind, fail.reset_at.as_deref())
+                .await;
         } else {
             self.shared.emit(AcpManagerEvent::TurnCompleted {
                 session_id: effective_id.clone(),
@@ -396,4 +425,39 @@ fn extract_config_options(config_options: Option<&Value>) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+fn classify_prompt_rpc_error(err: &AcpError) -> Option<TurnOutcomeClassification> {
+    let raw = err.to_string();
+    let lower = raw.to_ascii_lowercase();
+    let (kind, code, retryable) = if lower.contains("quota_exhausted")
+        || lower.contains("quota exceeded")
+        || lower.contains("usage limit")
+    {
+        (TurnFailureKind::QuotaExhausted, "QUOTA_EXHAUSTED", true)
+    } else if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("resource_exhausted")
+        || lower.contains("too many requests")
+    {
+        (TurnFailureKind::RateLimited, "RATE_LIMITED", true)
+    } else if lower.contains("validation_required") || lower.contains("verify your") {
+        (
+            TurnFailureKind::ValidationRequired,
+            "VALIDATION_REQUIRED",
+            false,
+        )
+    } else {
+        return None;
+    };
+    Some(TurnOutcomeClassification {
+        kind,
+        message: raw,
+        code: Some(code.to_owned()),
+        retryable,
+        reset_at: None,
+        verification_url: None,
+        disposition: SessionDisposition::Reusable,
+        resume_with: None,
+    })
 }

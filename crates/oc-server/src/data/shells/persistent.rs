@@ -401,7 +401,7 @@ pub(crate) async fn terminal_read(
         Some(raw) => match raw.parse::<usize>() {
             Ok(lines) if (1..=65_535).contains(&lines) => Some(lines),
             _ => {
-                return Err(ErrorResponse::from(ApiError::service_unavailable(
+                return Err(ErrorResponse::from(ApiError::bad_request(
                     "lines must be an integer between 1 and 65535",
                 )));
             }

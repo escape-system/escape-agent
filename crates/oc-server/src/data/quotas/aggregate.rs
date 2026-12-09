@@ -113,6 +113,7 @@ pub(super) async fn build_unified_quotas(
     if let Some(acp_entry) =
         super::antigravity::antigravity_acp_entry(state, force_refresh && allow_probe).await
     {
+        providers.retain(|existing| existing.provider_id != acp_entry.provider_id);
         providers.push(acp_entry);
     }
 

@@ -6,7 +6,8 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use oc_store::SessionPatch;
 use oc_types::{
-    ApiError, EventPayload, ModelRef, SessionAgentSelected, SessionId, SessionModelSelected,
+    ApiError, CompactionLevel, EventPayload, ModelRef, SessionAgentSelected, SessionId,
+    SessionModelSelected,
 };
 use serde_json::{Value, json};
 
@@ -43,10 +44,12 @@ pub async fn command(
         .iter()
         .find(|command| command.name == name)
         .cloned();
-    // Builtin `/compress` (upstream calls the same operation `/compact`).
-    // A markdown command named `compress` keeps precedence.
-    if name.eq_ignore_ascii_case("compress") && found.is_none() {
-        admit_compaction(&state, &session_id, None, body.delivery).await?;
+    // Unified builtin `/compact` / `/compaction` / `/compress` command with
+    // optional grade (`1..=4` | `light|standard|deep|full`) and focus note.
+    // A user markdown command with the exact same name keeps precedence.
+    if CompactionLevel::is_command_name(&name) && found.is_none() {
+        let args = CompactionLevel::parse_command_args(body.text.as_deref().unwrap_or(""));
+        admit_compaction(&state, &session_id, None, body.delivery, args).await?;
         return Ok(no_content());
     }
     let raw_cmd_args = body.text.clone().unwrap_or_default();

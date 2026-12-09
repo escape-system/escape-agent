@@ -14,11 +14,11 @@ use super::util::strings;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct ReasoningSupport {
-    pub(super) supported: bool,
-    pub(super) toggle: bool,
-    pub(super) effort: Option<Vec<String>>,
-    pub(super) budget: Option<(Option<i64>, Option<i64>)>,
+pub struct ReasoningSupport {
+    pub supported: bool,
+    pub toggle: bool,
+    pub effort: Option<Vec<String>>,
+    pub budget: Option<(Option<i64>, Option<i64>)>,
 }
 
 impl ReasoningSupport {
@@ -44,7 +44,7 @@ impl ReasoningSupport {
     }
 }
 
-pub(super) fn reasoning_support_from_config(value: &Value) -> ReasoningSupport {
+pub(crate) fn reasoning_support_from_config(value: &Value) -> ReasoningSupport {
     let Some(object) = value.as_object() else {
         return ReasoningSupport::default();
     };
@@ -90,7 +90,17 @@ enum SupportKind<'a> {
     clippy::too_many_lines,
     reason = "package-based dispatch mirrors upstream variant synthesis in one table"
 )]
-pub(super) fn variants_for(
+/// Synthesize thinking/reasoning request variants via the modular [`crate::registry::ProviderRegistry`].
+pub(crate) fn variants_for(
+    model: &ModelInfo,
+    package: &str,
+    protocol: Protocol,
+    support: &ReasoningSupport,
+) -> Vec<Variant> {
+    crate::registry::builtin_registry().synthesize_variants(model, package, protocol, support)
+}
+
+pub(crate) fn synthesize_builtin_variants(
     model: &ModelInfo,
     package: &str,
     protocol: Protocol,

@@ -30,6 +30,192 @@ pub(super) struct SelectModelParams<'a> {
     pub settings: &'a SubagentSettings,
 }
 
+fn enforce_coordinator_allowlist(
+    caller_node: &oc_subagents::SessionNode,
+    agent: &str,
+    requested: &str,
+    models: &crate::subagent::settings::ModelsPolicy,
+    defaults: &oc_subagents::model::ModelDefaults,
+) -> Result<(), ToolError> {
+    if caller_node.role == oc_subagents::Role::Coordinator
+        && let Some(allowed) = models.coordinator_allowlist_for(agent, defaults)
+    {
+        let requested_norm = crate::subagent::settings::normalize_model_ref(requested);
+        let permitted = allowed.iter().any(|candidate| {
+            crate::subagent::settings::normalize_model_ref(candidate) == requested_norm
+        });
+        if !permitted {
+            return Err(ToolError::new(format!(
+                "ModelPolicyError: coordinator cannot select unlisted model `{requested}` for `{agent}`; choose from the curated list: {}",
+                allowed.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn collect_quota_denials(
+    candidates: &[String],
+    models: &crate::subagent::settings::ModelsPolicy,
+    quota_usage: Option<&[oc_store::ModelUsageRow]>,
+    agent: &str,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let mut denied: Vec<String> = Vec::new();
+    let mut quota_denials: Vec<(String, String)> = Vec::new();
+    if let (Some(quota), Some(usage)) = (&models.quota, quota_usage) {
+        let fraction = quota.usable_fraction();
+        // `(100 - reserve_percent)` as an integer so request counts never go
+        // through a lossy float.
+        let paid_percent = 100_u128.saturating_sub(u128::from(quota.reserve_percent));
+        for reference in candidates {
+            let Some(budget) = quota.budget_for(reference) else {
+                continue;
+            };
+            let key = crate::subagent::settings::model_key(reference);
+            let normalize = |value: &str| value.to_ascii_lowercase().replace('.', "-");
+            let row = usage.iter().find(|row| {
+                normalize(&key) == normalize(&format!("{}/{}", row.provider_id, row.model_id))
+            });
+            let cost = row.map_or(0.0, |row| row.cost);
+            let requests = u64::try_from(row.map_or(0, |row| row.requests)).unwrap_or(0);
+            let cost_cap = budget.max_cost_usd.map(|max| max * fraction);
+            let over_cost = cost_cap.is_some_and(|cap| cost >= cap);
+            let over_requests = budget
+                .max_requests
+                .is_some_and(|max| u128::from(requests) * 100 >= u128::from(max) * paid_percent);
+            if over_cost || over_requests {
+                let reason = if over_cost {
+                    format!("quota_cost {cost:.2}/{:.2}", cost_cap.unwrap_or_default())
+                } else {
+                    format!(
+                        "quota_requests {requests}/{}",
+                        budget.max_requests.unwrap_or_default()
+                    )
+                };
+                denied.push(reference.clone());
+                quota_denials.push((reference.clone(), reason));
+            }
+        }
+        if !quota_denials.is_empty() {
+            tracing::debug!(
+                ?quota_denials,
+                agent,
+                "models.quota denied spawn candidates"
+            );
+        }
+    }
+    (denied, quota_denials)
+}
+
+fn format_model_unavailable_error(
+    error: impl std::fmt::Display,
+    quota_denials: &[(String, String)],
+) -> ToolError {
+    let denials = quota_denials
+        .iter()
+        .map(|(model, reason)| format!("{model} ({reason})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if denials.is_empty() {
+        ToolError::new(format!("ModelUnavailableError: {error}"))
+    } else {
+        ToolError::new(format!(
+            "ModelUnavailableError: {error}; quota-denied: {denials}"
+        ))
+    }
+}
+
+/// Resolve an explicit `model` and/or `key` override when continuing an existing worker session.
+pub(in crate::subagent::spawn) async fn resolve_continuation_model(
+    runtime: &Runtime,
+    warm: &WarmCallerData,
+    caller_node: &oc_subagents::SessionNode,
+    target_info: &oc_types::SessionInfo,
+    effective_agent: &str,
+    input: &Value,
+) -> Result<Option<Value>, ToolError> {
+    let call_model = optional_str(input, "model");
+    let requested_key = optional_str(input, "key").or_else(|| optional_str(input, "credentialID"));
+    if call_model.is_none() && requested_key.is_none() {
+        return Ok(None);
+    }
+
+    let settings = &warm.settings;
+    let models = &settings.models;
+    if let Some(error) = &models.error {
+        return Err(ToolError::new(format!("ModelsConfigError: {error}")));
+    }
+
+    if let Some(requested) = call_model.as_deref() {
+        let defaults = model_defaults(&runtime.inner.config.config, settings);
+        enforce_coordinator_allowlist(caller_node, effective_agent, requested, models, &defaults)?;
+        let available = available_models(
+            &runtime.inner.config.catalog.current(),
+            &runtime.inner.config.client,
+        );
+        let candidates = vec![requested.to_owned()];
+        let (denied, quota_denials) = collect_quota_denials(
+            &candidates,
+            models,
+            warm.quota_usage.as_deref(),
+            effective_agent,
+        );
+        let filter = oc_subagents::model::CandidateFilter::new(&[], &denied);
+        let choice = oc_subagents::model::resolve_model_with(
+            Some(requested),
+            None,
+            oc_subagents::model::ModelDefaults::new(),
+            "",
+            &available,
+            Some(&filter),
+        )
+        .map_err(|error| format_model_unavailable_error(error, &quota_denials))?;
+        let mut mv = model_value(
+            &choice.reference,
+            &runtime.inner.config.catalog.current(),
+            &runtime.inner.config.client,
+        )?;
+        let chosen_provider = mv
+            .get("providerID")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let chosen_credential = runtime
+            .resolve_spawn_credential(&chosen_provider, requested_key.as_deref(), None, false)
+            .await
+            .map_err(ToolError::new)?;
+        if let Some(cid) = chosen_credential
+            && let Some(obj) = mv.as_object_mut()
+        {
+            obj.insert("credentialID".to_owned(), Value::String(cid));
+        }
+        return Ok(Some(mv));
+    }
+
+    let Some(existing) = target_info.model.as_ref() else {
+        return Err(ToolError::new(
+            "ModelUnavailableError: session has no configured model for key rotation; pass `model` explicitly",
+        ));
+    };
+    let mut mv = serde_json::to_value(existing)
+        .map_err(|error| ToolError::new(format!("InvalidModelState: {error}")))?;
+    let chosen_credential = runtime
+        .resolve_spawn_credential(
+            &existing.provider_id,
+            requested_key.as_deref(),
+            Some(existing),
+            false,
+        )
+        .await
+        .map_err(ToolError::new)?;
+    if let Some(cid) = chosen_credential
+        && let Some(obj) = mv.as_object_mut()
+    {
+        obj.insert("credentialID".to_owned(), Value::String(cid));
+    }
+    Ok(Some(mv))
+}
+
 #[allow(clippy::too_many_lines)] // Sequential candidate/quota/credential resolution.
 pub(super) async fn select_child_model(
     params: SelectModelParams<'_>,
@@ -63,20 +249,8 @@ pub(super) async fn select_child_model(
     );
     let call_model = optional_str(input, "model");
 
-    if caller_node.role == oc_subagents::Role::Coordinator
-        && let Some(requested) = call_model.as_deref()
-        && let Some(allowed) = models.coordinator_allowlist_for(agent, &defaults)
-    {
-        let requested_norm = crate::subagent::settings::normalize_model_ref(requested);
-        let permitted = allowed.iter().any(|candidate| {
-            crate::subagent::settings::normalize_model_ref(candidate) == requested_norm
-        });
-        if !permitted {
-            return Err(ToolError::new(format!(
-                "ModelPolicyError: coordinator cannot select unlisted model `{requested}` for `{agent}`; choose from the curated list: {}",
-                allowed.join(", ")
-            )));
-        }
+    if let Some(requested) = call_model.as_deref() {
+        enforce_coordinator_allowlist(caller_node, agent, requested, models, &defaults)?;
     }
 
     // Candidate resolution without model fallback:
@@ -163,50 +337,8 @@ pub(super) async fn select_child_model(
         push_candidate(&mut candidates, reference);
     }
 
-    let mut denied: Vec<String> = Vec::new();
-    let mut quota_denials: Vec<(String, String)> = Vec::new();
-    if let (Some(quota), Some(usage)) = (&models.quota, warm.quota_usage.as_deref()) {
-        let fraction = quota.usable_fraction();
-        // `(100 - reserve_percent)` as an integer so request counts never go
-        // through a lossy float.
-        let paid_percent = 100_u128.saturating_sub(u128::from(quota.reserve_percent));
-        for reference in &candidates {
-            let Some(budget) = quota.budget_for(reference) else {
-                continue;
-            };
-            let key = crate::subagent::settings::model_key(reference);
-            let normalize = |value: &str| value.to_ascii_lowercase().replace('.', "-");
-            let row = usage.iter().find(|row| {
-                normalize(&key) == normalize(&format!("{}/{}", row.provider_id, row.model_id))
-            });
-            let cost = row.map_or(0.0, |row| row.cost);
-            let requests = u64::try_from(row.map_or(0, |row| row.requests)).unwrap_or(0);
-            let cost_cap = budget.max_cost_usd.map(|max| max * fraction);
-            let over_cost = cost_cap.is_some_and(|cap| cost >= cap);
-            let over_requests = budget
-                .max_requests
-                .is_some_and(|max| u128::from(requests) * 100 >= u128::from(max) * paid_percent);
-            if over_cost || over_requests {
-                let reason = if over_cost {
-                    format!("quota_cost {cost:.2}/{:.2}", cost_cap.unwrap_or_default())
-                } else {
-                    format!(
-                        "quota_requests {requests}/{}",
-                        budget.max_requests.unwrap_or_default()
-                    )
-                };
-                denied.push(reference.clone());
-                quota_denials.push((reference.clone(), reason));
-            }
-        }
-        if !quota_denials.is_empty() {
-            tracing::debug!(
-                ?quota_denials,
-                agent,
-                "models.quota denied spawn candidates"
-            );
-        }
-    }
+    let (denied, quota_denials) =
+        collect_quota_denials(&candidates, models, warm.quota_usage.as_deref(), agent);
 
     let filter = oc_subagents::model::CandidateFilter::new(&organizer_chain, &denied);
     let choice = if let Some(reference) = call_model.as_deref() {
@@ -228,20 +360,7 @@ pub(super) async fn select_child_model(
             Some(&filter),
         )
     }
-    .map_err(|error| {
-        let denials = quota_denials
-            .iter()
-            .map(|(model, reason)| format!("{model} ({reason})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if denials.is_empty() {
-            ToolError::new(format!("ModelUnavailableError: {error}"))
-        } else {
-            ToolError::new(format!(
-                "ModelUnavailableError: {error}; quota-denied: {denials}"
-            ))
-        }
-    })?;
+    .map_err(|error| format_model_unavailable_error(error, &quota_denials))?;
 
     // One typed skip list for both quota denials and resolver skips.
     let mut rejected_models: Vec<oc_subagents::ModelSkip> = Vec::new();
@@ -283,7 +402,8 @@ pub(super) async fn select_child_model(
             &chosen_provider,
             requested_key.as_deref(),
             credential_parent_info.model.as_ref(),
-            choice.source == oc_subagents::ModelSource::Parent,
+            choice.source == oc_subagents::ModelSource::Parent
+                && caller_node.role != oc_subagents::Role::Coordinator,
         )
         .await
         .map_err(ToolError::new)?;

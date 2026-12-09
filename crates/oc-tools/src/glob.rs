@@ -136,6 +136,9 @@ fn walk(
             continue;
         }
         let path = entry.path();
+        if crate::sandbox::is_protected_secret_path(path) {
+            continue;
+        }
         let relative_to_root = path.strip_prefix(root).unwrap_or(path);
         let relative = util::slash(relative_to_root);
         if !matcher.is_match(&relative) {
@@ -178,5 +181,22 @@ mod tests {
         assert!(output.starts_with("a.rs\nb.rs"), "{output}");
         assert!(!output.contains("z.rs"), "{output}");
         assert_eq!(result.metadata.unwrap()["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn glob_skips_protected_secret_files() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("clean.json"), "{}").unwrap();
+        fs::write(dir.path().join("acp-profiles.json"), "{}").unwrap();
+        fs::write(dir.path().join("antigravity-oauth-token.json"), "{}").unwrap();
+
+        let result = GlobTool
+            .execute(&ctx(dir.path()), json!({"pattern": "*.json"}))
+            .await
+            .expect("glob should succeed");
+        let output = result.output.expect("text output");
+        assert!(output.contains("clean.json"), "{output}");
+        assert!(!output.contains("acp-profiles.json"), "{output}");
+        assert!(!output.contains("antigravity-oauth-token.json"), "{output}");
     }
 }

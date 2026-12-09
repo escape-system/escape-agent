@@ -249,8 +249,10 @@ pub(crate) fn active_provider_ids_with_credentials(
         insert_enabled(catalog, &mut active, id);
     }
 
-    if active_integrations.contains("opencode") {
-        insert_enabled(catalog, &mut active, "opencode-go");
+    for id in &active_integrations {
+        for partner in oc_llm::registry::builtin_registry().subscription_partners(id) {
+            insert_enabled(catalog, &mut active, partner);
+        }
     }
     if google_direct_key {
         insert_enabled(catalog, &mut active, ANTIGRAVITY_PROVIDER_ID);

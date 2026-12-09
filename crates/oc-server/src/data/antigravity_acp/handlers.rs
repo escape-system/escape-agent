@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use oc_antigravity::acp::{AntigravityAuthConfig, AntigravityAuthMethod, PromptAttachment};
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{map_acp_error, require_acp};
 use crate::AppState;
-use crate::data::{no_content, schema_error};
+use crate::data::{no_content, query_error, schema_error};
 use crate::error::ErrorResponse;
 
 #[derive(Debug, Deserialize)]
@@ -231,8 +231,9 @@ pub(super) async fn refresh_usage(
 /// `GET /api/antigravity/acp/sessions`
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
-    Query(query): Query<SessionsQuery>,
+    query: Result<Query<SessionsQuery>, QueryRejection>,
 ) -> Result<Json<DataEnvelope<Value>>, ErrorResponse> {
+    let Query(query) = query.map_err(|err| ErrorResponse::from(query_error(err)))?;
     let acp = require_acp(&state)?;
     let cwd = query.cwd.map(PathBuf::from);
     let sessions = acp

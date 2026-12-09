@@ -39,9 +39,23 @@ prompt → inbox row (durable) → wake actor → execution.started
 
 ## One turn
 
-1. **Promote inbox** (`SessionInbox.nextPromotable`): handle `move`,
-   `compaction`, then user/synthetic (`peer`/`observer` rows are promoted as
-   `synthetic`).
+1. **Promote inbox** (`Runtime::next_deliverable` / `run_steps`): deliverable
+   rows follow strict priority — steered `compaction` (`delivery: "steer"`)
+   runs ahead of steered prompts both when idle and at mid-turn step
+   boundaries (keeping steered prompt text verbatim after the checkpoint),
+   followed by steered prompts (`user`, `synthetic`, `peer`, `observer`),
+   followed by `queue` rows (including `compact_context` / observer `queue`
+   compactions) in `enqueued_seq` order at turn boundaries. Coalesced `/compact`
+   admissions upgrade a pending `queue` compaction to `steer` and wake the
+   actor (`admit_compaction`), and any pre-start or external-harness
+   (`HarnessTurnHook` / `antigravity-acp`) compaction failure still commits a
+   terminal `failed` compaction row + `session.compaction.failed`. Completed
+   compactions clear any stale `metadata.acpSessionID` so the next ACP turn
+   starts fresh from the new summary boundary. All compaction slash aliases
+   (`/compact`, `/compaction`, `/compress`) map to one unified graded
+   pipeline (`level` `1..=4`: `light`, `standard`, `deep`, `full`) plus an
+   optional focus note, scaling stale-output pruning and preserved
+   `keep_tokens` tails (`full` omits `keepID` for a clean-slate summary).
 2. **Context**: session, agent, merged permissions, tool snapshot, instruction
    sources. Emit `session.instructions.updated` deltas when sources changed.
 3. **Title**: generate if empty (hidden `title` agent, cheap model).
@@ -55,6 +69,9 @@ prompt → inbox row (durable) → wake actor → execution.started
    `ceiling − buffer`, where `compaction.buffer` (`0`/absent) falls back to
    `max(8_000, context_window / 10)`; the gate is strict `estimate > trigger`,
    evaluated before every request, with at most 3 auto-compactions per turn.
+   After a successful automatic or boundary compaction completes, the
+   re-trigger anchor `compacted_at_estimate` records the **post-compaction**
+   token estimate so subsequent growth past `trigger` can compact again.
    `compaction.auto` defaults to **false**, but an explicit `ceiling_tokens`
    arms the guard even then: an explicit ceiling is a real limit, not just a
    cap on the computed one. `precompute_threshold`/`should_compact` exist in

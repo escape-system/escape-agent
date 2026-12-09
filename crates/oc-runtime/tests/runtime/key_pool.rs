@@ -397,3 +397,109 @@ async fn single_key_transient_rate_limit_recovers_without_poisoning_next_step() 
         "every request carries the real API key"
     );
 }
+
+#[tokio::test]
+async fn model_unavailable_records_model_health_without_poisoning_key_pool() {
+    let harness = Harness::new(
+        vec![Script::Failure {
+            kind: oc_llm::FailureKind::ModelUnavailable,
+            message: "model retired or disabled".to_owned(),
+        }],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    seed_key(&harness, "cred_primary", "sk-healthy", true).await;
+
+    harness.prompt("trigger model_unavailable").await;
+    harness.wait_for_event("session.execution.failed").await;
+
+    let now = oc_types::now_millis();
+    assert!(
+        !harness
+            .runtime
+            .model_health()
+            .is_available("test/alpha", now),
+        "ModelUnavailable failure must mark test/alpha cooling in ModelHealth"
+    );
+    assert!(
+        !harness
+            .runtime
+            .key_pool()
+            .is_cooling("test", Some("cred_primary"), now),
+        "ModelUnavailable must not poison the provider credential in KeyPool"
+    );
+}
+
+#[tokio::test]
+async fn key_health_includes_harness_turn_hook_pool_health() {
+    struct MockAcpHook;
+
+    #[async_trait::async_trait]
+    impl oc_runtime::HarnessTurnHook for MockAcpHook {
+        fn handles(&self, _model: &oc_types::ModelRef) -> bool {
+            false
+        }
+
+        fn pool_health(&self, _now_ms: i64) -> Vec<oc_tools::key_health::KeyHealthProvider> {
+            vec![oc_tools::key_health::KeyHealthProvider {
+                provider_id: "antigravity-acp".to_owned(),
+                keys: vec![oc_tools::key_health::KeyHealthKey {
+                    credential_id: Some("work".to_owned()),
+                    label: Some("work@example.com".to_owned()),
+                    active: true,
+                    limited: false,
+                    cooldown_until_ms: None,
+                    kind: None,
+                    failures: None,
+                    source: Some("acp_profile".to_owned()),
+                }],
+            }]
+        }
+
+        async fn run_turn(
+            &self,
+            _request: oc_runtime::HarnessTurnRequest,
+            _cancel: oc_runtime::HarnessCancelToken,
+            _events: tokio::sync::mpsc::UnboundedSender<oc_runtime::HarnessStreamEvent>,
+        ) -> oc_runtime::HarnessTurnOutcome {
+            unreachable!("handles returns false")
+        }
+    }
+
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "key_health",
+                "call_kh_acp",
+                json!({"include_models": false}),
+            ),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    let runtime = harness.restart().with_harness_turn(Arc::new(MockAcpHook));
+    runtime.start().await.expect("start");
+    harness.enqueue("inspect key_health").await;
+    runtime.notify(&harness.session).await.expect("notify");
+    runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("idle");
+
+    let requests = harness.model.requests();
+    let kh_text = request_tool_result(&requests[1], 0);
+    let kh_json: serde_json::Value = serde_json::from_str(&kh_text).expect("json key_health");
+    let providers = kh_json["providers"].as_array().expect("providers array");
+    let acp = providers
+        .iter()
+        .find(|p| p["providerID"] == "antigravity-acp")
+        .expect("antigravity-acp provider must appear in key_health");
+    assert_eq!(acp["keys"][0]["credentialID"], "work");
+    assert_eq!(acp["keys"][0]["source"], "acp_profile");
+    assert_eq!(acp["keys"][0]["active"], true);
+}

@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use oc_subagents::{Limits, SiblingBudget, SpawnBudget, WriteBudget};
@@ -35,12 +35,18 @@ pub(crate) struct SubagentState {
     pub(super) writes: std::collections::HashMap<String, WriteBudget>,
     pub(super) digests: DigestCache,
     pub(super) digest_rate: std::collections::HashMap<String, VecDeque<i64>>,
-    pub(super) active_watchers: HashSet<(String, String)>,
+    pub(super) active_watchers: HashMap<(String, String), (u64, String)>,
+    pub(super) next_watcher_id: u64,
     pub(super) seen_queue_inbox_ids: std::collections::HashMap<String, HashSet<String>>,
     pub(super) warm_callers: std::collections::HashMap<String, WarmCallerSlot>,
 }
 
 impl SubagentState {
+    pub(super) fn alloc_watcher_id(&mut self) -> u64 {
+        self.next_watcher_id = self.next_watcher_id.saturating_add(1);
+        self.next_watcher_id
+    }
+
     pub(super) fn spawn_budget(
         &mut self,
         session: &str,

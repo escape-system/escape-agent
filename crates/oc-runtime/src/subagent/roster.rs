@@ -378,8 +378,8 @@ fn is_suppressed_during_wait(
         .and_then(Value::as_str);
     if source == Some("subagent") {
         let matches_watched = child_id.is_some_and(|id| watched_busy.contains(id));
-        let matches_other_active = wait_all && child_id.is_some_and(|id| all_active.contains(id));
-        return matches_watched || matches_other_active;
+        let wait_all_busy = wait_all && (!all_active.is_empty() || !watched_busy.is_empty());
+        return matches_watched || wait_all_busy;
     }
     if wait_all && source == Some("peer") {
         let request_reply = item
@@ -478,7 +478,7 @@ fn active_watcher_children(runtime: &Runtime, caller: &str) -> HashSet<String> {
     let state = runtime.inner.subagents.lock().expect("subagent state");
     state
         .active_watchers
-        .iter()
+        .keys()
         .filter(|(parent, _)| parent == caller)
         .map(|(_, child)| child.clone())
         .collect()

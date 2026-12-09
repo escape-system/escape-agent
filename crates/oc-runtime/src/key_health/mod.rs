@@ -45,7 +45,7 @@ impl KeyHealthSource for RuntimeKeyHealth {
         let runtime = &self.runtime;
         let env = |id: &str| env_key_present(runtime, id);
         let has_hook = runtime.inner.config.client.hook().is_some();
-        collect_key_health_with_hook(
+        let mut providers = collect_key_health_with_hook(
             &runtime.inner.config.store,
             runtime.key_pool(),
             &env,
@@ -54,7 +54,20 @@ impl KeyHealthSource for RuntimeKeyHealth {
             has_hook,
         )
         .await
-        .map_err(|error| format!("could not read the credential pool: {error}"))
+        .map_err(|error| format!("could not read the credential pool: {error}"))?;
+        if let Some(harness) = runtime.harness_turn() {
+            for extra in harness.pool_health(now_ms) {
+                if let Some(requested) = provider
+                    && !same_provider(&extra.provider_id, requested)
+                {
+                    continue;
+                }
+                providers.retain(|p| !same_provider(&p.provider_id, &extra.provider_id));
+                providers.push(extra);
+            }
+            providers.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
+        }
+        Ok(providers)
     }
 
     async fn report(
@@ -254,6 +267,7 @@ pub(crate) async fn key_health_block(runtime: &Runtime) -> Option<String> {
     if cooling.is_empty() {
         return None;
     }
+    let has_hook = runtime.inner.config.client.hook().is_some();
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &cooling {
         let provider = entry.provider.trim().to_ascii_lowercase();
@@ -266,7 +280,11 @@ pub(crate) async fn key_health_block(runtime: &Runtime) -> Option<String> {
             .store
             .credential_pool(&provider)
             .await
-            .map_or(0, |rows| rows.len());
+            .map_or(0, |rows| {
+                rows.iter()
+                    .filter(|row| usable_health_row(&provider, row, has_hook))
+                    .count()
+            });
         let env = usize::from(env_key_present(runtime, &provider));
         totals.insert(provider, stored + env);
     }

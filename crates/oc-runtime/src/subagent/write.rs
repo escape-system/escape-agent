@@ -181,12 +181,18 @@ impl Tool for WriteSessionTool {
             .map_err(|error| runtime_error(&error))?;
         if caller != to {
             let to_info = load_info(runtime, &to).await.ok();
+            let report_target = to_info
+                .as_ref()
+                .and_then(|info| info.metadata.as_ref())
+                .and_then(|meta| meta.get("coordinatorID"))
+                .and_then(Value::as_str)
+                .map_or_else(|| caller.clone(), str::to_owned);
             let description = to_info
                 .and_then(|info| info.title)
                 .unwrap_or_else(|| to.clone());
             super::wait::spawn_watcher(
                 runtime.clone(),
-                caller.clone(),
+                report_target,
                 to.clone(),
                 to_node.agent,
                 description,

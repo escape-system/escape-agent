@@ -132,12 +132,7 @@ fn load_initial_catalog_sync(config: &oc_config::ConfigService) -> anyhow::Resul
     let cached_live =
         match oc_llm::catalog::refresh::read_cache(&oc_llm::catalog::refresh::cache_path()) {
             Some(Ok(body)) => match oc_llm::catalog::refresh::parse_live_owned(body) {
-                Ok(mut live) if oc_llm::catalog::refresh::is_plausible(&live) => {
-                    oc_llm::catalog::refresh::apply_builtin_providers(&mut live);
-                    apply_cached_nous_models(&mut live);
-                    apply_cached_opencode_go_models(&mut live);
-                    Some(live)
-                }
+                Ok(live) if oc_llm::catalog::refresh::is_plausible(&live) => Some(live),
                 Ok(live) => {
                     tracing::warn!(
                         models = live.models().len(),
@@ -157,14 +152,18 @@ fn load_initial_catalog_sync(config: &oc_config::ConfigService) -> anyhow::Resul
             None => None,
         };
 
-    let mut catalog = if let Some(live) = cached_live {
-        live
-    } else {
-        let mut embedded = oc_server::catalog_from_config(config).context("load model catalog")?;
-        apply_cached_nous_models(&mut embedded);
-        apply_cached_opencode_go_models(&mut embedded);
-        embedded
+    let base = match cached_live {
+        Some(live) => live,
+        None => oc_llm::Catalog::from_snapshot(oc_llm::catalog::EMBEDDED_SNAPSHOT)
+            .context("load embedded model catalog")?,
     };
+    let mut catalog = oc_llm::registry::CatalogPipeline::new(oc_llm::registry::builtin_registry())
+        .with_base(base)
+        .with_builtins(true)
+        .build()
+        .context("build model catalog pipeline")?;
+    apply_cached_nous_models(&mut catalog);
+    apply_cached_opencode_go_models(&mut catalog);
 
     if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()

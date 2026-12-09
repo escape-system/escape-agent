@@ -25,7 +25,7 @@ use self::host::{
 };
 use self::permission::PermissionPrompt;
 use self::status::{print_chat_help, print_session_status};
-use self::stream::stream_turn;
+use self::stream::{stream_turn, wait_compaction};
 
 /// Execute a single prompt in the terminal and exit when the turn settles.
 pub(crate) async fn run_once(options: RunOptions) -> anyhow::Result<()> {
@@ -115,7 +115,7 @@ pub(crate) async fn run_chat(options: ChatOptions) -> anyhow::Result<()> {
         directory.display()
     );
     eprintln!(
-        "\x1b[2mCommands: /new, /compact, /model <provider/id>, /agent <id>, /status, /help, /exit\x1b[0m\n"
+        "\x1b[2mCommands: /new, /compact [1-4|level] [note], /model <provider/id>, /agent <id>, /status, /help, /exit\x1b[0m\n"
     );
 
     let stdin = tokio::io::stdin();
@@ -236,21 +236,19 @@ pub(crate) async fn run_chat(options: ChatOptions) -> anyhow::Result<()> {
             }
             continue;
         }
-        if matches!(trimmed, "/compact" | "/compress") {
+        if let Some(parsed) = oc_types::CompactionLevel::parse_slash_invocation(trimmed) {
             let mut rx = host.state.bus().subscribe();
-            enqueue_compaction(&host.state, &session_id).await?;
-            let interactive_tty = ask_permissions && std::io::stdin().is_terminal();
-            let mut prompt_mode = if ask_permissions {
-                PermissionPrompt::Interactive(interactive_tty.then_some(&mut reader))
-            } else {
-                PermissionPrompt::AutoApprove
-            };
-            if let Err(error) =
-                stream_turn(&host, &session_id, &mut rx, false, &mut prompt_mode).await
-            {
+            let compaction_id = enqueue_compaction(&host.state, &session_id, &parsed).await?;
+            if let Err(error) = wait_compaction(&host, &session_id, &mut rx, &compaction_id).await {
                 eprintln!("\x1b[31m{error}\x1b[0m");
-            } else {
+            } else if parsed.level == oc_types::CompactionLevel::Standard {
                 eprintln!("\x1b[2m[session compacted]\x1b[0m");
+            } else {
+                eprintln!(
+                    "\x1b[2m[session compacted (level {}: {})]\x1b[0m",
+                    parsed.level.as_u8(),
+                    parsed.level.as_str()
+                );
             }
             continue;
         }

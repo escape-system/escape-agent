@@ -641,6 +641,30 @@ impl Store {
         .await
     }
 
+    /// Updates the JSON payload of one pending inbox item in place (e.g., when
+    /// coalescing a graded `/compact` / `/compaction` / `/compress` request).
+    pub async fn update_inbox_payload(
+        &self,
+        session_id: &str,
+        id: &str,
+        payload: &Value,
+    ) -> Result<(), StoreError> {
+        let session_id = session_id.to_owned();
+        let id = id.to_owned();
+        let encoded = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned());
+        self.write(move |connection| {
+            let changed = connection.execute(
+                "UPDATE session_inbox SET payload = ?3 WHERE id = ?1 AND session_id = ?2",
+                params![&id, &session_id, &encoded],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NotFound(format!("inbox item {id}")));
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn inbox_item(&self, session_id: &str, id: &str) -> Result<Option<Value>, StoreError> {
         let session_id = session_id.to_owned();
         let id = id.to_owned();

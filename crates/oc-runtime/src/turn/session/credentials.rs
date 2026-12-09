@@ -29,10 +29,11 @@ impl Runtime {
         now_ms: i64,
     ) -> CredentialPoolStatus {
         let mut keys: Vec<oc_llm::PoolKey> = Vec::new();
+        let has_hook = self.inner.config.client.hook().is_some();
         match self.inner.config.store.credential_pool(provider).await {
             Ok(rows) => {
                 for row in rows {
-                    if let Some(entry) = pool_key_from_row(provider, row) {
+                    if let Some(entry) = pool_key_from_row_with_hook(provider, row, has_hook) {
                         keys.push(entry);
                     }
                 }
@@ -315,9 +316,12 @@ impl Runtime {
             && pm.provider_id == provider
             && let Some(cid) = pm.credential_id.as_deref().filter(|s| !s.is_empty())
         {
-            let pool_id = (cid != "env").then_some(cid);
-            if !self.key_pool().is_cooling(provider, pool_id, now_ms) {
-                return Ok(Some(cid.to_owned()));
+            let cid_exists = (cid == "env" && has_env) || pool_rows.iter().any(|r| r.id == cid);
+            if cid_exists {
+                let pool_id = (cid != "env").then_some(cid);
+                if !self.key_pool().is_cooling(provider, pool_id, now_ms) {
+                    return Ok(Some(cid.to_owned()));
+                }
             }
             if let Some(alt) =
                 balanced_healthy_key(self.key_pool(), provider, &pool_rows, has_env, now_ms)
@@ -381,8 +385,13 @@ pub(in crate::turn) fn credential_value_key(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn pool_key_from_row(provider: &str, row: oc_store::CredentialRow) -> Option<oc_llm::PoolKey> {
-    if provider.eq_ignore_ascii_case("google")
+fn pool_key_from_row_with_hook(
+    provider: &str,
+    row: oc_store::CredentialRow,
+    has_hook: bool,
+) -> Option<oc_llm::PoolKey> {
+    if !has_hook
+        && provider.eq_ignore_ascii_case("google")
         && row.value.get("type").and_then(Value::as_str) == Some("oauth")
     {
         // Consumer Antigravity OAuth tokens must never be sent

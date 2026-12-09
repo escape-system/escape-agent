@@ -387,3 +387,77 @@ async fn an_invalid_header_name_is_a_configuration_error() {
         .expect_err("an invalid header name is rejected before the request");
     assert!(matches!(error, oc_llm::LlmError::Config { .. }), "{error}");
 }
+
+#[test]
+fn discovered_reasoning_models_synthesize_thinking_variants_automatically() {
+    let anthropic = parse_discovery_body(
+        r#"{"data":[
+            {"id":"claude-sonnet-4-6","display_name":"Claude Sonnet 4.6","type":"model"},
+            {"id":"claude-3-7-sonnet-20250219","display_name":"Claude 3.7 Sonnet","type":"model"},
+            {"id":"claude-3-haiku-20240307","display_name":"Claude 3 Haiku","type":"model"}
+        ]}"#,
+        &chat_target(
+            "anthropic",
+            DiscoveryApi::Anthropic,
+            "https://api.anthropic.com",
+        )
+        .with_package("@ai-sdk/anthropic"),
+    )
+    .expect("anthropic parses");
+    assert!(
+        anthropic[0].variants.iter().any(|v| v.id == "high"),
+        "sonnet 4.6 synthesizes effort variants: {:?}",
+        anthropic[0].variants
+    );
+    assert!(
+        !anthropic[1].variants.is_empty(),
+        "claude 3.7 synthesizes budget variants"
+    );
+    assert!(
+        anthropic[2].variants.is_empty(),
+        "non-reasoning claude 3 haiku stays empty"
+    );
+
+    let gemini = parse_discovery_body(
+        r#"{"models":[
+            {"name":"models/gemini-2.5-pro","outputTokenLimit":65536,"supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-4-neon","outputTokenLimit":131072,"supportedGenerationMethods":["generateContent"]}
+        ]}"#,
+        &chat_target(
+            "google",
+            DiscoveryApi::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta",
+        )
+        .with_package("@ai-sdk/google"),
+    )
+    .expect("gemini parses");
+    assert!(
+        !gemini[0].variants.is_empty(),
+        "gemini 2.5 pro synthesizes thinking budget"
+    );
+    assert!(
+        gemini[1].variants.iter().any(|v| v.id == "high"),
+        "gemini 4 neon synthesizes effort variants"
+    );
+
+    let openai = parse_discovery_body(
+        r#"{"data":[{"id":"gpt-5"},{"id":"gpt-4o-mini"}]}"#,
+        &chat_target(
+            "openai",
+            DiscoveryApi::OpenAiCompatible,
+            "https://api.openai.com/v1",
+        )
+        .with_package("@ai-sdk/openai"),
+    )
+    .expect("openai parses");
+    let gpt5 = openai
+        .iter()
+        .find(|m| m.id == "gpt-5")
+        .expect("gpt-5 present");
+    let gpt4o_mini = openai
+        .iter()
+        .find(|m| m.id == "gpt-4o-mini")
+        .expect("gpt-4o-mini present");
+    assert!(gpt5.variants.iter().any(|v| v.id == "xhigh"));
+    assert!(gpt4o_mini.variants.is_empty());
+}

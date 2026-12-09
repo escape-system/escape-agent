@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use oc_antigravity::acp::outcome::{TurnOutcomeClassification, parse_rfc3339_utc_ms};
 use oc_antigravity::acp::{
     ACP_PROVIDER_ID, AcpManagerEvent, AntigravityAcpManager, PromptAttachment,
     fallback_resolved_model, normalize_acp_model_id,
@@ -51,6 +52,43 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         Some(fallback_resolved_model(clean_id, variant))
     }
 
+    fn pool_health(&self, now_ms: i64) -> Vec<oc_tools::key_health::KeyHealthProvider> {
+        let keys: Vec<oc_tools::key_health::KeyHealthKey> = self
+            .acp
+            .list_profiles()
+            .into_iter()
+            .filter(|snap| snap.signed_in || snap.active || snap.cooldown_until_ms.is_some())
+            .map(|snap| {
+                let cooling = snap.cooldown_until_ms.is_some_and(|until| until > now_ms);
+                oc_tools::key_health::KeyHealthKey {
+                    credential_id: Some(snap.id),
+                    label: snap.label,
+                    active: snap.active,
+                    limited: cooling,
+                    cooldown_until_ms: cooling.then_some(snap.cooldown_until_ms).flatten(),
+                    kind: cooling.then_some(snap.cooldown_reason).flatten(),
+                    failures: cooling.then_some(snap.failures).filter(|&n| n > 0),
+                    source: Some(
+                        if snap.auth_method.uses_browser() {
+                            "oauth"
+                        } else {
+                            "key"
+                        }
+                        .to_owned(),
+                    ),
+                }
+            })
+            .collect();
+        if keys.is_empty() {
+            Vec::new()
+        } else {
+            vec![oc_tools::key_health::KeyHealthProvider {
+                provider_id: ACP_PROVIDER_ID.to_owned(),
+                keys,
+            }]
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     async fn run_turn(
         &self,
@@ -73,8 +111,9 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
 
         let mut existing_session_id = request.acp_session_id.clone();
         let mut latest_usage = UsageAccumulator::default();
+        let max_attempts = self.acp.list_profiles().len().clamp(2, 8);
 
-        for attempt in 0..2 {
+        for attempt in 0..max_attempts {
             let prompt_for_attempt = match (attempt, existing_session_id.as_deref()) {
                 (0, None) | (1, _) => match request.transcript_summary.as_deref() {
                     Some(summary) if !summary.trim().is_empty() => format!(
@@ -167,7 +206,10 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
             };
 
             if let Some(fail) = prompt_outcome.failure {
-                if attempt == 0 && !emitted_output && prompt_outcome.rotated_to_profile.is_some() {
+                if attempt + 1 < max_attempts
+                    && !emitted_output
+                    && prompt_outcome.rotated_to_profile.is_some()
+                {
                     existing_session_id = None;
                     continue;
                 }
@@ -176,7 +218,7 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     interrupted: false,
                     finish: FinishReason::Error,
                     raw_finish: Some(prompt_outcome.stop_reason),
-                    error: Some(StructuredError::new("ProviderError", fail.message)),
+                    error: Some(build_acp_structured_error(&fail)),
                     input_tokens: latest_usage.input,
                     output_tokens: latest_usage.output,
                     reasoning_tokens: latest_usage.reasoning,
@@ -235,6 +277,37 @@ impl UsageAccumulator {
             || self.cache_read > 0
             || self.cost > 0.0
     }
+}
+
+fn build_acp_structured_error(fail: &TurnOutcomeClassification) -> StructuredError {
+    let mut parts = vec![fail.message.clone()];
+    if let Some(code) = &fail.code
+        && !code.is_empty()
+    {
+        parts.push(format!("code: {code}"));
+    }
+    if let Some(reset_at) = &fail.reset_at
+        && !reset_at.is_empty()
+    {
+        parts.push(format!("resetAt: {reset_at}"));
+    }
+    if let Some(url) = &fail.verification_url
+        && !url.is_empty()
+    {
+        parts.push(format!("verificationUrl: {url}"));
+    }
+    let mut err = StructuredError::new("ProviderError", parts.join(" | "));
+    if let Some(reset_ms) = fail.reset_at.as_deref().and_then(parse_rfc3339_utc_ms) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        if reset_ms > now_ms {
+            err.retry_after_ms = Some(reset_ms - now_ms);
+        }
+    }
+    err
 }
 
 fn error_outcome(
@@ -410,20 +483,45 @@ fn project_session_update(
                 metadata: update.get("title").map(|t| json!({ "title": t })),
             });
         }
-        "usage_update" => {
-            if let Some(used) = update.get("used").and_then(Value::as_i64)
-                && used > 0
-            {
-                usage.input = used;
-            }
-            if let Some(amount) = update.pointer("/cost/amount").and_then(Value::as_f64)
-                && amount.is_finite()
-                && amount >= 0.0
-            {
-                usage.cost = amount;
-            }
-        }
+        "usage_update" => update_usage_accumulator(update, usage),
         _ => {}
+    }
+}
+
+fn first_positive_i64(update: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|key| update.get(*key).and_then(Value::as_i64))
+        .filter(|&v| v > 0)
+}
+
+fn update_usage_accumulator(update: &Value, usage: &mut UsageAccumulator) {
+    if let Some(used) = first_positive_i64(update, &["used", "inputTokens", "input_tokens"]) {
+        usage.input = used;
+    }
+    if let Some(output) = first_positive_i64(update, &["output", "outputTokens", "output_tokens"]) {
+        usage.output = output;
+    }
+    if let Some(reasoning) = first_positive_i64(
+        update,
+        &[
+            "reasoning",
+            "thoughts",
+            "reasoningTokens",
+            "reasoning_tokens",
+        ],
+    ) {
+        usage.reasoning = reasoning;
+    }
+    if let Some(cache_read) =
+        first_positive_i64(update, &["cacheRead", "cache_read", "cachedTokens"])
+    {
+        usage.cache_read = cache_read;
+    }
+    if let Some(amount) = update.pointer("/cost/amount").and_then(Value::as_f64)
+        && amount.is_finite()
+        && amount >= 0.0
+    {
+        usage.cost = amount;
     }
 }
 

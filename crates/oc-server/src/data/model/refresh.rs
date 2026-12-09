@@ -73,6 +73,9 @@ async fn prepare_refreshed_catalog(
     if let Some(antigravity) = state.antigravity() {
         antigravity.overlay_catalog(&mut catalog);
     }
+    if let Some(antigravity_acp) = state.antigravity_acp() {
+        antigravity_acp.overlay_catalog(&mut catalog);
+    }
     Ok(catalog)
 }
 

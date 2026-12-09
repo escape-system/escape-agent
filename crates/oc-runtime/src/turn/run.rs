@@ -202,17 +202,30 @@ impl Runtime {
             if cancel.is_cancelled() {
                 return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
             }
-            // Steer rows that arrived while the previous step ran join the
-            // conversation before this request is built. `queue` rows stay in
-            // the inbox; the actor promotes them as the next execution.
-            //
-            // Rows still pending before the first request belong to the batch
-            // admitted ahead of this execution (the execution promoted one of
-            // them already), so they keep their own turn. Only rows that
-            // arrived during the turn are promoted mid-turn.
-            if step_number > 0 && self.promote_steers(session, &turn.directory).await? {
-                context = self.load_context(session).await?;
-                self.refresh_turn_instructions(session, turn).await?;
+            // Steered `compaction` rows run ahead of steered prompts at step
+            // boundaries so steered messages remain verbatim after the summary;
+            // `queue` compactions (e.g. `compact_context`) wait for turn end.
+            if step_number > 0 {
+                let ran_compaction = match self
+                    .run_boundary_steered_compactions(
+                        session,
+                        turn,
+                        &mut context,
+                        &mut compacted_at_estimate,
+                        cancel,
+                    )
+                    .await
+                {
+                    Ok(ran) => ran,
+                    Err(RuntimeError::Cancelled) => {
+                        return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
+                    }
+                    Err(error) => return Err(error),
+                };
+                if self.promote_steers(session, &turn.directory).await? || ran_compaction {
+                    context = self.load_context(session).await?;
+                    self.refresh_turn_instructions(session, turn).await?;
+                }
             }
             let mut step_estimate: Option<u64> = None;
             if auto_compactions < MAX_AUTO_COMPACTIONS_PER_TURN && guard_armed {
@@ -242,9 +255,11 @@ impl Runtime {
                         Ok(()) => {
                             context = self.load_context(session).await?;
                             self.refresh_turn_instructions(session, turn).await?;
-                            step_estimate = None;
+                            let post_estimate =
+                                self.estimate_turn_tokens(session, turn, &context).await?;
+                            step_estimate = Some(post_estimate);
                             auto_compactions += 1;
-                            compacted_at_estimate = Some(estimate);
+                            compacted_at_estimate = Some(post_estimate);
                         }
                         Err(RuntimeError::Cancelled) => {
                             return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
@@ -411,7 +426,7 @@ impl Runtime {
                 &base,
                 injected,
             );
-            let step_reservation = if let Some(budget) = cost_budget.as_mut() {
+            let mut step_reservation = if let Some(budget) = cost_budget.as_mut() {
                 if budget.remaining_uc() == 0 {
                     return Ok(ExecutionOutcome::Failed(
                         oc_types::message::StructuredError::new(
@@ -427,18 +442,27 @@ impl Runtime {
             } else {
                 None
             };
+            let refund_reservation =
+                |cost_budget: &mut Option<oc_subagents::CostBudget>,
+                 reservation: &mut Option<oc_subagents::BudgetReservation>| {
+                    if let (Some(budget), Some(res)) = (cost_budget.as_mut(), reservation.take()) {
+                        let _ = budget.settle(res, 0);
+                    }
+                };
             let mut step = match self
                 .stream_step(session, turn, &messages, final_call, cancel, envelope)
                 .await
             {
                 Ok(step) => step,
                 Err(RuntimeError::Cancelled) => {
+                    refund_reservation(&mut cost_budget, &mut step_reservation);
                     return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
                 }
                 Err(error)
                     if auto_compactions < MAX_AUTO_COMPACTIONS_PER_TURN
                         && compaction::is_context_overflow_message(&error.to_string()) =>
                 {
+                    refund_reservation(&mut cost_budget, &mut step_reservation);
                     // A provider overflow is the same automatic budget as the
                     // threshold guard: one turn can compact at most
                     // `MAX_AUTO_COMPACTIONS_PER_TURN` times in total, so a loop
@@ -449,7 +473,10 @@ impl Runtime {
                             auto_compactions += 1;
                             context = self.load_context(session).await?;
                             self.refresh_turn_instructions(session, turn).await?;
-                            compacted_at_estimate = None;
+                            compacted_at_estimate = self
+                                .estimate_turn_tokens(session, turn, &context)
+                                .await
+                                .ok();
                             continue;
                         }
                         Err(RuntimeError::Cancelled) => {
@@ -461,6 +488,7 @@ impl Runtime {
                     }
                 }
                 Err(error) => {
+                    refund_reservation(&mut cost_budget, &mut step_reservation);
                     return Ok(ExecutionOutcome::Failed(error.structured()));
                 }
             };
@@ -495,13 +523,19 @@ impl Runtime {
                         }
                     }
                     Err(RuntimeError::Cancelled) => {
+                        refund_reservation(&mut cost_budget, &mut step_reservation);
                         return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        refund_reservation(&mut cost_budget, &mut step_reservation);
+                        return Err(error);
+                    }
                 }
             }
             self.finish_step(session, turn, &mut step).await?;
-            if let (Some(budget), Some(reservation)) = (cost_budget.as_mut(), step_reservation) {
+            if let (Some(budget), Some(reservation)) =
+                (cost_budget.as_mut(), step_reservation.take())
+            {
                 let actual_uc = oc_subagents::usd_to_uc(step.state.cost.unwrap_or(step.cost));
                 if let Err(err) = budget.settle(reservation, actual_uc) {
                     tracing::warn!(session = %session, %err, "session affine cost budget exhausted");

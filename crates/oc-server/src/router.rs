@@ -23,12 +23,15 @@ use crate::{AppState, auth, data, routes};
 /// Build the model catalog from the embedded models.dev snapshot plus the
 /// merged `providers` configuration object.
 pub fn catalog_from_config(config: &ConfigService) -> Result<Catalog, LlmError> {
-    let mut catalog = Catalog::from_snapshot(oc_llm::catalog::EMBEDDED_SNAPSHOT)?;
-    oc_llm::catalog::refresh::apply_builtin_providers(&mut catalog);
-    if let Some(providers) = config.merged().get("providers") {
-        catalog.apply_config(providers)?;
+    let base = Catalog::from_snapshot(oc_llm::catalog::EMBEDDED_SNAPSHOT)?;
+    let mut pipeline = oc_llm::registry::CatalogPipeline::new(oc_llm::registry::builtin_registry())
+        .with_base(base)
+        .with_builtins(true);
+    let merged = config.merged();
+    if let Some(providers) = merged.get("providers") {
+        pipeline = pipeline.with_user_config(providers);
     }
-    Ok(catalog)
+    pipeline.build()
 }
 
 /// Build the full router.

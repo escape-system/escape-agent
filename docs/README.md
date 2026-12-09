@@ -45,6 +45,7 @@ scope; the TUI must keep working against our server.
 | 29 | [step budget](29-step-budget.md) | Deterministic step-budget extension policy, grants, observability |
 | 30 | [ToS-safe harness](30-tos-safe-harness.md) | Zero-ToS OAuth lock, Gemini/Vertex ADC, GCRA, affine budget, sandbox & MCP server |
 | 31 | [Antigravity ACP control plane](31-antigravity-acp.md) | Official `agy acp` runtime as child, ACP client contract, no token extraction, operating discipline |
+| 32 | [modular provider registry & rotation](32-modular-provider-registry.md) | Modular `oc-llm::registry` plugins, discovery variants, unified pipeline, organizer/ACP rotation |
 
 ## Rules that apply to every doc
 

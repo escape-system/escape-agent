@@ -912,7 +912,7 @@ async fn gemini_interactions_uses_store_false_and_applies_variant_timeouts() {
                     .header(header::CONTENT_TYPE, "text/event-stream")
                     .body(Body::from(
                         "data: {\"event_type\":\"content.delta\",\"delta\":{\"type\":\"text\",\"text\":\"managed ok\"}}\n\n\
-                         data: {\"event_type\":\"interaction.completed\",\"finish_reason\":\"completed\"}\n\n",
+                         data: {\"event_type\":\"interaction.completed\",\"finish_reason\":\"completed\",\"usage\":{\"total_input_tokens\":100,\"total_cached_tokens\":25,\"total_output_tokens\":40,\"total_thought_tokens\":15,\"total_tokens\":140}}\n\n",
                     ))
                     .unwrap()
             }
@@ -935,12 +935,22 @@ async fn gemini_interactions_uses_store_false_and_applies_variant_timeouts() {
     inter_req.options.api_key = Some("AIza-test".to_owned());
     let mut inter_stream = client.stream(inter_req).await.unwrap();
     let mut collected = String::new();
+    let mut finish_usage = None;
     while let Some(ev) = inter_stream.next().await {
-        if let LlmEvent::TextDelta { delta } = ev {
-            collected.push_str(&delta);
+        match ev {
+            LlmEvent::TextDelta { delta } => collected.push_str(&delta),
+            LlmEvent::Finish { usage, .. } => finish_usage = Some(usage),
+            _ => {}
         }
     }
     assert_eq!(collected, "managed ok");
+    let usage = finish_usage.expect("finish usage present");
+    assert_eq!(usage.input_tokens, Some(100));
+    assert_eq!(usage.cache_read_input_tokens, Some(25));
+    assert_eq!(usage.non_cached_input_tokens, Some(75));
+    assert_eq!(usage.output_tokens, Some(40));
+    assert_eq!(usage.reasoning_tokens, Some(15));
+    assert_eq!(usage.total_tokens, Some(140));
     assert_eq!(
         Timeouts::for_variant(Some("max"), None).header,
         Duration::from_secs(600)

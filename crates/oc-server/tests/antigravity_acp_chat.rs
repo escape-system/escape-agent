@@ -289,6 +289,7 @@ async fn antigravity_acp_models_visibility_selection_and_chat_turn() {
 
     verify_visibility_and_registry(&app, &acp).await;
     verify_chat_turn_delegation(&app).await;
+    verify_integration_and_quotas(&app).await;
     acp.shutdown().await;
 }
 
@@ -446,5 +447,44 @@ async fn verify_chat_turn_delegation(app: &Router) {
     assert_eq!(
         updated_ses["data"]["title"],
         "Inspect Cargo workspace with Hydrogen"
+    );
+}
+
+async fn verify_integration_and_quotas(app: &Router) {
+    // 5. Verify `/api/integration` keeps ACP metadata (`tosSafe`, `controlPlaneRoute`, OAuth + key methods)
+    //    and `/api/quotas` does not duplicate `"antigravity-acp"`.
+    let (st, ints) = call(app, Method::GET, "/api/integration", None).await;
+    assert_eq!(st, StatusCode::OK, "{ints:?}");
+    let acp_int = ints["data"]
+        .as_array()
+        .expect("integration list")
+        .iter()
+        .find(|row| row["id"] == "antigravity-acp")
+        .expect("antigravity-acp integration present");
+    assert_eq!(acp_int["metadata"]["tosSafe"], true);
+    assert_eq!(
+        acp_int["metadata"]["controlPlaneRoute"],
+        "/api/antigravity/acp"
+    );
+    assert!(
+        acp_int["methods"]
+            .as_array()
+            .expect("methods")
+            .iter()
+            .any(|m| m["type"] == "oauth"),
+        "ACP oauth method must not be shadowed: {acp_int:?}"
+    );
+
+    let (st, quotas) = call(app, Method::GET, "/api/quotas", None).await;
+    assert_eq!(st, StatusCode::OK, "{quotas:?}");
+    let acp_quota_count = quotas["data"]["providers"]
+        .as_array()
+        .expect("quotas providers")
+        .iter()
+        .filter(|entry| entry["providerID"] == "antigravity-acp")
+        .count();
+    assert_eq!(
+        acp_quota_count, 1,
+        "antigravity-acp must appear once in /api/quotas"
     );
 }

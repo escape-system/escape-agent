@@ -67,6 +67,7 @@ pub struct AntigravityAcpManager {
     auth_config: RwLock<AntigravityAuthConfig>,
     live: Mutex<Option<LiveRuntime>>,
     prompt_lock: Mutex<()>,
+    switch_lock: Mutex<()>,
     shared: Arc<SharedRouterState>,
     auth_state: Mutex<ActiveAuthState>,
     latest_usage: RwLock<Option<AntigravityUsageReport>>,
@@ -122,6 +123,7 @@ impl AntigravityAcpManager {
             auth_config: RwLock::new(AntigravityAuthConfig::default()),
             live: Mutex::new(None),
             prompt_lock: Mutex::new(()),
+            switch_lock: Mutex::new(()),
             shared,
             auth_state: Mutex::new(ActiveAuthState {
                 flow: AuthFlowSnapshot {

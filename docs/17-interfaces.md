@@ -1385,6 +1385,18 @@ orchestration API is documented under "Server modules" above:
 `apply_discovery_targets_skipping` and `ProviderDiscoveryReport` in
 `crates/oc-server/src/data/model/`. `crates/oc-cli/src/bootstrap/` calls
 `apply_discovery_targets` cache-only at boot and live in `refresh_catalog_once`.
+Both `oc-server` (`POST /api/model/refresh`) and `oc-cli` apply `antigravity`
+and `antigravity_acp` overlays uniformly (see [32](32-modular-provider-registry.md)).
+
+**Modular provider registry (`oc-llm::registry`) & rotation updates.**
+`ProviderRegistry` (`oc-llm::registry`) centralizes built-in and dynamically
+registered provider metadata (`ProviderPlugin` / `ProviderDescriptor`),
+discovery target profiles, bidirectional subscription aliases, and modular
+`ReasoningDialect` synthesis (including discovered Anthropic/Gemini/OpenAI-compat
+models). `HarnessTurnHook` gains a default `pool_health()` snapshot returning
+`KeyHealthProvider` rows so `oc-runtime::key_health` surfaces isolated
+`antigravity-acp` profiles. `subagent` continuation (`continue_child`) accepts
+`model`, `key`/`credentialID`, `agent`, `role`, `lane`, and `group` overrides.
 
 A background loop refreshes the published catalog 30 s after boot (startup stays
 offline, per `docs/15-performance.md`) and every 6 h: `spawn_catalog_refresh_loop`

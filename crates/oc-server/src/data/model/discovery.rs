@@ -241,12 +241,21 @@ fn discovery_target_for(
     use oc_llm::catalog::discovery::{DiscoveryApi, DiscoveryAuth, DiscoveryTarget};
 
     let id = provider.id.as_str();
-    let package = (!provider.package.trim().is_empty()).then(|| provider.package.clone());
+    let reg = oc_llm::registry::builtin_registry();
+    let reg_spec = reg.discovery_spec(id);
+    let package = (!provider.package.trim().is_empty())
+        .then(|| provider.package.clone())
+        .or_else(|| reg_spec.and_then(|spec| spec.package.clone()));
     let api = discovery_api(id, package.as_deref());
     let base_url = discovery_base_url(id, config, catalog)?;
     let mut target = DiscoveryTarget::new(id, api, base_url.clone());
     if let Some(package) = package {
         target = target.with_package(package);
+    }
+    if let Some(spec) = reg_spec {
+        for (name, value) in &spec.extra_headers {
+            target = target.with_header(name.clone(), value.clone());
+        }
     }
     match resolve_provider_api_key(id, Some(catalog), config, credentials) {
         Some(key) => {
@@ -282,10 +291,13 @@ fn discovery_api(
 ) -> oc_llm::catalog::discovery::DiscoveryApi {
     use oc_llm::catalog::discovery::DiscoveryApi;
 
+    if let Some(spec) = oc_llm::registry::builtin_registry().discovery_spec(provider_id) {
+        return spec.api;
+    }
+    let package = package.unwrap_or_default().to_ascii_lowercase();
     if provider_id == "openrouter" {
         return DiscoveryApi::OpenRouter;
     }
-    let package = package.unwrap_or_default().to_ascii_lowercase();
     if provider_id == "anthropic" || package.contains("@ai-sdk/anthropic") {
         return DiscoveryApi::Anthropic;
     }
@@ -329,13 +341,12 @@ fn discovery_base_url(
 }
 
 fn default_discovery_base_url(provider_id: &str) -> Option<&'static str> {
-    match provider_id {
-        "openrouter" => Some("https://openrouter.ai/api/v1"),
-        "anthropic" => Some("https://api.anthropic.com"),
-        "gemini" | "google" => Some("https://generativelanguage.googleapis.com/v1beta"),
-        "openai" => Some("https://api.openai.com/v1"),
-        _ => None,
+    if let Some(spec) = oc_llm::registry::builtin_registry().discovery_spec(provider_id) {
+        return Some(spec.base_url.as_str());
     }
+    oc_llm::registry::builtin_registry()
+        .descriptor(provider_id)
+        .and_then(|desc| desc.default_base_url.as_deref())
 }
 
 fn is_local_base_url(base_url: &str) -> bool {

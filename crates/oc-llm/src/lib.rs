@@ -19,6 +19,7 @@ pub mod model_health;
 mod protocols;
 pub mod quota;
 pub mod rate_limit;
+pub mod registry;
 pub mod retry;
 pub mod sse;
 pub mod token;

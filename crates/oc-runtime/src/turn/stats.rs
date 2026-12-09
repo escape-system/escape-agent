@@ -108,8 +108,10 @@ pub(super) fn collect_tool_lines(
                 }
             }
             "subagent"
-                if input.get("agent").and_then(Value::as_str) == Some("steward")
-                    && steward_verified_command(&text) =>
+                if matches!(
+                    input.get("agent").and_then(Value::as_str),
+                    Some("builder" | "steward")
+                ) && steward_verified_command(&text) =>
             {
                 stats.record_verification(step_number);
             }

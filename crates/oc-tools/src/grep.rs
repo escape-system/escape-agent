@@ -221,6 +221,9 @@ fn search_in(
 
 fn collect_files(root: &Path, is_file: bool) -> Vec<(PathBuf, String)> {
     if is_file {
+        if crate::sandbox::is_protected_secret_path(root) {
+            return Vec::new();
+        }
         let relative = util::slash(root.file_name().map_or(root, Path::new));
         return vec![(root.to_path_buf(), relative)];
     }
@@ -234,6 +237,9 @@ fn collect_files(root: &Path, is_file: bool) -> Vec<(PathBuf, String)> {
     for entry in builder.build() {
         let Ok(entry) = entry else { continue };
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        if crate::sandbox::is_protected_secret_path(entry.path()) {
             continue;
         }
         let relative = util::slash(entry.path().strip_prefix(root).unwrap_or(entry.path()));
@@ -280,5 +286,44 @@ mod tests {
         let output = result.output.expect("text output");
         assert!(output.contains("text.rs"), "{output}");
         assert!(!output.contains("binary.bin"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn grep_skips_protected_secret_files_and_direct_file_target() {
+        let dir = TempDir::new().unwrap();
+        let acp_path = dir.path().join("acp-profiles.json");
+        fs::write(&acp_path, "{\"token\":\"SECRET_NEEDLE\"}\n").unwrap();
+        fs::write(
+            dir.path().join("antigravity-oauth-token.json"),
+            "\"SECRET_NEEDLE\"\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("clean.rs"), "// SECRET_NEEDLE\n").unwrap();
+
+        let dir_result = GrepTool
+            .execute(&ctx(dir.path()), json!({"pattern": "SECRET_NEEDLE"}))
+            .await
+            .expect("directory grep should succeed");
+        let dir_output = dir_result.output.expect("text output");
+        assert!(dir_output.contains("clean.rs"), "{dir_output}");
+        assert!(!dir_output.contains("acp-profiles.json"), "{dir_output}");
+        assert!(
+            !dir_output.contains("antigravity-oauth-token.json"),
+            "{dir_output}"
+        );
+
+        let direct_result = GrepTool
+            .execute(
+                &ctx(dir.path()),
+                json!({
+                    "pattern": "SECRET_NEEDLE",
+                    "path": acp_path.to_string_lossy(),
+                }),
+            )
+            .await
+            .expect("direct file grep should not error");
+        let direct_output = direct_result.output.expect("text output");
+        assert_eq!(direct_output, "No matches found");
+        assert_eq!(direct_result.metadata.expect("meta")["matches"], json!(0));
     }
 }

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use oc_store::{Delivery, NewInbox};
-use oc_types::{ApiError, MessageId, now_millis};
+use oc_types::{ApiError, CompactionCommandArgs, CompactionLevel, MessageId, now_millis};
 use serde_json::{Map, Value, json};
 
 use super::bodies::{CompactBody, PromptBody, SyntheticBody};
@@ -30,11 +30,11 @@ pub async fn prompt(
     if body.text.trim().is_empty() {
         return Err(ApiError::new(400, "BadRequestError", "text must not be empty").into());
     }
-    // Raw `/compress` compatibility (the web app also exposes it through
-    // `GET /api/command`): the text never reaches the model and no user message
-    // is admitted, exactly like the upstream `/compact` command.
-    if body.text.trim().eq_ignore_ascii_case("/compress") {
-        let item = admit_compaction(&state, &session_id, body.id, body.delivery).await?;
+    // Unified `/compact`, `/compaction`, `/compress` slash invocations (plus
+    // optional grade `1..=4|light|standard|deep|full` and focus note): the text
+    // never reaches the model as a user message and admits one compaction row.
+    if let Some(args) = CompactionLevel::parse_slash_invocation(&body.text) {
+        let item = admit_compaction(&state, &session_id, body.id, body.delivery, args).await?;
         return Ok(Json(json!({ "data": item })));
     }
     if let Some(parsed) = parse_flag_slash_command(&body.text) {
@@ -322,14 +322,15 @@ pub async fn synthetic(
 
 /// Admit one `compaction` inbox row and wake the runtime.
 ///
-/// Shared by `POST /compact`, `POST /command {"name":"compress"}` and the
-/// raw `/compress` prompt alias, so all three produce exactly the same durable
-/// row and event ordering as the upstream manual-compaction endpoint.
+/// Shared by `POST /compact`, `POST /command` (`compact` / `compaction` /
+/// `compress`) and the raw slash prompt aliases, so every entry point drives the
+/// exact same graded compaction pipeline and coalesces cleanly.
 pub(super) async fn admit_compaction(
     state: &AppState,
     session_id: &str,
     id: Option<String>,
     delivery: Option<String>,
+    args: CompactionCommandArgs,
 ) -> Result<Value, ErrorResponse> {
     let store = require_store(state)?;
     store
@@ -338,18 +339,60 @@ pub(super) async fn admit_compaction(
         .ok_or_else(|| session_not_found(session_id))?;
 
     let delivery = delivery_from_wire(delivery.as_deref())?;
+    let mut extra_payload = Map::new();
+    if args.explicit_level || args.level != CompactionLevel::Standard {
+        extra_payload.insert("level".to_owned(), json!(args.level.as_str()));
+    }
+    if let Some(note) = args
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        extra_payload.insert("note".to_owned(), json!(note));
+    }
+
     // Coalescing: admission is idempotent per session while a `compaction` row
     // is pending. Minting a second id would stack identical queued rows and a
     // second `session.inbox.enqueued`, and the runtime consumes the row before
-    // it runs, so `/compact` + `/compress` + a retry still execute exactly one
-    // compaction. A caller-supplied `id` is moot here: the pending row already
-    // owns the identity the client's badge is keyed by.
+    // it runs, so `/compact` + `/compaction` + `/compress` still execute one
+    // compaction while merging any upgraded delivery, explicit grade, or note.
     let pending = store
         .list_inbox(session_id)
         .await?
         .into_iter()
         .find(|item| item.get("type").and_then(Value::as_str) == Some("compaction"));
     if let Some(mut existing) = pending {
+        if let Some(existing_id) = existing
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            if delivery == Delivery::Steer
+                && existing.get("delivery").and_then(Value::as_str) != Some("steer")
+            {
+                store
+                    .set_delivery(session_id, &existing_id, Delivery::Steer)
+                    .await?;
+                existing["delivery"] = json!("steer");
+            }
+            if !extra_payload.is_empty() {
+                let mut merged_payload = existing
+                    .get("payload")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for (k, v) in extra_payload {
+                    merged_payload.insert(k, v);
+                }
+                let updated = Value::Object(merged_payload);
+                store
+                    .update_inbox_payload(session_id, &existing_id, &updated)
+                    .await?;
+                existing["payload"] = updated;
+            }
+        }
+        notify(state, session_id).await?;
         existing["coalesced"] = json!(true);
         return Ok(existing);
     }
@@ -361,7 +404,7 @@ pub(super) async fn admit_compaction(
             id: id.clone(),
             session_id: session_id.to_owned(),
             kind: "compaction".to_owned(),
-            payload: json!({}),
+            payload: Value::Object(extra_payload),
             delivery,
         })
         .await?;
@@ -381,7 +424,31 @@ pub async fn compact(
     body: Result<Json<CompactBody>, JsonRejection>,
 ) -> Result<Json<Value>, ErrorResponse> {
     let Json(body) = body.map_err(|error| ErrorResponse::from(schema_error(error)))?;
-    let item = admit_compaction(&state, &session_id, body.id, body.delivery).await?;
+    let (level, explicit_level) = match body.level {
+        None | Some(Value::Null) => (CompactionLevel::Standard, false),
+        Some(value) => match CompactionLevel::parse_value(&value) {
+            Some(level) => (level, true),
+            None => {
+                return Err(ApiError::new(
+                    400,
+                    "BadRequestError",
+                    format!(
+                        "invalid compaction level {value}: expected 1..=4 or light|standard|deep|full"
+                    ),
+                )
+                .into());
+            }
+        },
+    };
+    let args = CompactionCommandArgs {
+        level,
+        explicit_level,
+        note: body
+            .note
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty()),
+    };
+    let item = admit_compaction(&state, &session_id, body.id, body.delivery, args).await?;
     Ok(Json(json!({ "data": item })))
 }
 

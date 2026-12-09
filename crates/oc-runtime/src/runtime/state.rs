@@ -131,22 +131,40 @@ impl Runtime {
         matches!(delivery, Some("steer" | "queue") | None)
     }
 
-    /// First deliverable inbox row, in enqueue order. `compaction` rows are
-    /// delivered to the actor, which runs them itself; `move` is still skipped
-    /// because no handler exists. Both `steer` and `queue` rows are eligible to
-    /// wake an idle actor so queued prompts/notes are never stranded.
+    /// Next deliverable inbox row respecting compaction priority and idle FIFO.
+    ///
+    /// Order within deliverable rows (`user`, `synthetic`, `peer`, `observer`,
+    /// `compaction` with `steer`, `queue`, or absent delivery):
+    /// 1. Earliest `delivery: "steer"` `compaction` row (so `/compact`, `/compaction`,
+    ///    and `/compress` preempt already-queued prompts when starting from idle
+    ///    and keep those prompts verbatim after the summary).
+    /// 2. Earliest remaining deliverable row in strict `enqueued_seq` FIFO order
+    ///    (both `steer` and `queue` run FIFO once a session is idle; mid-turn
+    ///    step boundaries promote only `steer`).
+    ///
+    /// `move` still has no runtime handler and is skipped.
     pub(crate) async fn next_deliverable(
         &self,
         session: &str,
     ) -> Result<Option<Value>, RuntimeError> {
         let items = self.inner.config.store.list_inbox(session).await?;
-        Ok(items.into_iter().find(|item| {
-            let deliverable = matches!(
-                item.get("type").and_then(Value::as_str),
-                Some("user" | "synthetic" | "peer" | "observer" | "compaction")
-            );
-            deliverable && Self::delivery_admittable(item)
-        }))
+        let deliverable_items: Vec<Value> = items
+            .into_iter()
+            .filter(|item| {
+                let deliverable = matches!(
+                    item.get("type").and_then(Value::as_str),
+                    Some("user" | "synthetic" | "peer" | "observer" | "compaction")
+                );
+                deliverable && Self::delivery_admittable(item)
+            })
+            .collect();
+        if let Some(compaction) = deliverable_items.iter().find(|item| {
+            item.get("type").and_then(Value::as_str) == Some("compaction")
+                && item.get("delivery").and_then(Value::as_str) == Some("steer")
+        }) {
+            return Ok(Some(compaction.clone()));
+        }
+        Ok(deliverable_items.into_iter().next())
     }
 
     pub(crate) fn parse_session(value: &Value) -> Result<SessionInfo, RuntimeError> {

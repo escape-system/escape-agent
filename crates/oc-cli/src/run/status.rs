@@ -7,7 +7,9 @@ use super::TerminalHost;
 pub(super) fn print_chat_help() {
     eprintln!("Available commands:");
     eprintln!("  /new                  Start a fresh session");
-    eprintln!("  /compact              Compact session transcript into a structured summary");
+    eprintln!(
+        "  /compact [1-4|note]   Compact context (light|standard|deep|full; aliases /compaction, /compress)"
+    );
     eprintln!(
         "  /model <provider/id>  Switch the session model (e.g. anthropic/claude-sonnet-4-5)"
     );

@@ -35,17 +35,34 @@ impl Runtime {
         reason: InterruptReason,
     ) -> Result<bool, RuntimeError> {
         let mut cancelled_any = self.interrupt_single(session_id, reason);
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(session_id.to_owned());
         let mut tree = vec![session_id.to_owned()];
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(session_id.to_owned());
         while let Some(parent) = queue.pop_front() {
             if let Ok(children) = self.inner.config.store.children(&parent).await {
                 for child in children {
+                    if !seen.insert(child.id.clone()) {
+                        continue;
+                    }
                     if self.interrupt_single(&child.id, reason) {
                         cancelled_any = true;
                     }
                     queue.push_back(child.id.clone());
                     tree.push(child.id);
+                }
+            }
+            if let Ok(peers) = self.inner.config.store.peers(&parent).await {
+                for peer in peers {
+                    if !seen.insert(peer.id.clone()) {
+                        continue;
+                    }
+                    if self.interrupt_single(&peer.id, reason) {
+                        cancelled_any = true;
+                    }
+                    queue.push_back(peer.id.clone());
+                    tree.push(peer.id);
                 }
             }
         }

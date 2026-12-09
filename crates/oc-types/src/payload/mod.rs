@@ -83,9 +83,10 @@ mod step;
 mod trace;
 
 pub use compaction::{
-    CompactionTrigger, SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
-    SessionCompactionSuggested, SessionInboxCancelled, SessionInboxDelivered,
-    SessionInboxDeliveryChanged, SessionInboxEnqueued,
+    CompactionCommandArgs, CompactionLevel, CompactionTrigger, SessionCompactionEnded,
+    SessionCompactionFailed, SessionCompactionStarted, SessionCompactionSuggested,
+    SessionInboxCancelled, SessionInboxDelivered, SessionInboxDeliveryChanged,
+    SessionInboxEnqueued,
 };
 pub use lifecycle::{
     InterruptReason, SessionArchived, SessionCreated, SessionDeleted, SessionExecutionFailed,

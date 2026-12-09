@@ -159,26 +159,43 @@ pub fn build_sandboxed_shell_command(
     Ok((process, use_bwrap))
 }
 
+/// Protected filename/path markers blocked from direct tool reads/searches.
+pub const PROTECTED_ARTIFACT_MARKERS: &[&str] = &[
+    "antigravity-accounts.json",
+    "acp-profiles.json",
+    "antigravity-oauth-token",
+    "application_default_credentials.json",
+    "escape.db",
+    "opencode-rust.db",
+    ".ssh/id_rsa",
+    ".ssh/id_ed25519",
+    ".netrc",
+];
+
+/// Return matching protected marker if `text` references a protected secret path or artifact.
+#[must_use]
+pub fn matched_protected_marker(text: &str) -> Option<&'static str> {
+    let normalized = text.replace('\\', "/").to_ascii_lowercase();
+    PROTECTED_ARTIFACT_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| normalized.contains(marker))
+}
+
+/// Returns `true` when `path` points to a protected credential or secret artifact.
+#[must_use]
+pub fn is_protected_secret_path(path: &Path) -> bool {
+    matched_protected_marker(&path.to_string_lossy()).is_some()
+}
+
 /// Deterministic `pre_tool_use` policy gate blocking reads or shell access to
 /// sensitive local credential stores.
 pub fn pre_tool_use_secret_guard(tool: &str, input: &Map<String, Value>) -> Result<(), String> {
-    const PROTECTED_MARKERS: &[&str] = &[
-        "antigravity-accounts.json",
-        "application_default_credentials.json",
-        "escape.db",
-        "opencode-rust.db",
-        ".ssh/id_rsa",
-        ".ssh/id_ed25519",
-        ".netrc",
-    ];
     let inspect_str = |text: &str| -> Result<(), String> {
-        let lower = text.to_ascii_lowercase();
-        for marker in PROTECTED_MARKERS {
-            if lower.contains(marker) {
-                return Err(format!(
-                    "Blocked by deterministic pre_tool_use policy: tool `{tool}` may not access protected credential artifact `{marker}`."
-                ));
-            }
+        if let Some(marker) = matched_protected_marker(text) {
+            return Err(format!(
+                "Blocked by deterministic pre_tool_use policy: tool `{tool}` may not access protected credential artifact `{marker}`."
+            ));
         }
         Ok(())
     };
@@ -186,6 +203,13 @@ pub fn pre_tool_use_secret_guard(tool: &str, input: &Map<String, Value>) -> Resu
         "read" | "write" | "edit" | "symbol_edit" => {
             if let Some(path) = input.get("path").and_then(Value::as_str) {
                 inspect_str(path)?;
+            }
+        }
+        "glob" | "grep" => {
+            for field in ["path", "pattern", "include"] {
+                if let Some(value) = input.get(field).and_then(Value::as_str) {
+                    inspect_str(value)?;
+                }
             }
         }
         "patch" => {
@@ -345,5 +369,22 @@ mod tests {
             Value::String("/home/user/.config/opencode/antigravity-accounts.json".to_owned()),
         );
         assert!(pre_tool_use_secret_guard("read", &input).is_err());
+
+        for (tool, field, val) in [
+            (
+                "read",
+                "path",
+                "/state/providers/antigravity/acp-profiles.json",
+            ),
+            ("grep", "path", "/state/antigravity-oauth-token"),
+            ("glob", "pattern", "**/acp-profiles.json"),
+        ] {
+            let mut m = Map::new();
+            m.insert(field.to_owned(), Value::String(val.to_owned()));
+            assert!(
+                pre_tool_use_secret_guard(tool, &m).is_err(),
+                "{tool} must block {val}"
+            );
+        }
     }
 }

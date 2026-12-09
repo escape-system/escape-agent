@@ -343,6 +343,18 @@ impl AntigravityProfile {
         if let Some(ca) = &self.ca_bundle_path {
             vars.push(("SSL_CERT_FILE".to_owned(), ca.display().to_string()));
         }
+        for key in [
+            "PATH",
+            "SYSTEMROOT",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "XDG_RUNTIME_DIR",
+        ] {
+            if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                vars.push((key.to_owned(), val.to_string_lossy().into_owned()));
+            }
+        }
         vars
     }
 

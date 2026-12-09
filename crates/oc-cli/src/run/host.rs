@@ -7,10 +7,11 @@ use anyhow::{Context, bail};
 use oc_server::AppState;
 use oc_store::{Delivery, NewInbox, NewSession, SessionPatch};
 use oc_types::{
-    EventPayload, InboxItem, MessageId, ModelRef, ServerInfo, ServerPaths, SessionId,
-    SessionInboxEnqueued, now_millis, project_id_from_directory,
+    CompactionCommandArgs, CompactionLevel, EventPayload, InboxItem, MessageId, ModelRef,
+    ServerInfo, ServerPaths, SessionId, SessionInboxEnqueued, now_millis,
+    project_id_from_directory,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::bootstrap::{attach_extensions, attach_runtime, open_services};
 
@@ -207,17 +208,62 @@ pub(super) async fn enqueue_user_prompt(
 pub(super) async fn enqueue_compaction(
     state: &AppState,
     session_id: &str,
+    args: &CompactionCommandArgs,
 ) -> anyhow::Result<String> {
     let store = state.store().context("store not attached")?;
     let runtime = state.runtime().context("runtime not attached")?;
+    let mut extra = Map::new();
+    if args.explicit_level || args.level != CompactionLevel::Standard {
+        extra.insert("level".to_owned(), json!(args.level.as_str()));
+    }
+    if let Some(note) = args
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        extra.insert("note".to_owned(), json!(note));
+    }
+    let pending = store
+        .list_inbox(session_id)
+        .await
+        .context("inspect inbox before compaction")?
+        .into_iter()
+        .find(|item| item.get("type").and_then(Value::as_str) == Some("compaction"));
+    if let Some(existing) = pending
+        && let Some(existing_id) = existing.get("id").and_then(Value::as_str)
+    {
+        if existing.get("delivery").and_then(Value::as_str) != Some("steer") {
+            store
+                .set_delivery(session_id, existing_id, Delivery::Steer)
+                .await
+                .context("upgrade pending compaction delivery")?;
+        }
+        if !extra.is_empty() {
+            let mut merged = existing
+                .get("payload")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in extra {
+                merged.insert(k, v);
+            }
+            store
+                .update_inbox_payload(session_id, existing_id, &Value::Object(merged))
+                .await
+                .context("update pending compaction payload")?;
+        }
+        runtime.notify(session_id).await.context("notify runtime")?;
+        return Ok(existing_id.to_owned());
+    }
     let id = MessageId::new().into_inner();
     let item = store
         .enqueue(NewInbox {
             id: id.clone(),
             session_id: session_id.to_owned(),
             kind: "compaction".to_owned(),
-            payload: json!({}),
-            delivery: Delivery::Queue,
+            payload: Value::Object(extra),
+            delivery: Delivery::Steer,
         })
         .await
         .context("enqueue compaction")?;

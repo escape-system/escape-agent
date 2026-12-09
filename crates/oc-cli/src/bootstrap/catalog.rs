@@ -23,46 +23,46 @@ pub(super) fn configure_provider_rate_limits(
     client: &oc_llm::LlmClient,
     config: &oc_config::ConfigService,
 ) {
-    let Some(providers) = config
+    if let Some(providers) = config
         .merged()
         .get("providers")
         .and_then(serde_json::Value::as_object)
-    else {
-        return;
-    };
-    for (provider_id, entry) in providers {
-        let Some(rl) = entry
-            .get("rate_limit")
-            .or_else(|| entry.get("rateLimit"))
-            .and_then(serde_json::Value::as_object)
-        else {
-            continue;
-        };
-        let rpm = rl
-            .get("rpm")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
-        let tpm = rl
-            .get("tpm")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
-        let spend_cap = rl
-            .get("spend_cap_10m_usd")
-            .or_else(|| rl.get("spendCap10mUsd"))
-            .and_then(serde_json::Value::as_f64);
-        let max_conc = rl
-            .get("max_concurrent")
-            .or_else(|| rl.get("maxConcurrent"))
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok());
-        if rpm > 0 || tpm > 0 || spend_cap.is_some() || max_conc.is_some() {
-            let mut policy = oc_llm::RateLimitPolicy::new(rpm, tpm, spend_cap);
-            policy.max_concurrent = max_conc;
-            client.set_rate_limit_policy(provider_id, policy);
+    {
+        for (provider_id, entry) in providers {
+            let Some(rl) = entry
+                .get("rate_limit")
+                .or_else(|| entry.get("rateLimit"))
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            let rpm = rl
+                .get("rpm")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let tpm = rl
+                .get("tpm")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let spend_cap = rl
+                .get("spend_cap_10m_usd")
+                .or_else(|| rl.get("spendCap10mUsd"))
+                .and_then(serde_json::Value::as_f64);
+            let max_conc = rl
+                .get("max_concurrent")
+                .or_else(|| rl.get("maxConcurrent"))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok());
+            if rpm > 0 || tpm > 0 || spend_cap.is_some() || max_conc.is_some() {
+                let mut policy = oc_llm::RateLimitPolicy::new(rpm, tpm, spend_cap);
+                policy.max_concurrent = max_conc;
+                client.set_rate_limit_policy(provider_id, policy);
+            }
         }
     }
+    client.apply_default_rate_policies(oc_llm::registry::builtin_registry());
 }
 
 pub(super) async fn open_legacy_antigravity(
@@ -259,16 +259,24 @@ fn run_catalog_refresh_sync(
         return false;
     }
 
-    let mut next = if let Some(mut live) = live_catalog {
-        oc_llm::catalog::refresh::apply_builtin_providers(&mut live);
+    let mut next = if let Some(live) = live_catalog {
+        let Ok(mut assembled) =
+            oc_llm::registry::CatalogPipeline::new(oc_llm::registry::builtin_registry())
+                .with_base(live)
+                .with_builtins(true)
+                .build()
+        else {
+            rt.shutdown_timeout(std::time::Duration::from_millis(200));
+            return false;
+        };
         if go_models.is_none() {
-            apply_cached_opencode_go_models(&mut live);
+            apply_cached_opencode_go_models(&mut assembled);
         }
         if nous_models.is_none() {
-            apply_cached_nous_models(&mut live);
+            apply_cached_nous_models(&mut assembled);
         }
         tracing::info!("model catalog refreshed from {models_url}");
-        live
+        assembled
     } else {
         cell.current().as_ref().clone()
     };

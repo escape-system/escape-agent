@@ -21,7 +21,7 @@ mod time;
 mod types;
 mod util;
 mod v1;
-mod variants;
+pub(crate) mod variants;
 
 use std::fmt;
 use std::sync::LazyLock;
@@ -39,6 +39,7 @@ pub use types::{
     ModelInfo, ModelStatus, ModelTime, PriceOverride, PriceOverrideMap, Protocol, ProviderInfo,
     Variant,
 };
+pub use variants::ReasoningSupport;
 
 /// Bundled models.dev v2 snapshot (7.9 MB).
 pub const EMBEDDED_SNAPSHOT: &str = include_str!("../data/models-snapshot.json");

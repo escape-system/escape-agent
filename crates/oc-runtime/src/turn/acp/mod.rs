@@ -342,7 +342,7 @@ fn extract_user_message(message: &LlmMessage) -> (String, Vec<HarnessAttachment>
     (prompt_text, attachments)
 }
 
-fn format_transcript_summary(history: &[LlmMessage]) -> Option<String> {
+pub(super) fn format_transcript_summary(history: &[LlmMessage]) -> Option<String> {
     let mut lines = Vec::new();
     for msg in history {
         let role = match msg.role {

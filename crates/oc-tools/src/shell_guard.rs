@@ -27,17 +27,17 @@ pub fn check_shell_command(command: &str) -> Result<(), &'static str> {
         return Ok(());
     }
 
-    // 1. Informational queries are always exempt
-    if is_help_or_version(trimmed) {
-        return Ok(());
-    }
-
-    // 2. Hardline blocklist: catastrophic system destruction
+    // 1. Hardline blocklist ALWAYS runs first (never exempt `# --help` / `--version`).
     if is_hardline_blocked(trimmed) {
         return Err(
             "Blocked by hardline safety guard: this command performs an irreversible, \
              destructive system operation (root/home wipe, raw disk write, or system shutdown).",
         );
+    }
+
+    // 2. Informational queries for non-hardline commands are exempt.
+    if is_help_or_version(trimmed) {
+        return Ok(());
     }
 
     // 3. Foreground long-lived / unmanaged background process check
@@ -173,7 +173,7 @@ fn detect_heredoc_delimiter(line: &str) -> Option<String> {
 
 fn is_root_or_home_deletion(lower: &str) -> bool {
     let stripped = strip_data_heredocs(lower);
-    if !stripped.contains("rm ") {
+    if !stripped.contains("rm") {
         return false;
     }
 
@@ -183,7 +183,9 @@ fn is_root_or_home_deletion(lower: &str) -> bool {
         let mut targets_root_or_home = false;
 
         for token in raw_clause.split_whitespace() {
-            if token == "rm" {
+            let cmd_token = token.trim_start_matches('\\');
+            let base = cmd_token.rsplit('/').next().unwrap_or(cmd_token);
+            if !has_rm && base == "rm" {
                 has_rm = true;
                 continue;
             }
@@ -406,6 +408,12 @@ mod tests {
             check_shell_command("rm -rf /tmp/web-dist-bak-123 2>&1 | awk -F / '{print $NF}'")
                 .is_ok()
         );
+        // Bypass regressions: `--help`, path-qualified `/bin/rm`, `\rm`, and tab separators.
+        assert!(check_shell_command("rm -rf / # --help").is_err());
+        assert!(check_shell_command("/bin/rm -rf /").is_err());
+        assert!(check_shell_command("/usr/bin/rm -rf /*").is_err());
+        assert!(check_shell_command("\\rm -rf ~").is_err());
+        assert!(check_shell_command("rm\t-rf /").is_err());
     }
 
     #[test]

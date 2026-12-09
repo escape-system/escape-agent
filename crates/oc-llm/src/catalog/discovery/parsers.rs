@@ -118,6 +118,7 @@ fn synthesize_bare_route(model: &mut ModelInfo, target: &DiscoveryTarget) {
         model.limit.output = defaults.output;
     }
     model.capabilities.tools = true;
+    crate::registry::builtin_registry().infer_and_synthesize_variants(model, Some(package));
 }
 
 fn set_base_url(model: &mut ModelInfo, base_url: &str) {
@@ -244,6 +245,8 @@ pub(super) fn parse_anthropic(
         model.protocol = Protocol::AnthropicMessages;
         model.time.released = created_at_ms(row.get("created_at"));
         set_base_url(&mut model, &base_url);
+        crate::registry::builtin_registry()
+            .infer_and_synthesize_variants(&mut model, Some(package));
         models.push(model);
     }
     if models.is_empty() {
@@ -332,6 +335,8 @@ pub(super) fn parse_gemini(
             model.limit.output = output;
         }
         set_base_url(&mut model, &target.base_url);
+        crate::registry::builtin_registry()
+            .infer_and_synthesize_variants(&mut model, Some(package));
         models.push(model);
     }
     if models.is_empty() {

@@ -58,11 +58,33 @@ pub enum RateLimitDecision {
     },
 }
 
+#[derive(Debug)]
+struct InflightSpendGuard {
+    spend_inflight: Arc<RwLock<BTreeMap<String, u64>>>,
+    bucket_key: String,
+    cost_uc: u64,
+}
+
+impl Drop for InflightSpendGuard {
+    fn drop(&mut self) {
+        if self.cost_uc > 0
+            && let Ok(mut inflight) = self.spend_inflight.write()
+            && let Some(entry) = inflight.get_mut(&self.bucket_key)
+        {
+            *entry = entry.saturating_sub(self.cost_uc);
+            if *entry == 0 {
+                inflight.remove(&self.bucket_key);
+            }
+        }
+    }
+}
+
 /// Owned concurrency guard; callers drop this before sleeping on 429 retries so
 /// parked tasks never starve live traffic.
 #[derive(Debug)]
 pub struct RateLimitPermit {
     _semaphore: Option<tokio::sync::OwnedSemaphorePermit>,
+    _inflight_spend: Option<InflightSpendGuard>,
 }
 
 /// Process-wide proactive rate limiter keyed by `(provider, credential_slot)`.
@@ -73,6 +95,7 @@ pub struct ProviderRateLimiter {
     rpm_limiters: RwLock<BTreeMap<String, Arc<KeyedLimiter>>>,
     tpm_limiters: RwLock<BTreeMap<String, Arc<KeyedLimiter>>>,
     spend_windows: RwLock<BTreeMap<String, VecDeque<(Instant, u64)>>>,
+    spend_inflight: Arc<RwLock<BTreeMap<String, u64>>>,
     semaphores: RwLock<BTreeMap<String, Arc<Semaphore>>>,
 }
 
@@ -92,6 +115,7 @@ impl ProviderRateLimiter {
             rpm_limiters: RwLock::new(BTreeMap::new()),
             tpm_limiters: RwLock::new(BTreeMap::new()),
             spend_windows: RwLock::new(BTreeMap::new()),
+            spend_inflight: Arc::new(RwLock::new(BTreeMap::new())),
             semaphores: RwLock::new(BTreeMap::new()),
         }
     }
@@ -133,6 +157,15 @@ impl ProviderRateLimiter {
         }
     }
 
+    /// Install a default policy only if `provider` has no policy set yet.
+    pub fn set_policy_if_unset(&self, provider: &str, policy: RateLimitPolicy) {
+        let id = provider.trim().to_ascii_lowercase();
+        let exists = self.policies.read().is_ok_and(|g| g.contains_key(&id));
+        if !exists {
+            self.set_policy(provider, policy);
+        }
+    }
+
     /// Clear every configured policy (useful in tests).
     pub fn clear(&self) {
         if let Ok(mut g) = self.policies.write() {
@@ -147,12 +180,15 @@ impl ProviderRateLimiter {
         if let Ok(mut g) = self.spend_windows.write() {
             g.clear();
         }
+        if let Ok(mut g) = self.spend_inflight.write() {
+            g.clear();
+        }
         if let Ok(mut g) = self.semaphores.write() {
             g.clear();
         }
     }
 
-    /// Check RPM, TPM, and rolling 10-minute USD spend ceiling once without sleeping.
+    /// Check RPM, TPM, and rolling 10-minute USD spend ceiling once without sleeping or mutating settled spend.
     pub fn check_once(
         &self,
         provider: &str,
@@ -160,10 +196,28 @@ impl ProviderRateLimiter {
         estimated_tokens: u32,
         estimated_cost_usd: f64,
     ) -> RateLimitDecision {
+        self.check_and_maybe_reserve(
+            provider,
+            bucket_key,
+            estimated_tokens,
+            estimated_cost_usd,
+            false,
+        )
+        .0
+    }
+
+    fn check_and_maybe_reserve(
+        &self,
+        provider: &str,
+        bucket_key: &str,
+        estimated_tokens: u32,
+        estimated_cost_usd: f64,
+        reserve_inflight: bool,
+    ) -> (RateLimitDecision, Option<InflightSpendGuard>) {
         let id = provider.trim().to_ascii_lowercase();
         let policy = self.policies.read().ok().and_then(|g| g.get(&id).copied());
         let Some(policy) = policy else {
-            return RateLimitDecision::Allowed;
+            return (RateLimitDecision::Allowed, None);
         };
 
         if let Some(rpm) = self
@@ -173,10 +227,13 @@ impl ProviderRateLimiter {
             .and_then(|g| g.get(&id).cloned())
             && let Err(not_until) = rpm.check_key(&bucket_key.to_owned())
         {
-            return RateLimitDecision::Delay {
-                wait: not_until.wait_time_from(self.clock.now()),
-                reason: "proactive GCRA RPM limit",
-            };
+            return (
+                RateLimitDecision::Delay {
+                    wait: not_until.wait_time_from(self.clock.now()),
+                    reason: "proactive GCRA RPM limit",
+                },
+                None,
+            );
         }
 
         if let Some(tpm) = self
@@ -193,14 +250,18 @@ impl ProviderRateLimiter {
                     Err(_) => Some(Duration::from_millis(250)),
                 };
                 if let Some(wait) = wait {
-                    return RateLimitDecision::Delay {
-                        wait,
-                        reason: "proactive GCRA TPM limit",
-                    };
+                    return (
+                        RateLimitDecision::Delay {
+                            wait,
+                            reason: "proactive GCRA TPM limit",
+                        },
+                        None,
+                    );
                 }
             }
         }
 
+        let mut reservation = None;
         if let Some(cap_usd) = policy
             .spend_cap_10m_usd
             .filter(|&v| v.is_finite() && v > 0.0)
@@ -208,29 +269,50 @@ impl ProviderRateLimiter {
             let cap_uc = usd_to_uc(cap_usd);
             let cost_uc = usd_to_uc(estimated_cost_usd.max(0.0));
             let now = Instant::now();
-            if let Ok(mut windows) = self.spend_windows.write() {
+            if let Ok(mut windows) = self.spend_windows.write()
+                && let Ok(mut inflight_map) = self.spend_inflight.write()
+            {
                 let window = windows.entry(bucket_key.to_owned()).or_default();
                 prune_window(window, now);
-                let used: u64 = window.iter().map(|(_, uc)| *uc).sum();
-                if used.saturating_add(cost_uc) > cap_uc
-                    && let Some((oldest, _)) = window.front()
-                {
-                    let elapsed = now.saturating_duration_since(*oldest);
-                    let wait = SPEND_WINDOW
-                        .saturating_sub(elapsed)
-                        .max(Duration::from_millis(50));
-                    return RateLimitDecision::Delay {
-                        wait,
-                        reason: "Tier 1 10-minute spend velocity cap",
-                    };
+                let settled: u64 = window.iter().map(|(_, uc)| *uc).sum();
+                let inflight: u64 = inflight_map.get(bucket_key).copied().unwrap_or(0);
+                let used = settled.saturating_add(inflight);
+                if used.saturating_add(cost_uc) > cap_uc {
+                    if let Some((oldest, _)) = window.front() {
+                        let elapsed = now.saturating_duration_since(*oldest);
+                        let wait = SPEND_WINDOW
+                            .saturating_sub(elapsed)
+                            .max(Duration::from_millis(50));
+                        return (
+                            RateLimitDecision::Delay {
+                                wait,
+                                reason: "Tier 1 10-minute spend velocity cap",
+                            },
+                            None,
+                        );
+                    }
+                    if inflight > 0 {
+                        return (
+                            RateLimitDecision::Delay {
+                                wait: Duration::from_millis(50),
+                                reason: "Tier 1 10-minute spend velocity cap (in-flight)",
+                            },
+                            None,
+                        );
+                    }
                 }
-                if cost_uc > 0 {
-                    window.push_back((now, cost_uc));
+                if reserve_inflight && cost_uc > 0 {
+                    *inflight_map.entry(bucket_key.to_owned()).or_insert(0) += cost_uc;
+                    reservation = Some(InflightSpendGuard {
+                        spend_inflight: Arc::clone(&self.spend_inflight),
+                        bucket_key: bucket_key.to_owned(),
+                        cost_uc,
+                    });
                 }
             }
         }
 
-        RateLimitDecision::Allowed
+        (RateLimitDecision::Allowed, reservation)
     }
 
     /// Acquire a concurrency permit (after waiting for any GCRA / spend cooldown
@@ -244,10 +326,16 @@ impl ProviderRateLimiter {
     ) -> RateLimitPermit {
         let id = provider.trim().to_ascii_lowercase();
         let bucket_key = format!("{id}:{credential_slot}");
-        loop {
-            match self.check_once(&id, &bucket_key, estimated_tokens, estimated_cost_usd) {
-                RateLimitDecision::Allowed => break,
-                RateLimitDecision::Delay { wait, reason } => {
+        let reservation = loop {
+            match self.check_and_maybe_reserve(
+                &id,
+                &bucket_key,
+                estimated_tokens,
+                estimated_cost_usd,
+                true,
+            ) {
+                (RateLimitDecision::Allowed, guard) => break guard,
+                (RateLimitDecision::Delay { wait, reason }, _) => {
                     tracing::debug!(
                         provider = %id,
                         wait_ms = wait.as_millis(),
@@ -257,7 +345,7 @@ impl ProviderRateLimiter {
                     tokio::time::sleep(wait.min(Duration::from_secs(30))).await;
                 }
             }
-        }
+        };
         let sem = self
             .semaphores
             .read()
@@ -267,7 +355,10 @@ impl ProviderRateLimiter {
             Some(sem) => sem.acquire_owned().await.ok(),
             None => None,
         };
-        RateLimitPermit { _semaphore: permit }
+        RateLimitPermit {
+            _semaphore: permit,
+            _inflight_spend: reservation,
+        }
     }
 
     /// Record actual post-step USD spend into the sliding 10-minute window.
@@ -354,5 +445,44 @@ mod tests {
             limiter.check_once("google", "google:key1", 10, 0.5),
             RateLimitDecision::Allowed
         );
+    }
+
+    #[tokio::test]
+    async fn acquire_inflight_spend_is_released_on_drop_and_not_double_counted() {
+        let limiter = ProviderRateLimiter::new();
+        limiter.set_policy("google", RateLimitPolicy::new(1_000, 0, Some(10.0)));
+
+        // Repeated read-only `check_once` calls must not charge spend.
+        for _ in 0..5 {
+            assert_eq!(
+                limiter.check_once("google", "google:key1", 10, 4.0),
+                RateLimitDecision::Allowed
+            );
+        }
+
+        // Acquiring a permit reserves estimated in-flight spend until dropped.
+        let permit = limiter.acquire("google", "key1", 10, 7.0).await;
+        assert!(matches!(
+            limiter.check_once("google", "google:key1", 10, 4.0),
+            RateLimitDecision::Delay {
+                reason: "Tier 1 10-minute spend velocity cap (in-flight)",
+                ..
+            }
+        ));
+
+        // Dropping the permit frees the temporary hold so settlement reflects actual cost once.
+        drop(permit);
+        limiter.record_spend("google", "key1", 6.0);
+        assert_eq!(
+            limiter.check_once("google", "google:key1", 10, 3.5),
+            RateLimitDecision::Allowed
+        );
+        assert!(matches!(
+            limiter.check_once("google", "google:key1", 10, 4.5),
+            RateLimitDecision::Delay {
+                reason: "Tier 1 10-minute spend velocity cap",
+                ..
+            }
+        ));
     }
 }
