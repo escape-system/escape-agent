@@ -447,7 +447,7 @@ export const SettingsProviders: Component<{
 
         <div class="settings-section" data-component="antigravity-acp-section">
           <h3 class="settings-section-title">{language.t("settings.providers.acp.section")}</h3>
-          <AntigravityAcpCard />
+          <AntigravityAcpCard defaultDirectory={props.directory} />
         </div>
 
         <PopularProvidersSection items={popular()} onConnect={connect} />

@@ -16,7 +16,7 @@ import { AntigravityAcpPendingPanel } from "./antigravity-acp-pending"
 import { AntigravityAcpPoolBar } from "./antigravity-acp-pool"
 import { AntigravityAcpSessionConsole } from "./antigravity-acp-session"
 
-export function AntigravityAcpCard() {
+export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
   const language = useLanguage()
   const ext = useExtText()
   const acp = useAntigravityAcp()
@@ -318,6 +318,7 @@ export function AntigravityAcpCard() {
 
           <Show when={st().signedIn || st().sessions.length > 0}>
             <AntigravityAcpSessionConsole
+              defaultDirectory={props.defaultDirectory}
               sessions={st().sessions}
               busy={busyAction()}
               onCreateSession={async (params) => {

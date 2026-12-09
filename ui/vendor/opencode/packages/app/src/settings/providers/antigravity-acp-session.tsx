@@ -4,13 +4,13 @@ import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
 import { useExtText } from "@/runtime/i18n/extensions"
-import { useWorkspaceLocation } from "@/workspaces/location"
 import type { AcpSessionSummary } from "./acp-api"
 import { acpSessionItems, isAcpSessionBusy } from "./acp-events"
 
 const MODES = ["default", "auto_edit", "yolo"] as const
 
 export function AntigravityAcpSessionConsole(props: {
+  defaultDirectory?: string
   sessions: AcpSessionSummary[]
   busy: boolean
   onCreateSession: (params: { cwd: string; modeId: string }) => Promise<string | undefined>
@@ -20,15 +20,14 @@ export function AntigravityAcpSessionConsole(props: {
   onCloseSession: (sessionId: string) => void
 }) {
   const ext = useExtText()
-  const location = useWorkspaceLocation()
   const [open, setOpen] = createSignal(false)
-  const [cwd, setCwd] = createSignal(location().directory || ".")
+  const [cwd, setCwd] = createSignal(props.defaultDirectory || ".")
   const [modeId, setModeId] = createSignal<string>("default")
   const [selectedId, setSelectedId] = createSignal<string>("")
   const [draft, setDraft] = createSignal("")
 
   createEffect(() => {
-    const dir = location().directory
+    const dir = props.defaultDirectory
     if (dir && cwd() === ".") setCwd(dir)
   })
 
