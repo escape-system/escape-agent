@@ -1,8 +1,10 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
+import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { For, Show } from "solid-js"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { type useProviders } from "@/providers/catalog/providers"
+import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
 import { SettingsList } from "@/settings/list"
 
@@ -23,14 +25,32 @@ const PROVIDER_NOTES = [
 export function PopularProvidersSection(props: {
   items: ProviderItem[]
   onConnect: (providerID?: string) => void
+  antigravityAcp?: { show: boolean; onConnect: () => void }
 }) {
   const language = useLanguage()
+  const ext = useExtText()
   const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
 
   return (
     <div class="settings-section">
       <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
       <SettingsList variant="catalog">
+        <Show when={props.antigravityAcp?.show}>
+          <div class="settings-provider-row" data-component="antigravity-acp-popular-row">
+            <div class="settings-provider-lead">
+              <ProviderIcon id="google" class="settings-provider-icon shrink-0" />
+              <div class="settings-provider-copy">
+                <div class="settings-provider-main">
+                  <span class="settings-provider-name">{ext("acp.provider.name")}</span>
+                </div>
+                <p class="settings-provider-description">{ext("acp.provider.note")}</p>
+              </div>
+            </div>
+            <Button size="normal" variant="neutral" icon="plus" onClick={() => props.antigravityAcp?.onConnect()}>
+              {language.t("common.connect")}
+            </Button>
+          </div>
+        </Show>
         <For each={props.items}>
           {(item) => (
             <div class="settings-provider-row">

@@ -41,6 +41,13 @@ const EN = {
   "models.heavy.title": "Heavy worker model",
   "models.heavy.description": "Model used by the `heavy` whole-file worker (120 steps, untruncated file reads). Automatic fallback stays off.",
   "models.heavy.inherit": "Inherit parent / default model",
+  "acp.provider.name": "Google Antigravity",
+  "acp.provider.note": "Installs the official `agy` CLI and connects isolated ToS-safe ACP profiles.",
+  "acp.provider.manage": "Manage",
+  "acp.provider.profilesBadge": "{{count}} profiles",
+  "acp.provider.setupNoticeTitle": "Official `agy` CLI Installation & Isolation",
+  "acp.provider.setupNoticeBody": "Connecting installs and launches the official `agy` CLI inside an isolated directory. Each account keeps its own sandboxed `agy acp` profile instead of proxying consumer OAuth tokens.",
+  "acp.provider.installAndConnect": "Install agy & Connect",
 } as const
 
 const TR: Partial<Record<keyof typeof EN, string>> = {
@@ -84,6 +91,13 @@ const TR: Partial<Record<keyof typeof EN, string>> = {
   "models.heavy.title": "Heavy ajan modeli",
   "models.heavy.description": "Bütün-dosya okuyan `heavy` işçi ajanı (120 adım) için kullanılan model. Otomatik model atlama kapalıdır.",
   "models.heavy.inherit": "Üst / varsayılan modeli devral",
+  "acp.provider.name": "Google Antigravity",
+  "acp.provider.note": "Bağlandığınızda resmi `agy` CLI kurulur ve ToS uyumlu yalıtılmış ACP profilleri açılır.",
+  "acp.provider.manage": "Yönet",
+  "acp.provider.profilesBadge": "{{count}} profil",
+  "acp.provider.setupNoticeTitle": "Resmi `agy` CLI Kurulumu ve Yalıtım",
+  "acp.provider.setupNoticeBody": "Bu sağlayıcıyı bağlamak cihazınıza resmi `agy` CLI çalışma zamanını indirip kuracaktır. Tüketici OAuth proxy'si yerine her hesap kendi yalıtılmış `agy acp` profil dizininde çalıştırılır (ToS uyumlu).",
+  "acp.provider.installAndConnect": "agy Kur ve Bağlan",
 }
 
 export type ExtKey = keyof typeof EN

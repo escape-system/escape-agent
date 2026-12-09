@@ -85,8 +85,8 @@ diff -ruN a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/
  export default dict
 diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runtime/i18n/extensions.ts
 --- a/packages/app/src/runtime/i18n/extensions.ts	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/runtime/i18n/extensions.ts	2026-12-09 17:12:40.312548243 +0300
-@@ -0,0 +1,109 @@
++++ b/packages/app/src/runtime/i18n/extensions.ts	2026-12-09 20:56:56.135739620 +0300
+@@ -0,0 +1,123 @@
 +import { useLanguage } from "@/runtime/i18n/language"
 +
 +const EN = {
@@ -130,6 +130,13 @@ diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runti
 +  "models.heavy.title": "Heavy worker model",
 +  "models.heavy.description": "Model used by the `heavy` whole-file worker (120 steps, untruncated file reads). Automatic fallback stays off.",
 +  "models.heavy.inherit": "Inherit parent / default model",
++  "acp.provider.name": "Google Antigravity",
++  "acp.provider.note": "Installs the official `agy` CLI and connects isolated ToS-safe ACP profiles.",
++  "acp.provider.manage": "Manage",
++  "acp.provider.profilesBadge": "{{count}} profiles",
++  "acp.provider.setupNoticeTitle": "Official `agy` CLI Installation & Isolation",
++  "acp.provider.setupNoticeBody": "Connecting installs and launches the official `agy` CLI inside an isolated directory. Each account keeps its own sandboxed `agy acp` profile instead of proxying consumer OAuth tokens.",
++  "acp.provider.installAndConnect": "Install agy & Connect",
 +} as const
 +
 +const TR: Partial<Record<keyof typeof EN, string>> = {
@@ -173,6 +180,13 @@ diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runti
 +  "models.heavy.title": "Heavy ajan modeli",
 +  "models.heavy.description": "Bütün-dosya okuyan `heavy` işçi ajanı (120 adım) için kullanılan model. Otomatik model atlama kapalıdır.",
 +  "models.heavy.inherit": "Üst / varsayılan modeli devral",
++  "acp.provider.name": "Google Antigravity",
++  "acp.provider.note": "Bağlandığınızda resmi `agy` CLI kurulur ve ToS uyumlu yalıtılmış ACP profilleri açılır.",
++  "acp.provider.manage": "Yönet",
++  "acp.provider.profilesBadge": "{{count}} profil",
++  "acp.provider.setupNoticeTitle": "Resmi `agy` CLI Kurulumu ve Yalıtım",
++  "acp.provider.setupNoticeBody": "Bu sağlayıcıyı bağlamak cihazınıza resmi `agy` CLI çalışma zamanını indirip kuracaktır. Tüketici OAuth proxy'si yerine her hesap kendi yalıtılmış `agy acp` profil dizininde çalıştırılır (ToS uyumlu).",
++  "acp.provider.installAndConnect": "agy Kur ve Bağlan",
 +}
 +
 +export type ExtKey = keyof typeof EN
@@ -5365,10 +5379,11 @@ diff -ruN a/packages/app/src/settings/providers/acp-events.ts b/packages/app/src
 +}
 diff -ruN a/packages/app/src/settings/providers/antigravity-acp-card.tsx b/packages/app/src/settings/providers/antigravity-acp-card.tsx
 --- a/packages/app/src/settings/providers/antigravity-acp-card.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/settings/providers/antigravity-acp-card.tsx	2026-12-09 20:43:24.278030835 +0300
-@@ -0,0 +1,350 @@
++++ b/packages/app/src/settings/providers/antigravity-acp-card.tsx	2026-12-09 20:56:56.174740057 +0300
+@@ -0,0 +1,338 @@
 +import { Badge } from "@opencode/ui/badge"
 +import { Button } from "@opencode/ui/button"
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 +import { ProviderIcon } from "@opencode/ui/provider-icon"
 +import { Select } from "@opencode/ui/select"
 +import { TextInput } from "@opencode/ui/text-input"
@@ -5447,14 +5462,17 @@ diff -ruN a/packages/app/src/settings/providers/antigravity-acp-card.tsx b/packa
 +  }
 +
 +  const startAuth = () => {
-+    void runAction(() =>
-+      acp.authStart({
++    void runAction(async () => {
++      if (!install()?.active_version && install()?.supported) {
++        await acp.install()
++      }
++      await acp.authStart({
 +        method: method(),
 +        apiKey: apiKey().trim() || undefined,
 +        gcpProject: gcpProject().trim() || undefined,
 +        gcpLocation: gcpLocation().trim() || undefined,
-+      }),
-+    )
++      })
++    })
 +  }
 +
 +  const progressText = () => {
@@ -5519,16 +5537,12 @@ diff -ruN a/packages/app/src/settings/providers/antigravity-acp-card.tsx b/packa
 +                  {language.t("settings.providers.acp.uninstall")}
 +                </Button>
 +              </Show>
-+              <Button
-+                size="small"
-+                variant="outline"
-+                icon="outline-rotate-clockwise"
-+                disabled={busy() || !st().available}
-+                onClick={() => void runAction(acp.refreshUsage)}
-+              >
-+                {language.t("settings.providers.acp.refreshUsage")}
-+              </Button>
 +            </div>
++          </div>
++
++          <div class="flex flex-col gap-1 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2 text-12-regular">
++            <span class="font-medium text-v2-text-text-base">{ext("acp.provider.setupNoticeTitle")}</span>
++            <p class="text-v2-text-text-muted">{ext("acp.provider.setupNoticeBody")}</p>
 +          </div>
 +
 +          <Show when={install()?.phase === "failed" && install()?.error}>
@@ -5598,7 +5612,9 @@ diff -ruN a/packages/app/src/settings/providers/antigravity-acp-card.tsx b/packa
 +            <Button size="normal" variant="submit" disabled={busy()} onClick={startAuth}>
 +              {st().signedIn
 +                ? language.t("settings.providers.acp.reconnect")
-+                : language.t("settings.providers.acp.connect")}
++                : !install()?.active_version && install()?.supported
++                  ? ext("acp.provider.installAndConnect")
++                  : language.t("settings.providers.acp.connect")}
 +            </Button>
 +            <Show when={st().signedIn}>
 +              <Button size="normal" variant="ghost-muted" disabled={busy()} onClick={() => void runAction(acp.logout)}>
@@ -5650,41 +5666,6 @@ diff -ruN a/packages/app/src/settings/providers/antigravity-acp-card.tsx b/packa
 +            {(err) => <div class="text-12-regular text-v2-state-fg-danger">{err()}</div>}
 +          </Show>
 +
-+          <Show when={st().usage}>
-+            {(report) => (
-+              <div class="flex flex-col gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 p-3">
-+                <Show when={!report().available && report().message}>
-+                  {(msg) => <span class="text-11-regular text-v2-text-text-muted">{msg()}</span>}
-+                </Show>
-+                <For each={report().windows}>
-+                  {(win) => {
-+                    const left = Math.max(0, Math.min(100, Math.round(100 - win.used_percent)))
-+                    const used = Math.max(0, Math.min(100, Math.round(win.used_percent)))
-+                    return (
-+                      <div class="flex flex-col gap-1 text-12-regular">
-+                        <div class="flex items-center justify-between gap-3">
-+                          <span class="text-v2-text-text-base">{win.label}</span>
-+                          <span class="tabular-nums text-v2-text-text-muted">{left}% left</span>
-+                        </div>
-+                        <div class="h-1.5 w-full overflow-hidden rounded-full bg-v2-background-bg-base">
-+                          <div
-+                            class="h-full rounded-full transition-all duration-300"
-+                            classList={{
-+                              "bg-v2-state-fg-danger": used >= 90,
-+                              "bg-v2-state-fg-warning": used >= 75 && used < 90,
-+                              "bg-v2-state-fg-success": used < 75,
-+                            }}
-+                            style={{ width: `${used}%` }}
-+                          />
-+                        </div>
-+                      </div>
-+                    )
-+                  }}
-+                </For>
-+              </div>
-+            )}
-+          </Show>
-+
 +          <Show when={st().signedIn || st().sessions.length > 0}>
 +            <AntigravityAcpSessionConsole
 +              defaultDirectory={props.defaultDirectory}
@@ -5715,6 +5696,27 @@ diff -ruN a/packages/app/src/settings/providers/antigravity-acp-card.tsx b/packa
 +        </div>
 +      )}
 +    </Show>
++  )
++}
++
++export function DialogAntigravityAcp(props: { defaultDirectory?: string } = {}) {
++  const language = useLanguage()
++  const ext = useExtText()
++
++  return (
++    <Dialog size="large">
++      <DialogHeader>
++        <DialogTitleGroup
++          title={ext("acp.provider.name")}
++          description={language.t("settings.providers.acp.description")}
++        />
++      </DialogHeader>
++      <DialogBody>
++        <div class="max-h-[75vh] overflow-y-auto" data-scrollable>
++          <AntigravityAcpCard defaultDirectory={props.defaultDirectory} />
++        </div>
++      </DialogBody>
++    </Dialog>
 +  )
 +}
 diff -ruN a/packages/app/src/settings/providers/antigravity-acp-pending.tsx b/packages/app/src/settings/providers/antigravity-acp-pending.tsx
@@ -6305,13 +6307,15 @@ diff -ruN a/packages/app/src/settings/providers/antigravity-acp-session.tsx b/pa
 +}
 diff -ruN a/packages/app/src/settings/providers/popular-list.tsx b/packages/app/src/settings/providers/popular-list.tsx
 --- a/packages/app/src/settings/providers/popular-list.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/settings/providers/popular-list.tsx	2026-12-09 16:31:16.509013941 +0300
-@@ -0,0 +1,64 @@
++++ b/packages/app/src/settings/providers/popular-list.tsx	2026-12-09 20:56:56.203740383 +0300
+@@ -0,0 +1,84 @@
 +import { Badge } from "@opencode/ui/badge"
 +import { Button } from "@opencode/ui/button"
++import { ProviderIcon } from "@opencode/ui/provider-icon"
 +import { For, Show } from "solid-js"
 +import { ProviderModelIcon } from "@/providers/models/provider-group"
 +import { type useProviders } from "@/providers/catalog/providers"
++import { useExtText } from "@/runtime/i18n/extensions"
 +import { useLanguage } from "@/runtime/i18n/language"
 +import { SettingsList } from "@/settings/list"
 +
@@ -6332,14 +6336,32 @@ diff -ruN a/packages/app/src/settings/providers/popular-list.tsx b/packages/app/
 +export function PopularProvidersSection(props: {
 +  items: ProviderItem[]
 +  onConnect: (providerID?: string) => void
++  antigravityAcp?: { show: boolean; onConnect: () => void }
 +}) {
 +  const language = useLanguage()
++  const ext = useExtText()
 +  const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
 +
 +  return (
 +    <div class="settings-section">
 +      <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
 +      <SettingsList variant="catalog">
++        <Show when={props.antigravityAcp?.show}>
++          <div class="settings-provider-row" data-component="antigravity-acp-popular-row">
++            <div class="settings-provider-lead">
++              <ProviderIcon id="google" class="settings-provider-icon shrink-0" />
++              <div class="settings-provider-copy">
++                <div class="settings-provider-main">
++                  <span class="settings-provider-name">{ext("acp.provider.name")}</span>
++                </div>
++                <p class="settings-provider-description">{ext("acp.provider.note")}</p>
++              </div>
++            </div>
++            <Button size="normal" variant="neutral" icon="plus" onClick={() => props.antigravityAcp?.onConnect()}>
++              {language.t("common.connect")}
++            </Button>
++          </div>
++        </Show>
 +        <For each={props.items}>
 +          {(item) => (
 +            <div class="settings-provider-row">
@@ -6373,17 +6395,26 @@ diff -ruN a/packages/app/src/settings/providers/popular-list.tsx b/packages/app/
 +}
 diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src/settings/providers/providers.tsx
 --- a/packages/app/src/settings/providers/providers.tsx	2026-12-07 14:15:42.000000000 +0300
-+++ b/packages/app/src/settings/providers/providers.tsx	2026-12-09 20:43:24.301031063 +0300
-@@ -2,8 +2,6 @@
++++ b/packages/app/src/settings/providers/providers.tsx	2026-12-09 20:56:56.227740652 +0300
+@@ -2,8 +2,7 @@
  import { Badge } from "@opencode/ui/badge"
  import { useDialog } from "@opencode/ui/context/dialog"
  import { Icon } from "@opencode/ui/icon"
 -import { IconButton } from "@opencode/ui/icon-button"
 -import { Menu } from "@opencode/ui/menu"
++import { ProviderIcon } from "@opencode/ui/provider-icon"
  import { OpenCodeLogo } from "@/providers/opencode-logo"
  import { showToast } from "@/shell/notifications/toast"
  import { popularProviders, useProviders } from "@/providers/catalog/providers"
-@@ -18,8 +16,10 @@
+@@ -11,6 +10,7 @@
+ import { useIntegrations } from "@/providers/catalog/integrations"
+ import { createEffect, createMemo, type Component, For, type JSX, Show } from "solid-js"
+ import { createStore, reconcile } from "solid-js/store"
++import { useExtText } from "@/runtime/i18n/extensions"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { useServerSDK } from "@/runtime/server/client"
+ import { formatServerError } from "@/runtime/server/errors"
+@@ -18,8 +18,11 @@
  import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
  import { ProviderModelIcon } from "@/providers/models/provider-group"
  import { SettingsList } from "@/settings/list"
@@ -6391,12 +6422,13 @@ diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src
 -import { AccountNameInput } from "./account-name"
 +import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
 +import { ProviderAccountMenu } from "./account-menu"
-+import { AntigravityAcpCard } from "./antigravity-acp-card"
++import { useAntigravityAcp } from "./acp-api"
++import { DialogAntigravityAcp } from "./antigravity-acp-card"
 +import { PopularProvidersSection } from "./popular-list"
  import { useProviderAccountActions } from "./account-actions"
  import "@/settings/settings.css"
  
-@@ -27,18 +27,6 @@
+@@ -27,18 +30,6 @@
  
  type ProviderItem = ReturnType<ReturnType<typeof useProviders>["connected"]>[number]
  
@@ -6415,7 +6447,33 @@ diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src
  export const SettingsProviders: Component<{
    directory: string | undefined
    onSelectProvider?: (providerID: string) => void
-@@ -224,8 +212,6 @@
+@@ -46,7 +37,9 @@
+ }> = (props) => {
+   const dialog = useDialog()
+   const language = useLanguage()
++  const ext = useExtText()
+   const serverSdk = useServerSDK()
++  const acp = useAntigravityAcp()
+   const providers = useProviders(() => props.directory)
+   const integrations = useIntegrations(() => props.directory)
+   const providerConnect = useProviderConnectController()
+@@ -107,6 +100,15 @@
+     )
+   }
+ 
++  const openAntigravityAcp = () => {
++    void dialog.show(() => <DialogAntigravityAcp defaultDirectory={props.directory} />)
++  }
++
++  const acpConnected = createMemo(() => {
++    const st = acp.query.data
++    return Boolean(st && (st.signedIn || st.profiles.some((profile) => profile.signedIn)))
++  })
++
+   const available = createMemo(() => {
+     if (state.held) return state.held
+     const connected = providers.connected()
+@@ -224,8 +226,6 @@
  
    const canManageAccounts = (item: ProviderItem) => providerAccounts(integration(item)).length > 0
  
@@ -6424,7 +6482,7 @@ diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src
    const disconnect = async (item: ProviderItem, name: string) => {
      if (state.disconnecting[item.id]) return
      const group = consoleGroup()
-@@ -289,142 +275,24 @@
+@@ -289,142 +289,24 @@
      const accounts = () => providerAccounts(integration(menuProps.provider))
      const active = () => activeProviderAccount(integration(menuProps.provider))
      const name = () => menuProps.name ?? menuProps.provider.name
@@ -6583,7 +6641,42 @@ diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src
      )
    }
  
-@@ -577,41 +445,12 @@
+@@ -445,9 +327,33 @@
+           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>
+           <SettingsList variant="catalog">
+             <Show
+-              when={displayed().length > 0}
++              when={displayed().length > 0 || acpConnected()}
+               fallback={<div class="settings-provider-empty">{language.t("settings.providers.connected.empty")}</div>}
+             >
++              <Show when={acpConnected() && acp.query.data}>
++                {(st) => (
++                  <div class="settings-provider-row group" data-component="antigravity-acp-connected-row">
++                    <div class="settings-provider-lead">
++                      <ProviderIcon id="google" class="settings-provider-icon shrink-0" />
++                      <div class="settings-provider-main">
++                        <span class="settings-provider-name truncate">{ext("acp.provider.name")}</span>
++                        <Badge>{language.t("settings.providers.tag.account")}</Badge>
++                        <Show when={st().version}>
++                          {(ver) => <Badge variant="subtle">agy {ver()}</Badge>}
++                        </Show>
++                        <Show when={st().profiles.length > 1}>
++                          <Badge variant="subtle">
++                            {ext("acp.provider.profilesBadge", { count: st().profiles.length })}
++                          </Badge>
++                        </Show>
++                      </div>
++                    </div>
++                    <Button size="normal" variant="ghost-muted" onClick={openAntigravityAcp}>
++                      {ext("acp.provider.manage")}
++                    </Button>
++                  </div>
++                )}
++              </Show>
+               <For each={displayed()}>
+                 {(item) => {
+                   const managedGroup = () => (consoleGroup()?.root.id === item.id ? consoleGroup() : undefined)
+@@ -577,41 +483,11 @@
            </SettingsList>
          </div>
  
@@ -6621,12 +6714,12 @@ diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src
 -          <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
 -            {language.t("dialog.provider.viewAll")}
 -          </button>
-+        <div class="settings-section" data-component="antigravity-acp-section">
-+          <h3 class="settings-section-title">{language.t("settings.providers.acp.section")}</h3>
-+          <AntigravityAcpCard defaultDirectory={props.directory} />
-         </div>
-+
-+        <PopularProvidersSection items={popular()} onConnect={connect} />
+-        </div>
++        <PopularProvidersSection
++          items={popular()}
++          onConnect={connect}
++          antigravityAcp={{ show: !acpConnected(), onConnect: openAntigravityAcp }}
++        />
        </div>
      </>
    )

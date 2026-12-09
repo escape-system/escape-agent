@@ -1,5 +1,6 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
+import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
@@ -78,14 +79,17 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
   }
 
   const startAuth = () => {
-    void runAction(() =>
-      acp.authStart({
+    void runAction(async () => {
+      if (!install()?.active_version && install()?.supported) {
+        await acp.install()
+      }
+      await acp.authStart({
         method: method(),
         apiKey: apiKey().trim() || undefined,
         gcpProject: gcpProject().trim() || undefined,
         gcpLocation: gcpLocation().trim() || undefined,
-      }),
-    )
+      })
+    })
   }
 
   const progressText = () => {
@@ -150,16 +154,12 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
                   {language.t("settings.providers.acp.uninstall")}
                 </Button>
               </Show>
-              <Button
-                size="small"
-                variant="outline"
-                icon="outline-rotate-clockwise"
-                disabled={busy() || !st().available}
-                onClick={() => void runAction(acp.refreshUsage)}
-              >
-                {language.t("settings.providers.acp.refreshUsage")}
-              </Button>
             </div>
+          </div>
+
+          <div class="flex flex-col gap-1 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2 text-12-regular">
+            <span class="font-medium text-v2-text-text-base">{ext("acp.provider.setupNoticeTitle")}</span>
+            <p class="text-v2-text-text-muted">{ext("acp.provider.setupNoticeBody")}</p>
           </div>
 
           <Show when={install()?.phase === "failed" && install()?.error}>
@@ -229,7 +229,9 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
             <Button size="normal" variant="submit" disabled={busy()} onClick={startAuth}>
               {st().signedIn
                 ? language.t("settings.providers.acp.reconnect")
-                : language.t("settings.providers.acp.connect")}
+                : !install()?.active_version && install()?.supported
+                  ? ext("acp.provider.installAndConnect")
+                  : language.t("settings.providers.acp.connect")}
             </Button>
             <Show when={st().signedIn}>
               <Button size="normal" variant="ghost-muted" disabled={busy()} onClick={() => void runAction(acp.logout)}>
@@ -281,41 +283,6 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
             {(err) => <div class="text-12-regular text-v2-state-fg-danger">{err()}</div>}
           </Show>
 
-          <Show when={st().usage}>
-            {(report) => (
-              <div class="flex flex-col gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 p-3">
-                <Show when={!report().available && report().message}>
-                  {(msg) => <span class="text-11-regular text-v2-text-text-muted">{msg()}</span>}
-                </Show>
-                <For each={report().windows}>
-                  {(win) => {
-                    const left = Math.max(0, Math.min(100, Math.round(100 - win.used_percent)))
-                    const used = Math.max(0, Math.min(100, Math.round(win.used_percent)))
-                    return (
-                      <div class="flex flex-col gap-1 text-12-regular">
-                        <div class="flex items-center justify-between gap-3">
-                          <span class="text-v2-text-text-base">{win.label}</span>
-                          <span class="tabular-nums text-v2-text-text-muted">{left}% left</span>
-                        </div>
-                        <div class="h-1.5 w-full overflow-hidden rounded-full bg-v2-background-bg-base">
-                          <div
-                            class="h-full rounded-full transition-all duration-300"
-                            classList={{
-                              "bg-v2-state-fg-danger": used >= 90,
-                              "bg-v2-state-fg-warning": used >= 75 && used < 90,
-                              "bg-v2-state-fg-success": used < 75,
-                            }}
-                            style={{ width: `${used}%` }}
-                          />
-                        </div>
-                      </div>
-                    )
-                  }}
-                </For>
-              </div>
-            )}
-          </Show>
-
           <Show when={st().signedIn || st().sessions.length > 0}>
             <AntigravityAcpSessionConsole
               defaultDirectory={props.defaultDirectory}
@@ -346,5 +313,26 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
         </div>
       )}
     </Show>
+  )
+}
+
+export function DialogAntigravityAcp(props: { defaultDirectory?: string } = {}) {
+  const language = useLanguage()
+  const ext = useExtText()
+
+  return (
+    <Dialog size="large">
+      <DialogHeader>
+        <DialogTitleGroup
+          title={ext("acp.provider.name")}
+          description={language.t("settings.providers.acp.description")}
+        />
+      </DialogHeader>
+      <DialogBody>
+        <div class="max-h-[75vh] overflow-y-auto" data-scrollable>
+          <AntigravityAcpCard defaultDirectory={props.defaultDirectory} />
+        </div>
+      </DialogBody>
+    </Dialog>
   )
 }

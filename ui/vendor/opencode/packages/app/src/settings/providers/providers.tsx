@@ -2,6 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
+import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { showToast } from "@/shell/notifications/toast"
 import { popularProviders, useProviders } from "@/providers/catalog/providers"
@@ -9,6 +10,7 @@ import { consoleProviderGroup } from "@/providers/catalog/console"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import { createEffect, createMemo, type Component, For, type JSX, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
@@ -18,7 +20,8 @@ import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
 import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
 import { ProviderAccountMenu } from "./account-menu"
-import { AntigravityAcpCard } from "./antigravity-acp-card"
+import { useAntigravityAcp } from "./acp-api"
+import { DialogAntigravityAcp } from "./antigravity-acp-card"
 import { PopularProvidersSection } from "./popular-list"
 import { useProviderAccountActions } from "./account-actions"
 import "@/settings/settings.css"
@@ -34,7 +37,9 @@ export const SettingsProviders: Component<{
 }> = (props) => {
   const dialog = useDialog()
   const language = useLanguage()
+  const ext = useExtText()
   const serverSdk = useServerSDK()
+  const acp = useAntigravityAcp()
   const providers = useProviders(() => props.directory)
   const integrations = useIntegrations(() => props.directory)
   const providerConnect = useProviderConnectController()
@@ -94,6 +99,15 @@ export const SettingsProviders: Component<{
           .finally(() => setState("held", undefined)),
     )
   }
+
+  const openAntigravityAcp = () => {
+    void dialog.show(() => <DialogAntigravityAcp defaultDirectory={props.directory} />)
+  }
+
+  const acpConnected = createMemo(() => {
+    const st = acp.query.data
+    return Boolean(st && (st.signedIn || st.profiles.some((profile) => profile.signedIn)))
+  })
 
   const available = createMemo(() => {
     if (state.held) return state.held
@@ -313,9 +327,33 @@ export const SettingsProviders: Component<{
           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>
           <SettingsList variant="catalog">
             <Show
-              when={displayed().length > 0}
+              when={displayed().length > 0 || acpConnected()}
               fallback={<div class="settings-provider-empty">{language.t("settings.providers.connected.empty")}</div>}
             >
+              <Show when={acpConnected() && acp.query.data}>
+                {(st) => (
+                  <div class="settings-provider-row group" data-component="antigravity-acp-connected-row">
+                    <div class="settings-provider-lead">
+                      <ProviderIcon id="google" class="settings-provider-icon shrink-0" />
+                      <div class="settings-provider-main">
+                        <span class="settings-provider-name truncate">{ext("acp.provider.name")}</span>
+                        <Badge>{language.t("settings.providers.tag.account")}</Badge>
+                        <Show when={st().version}>
+                          {(ver) => <Badge variant="subtle">agy {ver()}</Badge>}
+                        </Show>
+                        <Show when={st().profiles.length > 1}>
+                          <Badge variant="subtle">
+                            {ext("acp.provider.profilesBadge", { count: st().profiles.length })}
+                          </Badge>
+                        </Show>
+                      </div>
+                    </div>
+                    <Button size="normal" variant="ghost-muted" onClick={openAntigravityAcp}>
+                      {ext("acp.provider.manage")}
+                    </Button>
+                  </div>
+                )}
+              </Show>
               <For each={displayed()}>
                 {(item) => {
                   const managedGroup = () => (consoleGroup()?.root.id === item.id ? consoleGroup() : undefined)
@@ -445,12 +483,11 @@ export const SettingsProviders: Component<{
           </SettingsList>
         </div>
 
-        <div class="settings-section" data-component="antigravity-acp-section">
-          <h3 class="settings-section-title">{language.t("settings.providers.acp.section")}</h3>
-          <AntigravityAcpCard defaultDirectory={props.directory} />
-        </div>
-
-        <PopularProvidersSection items={popular()} onConnect={connect} />
+        <PopularProvidersSection
+          items={popular()}
+          onConnect={connect}
+          antigravityAcp={{ show: !acpConnected(), onConnect: openAntigravityAcp }}
+        />
       </div>
     </>
   )
