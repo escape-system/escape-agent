@@ -150,6 +150,7 @@ impl RuntimeProcess {
     }
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn signal_tree(original_pid: Option<u32>, current_pid: Option<u32>, term_first: bool) {
     let pid = current_pid.or(original_pid);
     #[cfg(unix)]
@@ -173,7 +174,7 @@ fn signal_tree(original_pid: Option<u32>, current_pid: Option<u32>, term_first: 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::acp::discovery::RuntimeSource;

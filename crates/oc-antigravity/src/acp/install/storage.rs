@@ -171,7 +171,7 @@ pub(super) fn cleanup_old_releases(releases_dir: &Path, keep_id: &str) {
     }
 }
 
-#[cfg_attr(not(unix), allow(unused_variables))]
+#[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
 pub(super) fn lock_tree_readonly(root: &Path) -> Result<()> {
     #[cfg(unix)]
     {

@@ -364,7 +364,22 @@ async fn installer_downloads_validates_official_agent_name_and_uninstalls() {
     let state = installer.install_asset(&asset).await.expect("install");
     assert_eq!(state.phase, InstallPhase::Installed);
     assert_eq!(state.active_version.as_deref(), Some("1.5.22"));
-    assert!(state.active_path.as_ref().is_some_and(|p| p.exists()));
+    let active_exe = state.active_path.as_ref().expect("active exe path");
+    assert!(active_exe.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked_dir = active_exe.parent().expect("bin dir");
+        assert_eq!(
+            std::fs::metadata(locked_dir)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o222,
+            0,
+            "installed release directory must be read-only after atomic rename"
+        );
+    }
 
     let removed = installer.uninstall().await.expect("uninstall");
     assert_eq!(removed.phase, InstallPhase::Idle);

@@ -192,7 +192,7 @@ pub(super) fn validate_size_budget(size: u64, total_bytes: &mut u64) -> Result<(
     Ok(())
 }
 
-#[cfg_attr(not(unix), allow(unused_variables))]
+#[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
 pub(super) fn set_executable_mode(path: &Path, executable: bool) -> Result<()> {
     #[cfg(unix)]
     {

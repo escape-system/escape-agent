@@ -324,12 +324,14 @@ impl AntigravityInstaller {
                 executable_rel: exe_rel.to_string_lossy().into_owned(),
             },
         )?;
-        lock_tree_readonly(&extract_dir)?;
 
         unlock_tree_if_exists(&target_dir);
         let _ = fs::remove_dir_all(&target_dir);
+        // Move before locking `0o555`: on Linux `rename(2)` across parent directories updates
+        // `<dir>/..` and fails with EACCES for non-root users if the directory is read-only.
         fs::rename(&extract_dir, &target_dir)?;
         let _ = fs::remove_dir_all(&staging_dir);
+        lock_tree_readonly(&target_dir)?;
 
         let active_exe = target_dir.join(&exe_rel);
         write_active_record(&self.config.managed_dir, &release_id)?;

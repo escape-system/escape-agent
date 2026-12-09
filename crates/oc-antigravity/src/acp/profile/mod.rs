@@ -401,7 +401,7 @@ fn default_user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[cfg_attr(not(unix), allow(unused_variables))]
+#[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
 fn set_private_dir_perms(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -411,7 +411,7 @@ fn set_private_dir_perms(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg_attr(not(unix), allow(unused_variables))]
+#[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
 fn set_private_file_perms(file: &Path) -> Result<()> {
     #[cfg(unix)]
     {
