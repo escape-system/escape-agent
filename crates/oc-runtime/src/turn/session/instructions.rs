@@ -5,18 +5,21 @@ use serde_json::Value;
 pub(crate) fn is_complex_root_restricted_tool(name: &str) -> bool {
     matches!(
         name,
-        "read" | "write" | "edit" | "patch" | "glob" | "grep" | "shell" | "lane"
+        "read"
+            | "write"
+            | "edit"
+            | "patch"
+            | "symbol_edit"
+            | "glob"
+            | "grep"
+            | "code_map"
+            | "shell"
+            | "lane"
     )
 }
 
 pub(crate) fn is_root_restricted_tool_for(name: &str, flags: SessionFlags) -> bool {
-    if !flags.complex.restricts_root_tools() {
-        return false;
-    }
-    if flags.heavy.primary && matches!(name, "read" | "glob" | "grep") {
-        return false;
-    }
-    is_complex_root_restricted_tool(name)
+    flags.complex.restricts_root_tools() && is_complex_root_restricted_tool(name)
 }
 
 pub(super) fn agent_is_primary(config: &ConfigService, agent_id: &str) -> bool {
@@ -63,9 +66,14 @@ pub(super) fn team_role_instructions(
         } else {
             "`general`, `explore`, `ui`, `docs`, `builder` (`heavy` disabled in flags)"
         };
+        let heavy_pref = if flags.heavy.primary && flags.heavy.enabled {
+            "\n- Heavy preference is active: favor dispatching `heavy` workers for deep whole-file analysis or complex multi-module edits while routing searches to `explore` and compile/lint/test gates to `builder`."
+        } else {
+            ""
+        };
         return Some(format!(
             "[Coordinator Placement]\n\
-             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you send one consolidated synthesis to `{logical_parent}`.",
+             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you send one consolidated synthesis to `{logical_parent}`.{heavy_pref}",
             node.id
         ));
     }

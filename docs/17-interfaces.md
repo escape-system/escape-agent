@@ -1508,8 +1508,9 @@ pub struct ToolContext {
     /// Cancelled when the owning execution is interrupted; detached helpers
     /// (the foreground subagent wait) stop through it instead of being orphaned.
     pub cancel: Option<CancellationToken>,
-    /// True for `heavy` workers and primary sessions with `flags.heavy.primary`;
-    /// lifts default `read` line/byte caps unless overridden explicitly.
+    /// True for `heavy` workers and unrestricted primary sessions (`Basic` or
+    /// `Complex Level 1`) with `flags.heavy.primary`; lifts default `read`
+    /// line/byte caps unless overridden explicitly.
     pub whole_read: bool,
 }
 #[derive(Default)]

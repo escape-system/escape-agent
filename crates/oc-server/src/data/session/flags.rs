@@ -42,7 +42,7 @@ pub(super) fn flags_envelope(flags: SessionFlags) -> Value {
         "effective": {
             "maxDepth": norm.complex.effective_max_depth(),
             "maxChildren": norm.complex.effective_max_children().unwrap_or(8),
-            "restrictsRootTools": norm.complex.restricts_root_tools() && !norm.heavy.primary,
+            "restrictsRootTools": norm.complex.restricts_root_tools(),
             "heavySubagent": norm.heavy.enabled,
             "heavyPrimary": norm.heavy.primary,
         }

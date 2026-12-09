@@ -57,11 +57,11 @@ export function effectiveForFlags(flags: SessionFlagsState): EffectiveFlagsState
       : level === 0
         ? 1
         : level + 1
-  const maxChildren = level <= 1 ? 8 : level === 2 ? 12 : level === 3 ? 16 : 24
+  const maxChildren = level === 0 ? 8 : level === 1 ? 32 : level === 2 ? 64 : level === 3 ? 96 : 128
   return {
     maxDepth,
     maxChildren,
-    restrictsRootTools: flags.complex.enabled && level >= 2 && !flags.heavy.primary,
+    restrictsRootTools: flags.complex.enabled && level >= 2,
     heavySubagent: flags.heavy.enabled,
     heavyPrimary: flags.heavy.primary,
   }

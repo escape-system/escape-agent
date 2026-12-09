@@ -103,8 +103,9 @@ impl ComplexFlag {
 pub struct HeavyFlag {
     /// Whether `heavy` subagent workers are enabled for spawning/delegation.
     pub enabled: bool,
-    /// Whether the main/primary session itself operates in Heavy mode (whole-file
-    /// reads, extended step budget, and retained read access even under complex >= 2).
+    /// Whether unrestricted primary sessions (`Basic` or `Complex Level 1`)
+    /// operate in Heavy mode (whole-file reads and extended step budget), and
+    /// hint `organizer` to prefer `heavy` workers under `Complex Level >= 2`.
     pub primary: bool,
 }
 

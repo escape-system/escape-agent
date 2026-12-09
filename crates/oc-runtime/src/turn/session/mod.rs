@@ -104,7 +104,8 @@ impl Runtime {
         let session_rules = session_rules(info);
         let flags = SessionFlags::resolve_map(info.metadata.as_ref(), config.config.merged());
         let is_primary = agent_is_primary(&config.config, &agent_id);
-        let heavy_mode = agent_id == "heavy" || (is_primary && flags.heavy.primary);
+        let heavy_mode = agent_id == "heavy"
+            || (is_primary && flags.heavy.primary && !flags.complex.restricts_root_tools());
         let (registry, tools, tool_names) =
             self.build_session_tools(info, &agent_id, &session_rules, flags);
 
@@ -112,15 +113,17 @@ impl Runtime {
             .get("system")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let mut max_steps = agent
+        let raw_max_steps = agent
             .get("steps")
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_STEPS)
             .max(1);
-        if heavy_mode && is_primary {
-            max_steps = max_steps.max(HEAVY_PRIMARY_MIN_STEPS as u64);
-        }
-        let max_steps = usize::try_from(max_steps).unwrap_or(usize::MAX);
+        let base_max_steps = usize::try_from(raw_max_steps).unwrap_or(usize::MAX);
+        let max_steps = if heavy_mode && is_primary {
+            base_max_steps.max(HEAVY_PRIMARY_MIN_STEPS)
+        } else {
+            base_max_steps
+        };
 
         Ok(ResolvedTurn {
             info: info.clone(),
@@ -136,6 +139,7 @@ impl Runtime {
             system: Vec::new(),
             tools,
             epoch_supplement: None,
+            base_max_steps,
             max_steps,
             session_rules,
             context_window,
@@ -358,16 +362,27 @@ impl Runtime {
             turn.tool_names = tool_names;
         }
         let is_primary = agent_is_primary(&self.inner.config.config, &turn.agent_id);
+        let is_coordinator = node.as_ref().is_some_and(|n| n.role == "coordinator");
+        let has_coordinator = info
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("coordinatorID"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty());
         let is_primary_session = is_primary && node.as_ref().is_none_or(|n| n.role == "primary");
-        turn.heavy_mode = turn.agent_id == "heavy" || (is_primary_session && flags.heavy.primary);
-        if is_primary_session && flags.heavy.primary {
-            turn.max_steps = turn.max_steps.max(HEAVY_PRIMARY_MIN_STEPS);
-        }
         let is_primary_root = depth == 0
             && node
                 .as_ref()
                 .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
-        if flags.complex.restricts_root_tools() && is_primary_root {
+        let root_restricted = is_primary_root && flags.complex.restricts_root_tools();
+        turn.heavy_mode = turn.agent_id == "heavy"
+            || (is_primary_session && flags.heavy.primary && !root_restricted);
+        turn.max_steps = if is_primary_session && flags.heavy.primary && !root_restricted {
+            turn.base_max_steps.max(HEAVY_PRIMARY_MIN_STEPS)
+        } else {
+            turn.base_max_steps
+        };
+        if root_restricted {
             turn.tools
                 .retain(|tool| !is_root_restricted_tool_for(&tool.name, flags));
             turn.tool_names
@@ -381,14 +396,26 @@ impl Runtime {
             &initial,
         );
         let explicit_mode = crate::subagent::flags::session_subagent_mode(self, session).await;
-        for mode_block in crate::subagent::flags::mode_instructions(
-            flags,
-            explicit_mode.as_deref(),
-            depth,
-            is_primary_root,
-            is_primary_session,
-            turn.agent_id == "heavy",
-        ) {
+        let mode_role = if is_primary_root {
+            crate::subagent::flags::ModeSessionRole::PrimaryRoot
+        } else if is_primary_session {
+            crate::subagent::flags::ModeSessionRole::PrimaryChild
+        } else if is_coordinator {
+            crate::subagent::flags::ModeSessionRole::Coordinator
+        } else if has_coordinator {
+            crate::subagent::flags::ModeSessionRole::CoordinatedWorker
+        } else {
+            crate::subagent::flags::ModeSessionRole::Worker
+        };
+        for mode_block in
+            crate::subagent::flags::mode_instructions(crate::subagent::flags::ModePromptContext {
+                flags,
+                explicit_mode: explicit_mode.as_deref(),
+                depth,
+                role: mode_role,
+                is_heavy_agent: turn.agent_id == "heavy",
+            })
+        {
             turn.system.push(mode_block);
         }
         if let Some(coord_block) = team_role_instructions(node.as_ref(), info, flags) {

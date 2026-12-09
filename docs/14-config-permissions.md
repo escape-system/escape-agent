@@ -313,12 +313,17 @@ Execution flags resolve config defaults (`flags`) merged with session/root metad
 
 - `flags.complex.{enabled, level: 0..=4, maxDepth?}` grades orchestration depth
   (`maxDepth = level + 1`, overrideable explicitly via `maxDepth`) and children
-  budget; Level ≥ 2 keeps primary/root delegation focused unless `heavy.primary`
-  is active.
+  budget; Level ≥ 2 enforces strict root orchestrator discipline (`read`,
+  `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_map`, `shell`,
+  and `lane` disabled on root so the root opens `organizer` rather than running
+  direct tools/commands itself).
 - `flags.heavy.{enabled, primary}` controls spawning the `heavy` whole-file
-  worker (120 steps, `whole = true` default on `read`) and optionally promotes the
-  primary/root agent into whole-file mode (untruncated `read` outputs past
-  48 KiB and direct `read`/`glob`/`grep` retained on root).
+  worker (120 steps, `whole = true` default on `read`, inspecting via `read`/
+  `code_map`/`glob`/`grep` and delegating verification to `builder`) and
+  optionally promotes unrestricted primary sessions (`Basic` or `Complex
+  Level 1`) into whole-file mode (untruncated `read` outputs past 48 KiB and
+  120-step floor); under Complex Level ≥ 2 root stays strictly orchestrated and
+  hints `organizer` to dispatch `heavy` workers when enabled.
 
 These are served in `GET /api/config`. `shell`, `subagents`, `observer`,
 `goal`, `lanes`, `lsp_install`, `events` and `models` are written via

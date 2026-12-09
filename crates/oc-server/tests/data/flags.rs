@@ -74,7 +74,7 @@ async fn session_flags_routes_update_levels_heavy_mode_and_sse() {
         "missing session.metadata.updated SSE event"
     );
 
-    // 3. Level 4 unlocks maxDepth 5, and enabling heavy.primary lifts root restrictions.
+    // 3. Level 4 unlocks maxDepth 5 and keeps root restrictions strict even when heavy.primary is true.
     let (l4_status, l4_body) = call(
         &app,
         Method::PUT,
@@ -89,7 +89,24 @@ async fn session_flags_routes_update_levels_heavy_mode_and_sse() {
     let l4_data = &l4_body.unwrap()["data"];
     assert_eq!(l4_data["effective"]["maxDepth"], 5);
     assert_eq!(l4_data["effective"]["heavyPrimary"], true);
-    assert_eq!(l4_data["effective"]["restrictsRootTools"], false);
+    assert_eq!(l4_data["effective"]["restrictsRootTools"], true);
+
+    // 4. Level 1 (Assisted) leaves direct root tools open while keeping heavyPrimary active.
+    let (l1_status, l1_body) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/session/{sid}/flags"),
+        Some(json!({
+            "complex": { "enabled": true, "level": 1 },
+            "heavy": { "enabled": true, "primary": true }
+        })),
+    )
+    .await;
+    assert_eq!(l1_status, StatusCode::OK);
+    let l1_data = &l1_body.unwrap()["data"];
+    assert_eq!(l1_data["effective"]["maxDepth"], 2);
+    assert_eq!(l1_data["effective"]["heavyPrimary"], true);
+    assert_eq!(l1_data["effective"]["restrictsRootTools"], false);
 }
 
 #[tokio::test]

@@ -72,7 +72,7 @@ delegates builds/tests without holding direct `shell`/edit tools), `builder` (su
 and benchmark runner serialized via workspace `lane`/shell, read-only on source files,
 never edits code), `heavy` (subagent — whole-file reader with 120 step budget and untruncated `read` default, gated by `flags.heavy.enabled`), plus the hidden system agents `compaction`, `title`, `summary`.
 
-Execution flags (`SessionFlags` via `GET`/`PUT /api/session/{sid}/flags` and `/complex`, `/basic`, `/heavy` slash commands): `flags.complex.{enabled, level: 0..=4, maxDepth?}` controls graded tree depth (`maxDepth = level + 1`) and Level ≥ 2 root tool delegation, while `flags.heavy.{enabled, primary}` toggles `heavy` subagent spawning and promotes primary/root agents to whole-file untruncated `read` mode (keeping direct `read`/`glob`/`grep` open on root even under Complex Level ≥ 2).
+Execution flags (`SessionFlags` via `GET`/`PUT /api/session/{sid}/flags` and `/complex`, `/basic`, `/heavy` slash commands): `flags.complex.{enabled, level: 0..=4, maxDepth?}` controls graded tree depth (`maxDepth = level + 1`) and Level ≥ 2 strict root tool delegation (disabling `read`/`write`/`edit`/`patch`/`symbol_edit`/`glob`/`grep`/`code_map`/`shell`/`lane` on the root primary session so it opens `organizer`), while `flags.heavy.{enabled, primary}` toggles `heavy` subagent spawning and promotes primary sessions to whole-file untruncated `read` mode when direct tools are active (`Basic` or `Complex Level 1`, and hinting `organizer` to dispatch `heavy` workers under Complex Level ≥ 2).
 
 Legacy ids are aliases, normalized at config load and wherever a stored or
 requested agent id is resolved (session rows, spawn targets, observer):

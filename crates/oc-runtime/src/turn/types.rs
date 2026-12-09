@@ -126,6 +126,7 @@ pub(super) struct ResolvedTurn {
     pub(super) system: Vec<String>,
     pub(super) tools: Vec<ToolDef>,
     pub(super) epoch_supplement: Option<String>,
+    pub(super) base_max_steps: usize,
     pub(super) max_steps: usize,
     pub(super) session_rules: Vec<PermissionRule>,
     pub(super) context_window: u64,

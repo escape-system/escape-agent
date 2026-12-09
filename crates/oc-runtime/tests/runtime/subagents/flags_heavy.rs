@@ -91,6 +91,7 @@ async fn complex_levels_and_max_depth_override_govern_depth_and_root_tools() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     // Prepare a 65 KB, 2500-line file (exceeds default 50 KB & 48 KB inline output cap).
     let mut big = String::new();
@@ -99,7 +100,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     }
     assert!(big.len() > 60_000);
 
-    // 1. Primary Heavy mode (`flags.heavy.primary = true`) even at Complex Level 2
+    // 1. Primary Heavy mode (`flags.heavy.primary = true`) in Complex Level 1 (Assisted)
     // keeps `read` open on root AND delivers the full final line untruncated.
     let harness = Harness::new(
         vec![
@@ -119,7 +120,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
             oc_store::SessionPatch {
                 metadata: Some(json!({
                     "flags": {
-                        "complex": { "enabled": true, "level": 2 },
+                        "complex": { "enabled": true, "level": 1 },
                         "heavy": { "enabled": true, "primary": true }
                     }
                 })),
@@ -141,13 +142,220 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     let content_text = state["content"][0]["text"].as_str().unwrap_or_default();
     assert!(
         content_text.contains("2500: line-2500:"),
-        "Primary heavy mode must preserve whole file inline without 48KB spill truncation: tail={:?}",
+        "Primary heavy mode at L1 must preserve whole file inline without 48KB spill truncation: tail={:?}",
         &content_text[content_text.len().saturating_sub(200)..]
     );
     assert_eq!(state["metadata"]["whole"], true);
     assert_eq!(state["metadata"]["truncated"], false);
 
-    // 2. When `flags.heavy.enabled = false`, spawning `agent: "heavy"` is rejected.
+    // 2. Complex Level 4 with `heavy.primary = true` and `heavy.enabled = true`
+    // MUST still restrict direct root tools (`read`, `glob`, `grep`, `shell`,
+    // `lane`, `edit`, `write`, `patch`, `symbol_edit`, `code_map`), enforce
+    // `ComplexModePolicyError`, and direct root to open `organizer`.
+    let l4_harness = Harness::new(
+        vec![
+            named_tool_script("read", "call_blocked_read", json!({"path": "big.rs"})),
+            named_tool_script(
+                "symbol_edit",
+                "call_blocked_symbol",
+                json!({"symbol": "Foo", "operation": "preview", "path": "big.rs"}),
+            ),
+            text_script("delegating to organizer"),
+            named_tool_script("read", "call_heavy_read", json!({"path": "big.rs"})),
+            text_script("heavy worker whole read ok"),
+            text_script("organizer saw heavy pref"),
+            text_script("coordinated heavy worker ok"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": false}}),
+        None,
+    )
+    .await;
+    std::fs::write(l4_harness.work.join("big.rs"), &big).unwrap();
+    l4_harness
+        .store
+        .patch_session(
+            &l4_harness.session,
+            oc_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": {
+                        "complex": { "enabled": true, "level": 4 },
+                        "heavy": { "enabled": true, "primary": true }
+                    }
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch L4 + heavy flags");
+
+    l4_harness.prompt("analyze complex multi-module repo").await;
+
+    let reqs = l4_harness.model.requests();
+    let root_req = &reqs[0];
+    let root_tool_names: Vec<&str> = root_req.tools.iter().map(|t| t.name.as_str()).collect();
+    for forbidden in [
+        "read",
+        "write",
+        "edit",
+        "patch",
+        "symbol_edit",
+        "glob",
+        "grep",
+        "code_map",
+        "shell",
+        "lane",
+    ] {
+        assert!(
+            !root_tool_names.contains(&forbidden),
+            "Complex L4 root must strip `{forbidden}` even when heavy.primary=true: {root_tool_names:?}"
+        );
+    }
+    assert!(
+        root_tool_names.contains(&"subagent"),
+        "Complex L4 root keeps `subagent`: {root_tool_names:?}"
+    );
+    let root_sys = root_req.system.join("\n");
+    assert!(
+        root_sys.contains("ALWAYS open or reuse persistent coordinator `agent: \"organizer\"`"),
+        "Complex L4 root prompt must require organizer-first delegation: {root_sys}"
+    );
+    assert!(
+        !root_sys.contains("you retain `read`"),
+        "Complex L4 root must not claim it retains read: {root_sys}"
+    );
+    assert!(
+        !root_sys.contains("[Heavy Mode Active"),
+        "Complex L4 root must not receive solo direct-read Heavy Mode Active block: {root_sys}"
+    );
+    let blocked_result = request_tool_result(&reqs[1], 0);
+    assert!(
+        blocked_result.contains("disabled for the root orchestrator")
+            && blocked_result.contains("organizer"),
+        "Restricted tool call on L4 root must reject with organizer guidance: {blocked_result}"
+    );
+    let failed = l4_harness.sink.data("session.tool.failed");
+    assert!(
+        failed.iter().any(|evt| {
+            evt["id"] == "call_blocked_read" && evt["error"]["type"] == "ComplexModePolicyError"
+        }),
+        "expected ComplexModePolicyError for read in session.tool.failed: {failed:?}"
+    );
+    assert!(
+        failed.iter().any(|evt| {
+            evt["id"] == "call_blocked_symbol" && evt["error"]["type"] == "ComplexModePolicyError"
+        }),
+        "expected ComplexModePolicyError for symbol_edit in session.tool.failed: {failed:?}"
+    );
+
+    // 3. Spawning `agent: "heavy"` in Complex L4 still works with untruncated
+    // `whole: true` reads and receives anti-shell-loop / organizer / builder guidance.
+    let spawn_l4 = subagent_tool(&l4_harness, "subagent");
+    let heavy_out = spawn_l4
+        .execute(
+            &tool_context(&l4_harness, &l4_harness.session),
+            json!({
+                "agent": "heavy",
+                "description": "deep read",
+                "prompt": "inspect big.rs",
+                "background": false,
+            }),
+        )
+        .await
+        .expect("heavy worker succeeds in L4");
+    let heavy_sid = heavy_out.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("heavy sid")
+        .to_owned();
+    let heavy_msgs = super::session_messages(&l4_harness.store, &heavy_sid).await;
+    let heavy_read = heavy_msgs
+        .iter()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .find(|p| p["type"] == "tool" && p["name"] == "read")
+        .expect("heavy worker read part");
+    let heavy_read_text = heavy_read["state"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(heavy_read_text.contains("2500: line-2500:"));
+    assert_eq!(heavy_read["state"]["metadata"]["whole"], true);
+    assert_eq!(heavy_read["state"]["metadata"]["truncated"], false);
+
+    let reqs_after_heavy = l4_harness.model.requests();
+    let heavy_req = reqs_after_heavy
+        .iter()
+        .find(|r| r.system.join("\n").contains("Heavy Engineering"))
+        .expect("heavy worker request");
+    let heavy_sys = heavy_req.system.join("\n");
+    assert!(
+        heavy_sys.contains("open persistent coordinator `agent: \"organizer\"`")
+            && heavy_sys.contains("`builder`"),
+        "uncoordinated heavy worker in Complex L4 should be guided toward organizer/builder instead of shell loops: {heavy_sys}"
+    );
+
+    // Spawning `organizer` in L4 + `heavy.primary = true` carries the heavy preference hint
+    // and keeps `read` + `code_map` open on `organizer`.
+    let org_out = spawn_l4
+        .execute(
+            &tool_context(&l4_harness, &l4_harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "orchestrate l4",
+                "prompt": "coordinate work",
+                "background": false,
+            }),
+        )
+        .await
+        .expect("organizer succeeds in L4");
+    let org_id = org_out.metadata.expect("org meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+    let reqs_after_org = l4_harness.model.requests();
+    let org_req = reqs_after_org
+        .iter()
+        .find(|r| r.system.join("\n").contains("[Coordinator Placement]"))
+        .expect("organizer request");
+    let org_sys = org_req.system.join("\n");
+    assert!(
+        org_sys.contains("Heavy preference is active"),
+        "organizer should see heavy preference when heavy.primary is toggled at L4: {org_sys}"
+    );
+    assert!(
+        org_req.tools.iter().any(|t| t.name == "read")
+            && org_req.tools.iter().any(|t| t.name == "code_map"),
+        "organizer retains read & code_map in Complex L4"
+    );
+
+    // When `organizer` dispatches `heavy`, the worker gets coordinated heavy discipline
+    // rather than uncoordinated "running without a coordinator" advice.
+    let _coord_heavy = spawn_l4
+        .execute(
+            &tool_context(&l4_harness, &org_id),
+            json!({
+                "agent": "heavy",
+                "description": "coordinated heavy",
+                "prompt": "deep audit",
+                "background": false,
+            }),
+        )
+        .await
+        .expect("organizer spawns heavy worker");
+    let reqs_after_coord_heavy = l4_harness.model.requests();
+    let coord_heavy_req = reqs_after_coord_heavy
+        .iter()
+        .find(|r| {
+            r.system
+                .join("\n")
+                .contains("Coordinated Heavy worker discipline")
+        })
+        .expect("coordinated heavy request");
+    let coord_heavy_sys = coord_heavy_req.system.join("\n");
+    assert!(
+        !coord_heavy_sys.contains("running without a coordinator"),
+        "coordinated heavy worker must not get uncoordinated notice: {coord_heavy_sys}"
+    );
+
+    // 4. When `flags.heavy.enabled = false`, spawning `agent: "heavy"` is rejected.
     harness
         .store
         .patch_session(

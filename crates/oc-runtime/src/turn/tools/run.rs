@@ -51,8 +51,8 @@ pub(super) async fn run_tool(
                 "ComplexModePolicyError",
                 format!(
                     "Tool {:?} is disabled for the root orchestrator (depth 0) in Complex Level {} mode. \
-                     Delegate file exploration, edits, and shell execution by spawning a `subagent` \
-                     or a `role: \"coordinator\"` subagent.",
+                     Delegate codebase exploration, file edits, and shell commands by opening persistent \
+                     coordinator `subagent(agent=\"organizer\", ...)` (or a focused worker `subagent`).",
                     call.name, turn.flags.complex.level
                 ),
             ),

@@ -96,7 +96,7 @@ diff -ruN a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/
  export default dict
 diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runtime/i18n/extensions.ts
 --- a/packages/app/src/runtime/i18n/extensions.ts	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/runtime/i18n/extensions.ts	2026-12-09 20:56:56.135739620 +0300
++++ b/packages/app/src/runtime/i18n/extensions.ts	2026-12-10 00:39:12.216416760 +0300
 @@ -0,0 +1,123 @@
 +import { useLanguage } from "@/runtime/i18n/language"
 +
@@ -135,7 +135,7 @@ diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runti
 +  "flags.heavy.subagent": "Heavy Agent",
 +  "flags.heavy.subagentTip": "Allow spawning `heavy` whole-file worker subagents (120 steps).",
 +  "flags.heavy.main": "Heavy Main",
-+  "flags.heavy.mainTip": "Run primary agent in whole-file mode: untruncated reads & direct read/glob/grep kept at all Complex levels.",
++  "flags.heavy.mainTip": "Run primary agent in whole-file mode when direct tools are active (Basic / Complex L1); at Complex L2–L4 root stays strictly orchestrated via `organizer` and prefers `heavy` workers.",
 +  "flags.tree.heavyWorker": "WHOLE READ",
 +  "flags.tree.complexBadge": "Complex L{{level}}",
 +  "models.heavy.title": "Heavy worker model",
@@ -185,7 +185,7 @@ diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runti
 +  "flags.heavy.subagent": "Heavy Ajan",
 +  "flags.heavy.subagentTip": "Bütün dosya okuyan `heavy` alt ajanlarını başlatmaya izin ver (120 adım).",
 +  "flags.heavy.main": "Heavy Ana Mod",
-+  "flags.heavy.mainTip": "Ana ajanı bütün-dosya modunda çalıştır: kesintisiz okuma ve Complex S2+ seviyelerinde bile açık read/glob/grep.",
++  "flags.heavy.mainTip": "Doğrudan araçların açık olduğu modlarda (Basit / Complex S1) ana ajanı bütün-dosya modunda çalıştırır; Complex S2–S4 seviyelerinde kök yine `organizer` ile yönetilir ve `heavy` işçileri tercih edilir.",
 +  "flags.tree.heavyWorker": "BÜTÜN OKUMA",
 +  "flags.tree.complexBadge": "Complex S{{level}}",
 +  "models.heavy.title": "Heavy ajan modeli",
@@ -1402,7 +1402,7 @@ diff -ruN a/packages/app/src/session/composer/region.tsx b/packages/app/src/sess
 -}
 diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packages/app/src/session/composer/session-flags-api.test.ts
 --- a/packages/app/src/session/composer/session-flags-api.test.ts	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/session/composer/session-flags-api.test.ts	2026-12-09 17:17:12.134512924 +0300
++++ b/packages/app/src/session/composer/session-flags-api.test.ts	2026-12-10 00:39:12.206416630 +0300
 @@ -0,0 +1,62 @@
 +import { describe, expect, test } from "bun:test"
 +import {
@@ -1415,7 +1415,7 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packag
 +} from "./session-flags-api"
 +
 +describe("session-flags-api", () => {
-+  test("computes graded complex depths and primary heavy exemption", () => {
++  test("computes graded complex depths and keeps root restrictions strict at level >= 2", () => {
 +    expect(effectiveForFlags({ complex: { enabled: false, level: 0 }, heavy: { enabled: true, primary: false } })).toEqual({
 +      maxDepth: 1,
 +      maxChildren: 8,
@@ -1426,7 +1426,7 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packag
 +
 +    expect(effectiveForFlags({ complex: { enabled: true, level: 1 }, heavy: { enabled: true, primary: false } })).toEqual({
 +      maxDepth: 2,
-+      maxChildren: 8,
++      maxChildren: 32,
 +      restrictsRootTools: false,
 +      heavySubagent: true,
 +      heavyPrimary: false,
@@ -1434,7 +1434,7 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packag
 +
 +    expect(effectiveForFlags({ complex: { enabled: true, level: 3 }, heavy: { enabled: true, primary: false } })).toEqual({
 +      maxDepth: 4,
-+      maxChildren: 16,
++      maxChildren: 96,
 +      restrictsRootTools: true,
 +      heavySubagent: true,
 +      heavyPrimary: false,
@@ -1442,8 +1442,8 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packag
 +
 +    expect(effectiveForFlags({ complex: { enabled: true, level: 4 }, heavy: { enabled: true, primary: true } })).toEqual({
 +      maxDepth: 5,
-+      maxChildren: 24,
-+      restrictsRootTools: false,
++      maxChildren: 128,
++      restrictsRootTools: true,
 +      heavySubagent: true,
 +      heavyPrimary: true,
 +    })
@@ -1455,7 +1455,7 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packag
 +    })
 +    expect(parsed?.flags.complex.level).toBe(4)
 +    expect(parsed?.effective.maxDepth).toBe(5)
-+    expect(parsed?.effective.restrictsRootTools).toBe(false)
++    expect(parsed?.effective.restrictsRootTools).toBe(true)
 +
 +    clearDraftFlags("t_draft")
 +    expect(hasCustomDraftFlags("t_draft")).toBe(false)
@@ -1468,7 +1468,7 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.test.ts b/packag
 +})
 diff -ruN a/packages/app/src/session/composer/session-flags-api.ts b/packages/app/src/session/composer/session-flags-api.ts
 --- a/packages/app/src/session/composer/session-flags-api.ts	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/session/composer/session-flags-api.ts	2026-12-09 17:17:45.655880558 +0300
++++ b/packages/app/src/session/composer/session-flags-api.ts	2026-12-10 00:39:12.196416501 +0300
 @@ -0,0 +1,255 @@
 +import { createSignal, onCleanup, onMount, type Accessor } from "solid-js"
 +import { useQuery, useQueryClient } from "@tanstack/solid-query"
@@ -1529,11 +1529,11 @@ diff -ruN a/packages/app/src/session/composer/session-flags-api.ts b/packages/ap
 +      : level === 0
 +        ? 1
 +        : level + 1
-+  const maxChildren = level <= 1 ? 8 : level === 2 ? 12 : level === 3 ? 16 : 24
++  const maxChildren = level === 0 ? 8 : level === 1 ? 32 : level === 2 ? 64 : level === 3 ? 96 : 128
 +  return {
 +    maxDepth,
 +    maxChildren,
-+    restrictsRootTools: flags.complex.enabled && level >= 2 && !flags.heavy.primary,
++    restrictsRootTools: flags.complex.enabled && level >= 2,
 +    heavySubagent: flags.heavy.enabled,
 +    heavyPrimary: flags.heavy.primary,
 +  }

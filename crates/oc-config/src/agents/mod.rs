@@ -346,7 +346,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
 
     let mut heavy = AgentState::new("heavy", "Heavy", "subagent");
     heavy.description = Some(
-        "Deep whole-file specialist (`whole: true` reads by default, high step budget). Use for thorough whole-file code analysis, complex multi-file refactors, and root-cause debugging."
+        "Deep whole-file worker specialist (`whole: true` reads by default, 120-step budget). Dispatched by `organizer` (or for focused single-scope deep analysis/edits); not a substitute for `organizer` on multi-worker tasks."
             .to_owned(),
     );
     heavy.system = Some(PROMPT_HEAVY.to_owned());

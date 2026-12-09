@@ -9,7 +9,7 @@ import {
 } from "./session-flags-api"
 
 describe("session-flags-api", () => {
-  test("computes graded complex depths and primary heavy exemption", () => {
+  test("computes graded complex depths and keeps root restrictions strict at level >= 2", () => {
     expect(effectiveForFlags({ complex: { enabled: false, level: 0 }, heavy: { enabled: true, primary: false } })).toEqual({
       maxDepth: 1,
       maxChildren: 8,
@@ -20,7 +20,7 @@ describe("session-flags-api", () => {
 
     expect(effectiveForFlags({ complex: { enabled: true, level: 1 }, heavy: { enabled: true, primary: false } })).toEqual({
       maxDepth: 2,
-      maxChildren: 8,
+      maxChildren: 32,
       restrictsRootTools: false,
       heavySubagent: true,
       heavyPrimary: false,
@@ -28,7 +28,7 @@ describe("session-flags-api", () => {
 
     expect(effectiveForFlags({ complex: { enabled: true, level: 3 }, heavy: { enabled: true, primary: false } })).toEqual({
       maxDepth: 4,
-      maxChildren: 16,
+      maxChildren: 96,
       restrictsRootTools: true,
       heavySubagent: true,
       heavyPrimary: false,
@@ -36,8 +36,8 @@ describe("session-flags-api", () => {
 
     expect(effectiveForFlags({ complex: { enabled: true, level: 4 }, heavy: { enabled: true, primary: true } })).toEqual({
       maxDepth: 5,
-      maxChildren: 24,
-      restrictsRootTools: false,
+      maxChildren: 128,
+      restrictsRootTools: true,
       heavySubagent: true,
       heavyPrimary: true,
     })
@@ -49,7 +49,7 @@ describe("session-flags-api", () => {
     })
     expect(parsed?.flags.complex.level).toBe(4)
     expect(parsed?.effective.maxDepth).toBe(5)
-    expect(parsed?.effective.restrictsRootTools).toBe(false)
+    expect(parsed?.effective.restrictsRootTools).toBe(true)
 
     clearDraftFlags("t_draft")
     expect(hasCustomDraftFlags("t_draft")).toBe(false)
