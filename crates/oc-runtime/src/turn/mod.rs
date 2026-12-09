@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::runtime::{ActorHandle, CancelToken, Runtime, RuntimeError, TerminalState};
 
+mod acp;
 mod assistant;
 pub(crate) mod budget;
 mod compaction;
@@ -242,6 +243,14 @@ pub(crate) async fn run_execution(
             return Ok(());
         }
     };
+    if let Some(harness) = runtime
+        .harness_turn()
+        .filter(|hook| hook.handles(&turn.model_ref))
+    {
+        return settle_harness_execution(runtime, session, &info, &turn, harness, cancel, handle)
+            .await;
+    }
+
     if let Err(error) = runtime
         .refresh_instructions(session, &mut turn, &info, handle)
         .await
@@ -291,6 +300,38 @@ pub(crate) async fn run_execution(
         .settle(session, &directory, outcome, &handle.terminal)
         .await?;
     Ok(())
+}
+
+async fn settle_harness_execution(
+    runtime: &Runtime,
+    session: &str,
+    info: &oc_types::SessionInfo,
+    turn: &types::ResolvedTurn,
+    harness: Arc<dyn crate::runtime::HarnessTurnHook>,
+    cancel: &Arc<CancelToken>,
+    handle: &Arc<ActorHandle>,
+) -> Result<(), RuntimeError> {
+    let outcome = runtime
+        .run_harness_turn(session, info, turn, harness, cancel)
+        .await?;
+    let answered = matches!(
+        outcome,
+        ExecutionOutcome::Succeeded | ExecutionOutcome::StepLimited { .. }
+    );
+    if answered {
+        title::maybe_generate(
+            runtime,
+            info,
+            &turn.model_ref,
+            &turn.model,
+            &turn.directory,
+            cancel,
+        )
+        .await;
+    }
+    runtime
+        .settle(session, &turn.directory, outcome, &handle.terminal)
+        .await
 }
 
 impl Runtime {

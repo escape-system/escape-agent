@@ -6,7 +6,8 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use oc_antigravity::ANTIGRAVITY_PROVIDER_ID;
-use oc_llm::{Activation, Catalog, ModelInfo};
+use oc_antigravity::acp::ACP_PROVIDER_ID;
+use oc_llm::{Activation, Catalog, ModelInfo, ProviderInfo};
 use oc_types::LocationRef;
 use serde_json::Value;
 
@@ -25,6 +26,7 @@ struct CachedModelsData {
     available: BTreeSet<String>,
     direct_google: bool,
     ag_models: Vec<ModelInfo>,
+    acp_models: Vec<ModelInfo>,
     models: Arc<Vec<ModelInfo>>,
     json_array: Arc<Bytes>,
 }
@@ -33,6 +35,7 @@ struct CachedModelsData {
 struct CachedProvidersData {
     catalog_ptr: usize,
     available: BTreeSet<String>,
+    acp_provider: Option<ProviderInfo>,
     json_array: Arc<Bytes>,
 }
 
@@ -124,27 +127,51 @@ fn add_subscription_alias(catalog: &Catalog, available: &mut BTreeSet<String>, i
     }
 }
 
+fn insert_enabled(catalog: &Catalog, set: &mut BTreeSet<String>, id: &str) {
+    if catalog
+        .provider(id)
+        .is_some_and(|provider| provider.activation != Activation::Disabled)
+    {
+        set.insert(id.to_owned());
+    }
+}
+
+fn insert_acp_if_signed_in(state: &AppState, catalog: &Catalog, set: &mut BTreeSet<String>) {
+    if let Some(acp) = state.antigravity_acp()
+        && acp.has_signed_in_profile()
+        && catalog
+            .provider(ACP_PROVIDER_ID)
+            .is_none_or(|provider| provider.activation != Activation::Disabled)
+    {
+        set.insert(ACP_PROVIDER_ID.to_owned());
+    }
+}
+
+fn upsert_provider_models(models: &mut Vec<ModelInfo>, provider_id: &str, extras: &[ModelInfo]) {
+    for extra in extras {
+        if let Some(pos) = models
+            .iter()
+            .position(|m| m.provider_id == provider_id && m.id == extra.id)
+        {
+            models[pos] = extra.clone();
+        } else {
+            models.push(extra.clone());
+        }
+    }
+}
+
 pub(crate) fn available_provider_ids_with_credentials(
     state: &AppState,
     catalog: &Catalog,
     credentials: &[Value],
 ) -> BTreeSet<String> {
-    fn add(catalog: &Catalog, available: &mut BTreeSet<String>, id: &str) {
-        if catalog
-            .provider(id)
-            .is_some_and(|provider| provider.activation != Activation::Disabled)
-        {
-            available.insert(id.to_owned());
-        }
-    }
-
     let mut available = BTreeSet::new();
 
     if let Some(config) = state.config()
         && let Some(providers) = config.merged().get("providers").and_then(Value::as_object)
     {
         for id in providers.keys() {
-            add(catalog, &mut available, id);
+            insert_enabled(catalog, &mut available, id);
         }
     }
 
@@ -157,7 +184,7 @@ pub(crate) fn available_provider_ids_with_credentials(
         if id == ANTIGRAVITY_PROVIDER_ID && is_oauth && !antigravity_attached {
             continue;
         }
-        add(catalog, &mut available, id);
+        insert_enabled(catalog, &mut available, id);
         add_subscription_alias(catalog, &mut available, id);
     }
 
@@ -173,8 +200,10 @@ pub(crate) fn available_provider_ids_with_credentials(
     if let Some(ag) = state.antigravity()
         && ag.account_count() > 0
     {
-        add(catalog, &mut available, "google");
+        insert_enabled(catalog, &mut available, "google");
     }
+
+    insert_acp_if_signed_in(state, catalog, &mut available);
 
     available
 }
@@ -190,15 +219,6 @@ pub(crate) fn active_provider_ids_with_credentials(
     catalog: &Catalog,
     credentials: &[Value],
 ) -> BTreeSet<String> {
-    fn add(catalog: &Catalog, available: &mut BTreeSet<String>, id: &str) {
-        if catalog
-            .provider(id)
-            .is_some_and(|provider| provider.activation != Activation::Disabled)
-        {
-            available.insert(id.to_owned());
-        }
-    }
-
     let mut active = BTreeSet::new();
     let antigravity_attached = state.antigravity().is_some();
 
@@ -226,14 +246,14 @@ pub(crate) fn active_provider_ids_with_credentials(
                 continue;
             }
         }
-        add(catalog, &mut active, id);
+        insert_enabled(catalog, &mut active, id);
     }
 
     if active_integrations.contains("opencode") {
-        add(catalog, &mut active, "opencode-go");
+        insert_enabled(catalog, &mut active, "opencode-go");
     }
     if google_direct_key {
-        add(catalog, &mut active, ANTIGRAVITY_PROVIDER_ID);
+        insert_enabled(catalog, &mut active, ANTIGRAVITY_PROVIDER_ID);
     }
 
     if let Some(config) = state.config()
@@ -243,7 +263,7 @@ pub(crate) fn active_provider_ids_with_credentials(
             if credential_integrations.contains(id) {
                 continue;
             }
-            add(catalog, &mut active, id);
+            insert_enabled(catalog, &mut active, id);
         }
     }
 
@@ -254,11 +274,7 @@ pub(crate) fn active_provider_ids_with_credentials(
         if credential_integrations.contains(&provider.id) {
             continue;
         }
-        if provider
-            .env
-            .iter()
-            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-        {
+        if has_non_empty_env(&provider.env, |name| std::env::var_os(name)) {
             active.insert(provider.id);
         }
     }
@@ -267,8 +283,10 @@ pub(crate) fn active_provider_ids_with_credentials(
         && let Some(ag) = state.antigravity()
         && ag.has_usable_accounts()
     {
-        add(catalog, &mut active, ANTIGRAVITY_PROVIDER_ID);
+        insert_enabled(catalog, &mut active, ANTIGRAVITY_PROVIDER_ID);
     }
+
+    insert_acp_if_signed_in(state, catalog, &mut active);
 
     active
 }
@@ -323,6 +341,14 @@ pub(crate) fn filtered_catalog_models(
         Vec::new()
     };
 
+    let acp_models = if available.contains(ACP_PROVIDER_ID)
+        && let Some(acp) = state.antigravity_acp()
+    {
+        acp.acp_model_infos()
+    } else {
+        Vec::new()
+    };
+
     {
         let guard = state
             .model_cache()
@@ -334,6 +360,7 @@ pub(crate) fn filtered_catalog_models(
             && cached.direct_google == direct_google
             && &cached.available == available
             && cached.ag_models == ag_models
+            && cached.acp_models == acp_models
         {
             return (Arc::clone(&cached.models), Arc::clone(&cached.json_array));
         }
@@ -345,16 +372,10 @@ pub(crate) fn filtered_catalog_models(
         if !direct_google {
             models.retain(|m| m.provider_id != "google");
         }
-        for extra in &ag_models {
-            if let Some(pos) = models
-                .iter()
-                .position(|m| m.provider_id == "google" && m.id == extra.id)
-            {
-                models[pos] = extra.clone();
-            } else {
-                models.push(extra.clone());
-            }
-        }
+        upsert_provider_models(&mut models, "google", &ag_models);
+    }
+    if available.contains(ACP_PROVIDER_ID) && !acp_models.is_empty() {
+        upsert_provider_models(&mut models, ACP_PROVIDER_ID, &acp_models);
     }
     let json_bytes = Bytes::from(serde_json::to_vec(&models).unwrap_or_else(|_| b"[]".to_vec()));
     let models = Arc::new(models);
@@ -369,6 +390,7 @@ pub(crate) fn filtered_catalog_models(
         available: available.clone(),
         direct_google,
         ag_models,
+        acp_models,
         models: Arc::clone(&models),
         json_array: Arc::clone(&json_array),
     });
@@ -381,6 +403,13 @@ pub(crate) fn filtered_providers_json(
     available: &BTreeSet<String>,
 ) -> Arc<Bytes> {
     let catalog_ptr = std::ptr::from_ref(catalog) as usize;
+    let acp_provider = if available.contains(ACP_PROVIDER_ID)
+        && let Some(acp) = state.antigravity_acp()
+    {
+        Some(acp.acp_provider_info())
+    } else {
+        None
+    };
     {
         let guard = state
             .model_cache()
@@ -390,12 +419,20 @@ pub(crate) fn filtered_providers_json(
         if let Some(cached) = &*guard
             && cached.catalog_ptr == catalog_ptr
             && &cached.available == available
+            && cached.acp_provider == acp_provider
         {
             return Arc::clone(&cached.json_array);
         }
     }
     let mut providers = catalog.providers();
     providers.retain(|provider| available.contains(&provider.id));
+    if let Some(provider) = acp_provider.clone()
+        && !providers
+            .iter()
+            .any(|existing| existing.id == ACP_PROVIDER_ID)
+    {
+        providers.push(provider);
+    }
     let json_array = Arc::new(Bytes::from(
         serde_json::to_vec(&providers).unwrap_or_else(|_| b"[]".to_vec()),
     ));
@@ -407,6 +444,7 @@ pub(crate) fn filtered_providers_json(
     *guard = Some(CachedProvidersData {
         catalog_ptr,
         available: available.clone(),
+        acp_provider,
         json_array: Arc::clone(&json_array),
     });
     json_array

@@ -238,6 +238,7 @@ fn run_catalog_refresh_sync(
     credentials: &[serde_json::Value],
     config: Option<&oc_config::ConfigService>,
     antigravity: Option<&oc_antigravity::AntigravityService>,
+    antigravity_acp: Option<&oc_antigravity::acp::AntigravityAcpManager>,
 ) -> bool {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -317,6 +318,9 @@ fn run_catalog_refresh_sync(
     if let Some(antigravity) = antigravity {
         antigravity.overlay_catalog(&mut next);
     }
+    if let Some(antigravity_acp) = antigravity_acp {
+        antigravity_acp.overlay_catalog(&mut next);
+    }
     next.shrink_to_fit();
     let previous = cell.swap(next);
     drop(previous);
@@ -334,6 +338,7 @@ async fn refresh_catalog_once(cell: &Arc<oc_llm::CatalogCell>, state: &AppState)
     };
     let config = state.config().cloned();
     let antigravity = state.antigravity().cloned();
+    let antigravity_acp = state.antigravity_acp().cloned();
     let cell_for_thread = Arc::clone(cell);
 
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -355,6 +360,7 @@ async fn refresh_catalog_once(cell: &Arc<oc_llm::CatalogCell>, state: &AppState)
                 &credentials,
                 config.as_deref(),
                 antigravity.as_deref(),
+                antigravity_acp.as_deref(),
             )
         })
     else {

@@ -23,43 +23,18 @@ use super::stream::{
 };
 use super::types::{apply_model_body_overlay, parse_agent_request_overrides};
 
-const MAX_TITLE_CHARS: usize = 100;
+#[path = "title_text.rs"]
+mod text;
+
+use text::{assistant_row_text, truncate_chars};
+#[allow(unused_imports)]
+pub(super) use text::{is_untitled, normalize_title};
+
 const MAX_SNIPPET_CHARS: usize = 4_000;
 const MAX_RECENT_MESSAGES: usize = 4;
 const TITLE_FINISH_WAIT: Duration = Duration::from_secs(10);
 const MINIMAL_REASONING_VARIANTS: [&str; 3] = ["none", "minimal", "low"];
 const FALLBACK_TITLE_PROMPT: &str = "You name conversations so the user can find them later. Reply with one short line (3-5 words), sentence case, no quotes or trailing period.";
-
-/// Match `None`, empty, `"New session"`, `"Child session"`, or upstream default
-/// `"New session - <ISO>"` / `"Child session - <ISO>"`.
-#[must_use]
-pub(super) fn is_untitled(title: Option<&str>) -> bool {
-    let Some(raw) = title.map(str::trim) else {
-        return true;
-    };
-    if raw.is_empty()
-        || raw.eq_ignore_ascii_case("New session")
-        || raw.eq_ignore_ascii_case("Child session")
-    {
-        return true;
-    }
-    let rest = raw
-        .strip_prefix("New session - ")
-        .or_else(|| raw.strip_prefix("Child session - "));
-    let Some(ts) = rest else {
-        return false;
-    };
-    // Match ISO-8601 UTC millisecond stamps like `2026-11-25T19:43:42.123Z`.
-    let b = ts.as_bytes();
-    b.len() == 24
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[13] == b':'
-        && b[16] == b':'
-        && b[19] == b'.'
-        && b[23] == b'Z'
-}
 
 #[must_use]
 pub(super) fn should_generate_title(info: &SessionInfo) -> bool {
@@ -107,8 +82,26 @@ impl Runtime {
         if cancel.is_cancelled() {
             return;
         }
-        let Some((system, mut model, overrides)) = self.resolve_title_model(turn_ref, turn_model)
-        else {
+        let harness_turn = self.harness_turn().filter(|hook| hook.handles(turn_ref));
+        let title_plan = self.resolve_title_model(turn_ref, turn_model);
+        let use_heuristic = match (&harness_turn, &title_plan) {
+            (Some(_), None) => true,
+            (Some(hook), Some((_, model, _))) => {
+                let resolved_title_ref = ModelRef {
+                    id: model.model.id.clone(),
+                    provider_id: model.provider.id.clone(),
+                    variant: model.variant.as_ref().map(|v| v.id.clone()),
+                    credential_id: None,
+                };
+                hook.handles(&resolved_title_ref)
+            }
+            (None, _) => false,
+        };
+        if use_heuristic {
+            self.apply_heuristic_title(session, directory).await;
+            return;
+        }
+        let Some((system, mut model, overrides)) = title_plan else {
             return;
         };
         apply_model_body_overlay(&mut model, &overrides.body);
@@ -153,6 +146,46 @@ impl Runtime {
             return;
         }
 
+        if let Err(error) = self
+            .emit(
+                session,
+                directory,
+                SessionRenamed {
+                    session_id: Runtime::session_id(session),
+                    title,
+                },
+            )
+            .await
+        {
+            tracing::warn!(session = %session, %error, "failed to emit session.renamed");
+        }
+    }
+
+    async fn apply_heuristic_title(&self, session: &str, directory: &str) {
+        let Some(messages) = self.title_messages(session).await else {
+            return;
+        };
+        let Some(first_text) = messages.first().and_then(|m| {
+            m.content.iter().find_map(|part| match part {
+                oc_llm::ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
+        let snippet = truncate_chars(first_text, 64);
+        let Some(title) = normalize_title(&snippet) else {
+            return;
+        };
+        let Ok(Some(latest_value)) = self.inner.config.store.get_session(session).await else {
+            return;
+        };
+        let Ok(latest) = Runtime::parse_session(&latest_value) else {
+            return;
+        };
+        if !should_generate_title(&latest) {
+            return;
+        }
         if let Err(error) = self
             .emit(
                 session,
@@ -410,108 +443,4 @@ fn select_minimal_same_model(
     client
         .resolve_model(catalog, &minimal_ref.to_reference())
         .unwrap_or_else(|_| turn_model.clone())
-}
-
-fn assistant_row_text(row: &Value) -> Option<String> {
-    let parts = row.get("parts").and_then(Value::as_array)?;
-    let mut combined = String::new();
-    for part in parts {
-        if part.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(text) = part.get("text").and_then(Value::as_str)
-            && !text.trim().is_empty()
-        {
-            if !combined.is_empty() {
-                combined.push('\n');
-            }
-            combined.push_str(text.trim());
-        }
-    }
-    (!combined.is_empty()).then_some(combined)
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut end = text.len();
-    for (count, (idx, _)) in text.char_indices().enumerate() {
-        if count == max_chars {
-            end = idx;
-            break;
-        }
-    }
-    text[..end].to_owned()
-}
-
-fn strip_think_blocks(raw: &str) -> String {
-    let mut out = raw.to_owned();
-    while let Some(start) = out.find("<think>") {
-        if let Some(rel_end) = out[start..].find("</think>") {
-            let end = start + rel_end + "</think>".len();
-            out.replace_range(start..end, "");
-        } else {
-            out.truncate(start);
-            break;
-        }
-    }
-    out
-}
-
-pub(super) fn normalize_title(raw: &str) -> Option<String> {
-    let cleaned = strip_think_blocks(raw);
-    let line = cleaned
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    let mut text = line;
-    if let Some(rest) = text
-        .strip_prefix("Title:")
-        .or_else(|| text.strip_prefix("title:"))
-    {
-        text = rest.trim();
-    }
-    for quote in ['"', '\'', '`'] {
-        if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) {
-            text = text[1..text.len() - 1].trim();
-        }
-    }
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim_end_matches('.').trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().count() <= MAX_TITLE_CHARS {
-        return Some(trimmed.to_owned());
-    }
-    let prefix = truncate_chars(trimmed, MAX_TITLE_CHARS - 3);
-    Some(format!("{}...", prefix.trim_end()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn is_untitled_recognizes_empty_and_default_titles() {
-        assert!(is_untitled(None));
-        assert!(is_untitled(Some("")));
-        assert!(is_untitled(Some("   ")));
-        assert!(is_untitled(Some("New session")));
-        assert!(is_untitled(Some("Child session")));
-        assert!(is_untitled(Some("New session - 2026-11-25T19:43:42.123Z")));
-        assert!(is_untitled(Some(
-            "Child session - 2026-11-25T19:43:42.123Z"
-        )));
-        assert!(!is_untitled(Some("Fix auth token refresh")));
-        assert!(!is_untitled(Some("runtime test")));
-    }
-
-    #[test]
-    fn normalize_title_strips_thinking_quotes_prefix_and_truncates() {
-        assert_eq!(
-            normalize_title("<think>reasoning</think>\nTitle: \"Fix `auth.rs` timeout.\""),
-            Some("Fix `auth.rs` timeout".to_owned())
-        );
-        let long = "a".repeat(120);
-        let normalized = normalize_title(&long).expect("non-empty");
-        assert_eq!(normalized.chars().count(), MAX_TITLE_CHARS);
-        assert!(normalized.ends_with("..."));
-    }
 }

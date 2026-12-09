@@ -80,9 +80,23 @@ impl Runtime {
             .map(str::trim)
             .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
             .map(str::to_owned);
-        let mut resolved = config
+        let mut resolved = match config
             .client
-            .resolve_model(&config.catalog.current(), &model_ref.to_reference())?;
+            .resolve_model(&config.catalog.current(), &model_ref.to_reference())
+        {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                if let Some(hook) = self.harness_turn()
+                    && hook.handles(&model_ref)
+                    && let Some(resolved) =
+                        hook.resolve_model(&config.catalog.current(), &model_ref.to_reference())
+                {
+                    resolved
+                } else {
+                    return Err(err.into());
+                }
+            }
+        };
         let agent_request = parse_agent_request_overrides(&agent);
         apply_model_body_overlay(&mut resolved, &agent_request.body);
         let tool_output = parse_tool_output_limits(config.config.merged());

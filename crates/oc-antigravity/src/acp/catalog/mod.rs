@@ -1,0 +1,332 @@
+//! Antigravity ACP provider and model catalog definitions, dynamic `configOptions`
+//! discovery, and ToS-safe model/thinking selection mapping.
+//!
+//! Never exposes consumer OAuth proxy endpoints; all execution routes through the
+//! official `agy acp` harness (`ACP_PROVIDER_ID = "antigravity-acp"`).
+
+mod builtins;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+
+use oc_llm::{Catalog, Cost, Limit, ModelInfo, Protocol, ResolvedModel, Variant};
+use serde_json::Value;
+
+pub use builtins::{ACP_PROVIDER_ID, ACP_PROVIDER_NAME, acp_catalog_models, acp_provider_info};
+
+const TIER_SUFFIXES: &[&str] = &[
+    "extra-low",
+    "xhigh",
+    "minimal",
+    "medium",
+    "high",
+    "low",
+    "max",
+];
+
+/// Inserts or updates `"antigravity-acp"` provider & models in `catalog`.
+pub fn overlay_acp_catalog(catalog: &mut Catalog, discovered: &[ModelInfo]) {
+    catalog.upsert_provider(acp_provider_info());
+    catalog.upsert_provider_models(acp_catalog_models(discovered));
+}
+
+fn split_acp_tier(raw: &str) -> (&str, Option<&str>) {
+    if raw == "gpt-oss-120b-medium" {
+        return (raw, None);
+    }
+    for suffix in TIER_SUFFIXES {
+        if let Some(prefix) = raw.strip_suffix(suffix).and_then(|p| p.strip_suffix('-'))
+            && !prefix.is_empty()
+        {
+            return (prefix, Some(suffix));
+        }
+    }
+    (raw, None)
+}
+
+fn clean_display_name(raw_name: &str, base_id: &str, has_tier: bool) -> String {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return base_id.to_owned();
+    }
+    if !has_tier {
+        return trimmed.to_owned();
+    }
+    for label in [
+        " (Extra Low)",
+        " (XHigh)",
+        " (Minimal)",
+        " (Medium)",
+        " (High)",
+        " (Low)",
+        " (Max)",
+    ] {
+        if let Some(prefix) = trimmed.strip_suffix(label)
+            && !prefix.trim().is_empty()
+        {
+            return prefix.trim().to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn find_option_group<'a>(config_options: &'a [Value], targets: &[&str]) -> Option<&'a Value> {
+    config_options.iter().find(|opt| {
+        let id = opt.get("id").and_then(Value::as_str).unwrap_or_default();
+        let cat = opt
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        targets.iter().any(|t| *t == id || *t == cat)
+    })
+}
+
+/// Extracts catalog [`ModelInfo`] rows from ACP `session/new` `configOptions`.
+#[must_use]
+pub fn parse_acp_config_models(config_options: &[Value]) -> Vec<ModelInfo> {
+    let Some(group) = find_option_group(config_options, &["model"]) else {
+        return Vec::new();
+    };
+    let Some(options) = group.get("options").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let thought_variants: Vec<String> = find_option_group(
+        config_options,
+        &["thought_level", "thinking_level", "reasoning_effort"],
+    )
+    .and_then(|g| g.get("options").and_then(Value::as_array))
+    .map(|arr| {
+        arr.iter()
+            .filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_owned))
+            .collect()
+    })
+    .unwrap_or_default();
+
+    let mut folded: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for item in options {
+        let Some(raw_val) = item.get("value").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if raw_val.is_empty() {
+            continue;
+        }
+        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or(raw_val);
+        let (base_id, tier) = split_acp_tier(raw_val);
+        let entry = folded.entry(base_id.to_owned()).or_insert_with(|| {
+            order.push(base_id.to_owned());
+            (
+                clean_display_name(raw_name, base_id, tier.is_some()),
+                Vec::new(),
+            )
+        });
+        if let Some(variant) = tier
+            && !entry.1.iter().any(|existing| existing == variant)
+        {
+            entry.1.push(variant.to_owned());
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|id| {
+            let (name, mut variants) = folded.remove(&id)?;
+            if variants.is_empty() && !thought_variants.is_empty() {
+                variants.clone_from(&thought_variants);
+            }
+            let mut info = ModelInfo::default_for(ACP_PROVIDER_ID, &id);
+            info.name = name;
+            info.canonical = Some(format!("google/{id}"));
+            info.package = Some(ACP_PROVIDER_ID.to_owned());
+            info.family = infer_family(&id);
+            info.cost = vec![Cost::default()];
+            info.limit = Limit {
+                context: 1_048_576,
+                input: None,
+                output: if id.contains("hydrogen") || id.contains("neon") {
+                    262_144
+                } else {
+                    65_536
+                },
+            };
+            info.variants = variants
+                .into_iter()
+                .map(|v| Variant {
+                    id: v,
+                    ..Variant::default()
+                })
+                .collect();
+            Some(info)
+        })
+        .collect()
+}
+
+fn infer_family(model_id: &str) -> Option<String> {
+    let lower = model_id.to_ascii_lowercase();
+    if lower.contains("claude") {
+        Some("claude".to_owned())
+    } else if lower.contains("gpt-oss") {
+        Some("gpt-oss".to_owned())
+    } else if lower.contains("gemini") {
+        Some("gemini".to_owned())
+    } else {
+        None
+    }
+}
+
+/// Strips optional `antigravity-acp/` and legacy `antigravity-` prefixes.
+#[must_use]
+pub fn normalize_acp_model_id(raw: &str) -> (&str, Option<&str>) {
+    let stripped = raw
+        .trim()
+        .strip_prefix("antigravity-acp/")
+        .unwrap_or(raw.trim());
+    let (id_part, variant) = match stripped.split_once('#') {
+        Some((id, var)) => (
+            id.trim(),
+            Some(var.trim()).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default")),
+        ),
+        None => (stripped, None),
+    };
+    let clean = id_part.strip_prefix("antigravity-").unwrap_or(id_part);
+    (clean, variant)
+}
+
+/// Resolves `"antigravity-acp/<model>[#variant]"` against `base_catalog` + ACP catalog.
+#[must_use]
+pub fn resolve_acp_catalog_model(
+    base_catalog: &Catalog,
+    discovered: &[ModelInfo],
+    reference: &str,
+) -> Option<ResolvedModel> {
+    let trimmed = reference.trim();
+    let suffix = trimmed.strip_prefix("antigravity-acp/")?;
+    let (clean_id, variant) = normalize_acp_model_id(suffix);
+
+    let mut overlay = Catalog::from_snapshot("{}").ok()?;
+    let provider = base_catalog
+        .provider(ACP_PROVIDER_ID)
+        .cloned()
+        .unwrap_or_else(acp_provider_info);
+    overlay.upsert_provider(provider);
+    overlay.upsert_provider_models(acp_catalog_models(discovered));
+
+    let normalized_ref = match variant {
+        Some(v) => format!("{ACP_PROVIDER_ID}/{clean_id}#{v}"),
+        None => format!("{ACP_PROVIDER_ID}/{clean_id}"),
+    };
+    if let Ok(resolved) = overlay.resolve(&normalized_ref) {
+        return Some(resolved);
+    }
+    let (base_id, tier) = split_acp_tier(clean_id);
+    let tiered_ref = match variant.or(tier) {
+        Some(v) => format!("{ACP_PROVIDER_ID}/{base_id}#{v}"),
+        None => format!("{ACP_PROVIDER_ID}/{base_id}"),
+    };
+    overlay.resolve(&tiered_ref).ok()
+}
+
+/// Computes `(configId, value)` pairs for `session/set_config_option` from a
+/// selected model id and optional variant against live ACP `configOptions`.
+#[must_use]
+pub fn select_acp_model_configs(
+    config_options: &[Value],
+    requested_model: &str,
+    requested_variant: Option<&str>,
+) -> Vec<(String, String)> {
+    let (clean_id, inline_var) = normalize_acp_model_id(requested_model);
+    let variant = requested_variant
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
+        .or(inline_var);
+
+    let mut changes = Vec::new();
+    if let Some(model_group) = find_option_group(config_options, &["model"]) {
+        let config_id = model_group
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("model")
+            .to_owned();
+        let current = model_group.get("currentValue").and_then(Value::as_str);
+        let options: Vec<&str> = model_group
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|o| o.get("value").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut candidates = Vec::new();
+        if let Some(var) = variant {
+            candidates.push(format!("{clean_id}-{var}"));
+        }
+        candidates.push(clean_id.to_owned());
+        candidates.push(format!("{clean_id}-high"));
+        candidates.push(format!("{clean_id}-medium"));
+        candidates.push(format!("{clean_id}-low"));
+
+        let chosen = if options.is_empty() {
+            Some(clean_id.to_owned())
+        } else {
+            candidates
+                .iter()
+                .find(|cand| options.iter().any(|opt| opt == cand))
+                .cloned()
+        };
+        if let Some(value) = chosen
+            && current != Some(value.as_str())
+        {
+            changes.push((config_id, value));
+        }
+    }
+
+    if let Some(var) = variant
+        && let Some(thought_group) = find_option_group(
+            config_options,
+            &["thought_level", "thinking_level", "reasoning_effort"],
+        )
+    {
+        let config_id = thought_group
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("thought_level")
+            .to_owned();
+        let current = thought_group.get("currentValue").and_then(Value::as_str);
+        let supported = thought_group
+            .get("options")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|o| o.get("value").and_then(Value::as_str) == Some(var))
+            });
+        if supported && current != Some(var) {
+            changes.push((config_id, var.to_owned()));
+        }
+    }
+
+    changes
+}
+
+/// Converts a model id + optional variant into a synthetic [`ResolvedModel`]
+/// when neither the static catalog nor builtins contain a dynamic id.
+#[must_use]
+pub fn fallback_resolved_model(model_id: &str, variant: Option<&str>) -> ResolvedModel {
+    let info = ModelInfo::default_for(ACP_PROVIDER_ID, model_id);
+    ResolvedModel {
+        provider: acp_provider_info(),
+        model: info,
+        variant: variant.map(|id| Variant {
+            id: id.to_owned(),
+            ..Variant::default()
+        }),
+        protocol: Protocol::Unsupported,
+        base_url: String::new(),
+        reference: match variant {
+            Some(v) => format!("{ACP_PROVIDER_ID}/{model_id}#{v}"),
+            None => format!("{ACP_PROVIDER_ID}/{model_id}"),
+        },
+    }
+}

@@ -128,6 +128,40 @@ async fn validate_selected_credential(
     Ok(())
 }
 
+fn model_exists(state: &AppState, model: &ModelRef) -> bool {
+    let Some(catalog) = state.catalog() else {
+        return true;
+    };
+    if catalog.model(&model.provider_id, &model.id).is_some() {
+        return true;
+    }
+    let reference = match model.variant.as_deref() {
+        Some(variant) => format!("{}/{}#{variant}", model.provider_id, model.id),
+        None => format!("{}/{}", model.provider_id, model.id),
+    };
+    if model.provider_id == "google"
+        && state.antigravity().is_some_and(|ag| {
+            ag.resolve_catalog_model(catalog.as_ref(), &reference)
+                .is_some()
+                || ag
+                    .antigravity_model_infos()
+                    .iter()
+                    .any(|m| m.id == model.id || m.model_id == model.id)
+        })
+    {
+        return true;
+    }
+    model.provider_id == oc_antigravity::acp::ACP_PROVIDER_ID
+        && state.antigravity_acp().is_some_and(|acp| {
+            acp.resolve_catalog_model(catalog.as_ref(), &reference)
+                .is_some()
+                || acp
+                    .acp_model_infos()
+                    .iter()
+                    .any(|m| m.id == model.id || m.model_id == model.id)
+        })
+}
+
 /// `POST /api/session/:sid/model`
 pub async fn select_model(
     Path(session_id): Path<String>,
@@ -144,26 +178,7 @@ pub async fn select_model(
         .map(str::trim)
         .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("default"))
         .map(str::to_owned);
-    if let Some(catalog) = state.catalog()
-        && catalog
-            .model(&body.model.provider_id, &body.model.id)
-            .is_none()
-        && !(body.model.provider_id == "google"
-            && state.antigravity().is_some_and(|ag| {
-                let reference = match body.model.variant.as_deref() {
-                    Some(variant) => {
-                        format!("{}/{}#{variant}", body.model.provider_id, body.model.id)
-                    }
-                    None => format!("{}/{}", body.model.provider_id, body.model.id),
-                };
-                ag.resolve_catalog_model(catalog.as_ref(), &reference)
-                    .is_some()
-                    || ag
-                        .antigravity_model_infos()
-                        .iter()
-                        .any(|m| m.id == body.model.id || m.model_id == body.model.id)
-            }))
-    {
+    if !model_exists(&state, &body.model) {
         return Err(ApiError::not_found(
             "ModelNotFoundError",
             format!(

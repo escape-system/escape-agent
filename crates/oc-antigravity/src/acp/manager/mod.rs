@@ -10,6 +10,7 @@
 mod attachments;
 mod auth_ops;
 mod handler;
+mod models;
 mod pool;
 mod session_ops;
 mod types;
@@ -69,6 +70,7 @@ pub struct AntigravityAcpManager {
     shared: Arc<SharedRouterState>,
     auth_state: Mutex<ActiveAuthState>,
     latest_usage: RwLock<Option<AntigravityUsageReport>>,
+    discovered_models: std::sync::RwLock<Vec<oc_llm::ModelInfo>>,
     pump_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -133,6 +135,7 @@ impl AntigravityAcpManager {
                 pending: None,
             }),
             latest_usage: RwLock::new(None),
+            discovered_models: std::sync::RwLock::new(Vec::new()),
             pump_task: Mutex::new(None),
         }
     }

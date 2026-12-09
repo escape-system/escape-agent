@@ -1,0 +1,175 @@
+//! ACP model catalog queries, dynamic `configOptions` discovery, and chat session
+//! model/thinking configuration for [`super::AntigravityAcpManager`].
+
+use std::path::Path;
+use std::sync::Arc;
+
+use oc_llm::{Catalog, ModelInfo, ProviderInfo, ResolvedModel};
+use serde_json::Value;
+
+use super::super::catalog::{
+    acp_catalog_models, acp_provider_info, normalize_acp_model_id, overlay_acp_catalog,
+    parse_acp_config_models, resolve_acp_catalog_model, select_acp_model_configs,
+};
+use super::super::error::{AcpError, Result};
+use super::super::session::DEFAULT_REQUEST_TIMEOUT;
+use super::AntigravityAcpManager;
+use super::types::AcpSessionSummary;
+
+impl AntigravityAcpManager {
+    /// Returns `true` when at least one isolated profile in the ACP pool has a
+    /// stored OAuth credential or ready API key.
+    #[must_use]
+    pub fn has_signed_in_profile(&self) -> bool {
+        self.list_profiles().iter().any(|snap| snap.signed_in)
+    }
+
+    /// Returns metadata for the `"antigravity-acp"` catalog provider.
+    #[must_use]
+    pub fn acp_provider_info(&self) -> ProviderInfo {
+        acp_provider_info()
+    }
+
+    /// Returns merged built-in and dynamically discovered ACP [`ModelInfo`] entries.
+    #[must_use]
+    pub fn acp_model_infos(&self) -> Vec<ModelInfo> {
+        let discovered = self
+            .discovered_models
+            .read()
+            .expect("acp discovered models lock")
+            .clone();
+        acp_catalog_models(&discovered)
+    }
+
+    /// Records model metadata advertised by a live ACP `session/new` or
+    /// `session/set_config_option` response.
+    pub fn record_discovered_config_options(&self, config_options: &[Value]) {
+        let parsed = parse_acp_config_models(config_options);
+        if parsed.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .discovered_models
+            .write()
+            .expect("acp discovered models lock");
+        *guard = parsed;
+    }
+
+    /// Inserts or refreshes `"antigravity-acp"` provider & models into `catalog`.
+    pub fn overlay_catalog(&self, catalog: &mut Catalog) {
+        let discovered = self
+            .discovered_models
+            .read()
+            .expect("acp discovered models lock")
+            .clone();
+        overlay_acp_catalog(catalog, &discovered);
+    }
+
+    /// Resolves `"antigravity-acp/<model>[#variant]"` against `base_catalog` + ACP catalog.
+    #[must_use]
+    pub fn resolve_catalog_model(
+        &self,
+        base_catalog: &Catalog,
+        reference: &str,
+    ) -> Option<ResolvedModel> {
+        let discovered = self
+            .discovered_models
+            .read()
+            .expect("acp discovered models lock")
+            .clone();
+        resolve_acp_catalog_model(base_catalog, &discovered, reference)
+    }
+
+    /// Explicitly sets `session/set_model` when the agent supports it.
+    pub async fn set_session_model(&self, session_id: &str, model_id: &str) -> Result<()> {
+        let client = self
+            .live
+            .lock()
+            .await
+            .as_ref()
+            .map(|l| Arc::clone(&l.client))
+            .ok_or(AcpError::Closed)?;
+        let _ = client
+            .set_model(session_id, model_id, DEFAULT_REQUEST_TIMEOUT)
+            .await?;
+        Ok(())
+    }
+
+    /// Ensures a usable ACP session rooted at `cwd`, records discovered models,
+    /// and applies the requested model & thinking variant configuration.
+    pub async fn prepare_chat_session(
+        &self,
+        cwd: &Path,
+        existing_acp_session_id: Option<&str>,
+        session_mode: Option<&str>,
+        model_id: &str,
+        variant: Option<&str>,
+        system_append: Option<&str>,
+    ) -> Result<(AcpSessionSummary, bool)> {
+        let existing_summary = if let Some(sid) = existing_acp_session_id {
+            let entry_opt = self.shared.sessions.read().await.get(sid).cloned();
+            if let Some(entry) = entry_opt
+                && !entry.broken
+                && entry.cwd == cwd
+                && self.ensure_connected(cwd).await.is_ok()
+            {
+                Some(AcpSessionSummary {
+                    session_id: sid.to_owned(),
+                    cwd: entry.cwd,
+                    mode_id: entry.mode_id,
+                    config_options: entry.config_options,
+                    broken: entry.broken,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let (mut summary, created_fresh) = match existing_summary {
+            Some(found) => (found, false),
+            None => (
+                self.new_session(cwd, session_mode, system_append).await?,
+                true,
+            ),
+        };
+
+        self.record_discovered_config_options(&summary.config_options);
+
+        let changes = select_acp_model_configs(&summary.config_options, model_id, variant);
+        if changes.is_empty() {
+            let has_model_opt = summary.config_options.iter().any(|opt| {
+                opt.get("id").and_then(Value::as_str) == Some("model")
+                    || opt.get("category").and_then(Value::as_str) == Some("model")
+            });
+            if !has_model_opt {
+                let (clean_id, _) = normalize_acp_model_id(model_id);
+                if let Err(err) = self.set_session_model(&summary.session_id, clean_id).await {
+                    tracing::debug!(error = %err, model = %clean_id, "session/set_model skipped");
+                }
+            }
+        } else {
+            for (config_id, value) in changes {
+                match self
+                    .set_session_config(&summary.session_id, &config_id, &value)
+                    .await
+                {
+                    Ok(updated) => summary = updated,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            session_id = %summary.session_id,
+                            config_id = %config_id,
+                            value = %value,
+                            "failed to apply ACP session config option"
+                        );
+                    }
+                }
+            }
+            self.record_discovered_config_options(&summary.config_options);
+        }
+
+        Ok((summary, created_fresh))
+    }
+}

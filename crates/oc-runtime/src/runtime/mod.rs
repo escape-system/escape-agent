@@ -18,9 +18,10 @@ mod traits;
 
 pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
 pub use traits::{
-    EditDiagnosticsHook, EventSink, LlmClientAdapter, ModelClient, PermissionAsk,
-    PermissionDecision, PermissionHandler, PostEditDiagnostics, RuntimeConfig, RuntimeError,
-    ScribeError, ScribeFuture, ScribeModel, ToolProvider,
+    EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
+    HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
+    ModelClient, PermissionAsk, PermissionDecision, PermissionHandler, PostEditDiagnostics,
+    RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, ToolProvider,
 };
 
 /// Runtime handle. Cloning is cheap and shares the actor map.
@@ -92,6 +93,7 @@ pub(crate) struct Inner {
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn ToolProvider>>>,
     pub(crate) edit_diagnostics: Mutex<Option<Arc<dyn EditDiagnosticsHook>>>,
     pub(crate) semantic_oracle: Mutex<Option<Arc<dyn SemanticPrecisionOracle>>>,
+    pub(crate) harness_turn: Mutex<Option<Arc<dyn HarnessTurnHook>>>,
     pub(crate) lanes: Mutex<Option<Arc<oc_lanes::LaneService>>>,
     pub(crate) subagents: Mutex<crate::subagent::SubagentState>,
     /// Recent model-level provider failures, shared by the spawn chooser (skips)
@@ -135,6 +137,7 @@ impl Runtime {
                 tool_providers: Mutex::new(Vec::new()),
                 edit_diagnostics: Mutex::new(None),
                 semantic_oracle: Mutex::new(None),
+                harness_turn: Mutex::new(None),
                 lanes: Mutex::new(None),
                 subagents: Mutex::new(crate::subagent::SubagentState::default()),
                 model_health: oc_llm::ModelHealth::new(),
@@ -279,6 +282,28 @@ impl Runtime {
             .semantic_oracle
             .lock()
             .expect("semantic oracle slot")
+            .clone()
+    }
+
+    /// Attach a host external-harness turn runner (e.g. ToS-safe Antigravity ACP).
+    #[must_use]
+    pub fn with_harness_turn(self, hook: Arc<dyn HarnessTurnHook>) -> Self {
+        *self.inner.harness_turn.lock().expect("harness turn slot") = Some(hook);
+        self
+    }
+
+    /// Set or replace the external-harness turn runner after construction.
+    pub fn set_harness_turn_hook(&self, hook: Arc<dyn HarnessTurnHook>) {
+        *self.inner.harness_turn.lock().expect("harness turn slot") = Some(hook);
+    }
+
+    /// The attached external-harness turn runner, if any.
+    #[must_use]
+    pub fn harness_turn(&self) -> Option<Arc<dyn HarnessTurnHook>> {
+        self.inner
+            .harness_turn
+            .lock()
+            .expect("harness turn slot")
             .clone()
     }
 

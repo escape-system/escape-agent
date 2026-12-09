@@ -147,6 +147,12 @@ pub(super) async fn auth_start(
         .start_auth(body.method, body.api_key)
         .await
         .map_err(|e| map_acp_error(&e))?;
+    if !body.method.uses_browser() {
+        state.publish(oc_types::EventEnvelope::now(
+            "models-dev.refreshed",
+            json!({}),
+        ));
+    }
     Ok(Json(DataEnvelope::new(json!(flow))))
 }
 
@@ -170,6 +176,10 @@ pub(super) async fn auth_code(
         .submit_auth_code(&body.code)
         .await
         .map_err(|e| map_acp_error(&e))?;
+    state.publish(oc_types::EventEnvelope::now(
+        "models-dev.refreshed",
+        json!({}),
+    ));
     Ok(Json(DataEnvelope::new(json!(flow))))
 }
 
@@ -184,6 +194,10 @@ pub(super) async fn auth_callback(
         .complete_auth_callback(&body.url)
         .await
         .map_err(|e| map_acp_error(&e))?;
+    state.publish(oc_types::EventEnvelope::now(
+        "models-dev.refreshed",
+        json!({}),
+    ));
     Ok(Json(DataEnvelope::new(json!(flow))))
 }
 
@@ -198,6 +212,10 @@ pub(super) async fn auth_cancel(State(state): State<AppState>) -> Result<Respons
 pub(super) async fn auth_logout(State(state): State<AppState>) -> Result<Response, ErrorResponse> {
     let acp = require_acp(&state)?;
     acp.logout().await.map_err(|e| map_acp_error(&e))?;
+    state.publish(oc_types::EventEnvelope::now(
+        "models-dev.refreshed",
+        json!({}),
+    ));
     Ok(no_content())
 }
 

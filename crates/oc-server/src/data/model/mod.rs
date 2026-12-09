@@ -133,6 +133,10 @@ pub async fn default_model(
                 && let Some(resolved) = ag.resolve_catalog_model(catalog.as_ref(), &reference)
             {
                 resolved
+            } else if let Some(acp) = state.antigravity_acp()
+                && let Some(resolved) = acp.resolve_catalog_model(catalog.as_ref(), &reference)
+            {
+                resolved
             } else {
                 return Err(ErrorResponse::from(resolve_error(&error)));
             }
@@ -185,7 +189,14 @@ pub async fn provider(
     let catalog = require_catalog(&state)?;
     let resolved = location::resolve(&state, &headers, None, params.first("location[directory]"));
     let available = available_provider_ids(&state, catalog.as_ref()).await;
-    let provider = catalog.provider(&id).filter(|_| available.contains(&id));
+    let synthesized_acp = (id == oc_antigravity::acp::ACP_PROVIDER_ID && available.contains(&id))
+        .then(|| state.antigravity_acp().map(|acp| acp.acp_provider_info()))
+        .flatten();
+    let provider = catalog
+        .provider(&id)
+        .filter(|_| available.contains(&id))
+        .cloned()
+        .or(synthesized_acp);
     let Some(provider) = provider else {
         return Err(ApiError::not_found(
             "ProviderNotFoundError",
@@ -194,10 +205,7 @@ pub async fn provider(
         .with("providerID", json!(id))
         .into());
     };
-    Ok(Json(LocationEnvelope::new(
-        resolved.reference(),
-        provider.clone(),
-    )))
+    Ok(Json(LocationEnvelope::new(resolved.reference(), provider)))
 }
 
 fn model_not_found(provider: &str, model: &str, message: String) -> ApiError {

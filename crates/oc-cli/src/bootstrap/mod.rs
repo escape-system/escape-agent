@@ -98,6 +98,7 @@ pub(crate) async fn open_services(
     let antigravity =
         open_legacy_antigravity(&store, &mut catalog, config.as_ref(), directory).await;
     let antigravity_acp = Arc::new(crate::antigravity_cmd::acp::build_acp_manager(directory));
+    antigravity_acp.overlay_catalog(&mut catalog);
 
     let catalog = std::sync::Arc::new(oc_llm::CatalogCell::new(catalog));
     oc_alloc::purge_idle_memory();
@@ -234,6 +235,11 @@ pub(crate) async fn attach_runtime(
         permissions: broker.clone(),
     });
     runtime = runtime
+        .with_harness_turn(Arc::new(
+            oc_server::data::antigravity_acp::AntigravityAcpTurnHook::new(Arc::clone(
+                &extensions.antigravity_acp,
+            )),
+        ))
         .with_lanes(Arc::clone(&extensions.lanes))
         .with_edit_diagnostics(Arc::new(
             oc_server::data::lsp_tools::LspEditDiagnosticsHook::new(Arc::clone(&extensions.lsp)),

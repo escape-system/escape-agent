@@ -1126,7 +1126,10 @@ fn validate_model_refs(
         let resolved = catalog.resolve(reference).is_ok()
             || state
                 .antigravity()
-                .is_some_and(|service| service.resolve_catalog_model(catalog, reference).is_some());
+                .is_some_and(|service| service.resolve_catalog_model(catalog, reference).is_some())
+            || state
+                .antigravity_acp()
+                .is_some_and(|acp| acp.resolve_catalog_model(catalog, reference).is_some());
         if !resolved {
             // docs/02-protocol.md and docs/14-config-permissions.md freeze this
             // as `400 InvalidRequestError`; the status table has no 422.

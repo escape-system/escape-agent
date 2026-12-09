@@ -280,6 +280,11 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
 
     if (!event.location) {
       if (event.type === "config.updated" || event.type === "agent.updated") bootstrap.refetch()
+      if (event.type === "models-dev.refreshed") {
+        data.location.provider.invalidate()
+        data.location.model.invalidate()
+        void Promise.all([data.location.provider.sync(), data.location.model.sync()])
+      }
 
       return
     }

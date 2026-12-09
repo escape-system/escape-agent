@@ -99,6 +99,127 @@ pub trait EditDiagnosticsHook: Send + Sync {
     async fn after_edit(&self, root: &std::path::Path, files: &[String]) -> PostEditDiagnostics;
 }
 
+/// Lifecycle state of a tool invocation executed inside an external agent harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarnessToolStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+}
+
+/// Binary attachment forwarded from the user's chat prompt to an external harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessAttachment {
+    pub data: String,
+    pub mime_type: String,
+    pub filename: Option<String>,
+}
+
+/// Streaming events emitted by a [`HarnessTurnHook`] while driving a turn.
+#[derive(Debug, Clone)]
+pub enum HarnessStreamEvent {
+    TextDelta(String),
+    TextEnd(String),
+    ReasoningDelta(String),
+    ReasoningEnd,
+    ToolCallStart {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolCallUpdate {
+        id: String,
+        status: HarnessToolStatus,
+        name: Option<String>,
+        input: Option<serde_json::Value>,
+        output: Option<String>,
+        error: Option<String>,
+        metadata: Option<serde_json::Value>,
+    },
+    Usage {
+        input: i64,
+        output: i64,
+        reasoning: i64,
+        cache_read: i64,
+        cost: f64,
+    },
+}
+
+/// Inputs passed to a [`HarnessTurnHook`] when a session model delegates full turns
+/// to an official external agent runtime (such as Antigravity `agy acp`).
+#[derive(Clone)]
+pub struct HarnessTurnRequest {
+    pub session_id: String,
+    pub assistant_message_id: String,
+    pub directory: String,
+    pub agent_id: String,
+    pub model: oc_types::ModelRef,
+    pub resolved_model: oc_llm::ResolvedModel,
+    pub prompt_text: String,
+    pub attachments: Vec<HarnessAttachment>,
+    pub transcript_summary: Option<String>,
+    pub system_append: Option<String>,
+    pub acp_session_id: Option<String>,
+    pub permissions: Arc<dyn PermissionHandler>,
+    pub permission_auto_allow: bool,
+}
+
+impl std::fmt::Debug for HarnessTurnRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HarnessTurnRequest")
+            .field("session_id", &self.session_id)
+            .field("agent_id", &self.agent_id)
+            .field("model", &self.model)
+            .field("acp_session_id", &self.acp_session_id)
+            .field("permission_auto_allow", &self.permission_auto_allow)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Final outcome returned when [`HarnessTurnHook::run_turn`] finishes or cancels.
+#[derive(Debug, Clone)]
+pub struct HarnessTurnOutcome {
+    pub acp_session_id: Option<String>,
+    pub interrupted: bool,
+    pub finish: oc_types::message::FinishReason,
+    pub raw_finish: Option<String>,
+    pub error: Option<StructuredError>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cost: f64,
+}
+
+pub use tokio_util::sync::CancellationToken as HarnessCancelToken;
+
+/// Optional host hook delegating full agentic turns for external harness
+/// providers (ToS-safe ACP mode) without running the built-in HTTP step loop.
+#[async_trait::async_trait]
+pub trait HarnessTurnHook: Send + Sync {
+    /// Returns `true` when `model` should delegate turns through this hook.
+    fn handles(&self, model: &oc_types::ModelRef) -> bool;
+
+    /// Resolves a model reference dynamically when absent from the static catalog.
+    fn resolve_model(
+        &self,
+        _catalog: &oc_llm::Catalog,
+        _reference: &str,
+    ) -> Option<oc_llm::ResolvedModel> {
+        None
+    }
+
+    /// Executes one full conversational turn and streams normalized updates.
+    async fn run_turn(
+        &self,
+        request: HarnessTurnRequest,
+        cancel: HarnessCancelToken,
+        events: tokio::sync::mpsc::UnboundedSender<HarnessStreamEvent>,
+    ) -> HarnessTurnOutcome;
+}
+
 /// Boxed future returned by [`ScribeModel`].
 pub type ScribeFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 

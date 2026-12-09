@@ -9,6 +9,7 @@
 //! See `docs/31-antigravity-acp.md` for the architecture decision.
 
 pub mod archive;
+pub mod catalog;
 pub mod client;
 pub mod discovery;
 pub mod edit_location;
@@ -24,6 +25,11 @@ pub mod session;
 pub mod usage;
 
 pub use archive::{ArchiveFormat, ExpectedDigest, extract_archive, sha256_hex, sha512_hex};
+pub use catalog::{
+    ACP_PROVIDER_ID, ACP_PROVIDER_NAME, acp_catalog_models, acp_provider_info,
+    fallback_resolved_model, normalize_acp_model_id, overlay_acp_catalog, parse_acp_config_models,
+    resolve_acp_catalog_model, select_acp_model_configs,
+};
 pub use client::{AcpClientHandler, AutoApproveClient, DenyAllClient, confine_path, slice_lines};
 pub use discovery::{
     AntigravityRuntime, MIN_RUNTIME, RECOMMENDED_RUNTIME, RuntimeDiscovery, RuntimeSource,

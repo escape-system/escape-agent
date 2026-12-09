@@ -196,7 +196,7 @@ impl Runtime {
         Ok(())
     }
 
-    async fn fail_step(
+    pub(super) async fn fail_step(
         &self,
         session: &str,
         turn: &ResolvedTurn,
@@ -1140,7 +1140,7 @@ impl Runtime {
     /// event only goes out once that write succeeded. Nothing is reordered on the
     /// wire: the caller emits `session.text.started`/`session.text.delta`/… after
     /// this returns, exactly as before.
-    async fn mark_streamed(
+    pub(super) async fn mark_streamed(
         &self,
         session: &str,
         turn: &ResolvedTurn,
@@ -1162,7 +1162,7 @@ impl Runtime {
         .await
     }
 
-    async fn close_text(
+    pub(super) async fn close_text(
         &self,
         session: &str,
         turn: &ResolvedTurn,
@@ -1186,7 +1186,7 @@ impl Runtime {
         .await
     }
 
-    async fn close_reasoning(
+    pub(super) async fn close_reasoning(
         &self,
         session: &str,
         turn: &ResolvedTurn,

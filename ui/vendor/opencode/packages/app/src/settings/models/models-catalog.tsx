@@ -185,7 +185,10 @@ export const ModelsCatalogColumn: Component<{
                     <Icon name="chevron-down" size="small" classList={{ collapsed: !props.expanded(group.providerID) }} />
                   </span>
                   <span class="settings-models-group-label">
-                    <ProviderIcon id={group.providerID} class="size-4 shrink-0" />
+                    <ProviderIcon
+                      id={group.providerID === "antigravity-acp" ? "google" : group.providerID}
+                      class="size-4 shrink-0"
+                    />
                     <bdi class="settings-models-group-title">{group.providerID}</bdi>
                     <span class="text-12-regular text-v2-text-text-faint">
                       {language.t("settings.models.catalog.count", { count: group.models.length })}

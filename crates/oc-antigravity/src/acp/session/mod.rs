@@ -403,6 +403,25 @@ impl AcpClient {
             .await
     }
 
+    /// Sets the active model directly via `session/set_model` when supported.
+    pub async fn set_model(
+        &self,
+        session_id: &str,
+        model_id: &str,
+        timeout: Duration,
+    ) -> Result<Value> {
+        self.connection
+            .request(
+                "session/set_model",
+                Some(json!({
+                    "sessionId": session_id,
+                    "modelId": model_id,
+                })),
+                timeout,
+            )
+            .await
+    }
+
     /// The raw connection for methods not wrapped above.
     #[must_use]
     pub fn connection(&self) -> &AcpConnection {

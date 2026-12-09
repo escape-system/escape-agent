@@ -1,5 +1,5 @@
 diff -ruN a/packages/app/src/new-session/composer-adapter.ts b/packages/app/src/new-session/composer-adapter.ts
---- a/packages/app/src/new-session/composer-adapter.ts	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/new-session/composer-adapter.ts	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/new-session/composer-adapter.ts	2026-12-09 17:14:40.450854498 +0300
 @@ -17,6 +17,8 @@
  import { SessionRouteKey, SessionStateKey } from "@/runtime/server/scope"
@@ -27,7 +27,7 @@ diff -ruN a/packages/app/src/new-session/composer-adapter.ts b/packages/app/src/
          return run()
        }
 diff -ruN a/packages/app/src/new-session/view.tsx b/packages/app/src/new-session/view.tsx
---- a/packages/app/src/new-session/view.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/new-session/view.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/new-session/view.tsx	2026-12-09 17:14:40.433854313 +0300
 @@ -38,6 +38,7 @@
  import { NewSessionBrickBreaker } from "./brick-breaker"
@@ -49,8 +49,19 @@ diff -ruN a/packages/app/src/new-session/view.tsx b/packages/app/src/new-session
                  <div class="relative z-10">
                    <Composer model={props.composer} />
                  </div>
+diff -ruN a/packages/app/src/providers/catalog/order.ts b/packages/app/src/providers/catalog/order.ts
+--- a/packages/app/src/providers/catalog/order.ts	2026-12-07 13:39:33.000000000 +0300
++++ b/packages/app/src/providers/catalog/order.ts	2026-12-09 21:44:37.094431868 +0300
+@@ -4,6 +4,7 @@
+   "anthropic",
+   "github-copilot",
+   "openai",
++  "antigravity-acp",
+   "google",
+   "openrouter",
+   "nous",
 diff -ruN a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/en.ts
---- a/packages/app/src/runtime/i18n/en.ts	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/runtime/i18n/en.ts	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/runtime/i18n/en.ts	2026-12-09 16:30:04.125197489 +0300
 @@ -1660,6 +1660,30 @@
    "composer.key.active": "Active",
@@ -211,7 +222,7 @@ diff -ruN a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runti
 +  return (key: ExtKey, params?: Record<string, string | number>) => formatExt(language.locale(), key, params)
 +}
 diff -ruN a/packages/app/src/runtime/i18n/tr.ts b/packages/app/src/runtime/i18n/tr.ts
---- a/packages/app/src/runtime/i18n/tr.ts	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/runtime/i18n/tr.ts	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/runtime/i18n/tr.ts	2026-12-09 16:30:04.155197827 +0300
 @@ -1272,4 +1272,28 @@
    "composer.key.active": "Aktif",
@@ -242,6 +253,21 @@ diff -ruN a/packages/app/src/runtime/i18n/tr.ts b/packages/app/src/runtime/i18n/
 +  "settings.providers.acp.submitCode": "Gönder",
 +  "settings.providers.acp.sessions": "{{count}} aktif ACP oturumu",
  } satisfies Partial<Record<Keys, string>>
+diff -ruN a/packages/app/src/runtime/server/sync.tsx b/packages/app/src/runtime/server/sync.tsx
+--- a/packages/app/src/runtime/server/sync.tsx	2026-12-07 13:39:33.000000000 +0300
++++ b/packages/app/src/runtime/server/sync.tsx	2026-12-09 21:45:00.136890872 +0300
+@@ -280,6 +280,11 @@
+ 
+     if (!event.location) {
+       if (event.type === "config.updated" || event.type === "agent.updated") bootstrap.refetch()
++      if (event.type === "models-dev.refreshed") {
++        data.location.provider.invalidate()
++        data.location.model.invalidate()
++        void Promise.all([data.location.provider.sync(), data.location.model.sync()])
++      }
+ 
+       return
+     }
 diff -ruN a/packages/app/src/session/agent-panels/subagent-tree-row.tsx b/packages/app/src/session/agent-panels/subagent-tree-row.tsx
 --- a/packages/app/src/session/agent-panels/subagent-tree-row.tsx	1970-01-01 02:00:00.000000000 +0200
 +++ b/packages/app/src/session/agent-panels/subagent-tree-row.tsx	2026-12-09 17:14:17.599605486 +0300
@@ -410,7 +436,7 @@ diff -ruN a/packages/app/src/session/agent-panels/subagent-tree-row.tsx b/packag
 +  )
 +}
 diff -ruN a/packages/app/src/session/agent-panels/subagent-tree.tsx b/packages/app/src/session/agent-panels/subagent-tree.tsx
---- a/packages/app/src/session/agent-panels/subagent-tree.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/session/agent-panels/subagent-tree.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/session/agent-panels/subagent-tree.tsx	2026-12-09 17:14:40.469854705 +0300
 @@ -1,12 +1,15 @@
  import { Icon } from "@opencode/ui/icon"
@@ -1046,7 +1072,7 @@ diff -ruN a/packages/app/src/session/composer/active-region.tsx b/packages/app/s
 +  )
 +}
 diff -ruN a/packages/app/src/session/composer/region.tsx b/packages/app/src/session/composer/region.tsx
---- a/packages/app/src/session/composer/region.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/session/composer/region.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/session/composer/region.tsx	2026-12-09 17:14:58.831054961 +0300
 @@ -1,13 +1,10 @@
  import type { SessionUserActions } from "@opencode/session-ui/message"
@@ -1846,7 +1872,7 @@ diff -ruN a/packages/app/src/session/composer/session-flags-control.tsx b/packag
 +  )
 +}
 diff -ruN a/packages/app/src/session/requests/session-permission-dock.tsx b/packages/app/src/session/requests/session-permission-dock.tsx
---- a/packages/app/src/session/requests/session-permission-dock.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/session/requests/session-permission-dock.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/session/requests/session-permission-dock.tsx	2026-12-09 16:30:04.099197196 +0300
 @@ -21,6 +21,16 @@
      return value
@@ -1894,8 +1920,8 @@ diff -ruN a/packages/app/src/session/requests/session-permission-dock.tsx b/pack
            <span data-slot="permission-spacer" aria-hidden="true" />
 diff -ruN a/packages/app/src/settings/models/models-catalog.tsx b/packages/app/src/settings/models/models-catalog.tsx
 --- a/packages/app/src/settings/models/models-catalog.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ b/packages/app/src/settings/models/models-catalog.tsx	2026-12-09 17:16:02.784753582 +0300
-@@ -0,0 +1,207 @@
++++ b/packages/app/src/settings/models/models-catalog.tsx	2026-12-09 21:44:37.110432024 +0300
+@@ -0,0 +1,210 @@
 +import { For, Show, type Component } from "solid-js"
 +import { Button } from "@opencode/ui/button"
 +import { Icon } from "@opencode/ui/icon"
@@ -2083,7 +2109,10 @@ diff -ruN a/packages/app/src/settings/models/models-catalog.tsx b/packages/app/s
 +                    <Icon name="chevron-down" size="small" classList={{ collapsed: !props.expanded(group.providerID) }} />
 +                  </span>
 +                  <span class="settings-models-group-label">
-+                    <ProviderIcon id={group.providerID} class="size-4 shrink-0" />
++                    <ProviderIcon
++                      id={group.providerID === "antigravity-acp" ? "google" : group.providerID}
++                      class="size-4 shrink-0"
++                    />
 +                    <bdi class="settings-models-group-title">{group.providerID}</bdi>
 +                    <span class="text-12-regular text-v2-text-text-faint">
 +                      {language.t("settings.models.catalog.count", { count: group.models.length })}
@@ -2951,7 +2980,7 @@ diff -ruN a/packages/app/src/settings/models/models-policy.tsx b/packages/app/sr
 +  )
 +}
 diff -ruN a/packages/app/src/settings/models/models.tsx b/packages/app/src/settings/models/models.tsx
---- a/packages/app/src/settings/models/models.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/settings/models/models.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/settings/models/models.tsx	2026-12-09 17:16:02.840754195 +0300
 @@ -1,28 +1,10 @@
 -import {
@@ -6394,7 +6423,7 @@ diff -ruN a/packages/app/src/settings/providers/popular-list.tsx b/packages/app/
 +  )
 +}
 diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src/settings/providers/providers.tsx
---- a/packages/app/src/settings/providers/providers.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/settings/providers/providers.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/settings/providers/providers.tsx	2026-12-09 20:56:56.227740652 +0300
 @@ -2,8 +2,7 @@
  import { Badge } from "@opencode/ui/badge"
@@ -6724,7 +6753,7 @@ diff -ruN a/packages/app/src/settings/providers/providers.tsx b/packages/app/src
      </>
    )
 diff -ruN a/packages/app/src/settings/quotas/quotas.tsx b/packages/app/src/settings/quotas/quotas.tsx
---- a/packages/app/src/settings/quotas/quotas.tsx	2026-12-07 14:15:42.000000000 +0300
+--- a/packages/app/src/settings/quotas/quotas.tsx	2026-12-07 13:39:33.000000000 +0300
 +++ b/packages/app/src/settings/quotas/quotas.tsx	2026-12-09 16:30:04.064196802 +0300
 @@ -725,7 +725,10 @@
          <span class={`shrink-0 text-v2-icon-icon-muted transition-transform ${open() ? "rotate-90" : ""}`}>
