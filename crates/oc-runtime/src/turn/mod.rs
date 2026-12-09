@@ -17,6 +17,7 @@ mod assistant;
 pub(crate) mod budget;
 mod compaction;
 mod finalize;
+mod mcp_bridge;
 mod permissions;
 mod pressure;
 mod repetition;
@@ -33,7 +34,9 @@ mod tools;
 mod types;
 mod verify;
 
+pub use permissions::tool_action;
 pub(crate) use pressure::ContextPressure;
+pub use session::is_complex_root_restricted_tool;
 pub(crate) use tools::report_tool_progress;
 pub(crate) use types::{PendingToolCall, ToolOutcome};
 

@@ -163,7 +163,9 @@ impl Runtime {
     }
 }
 
-pub(super) fn tool_action(name: &str) -> &str {
+/// Maps a runtime tool name to the coarse permission rule category (`edit`, `subagent`, `read`, `lane`, ...).
+#[must_use]
+pub fn tool_action(name: &str) -> &str {
     match name {
         "write" | "edit" | "patch" | "symbol_edit" => "edit",
         "subagent" => "subagent",

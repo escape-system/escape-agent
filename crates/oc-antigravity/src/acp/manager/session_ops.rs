@@ -24,7 +24,9 @@ use super::super::protocol::{
 use super::super::session::{AcpClient, DEFAULT_REQUEST_TIMEOUT};
 use super::attachments::prepare_prompt_blocks;
 use super::handler::{PendingPermissionKind, PendingQuestionKind, SessionEntry};
-use super::types::{AcpManagerEvent, AcpPromptOutcome, AcpSessionSummary, PromptAttachment};
+use super::types::{
+    AcpManagerEvent, AcpPromptOutcome, AcpSessionPolicy, AcpSessionSummary, PromptAttachment,
+};
 use super::{AntigravityAcpManager, CONNECT_TIMEOUT};
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -38,14 +40,36 @@ impl AntigravityAcpManager {
         mode_id: Option<&str>,
         system_prompt_append: Option<&str>,
     ) -> Result<AcpSessionSummary> {
+        self.new_session_with_policy(
+            cwd,
+            mode_id,
+            system_prompt_append,
+            AcpSessionPolicy::default(),
+        )
+        .await
+    }
+
+    /// Opens a new isolated ACP session with explicit runtime policy & MCP bridge binding.
+    pub async fn new_session_with_policy(
+        &self,
+        cwd: &Path,
+        mode_id: Option<&str>,
+        system_prompt_append: Option<&str>,
+        policy: AcpSessionPolicy,
+    ) -> Result<AcpSessionSummary> {
         let abs_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         let client = self.ensure_connected(&abs_cwd).await?;
         let init = client.initialize_response().clone();
-        let mcp_servers = self.build_session_mcp_servers(&abs_cwd).await;
+        let mcp_servers = self.build_session_mcp_servers(&abs_cwd, &policy).await;
+        let normalized_append = system_prompt_append
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
         let meta = AntigravityProfile::session_meta(
-            system_prompt_append,
+            normalized_append.as_deref(),
             client.capabilities().can_append_system_prompt(),
         );
+        let system_prompt_appended = meta.is_some();
         let resp = client
             .new_session_with_meta(&abs_cwd, mcp_servers, meta, CONNECT_TIMEOUT)
             .await?;
@@ -53,23 +77,21 @@ impl AntigravityAcpManager {
         Self::apply_wire_mode(&client, &resp.session_id, requested_mode, &init).await;
 
         let config_options = extract_config_options(resp.config_options.as_ref());
-        let summary = AcpSessionSummary {
-            session_id: resp.session_id.clone(),
-            cwd: abs_cwd.clone(),
+        let entry = SessionEntry {
+            cwd: abs_cwd,
             mode_id: requested_mode.to_owned(),
-            config_options: config_options.clone(),
+            system_prompt_append: normalized_append,
+            config_options,
             broken: false,
+            policy,
+            system_prompt_appended,
         };
-        self.shared.sessions.write().await.insert(
-            resp.session_id,
-            SessionEntry {
-                cwd: abs_cwd,
-                mode_id: requested_mode.to_owned(),
-                system_prompt_append: system_prompt_append.map(str::to_owned),
-                config_options,
-                broken: false,
-            },
-        );
+        let summary = entry.summary(&resp.session_id);
+        self.shared
+            .sessions
+            .write()
+            .await
+            .insert(resp.session_id, entry);
         Ok(summary)
     }
 
@@ -85,7 +107,7 @@ impl AntigravityAcpManager {
             .await;
     }
 
-    async fn build_session_mcp_servers(&self, cwd: &Path) -> Vec<Value> {
+    async fn build_session_mcp_servers(&self, cwd: &Path, policy: &AcpSessionPolicy) -> Vec<Value> {
         let Some(exe) = &self.config.mcp_bridge_exe else {
             return Vec::new();
         };
@@ -93,11 +115,41 @@ impl AntigravityAcpManager {
         let log_file = profile.acp_dir.join("acp.log");
         wait_for_profile_mcp_servers(&profile.gemini_home, &log_file, MCP_SETTLE_TIMEOUT).await;
         let profile_names: BTreeSet<String> = read_profile_mcp_names(&profile.gemini_home);
+
+        let mut args = vec!["mcp".to_owned(), "-C".to_owned(), cwd.display().to_string()];
+        if policy.restrict_direct_tools {
+            args.push("--no-direct-tools".to_owned());
+        }
+        if let Some(opencode_sid) = &policy.opencode_session_id {
+            args.push("--session".to_owned());
+            args.push(opencode_sid.clone());
+        }
+        let mut env: Vec<Value> = Vec::new();
+        if let Some(bridge) = self.mcp_bridge() {
+            if let Some(path) = bridge.bridge_file {
+                args.push("--bridge-file".to_owned());
+                args.push(path.display().to_string());
+            } else if let Some(url) = bridge.server_url {
+                args.push("--server-url".to_owned());
+                args.push(url);
+                if let Some(token) = bridge.bearer_token {
+                    env.push(json!({
+                        "name": "OPENCODE_MCP_BRIDGE_TOKEN",
+                        "value": token,
+                    }));
+                }
+            }
+        }
+        let server_name = if policy.restrict_direct_tools {
+            "escape-agent-orchestrator"
+        } else {
+            "escape-agent"
+        };
         let raw_servers = vec![json!({
-            "name": "escape-agent",
+            "name": server_name,
             "command": exe.display().to_string(),
-            "args": ["mcp", "-C", cwd.display().to_string()],
-            "env": []
+            "args": args,
+            "env": env,
         })];
         filter_duplicate_mcp_servers(raw_servers, &profile_names)
     }
@@ -115,13 +167,7 @@ impl AntigravityAcpManager {
             )));
         };
         mode_id.clone_into(&mut entry.mode_id);
-        Ok(AcpSessionSummary {
-            session_id: session_id.to_owned(),
-            cwd: entry.cwd.clone(),
-            mode_id: entry.mode_id.clone(),
-            config_options: entry.config_options.clone(),
-            broken: entry.broken,
-        })
+        Ok(entry.summary(session_id))
     }
 
     /// Sets an ACP session config option (`model`, `thought_level`, ...) on the live runtime.
@@ -153,13 +199,7 @@ impl AntigravityAcpManager {
         if !new_opts.is_empty() {
             entry.config_options = new_opts;
         }
-        Ok(AcpSessionSummary {
-            session_id: session_id.to_owned(),
-            cwd: entry.cwd.clone(),
-            mode_id: entry.mode_id.clone(),
-            config_options: entry.config_options.clone(),
-            broken: entry.broken,
-        })
+        Ok(entry.summary(session_id))
     }
 
     /// Lists sessions tracked locally plus `session/list` entries when advertised.
@@ -327,6 +367,12 @@ impl AntigravityAcpManager {
             .ok_or(AcpError::Closed)?;
         let blocks = prepare_prompt_blocks(client.capabilities(), text, attachments)?;
         let baseline = PromptOutcomeBaseline::capture(&self.profile().gemini_home, &effective_id);
+        *self
+            .shared
+            .active_turn_session_id
+            .write()
+            .expect("active acp session lock") = Some(effective_id.clone());
+        let _active_turn_guard = ActiveTurnGuard(&self.shared.active_turn_session_id);
         let resp: PromptResponse = match client.prompt(&effective_id, blocks, PROMPT_TIMEOUT).await
         {
             Ok(resp) => resp,
@@ -397,10 +443,11 @@ impl AntigravityAcpManager {
             return Ok((session_id.to_owned(), false));
         }
         let fresh = self
-            .new_session(
+            .new_session_with_policy(
                 &entry.cwd,
                 Some(&entry.mode_id),
                 entry.system_prompt_append.as_deref(),
+                entry.policy,
             )
             .await?;
         let _ = self.close_session(session_id).await;
@@ -417,6 +464,14 @@ impl AntigravityAcpManager {
             .map(|l| Arc::clone(&l.client))
             .ok_or(AcpError::Closed)?;
         client.cancel(session_id).await
+    }
+}
+
+struct ActiveTurnGuard<'a>(&'a std::sync::RwLock<Option<String>>);
+
+impl Drop for ActiveTurnGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.write().expect("active acp session lock") = None;
     }
 }
 

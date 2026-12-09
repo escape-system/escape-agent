@@ -163,6 +163,10 @@ pub struct HarnessTurnRequest {
     pub acp_session_id: Option<String>,
     pub permissions: Arc<dyn PermissionHandler>,
     pub permission_auto_allow: bool,
+    pub orchestration_auto_allow: bool,
+    pub flags: oc_config::SessionFlags,
+    pub restricts_root_tools: bool,
+    pub policy_signature: String,
 }
 
 impl std::fmt::Debug for HarnessTurnRequest {

@@ -14,7 +14,7 @@ use super::super::catalog::{
 use super::super::error::{AcpError, Result};
 use super::super::session::DEFAULT_REQUEST_TIMEOUT;
 use super::AntigravityAcpManager;
-use super::types::AcpSessionSummary;
+use super::types::{AcpSessionPolicy, AcpSessionSummary};
 
 impl AntigravityAcpManager {
     /// Returns `true` when at least one isolated profile in the ACP pool has a
@@ -106,20 +106,52 @@ impl AntigravityAcpManager {
         variant: Option<&str>,
         system_append: Option<&str>,
     ) -> Result<(AcpSessionSummary, bool)> {
+        self.prepare_chat_session_with_policy(
+            cwd,
+            existing_acp_session_id,
+            session_mode,
+            model_id,
+            variant,
+            system_append,
+            AcpSessionPolicy::default(),
+        )
+        .await
+    }
+
+    /// Ensures a usable ACP session rooted at `cwd` matching `system_append` and `policy`.
+    ///
+    /// When `system_append` or `policy` (e.g. Complex Mode flags / direct-tool restrictions)
+    /// changed since the previous turn, closes the stale ACP session and opens a fresh one so
+    /// `_meta.antigravity.systemPrompt.append` and `mcpServers` reflect the new policy cleanly.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn prepare_chat_session_with_policy(
+        &self,
+        cwd: &Path,
+        existing_acp_session_id: Option<&str>,
+        session_mode: Option<&str>,
+        model_id: &str,
+        variant: Option<&str>,
+        system_append: Option<&str>,
+        policy: AcpSessionPolicy,
+    ) -> Result<(AcpSessionSummary, bool)> {
+        let abs_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let normalized_append = system_append.map(str::trim).filter(|text| !text.is_empty());
+        let mut stale_session_to_close: Option<String> = None;
         let existing_summary = if let Some(sid) = existing_acp_session_id {
             let entry_opt = self.shared.sessions.read().await.get(sid).cloned();
-            if let Some(entry) = entry_opt
-                && !entry.broken
-                && entry.cwd == cwd
-                && self.ensure_connected(cwd).await.is_ok()
-            {
-                Some(AcpSessionSummary {
-                    session_id: sid.to_owned(),
-                    cwd: entry.cwd,
-                    mode_id: entry.mode_id,
-                    config_options: entry.config_options,
-                    broken: entry.broken,
-                })
+            if let Some(entry) = entry_opt {
+                let policy_matches = entry.system_prompt_append.as_deref() == normalized_append
+                    && entry.policy == policy;
+                if !entry.broken
+                    && entry.cwd == abs_cwd
+                    && policy_matches
+                    && self.ensure_connected(&abs_cwd).await.is_ok()
+                {
+                    Some(entry.summary(sid))
+                } else {
+                    stale_session_to_close = Some(sid.to_owned());
+                    None
+                }
             } else {
                 None
             }
@@ -127,12 +159,17 @@ impl AntigravityAcpManager {
             None
         };
 
-        let (mut summary, created_fresh) = match existing_summary {
-            Some(found) => (found, false),
-            None => (
-                self.new_session(cwd, session_mode, system_append).await?,
+        let (mut summary, created_fresh) = if let Some(found) = existing_summary {
+            (found, false)
+        } else {
+            if let Some(stale_id) = stale_session_to_close.as_deref() {
+                let _ = self.close_session(stale_id).await;
+            }
+            (
+                self.new_session_with_policy(&abs_cwd, session_mode, normalized_append, policy)
+                    .await?,
                 true,
-            ),
+            )
         };
 
         self.record_discovered_config_options(&summary.config_options);

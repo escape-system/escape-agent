@@ -22,8 +22,20 @@ mod credentials;
 mod instructions;
 
 pub(in crate::turn) use credentials::CredentialPoolStatus;
-pub(crate) use instructions::is_root_restricted_tool_for;
-use instructions::{agent_is_primary, session_rules, team_role_instructions};
+pub use instructions::is_complex_root_restricted_tool;
+use instructions::{agent_is_primary, session_rules};
+pub(crate) use instructions::{is_root_restricted_tool_for, team_role_instructions};
+
+pub(in crate::turn) struct SessionPolicyContext {
+    pub(in crate::turn) node: Option<oc_store::SessionNodeRow>,
+    pub(in crate::turn) depth: u32,
+    pub(in crate::turn) flags: SessionFlags,
+    pub(in crate::turn) explicit_mode: Option<String>,
+    pub(in crate::turn) is_primary_session: bool,
+    pub(in crate::turn) is_coordinator: bool,
+    pub(in crate::turn) root_restricted: bool,
+    pub(in crate::turn) mode_role: crate::subagent::flags::ModeSessionRole,
+}
 
 const DEFAULT_STEPS: u64 = 50;
 const HEAVY_PRIMARY_MIN_STEPS: usize = 120;
@@ -148,7 +160,7 @@ impl Runtime {
         })
     }
 
-    fn build_session_tools(
+    pub(in crate::turn) fn build_session_tools(
         &self,
         info: &SessionInfo,
         agent_id: &str,
@@ -352,7 +364,10 @@ impl Runtime {
         }
 
         turn.epoch_supplement = supplement;
-        let flags = crate::subagent::session_flags(self, session).await;
+        let policy = self
+            .resolve_session_policy_context(session, info, &turn.agent_id, node)
+            .await?;
+        let flags = policy.flags;
         if flags != turn.flags {
             turn.flags = flags;
             let (registry, tools, tool_names) =
@@ -361,23 +376,10 @@ impl Runtime {
             turn.tools = tools;
             turn.tool_names = tool_names;
         }
-        let is_primary = agent_is_primary(&self.inner.config.config, &turn.agent_id);
-        let is_coordinator = node.as_ref().is_some_and(|n| n.role == "coordinator");
-        let has_coordinator = info
-            .metadata
-            .as_ref()
-            .and_then(|meta| meta.get("coordinatorID"))
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.trim().is_empty());
-        let is_primary_session = is_primary && node.as_ref().is_none_or(|n| n.role == "primary");
-        let is_primary_root = depth == 0
-            && node
-                .as_ref()
-                .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
-        let root_restricted = is_primary_root && flags.complex.restricts_root_tools();
+        let root_restricted = policy.root_restricted;
         turn.heavy_mode = turn.agent_id == "heavy"
-            || (is_primary_session && flags.heavy.primary && !root_restricted);
-        turn.max_steps = if is_primary_session && flags.heavy.primary && !root_restricted {
+            || (policy.is_primary_session && flags.heavy.primary && !root_restricted);
+        turn.max_steps = if policy.is_primary_session && flags.heavy.primary && !root_restricted {
             turn.base_max_steps.max(HEAVY_PRIMARY_MIN_STEPS)
         } else {
             turn.base_max_steps
@@ -395,6 +397,53 @@ impl Runtime {
             has_project_boxes,
             &initial,
         );
+        for mode_block in
+            crate::subagent::flags::mode_instructions(crate::subagent::flags::ModePromptContext {
+                flags,
+                explicit_mode: policy.explicit_mode.as_deref(),
+                depth: policy.depth,
+                role: policy.mode_role,
+                is_heavy_agent: turn.agent_id == "heavy",
+            })
+        {
+            turn.system.push(mode_block);
+        }
+        if let Some(coord_block) = team_role_instructions(policy.node.as_ref(), info, flags) {
+            turn.system.push(coord_block);
+        }
+        if let Some(key_health) = crate::key_health::key_health_block(self).await {
+            turn.system.push(key_health);
+        }
+        Ok(())
+    }
+
+    pub(in crate::turn) async fn resolve_session_policy_context(
+        &self,
+        session: &str,
+        info: &SessionInfo,
+        agent_id: &str,
+        preloaded_node: Option<oc_store::SessionNodeRow>,
+    ) -> Result<SessionPolicyContext, RuntimeError> {
+        let node = match preloaded_node {
+            Some(row) => Some(row),
+            None => self.inner.config.store.session_node(session).await?,
+        };
+        let depth = node.as_ref().map_or(0, |row| row.depth);
+        let flags = crate::subagent::session_flags(self, session).await;
+        let is_primary = agent_is_primary(&self.inner.config.config, agent_id);
+        let is_coordinator = node.as_ref().is_some_and(|n| n.role == "coordinator");
+        let has_coordinator = info
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("coordinatorID"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty());
+        let is_primary_session = is_primary && node.as_ref().is_none_or(|n| n.role == "primary");
+        let is_primary_root = depth == 0
+            && node
+                .as_ref()
+                .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
+        let root_restricted = is_primary_root && flags.complex.restricts_root_tools();
         let explicit_mode = crate::subagent::flags::session_subagent_mode(self, session).await;
         let mode_role = if is_primary_root {
             crate::subagent::flags::ModeSessionRole::PrimaryRoot
@@ -407,24 +456,16 @@ impl Runtime {
         } else {
             crate::subagent::flags::ModeSessionRole::Worker
         };
-        for mode_block in
-            crate::subagent::flags::mode_instructions(crate::subagent::flags::ModePromptContext {
-                flags,
-                explicit_mode: explicit_mode.as_deref(),
-                depth,
-                role: mode_role,
-                is_heavy_agent: turn.agent_id == "heavy",
-            })
-        {
-            turn.system.push(mode_block);
-        }
-        if let Some(coord_block) = team_role_instructions(node.as_ref(), info, flags) {
-            turn.system.push(coord_block);
-        }
-        if let Some(key_health) = crate::key_health::key_health_block(self).await {
-            turn.system.push(key_health);
-        }
-        Ok(())
+        Ok(SessionPolicyContext {
+            node,
+            depth,
+            flags,
+            explicit_mode,
+            is_primary_session,
+            is_coordinator,
+            root_restricted,
+            mode_role,
+        })
     }
 
     pub(crate) fn stored_session_effect(

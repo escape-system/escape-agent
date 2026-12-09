@@ -1395,7 +1395,16 @@ discovery target profiles, bidirectional subscription aliases, and modular
 `ReasoningDialect` synthesis (including discovered Anthropic/Gemini/OpenAI-compat
 models). `HarnessTurnHook` gains a default `pool_health()` snapshot returning
 `KeyHealthProvider` rows so `oc-runtime::key_health` surfaces isolated
-`antigravity-acp` profiles. `subagent` continuation (`continue_child`) accepts
+`antigravity-acp` profiles. `HarnessTurnRequest` carries resolved `flags`,
+`restricts_root_tools`, `orchestration_auto_allow`, and `policy_signature` so
+`run_harness_turn` injects full `mode_instructions`, `team_role_instructions`,
+and ACP orchestration policy while `AntigravityAcpManager::prepare_chat_session_with_policy`
+refreshes the ACP session whenever flags/role change, switches Complex L2-L4
+roots to `"escape-agent-orchestrator"` (`opencode mcp --no-direct-tools --session <sid> --bridge-file ...`
+backed by `/api/experimental/mcp/*`), and rejects direct `fs/read_text_file` and
+native `run_command`/edit permission requests on restricted roots. `subagent` and
+`roster` skip synchronous waiting when caller and child share a serialized
+external harness lock. `subagent` continuation (`continue_child`) accepts
 `model`, `key`/`credentialID`, `agent`, `role`, `lane`, and `group` overrides.
 
 A background loop refreshes the published catalog 30 s after boot (startup stays

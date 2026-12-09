@@ -188,6 +188,18 @@ impl Tool for SubagentTool {
 
         let ctx_spawn = prepare_spawn_context(runtime, &caller, &agent, &input, &warm).await?;
 
+        let caller_in_harness = runtime.is_harness_session_active(&caller);
+        let child_in_harness = ctx_spawn
+            .created_model
+            .as_ref()
+            .is_some_and(|model| runtime.model_uses_harness(model));
+        if !background && caller_in_harness && child_in_harness {
+            return Err(ToolError::new(format!(
+                "Cannot run `subagent(agent=\"{}\", background=false)` synchronously inside an active serialized external-harness turn because parent and child share the harness session lock. Call `subagent` with `background: true` (or omit `background`) and finish this step so the child runs and wakes you automatically.",
+                ctx_spawn.agent
+            )));
+        }
+
         if let Some(count) = partitions {
             return execute_partitioned(ctx, &ctx_spawn, &description, &prompt, count, background)
                 .await;

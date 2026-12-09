@@ -159,7 +159,7 @@ fn strip_proxied_tool_summary(val: Value) -> Value {
     };
     let is_our_mcp = matches!(
         obj.get("ServerName").and_then(Value::as_str),
-        Some("escape-agent" | "opencode")
+        Some("escape-agent" | "escape-agent-orchestrator" | "opencode")
     );
     if !is_our_mcp {
         return Value::Object(obj);

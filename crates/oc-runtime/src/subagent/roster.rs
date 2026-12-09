@@ -83,23 +83,8 @@ impl Tool for RosterTool {
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let runtime = &self.runtime;
         let caller = ctx.session_id.clone();
-        let (wait_seconds, wait_all, target_ids) = parse_wait_args(&input);
-        let wait_outcome = if wait_seconds > 0 {
-            wait_for_roster_event(
-                runtime,
-                &caller,
-                Duration::from_secs(wait_seconds),
-                wait_all,
-                target_ids.as_ref(),
-                ctx.cancel.as_ref(),
-            )
-            .await?
-        } else {
-            WaitOutcome {
-                reason: WakeReason::Immediate,
-                settled_ids: Vec::new(),
-            }
-        };
+        let (wait_outcome, harness_serialized_notice) =
+            resolve_roster_wait(runtime, &caller, &input, ctx.cancel.as_ref()).await?;
         let store = &runtime.inner.config.store;
         let node = load_node(runtime, &caller).await?;
         let children = direct_and_peer_children(store, &caller).await?;
@@ -164,6 +149,14 @@ impl Tool for RosterTool {
             if !summary.is_empty() {
                 body.insert("callerInbox".to_owned(), Value::Array(summary));
             }
+        }
+        if harness_serialized_notice {
+            body.insert(
+                "harnessSerializedNotice".to_owned(),
+                Value::String(
+                    "Active child sessions run on a serialized external harness; finish your current turn so queued children can run and wake you automatically.".to_owned(),
+                ),
+            );
         }
         let body = Value::Object(body);
         Ok(ToolResult::text(body.to_string()).with_metadata(body))
@@ -482,6 +475,82 @@ fn active_watcher_children(runtime: &Runtime, caller: &str) -> HashSet<String> {
         .filter(|(parent, _)| parent == caller)
         .map(|(_, child)| child.clone())
         .collect()
+}
+
+async fn resolve_roster_wait(
+    runtime: &Runtime,
+    caller: &str,
+    input: &Value,
+    cancel: Option<&CancellationToken>,
+) -> Result<(WaitOutcome, bool), ToolError> {
+    let (wait_seconds, wait_all, target_ids) = parse_wait_args(input);
+    if wait_seconds == 0 {
+        return Ok((
+            WaitOutcome {
+                reason: WakeReason::Immediate,
+                settled_ids: Vec::new(),
+            },
+            false,
+        ));
+    }
+    if runtime.is_harness_session_active(caller)
+        && has_busy_harness_child(runtime, caller, target_ids.as_ref()).await
+    {
+        return Ok((
+            WaitOutcome {
+                reason: WakeReason::Immediate,
+                settled_ids: Vec::new(),
+            },
+            true,
+        ));
+    }
+    let outcome = wait_for_roster_event(
+        runtime,
+        caller,
+        Duration::from_secs(wait_seconds),
+        wait_all,
+        target_ids.as_ref(),
+        cancel,
+    )
+    .await?;
+    Ok((outcome, false))
+}
+
+async fn has_busy_harness_child(
+    runtime: &Runtime,
+    caller: &str,
+    target_ids: Option<&HashSet<String>>,
+) -> bool {
+    let Ok(caller_node) = load_node(runtime, caller).await else {
+        return false;
+    };
+    let coordinator_parent = (caller_node.role == oc_subagents::Role::Coordinator)
+        .then(|| caller_node.parent_id.clone())
+        .flatten();
+    let Ok(scope) =
+        snapshot_busy_scope(runtime, caller, coordinator_parent.as_deref(), target_ids).await
+    else {
+        return false;
+    };
+    let store = &runtime.inner.config.store;
+    for child_id in scope.watched {
+        let Ok(Some(node)) = store.session_node(&child_id).await else {
+            continue;
+        };
+        if let Some(model_ref) = node
+            .model
+            .as_deref()
+            .and_then(|raw| raw.split_once('/'))
+            .map(|(provider, id)| {
+                let clean_id = id.split('#').next().unwrap_or(id);
+                oc_types::ModelRef::new(provider, clean_id)
+            })
+            && runtime.model_uses_harness(&model_ref)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn direct_and_peer_children(

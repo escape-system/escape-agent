@@ -2,7 +2,9 @@ use oc_config::{ConfigService, Effect as ConfigEffect, PermissionRule, SessionFl
 use oc_types::{Effect as WireEffect, SessionInfo};
 use serde_json::Value;
 
-pub(crate) fn is_complex_root_restricted_tool(name: &str) -> bool {
+/// Returns `true` when `name` is a direct filesystem/shell/lane tool disabled on Complex Level 2-4 roots.
+#[must_use]
+pub fn is_complex_root_restricted_tool(name: &str) -> bool {
     matches!(
         name,
         "read"
@@ -22,7 +24,7 @@ pub(crate) fn is_root_restricted_tool_for(name: &str, flags: SessionFlags) -> bo
     flags.complex.restricts_root_tools() && is_complex_root_restricted_tool(name)
 }
 
-pub(super) fn agent_is_primary(config: &ConfigService, agent_id: &str) -> bool {
+pub(crate) fn agent_is_primary(config: &ConfigService, agent_id: &str) -> bool {
     config.agent(agent_id).and_then(|agent| {
         agent
             .get("mode")
@@ -31,7 +33,7 @@ pub(super) fn agent_is_primary(config: &ConfigService, agent_id: &str) -> bool {
     }) != Some(true)
 }
 
-pub(super) fn team_role_instructions(
+pub(crate) fn team_role_instructions(
     node: Option<&oc_store::SessionNodeRow>,
     info: &SessionInfo,
     flags: SessionFlags,

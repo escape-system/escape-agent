@@ -8,6 +8,7 @@
 //! omitted, never `null`.
 
 mod handlers;
+pub mod mcp_bridge;
 mod pool;
 mod turn_hook;
 
@@ -109,6 +110,11 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/antigravity/acp/profiles/{id}",
             delete(pool::remove_profile),
+        )
+        .route("/api/experimental/mcp/tools", get(mcp_bridge::list_tools))
+        .route(
+            "/api/experimental/mcp/tools/call",
+            post(mcp_bridge::call_tool),
         )
 }
 

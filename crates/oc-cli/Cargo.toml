@@ -33,6 +33,7 @@ oc-store.workspace = true
 oc-tools.workspace = true
 oc-types.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -43,7 +44,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 oc-testkit.workspace = true
-reqwest.workspace = true
 tempfile.workspace = true
 
 [lints]

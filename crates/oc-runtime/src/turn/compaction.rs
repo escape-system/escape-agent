@@ -1060,6 +1060,10 @@ impl Runtime {
             acp_session_id: existing_acp_session_id,
             permissions: Arc::clone(&self.inner.config.permissions),
             permission_auto_allow: false,
+            orchestration_auto_allow: false,
+            flags: oc_config::SessionFlags::default(),
+            restricts_root_tools: false,
+            policy_signature: format!("agent={}", turn.agent_id),
         }
     }
 

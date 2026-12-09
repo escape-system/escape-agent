@@ -23,7 +23,7 @@ static GLOBAL: Yimalloc = Yimalloc;
 
 use crate::antigravity_cmd::run_auth;
 use crate::auth::service_get;
-use crate::cli::{ChatOptions, Cli, Command, McpOptions, RunOptions, ServeOptions, ServiceCommand};
+use crate::cli::{ChatOptions, Cli, Command, RunOptions, ServeOptions, ServiceCommand};
 use crate::mcp_server::run_mcp;
 use crate::run::{run_chat, run_once};
 use crate::serve::serve;
@@ -137,17 +137,6 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
             command: ServiceCommand::Get { key },
         }) => service_get(&key),
         Some(Command::Auth(args)) => run_auth(args).await,
-        Some(Command::Mcp {
-            directory,
-            read_only,
-            sandbox,
-        }) => {
-            run_mcp(McpOptions {
-                directory,
-                read_only,
-                sandbox,
-            })
-            .await
-        }
+        Some(Command::Mcp(opts)) => run_mcp(opts).await,
     }
 }

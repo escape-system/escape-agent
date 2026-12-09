@@ -100,17 +100,32 @@ pub(crate) enum Command {
     /// Authenticate providers and manage the Google Antigravity multi-account pool.
     Auth(AuthArgs),
     /// Expose deterministic Rust workspace tools over stdio MCP (`rmcp`) for human-driven IDE sessions.
-    Mcp {
-        /// Workspace root directory to serve (defaults to current working directory).
-        #[arg(short = 'C', long)]
-        directory: Option<PathBuf>,
-        /// Expose read-only workspace inspection tools only (`read`, `glob`, `grep`, `code_map`).
-        #[arg(long)]
-        read_only: bool,
-        /// Shell sandbox policy (`auto`, `bwrap`, `no-net`, `off`).
-        #[arg(long, default_value = "auto")]
-        sandbox: String,
-    },
+    Mcp(McpOptions),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpOptions {
+    /// Workspace root directory to serve (defaults to current working directory).
+    #[arg(short = 'C', long)]
+    pub(crate) directory: Option<PathBuf>,
+    /// Expose read-only workspace inspection tools only (`read`, `glob`, `grep`, `code_map`).
+    #[arg(long)]
+    pub(crate) read_only: bool,
+    /// Disable direct workspace tools (`read`, `edit`, `shell`, ...) and expose runtime orchestration tools only.
+    #[arg(long)]
+    pub(crate) no_direct_tools: bool,
+    /// Escape Agent session identifier (`ses_...`) bound to the runtime bridge.
+    #[arg(long)]
+    pub(crate) session: Option<String>,
+    /// Private (`0600`) bridge JSON descriptor file connecting to the local `opencode serve` runtime.
+    #[arg(long)]
+    pub(crate) bridge_file: Option<PathBuf>,
+    /// Explicit local `opencode serve` base URL for runtime bridge tools.
+    #[arg(long)]
+    pub(crate) server_url: Option<String>,
+    /// Shell sandbox policy (`auto`, `bwrap`, `no-net`, `off`).
+    #[arg(long, default_value = "auto")]
+    pub(crate) sandbox: String,
 }
 
 #[derive(Debug, clap::Args)]
@@ -268,12 +283,6 @@ pub(crate) struct ChatOptions {
     pub(crate) ask_permissions: bool,
 }
 
-pub(crate) struct McpOptions {
-    pub(crate) directory: Option<PathBuf>,
-    pub(crate) read_only: bool,
-    pub(crate) sandbox: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,14 +405,42 @@ mod tests {
         ])
         .unwrap();
         match parsed.command.unwrap() {
-            Command::Mcp {
-                directory,
-                read_only,
-                sandbox,
-            } => {
-                assert_eq!(directory, Some(PathBuf::from("/tmp/ws")));
-                assert!(read_only);
-                assert_eq!(sandbox, "no-net");
+            Command::Mcp(opts) => {
+                assert_eq!(opts.directory, Some(PathBuf::from("/tmp/ws")));
+                assert!(opts.read_only);
+                assert!(!opts.no_direct_tools);
+                assert!(opts.session.is_none());
+                assert!(opts.bridge_file.is_none());
+                assert!(opts.server_url.is_none());
+                assert_eq!(opts.sandbox, "no-net");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mcp_subcommand_parses_bridge_and_orchestrator_flags() {
+        let parsed = Cli::try_parse_from([
+            "opencode",
+            "mcp",
+            "-C",
+            "/tmp/ws",
+            "--no-direct-tools",
+            "--session",
+            "ses_123",
+            "--bridge-file",
+            "/tmp/bridge.json",
+        ])
+        .unwrap();
+        match parsed.command.unwrap() {
+            Command::Mcp(opts) => {
+                assert_eq!(opts.directory, Some(PathBuf::from("/tmp/ws")));
+                assert!(!opts.read_only);
+                assert!(opts.no_direct_tools);
+                assert_eq!(opts.session.as_deref(), Some("ses_123"));
+                assert_eq!(opts.bridge_file, Some(PathBuf::from("/tmp/bridge.json")));
+                assert!(opts.server_url.is_none());
+                assert_eq!(opts.sandbox, "auto");
             }
             other => panic!("unexpected command: {other:?}"),
         }

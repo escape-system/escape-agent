@@ -43,6 +43,9 @@ pub(crate) async fn shutdown_services(
         handle.abort();
     }
     extensions.antigravity_acp.shutdown().await;
+    if let Some(path) = &extensions.mcp_bridge_file {
+        let _ = std::fs::remove_file(path);
+    }
     lsp.shutdown_all().await;
     extensions.lanes.shutdown().await;
     runtime.shutdown().await;
@@ -202,6 +205,7 @@ pub(crate) struct Extensions {
     pub(crate) lanes: Arc<oc_lanes::LaneService>,
     pub(crate) antigravity_acp: Arc<oc_antigravity::acp::AntigravityAcpManager>,
     pub(crate) acp_bridge: Option<JoinHandle<()>>,
+    pub(crate) mcp_bridge_file: Option<PathBuf>,
     pub(crate) providers: Vec<Arc<dyn oc_runtime::ToolProvider>>,
 }
 
@@ -371,9 +375,71 @@ pub(crate) async fn attach_extensions(
             lanes,
             antigravity_acp: Arc::clone(&services.antigravity_acp),
             acp_bridge,
+            mcp_bridge_file: None,
             providers,
         },
     ))
+}
+
+/// Persists a private (`0600`) ACP MCP bridge descriptor pointing back at the
+/// running `opencode serve` listener so `agy acp`'s spawned `opencode mcp`
+/// helpers can invoke runtime orchestration tools (`subagent`, `roster`, etc.).
+pub(crate) fn attach_acp_mcp_bridge(
+    state: &AppState,
+    antigravity_acp: &oc_antigravity::acp::AntigravityAcpManager,
+) -> Option<PathBuf> {
+    let port = state.port();
+    if port == 0 {
+        return None;
+    }
+    let state_dir = default_db_path().parent().map_or_else(
+        || state.directory().to_path_buf(),
+        std::path::Path::to_path_buf,
+    );
+    if let Err(error) = std::fs::create_dir_all(&state_dir) {
+        tracing::warn!(%error, dir = %state_dir.display(), "create MCP bridge dir");
+        return None;
+    }
+    let bridge_path = state_dir.join(format!("acp-mcp-bridge-{}.json", std::process::id()));
+    let url = format!("http://127.0.0.1:{port}");
+    let token = state.mcp_bridge_token().to_owned();
+    let payload = serde_json::json!({
+        "url": url,
+        "token": token,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return None;
+    };
+    if let Err(error) = write_private_file(&bridge_path, &bytes) {
+        tracing::warn!(%error, path = %bridge_path.display(), "write ACP MCP bridge file");
+        return None;
+    }
+    antigravity_acp.set_mcp_bridge(oc_antigravity::acp::AcpMcpBridgeTarget {
+        bridge_file: Some(bridge_path.clone()),
+        server_url: Some(url),
+        bearer_token: Some(token),
+    });
+    Some(bridge_path)
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
 }
 
 /// Spawn the ctrl-c watcher, the managed-service registration watcher and the

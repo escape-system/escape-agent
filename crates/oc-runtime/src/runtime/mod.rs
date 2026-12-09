@@ -94,6 +94,7 @@ pub(crate) struct Inner {
     pub(crate) edit_diagnostics: Mutex<Option<Arc<dyn EditDiagnosticsHook>>>,
     pub(crate) semantic_oracle: Mutex<Option<Arc<dyn SemanticPrecisionOracle>>>,
     pub(crate) harness_turn: Mutex<Option<Arc<dyn HarnessTurnHook>>>,
+    pub(crate) active_harness_sessions: Mutex<std::collections::HashSet<String>>,
     pub(crate) lanes: Mutex<Option<Arc<oc_lanes::LaneService>>>,
     pub(crate) subagents: Mutex<crate::subagent::SubagentState>,
     /// Recent model-level provider failures, shared by the spawn chooser (skips)
@@ -138,6 +139,7 @@ impl Runtime {
                 edit_diagnostics: Mutex::new(None),
                 semantic_oracle: Mutex::new(None),
                 harness_turn: Mutex::new(None),
+                active_harness_sessions: Mutex::new(std::collections::HashSet::new()),
                 lanes: Mutex::new(None),
                 subagents: Mutex::new(crate::subagent::SubagentState::default()),
                 model_health: oc_llm::ModelHealth::new(),
@@ -295,6 +297,20 @@ impl Runtime {
     /// Set or replace the external-harness turn runner after construction.
     pub fn set_harness_turn_hook(&self, hook: Arc<dyn HarnessTurnHook>) {
         *self.inner.harness_turn.lock().expect("harness turn slot") = Some(hook);
+    }
+
+    /// Returns `true` when `session_id` is currently executing inside an active harness turn.
+    pub(crate) fn is_harness_session_active(&self, session_id: &str) -> bool {
+        self.inner
+            .active_harness_sessions
+            .lock()
+            .expect("active harness sessions lock")
+            .contains(session_id)
+    }
+
+    /// Returns `true` when `model` is delegated through the attached [`HarnessTurnHook`].
+    pub(crate) fn model_uses_harness(&self, model: &oc_types::ModelRef) -> bool {
+        self.harness_turn().is_some_and(|hook| hook.handles(model))
     }
 
     /// The attached external-harness turn runner, if any.

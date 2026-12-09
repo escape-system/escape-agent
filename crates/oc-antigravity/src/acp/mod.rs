@@ -42,10 +42,10 @@ pub use install::{
     InstallerConfig, OFFICIAL_AGENT_NAME, ReleaseAsset,
 };
 pub use manager::{
-    AcpManagerEvent, AcpProfileSnapshot, AcpPromptOutcome, AcpSessionSummary, AntigravityAcpConfig,
-    AntigravityAcpManager, AntigravityAcpStatus, AuthFlowSnapshot, AuthProgressStatus,
-    PendingPermissionSnapshot, PendingQuestionSnapshot, PermissionChoiceSnapshot, PromptAttachment,
-    prepare_prompt_blocks,
+    AcpManagerEvent, AcpMcpBridgeTarget, AcpProfileSnapshot, AcpPromptOutcome, AcpSessionPolicy,
+    AcpSessionSummary, AntigravityAcpConfig, AntigravityAcpManager, AntigravityAcpStatus,
+    AuthFlowSnapshot, AuthProgressStatus, PendingPermissionSnapshot, PendingQuestionSnapshot,
+    PermissionChoiceSnapshot, PromptAttachment, prepare_prompt_blocks,
 };
 pub use normalize::{
     NormalizedElicitationForm, NormalizedQuestion, QuestionChoice, ReadRepair,

@@ -17,9 +17,10 @@ mod types;
 
 pub use attachments::prepare_prompt_blocks;
 pub use types::{
-    AcpManagerEvent, AcpProfileSnapshot, AcpPromptOutcome, AcpSessionSummary, AntigravityAcpConfig,
-    AntigravityAcpStatus, AuthFlowSnapshot, AuthProgressStatus, PendingPermissionSnapshot,
-    PendingQuestionSnapshot, PermissionChoiceSnapshot, PromptAttachment,
+    AcpManagerEvent, AcpMcpBridgeTarget, AcpProfileSnapshot, AcpPromptOutcome, AcpSessionPolicy,
+    AcpSessionSummary, AntigravityAcpConfig, AntigravityAcpStatus, AuthFlowSnapshot,
+    AuthProgressStatus, PendingPermissionSnapshot, PendingQuestionSnapshot,
+    PermissionChoiceSnapshot, PromptAttachment,
 };
 
 use std::collections::HashMap;
@@ -72,6 +73,7 @@ pub struct AntigravityAcpManager {
     auth_state: Mutex<ActiveAuthState>,
     latest_usage: RwLock<Option<AntigravityUsageReport>>,
     discovered_models: std::sync::RwLock<Vec<oc_llm::ModelInfo>>,
+    mcp_bridge: std::sync::RwLock<Option<AcpMcpBridgeTarget>>,
     pump_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -106,6 +108,7 @@ impl AntigravityAcpManager {
         let (events_tx, _) = broadcast::channel(EVENT_BUS_CAPACITY);
         let shared = Arc::new(SharedRouterState {
             sessions: RwLock::new(HashMap::new()),
+            active_turn_session_id: std::sync::RwLock::new(None),
             pending_permissions: Mutex::new(HashMap::new()),
             pending_permission_snapshots: Mutex::new(HashMap::new()),
             pending_questions: Mutex::new(HashMap::new()),
@@ -138,6 +141,7 @@ impl AntigravityAcpManager {
             }),
             latest_usage: RwLock::new(None),
             discovered_models: std::sync::RwLock::new(Vec::new()),
+            mcp_bridge: std::sync::RwLock::new(None),
             pump_task: Mutex::new(None),
         }
     }
@@ -146,6 +150,17 @@ impl AntigravityAcpManager {
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<AcpManagerEvent> {
         self.shared.events_tx.subscribe()
+    }
+
+    /// Configures the local server bridge target passed to spawned `opencode mcp` stdio helpers.
+    pub fn set_mcp_bridge(&self, target: AcpMcpBridgeTarget) {
+        *self.mcp_bridge.write().expect("acp mcp bridge lock") = Some(target);
+    }
+
+    /// Current MCP bridge target, if configured by a host server.
+    #[must_use]
+    pub fn mcp_bridge(&self) -> Option<AcpMcpBridgeTarget> {
+        self.mcp_bridge.read().expect("acp mcp bridge lock").clone()
     }
 
     /// Active isolated profile descriptor.
@@ -231,13 +246,7 @@ impl AntigravityAcpManager {
             .read()
             .await
             .iter()
-            .map(|(id, entry)| AcpSessionSummary {
-                session_id: id.clone(),
-                cwd: entry.cwd.clone(),
-                mode_id: entry.mode_id.clone(),
-                config_options: entry.config_options.clone(),
-                broken: entry.broken,
-            })
+            .map(|(id, entry)| entry.summary(id))
             .collect()
     }
 

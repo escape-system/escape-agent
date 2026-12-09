@@ -12,6 +12,29 @@ use super::super::outcome::TurnOutcomeClassification;
 use super::super::profile::{AntigravityAuthMethod, LoginRedirectKind};
 use super::super::usage::AntigravityUsageReport;
 
+/// Bridge endpoint metadata connecting spawned `opencode mcp` stdio processes
+/// back to the running `opencode` server's runtime orchestration tools.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AcpMcpBridgeTarget {
+    /// Private (`0o600`) bridge descriptor file containing `{ "url", "token" }`.
+    pub bridge_file: Option<PathBuf>,
+    /// Fallback loopback server URL when no bridge file is used (e.g. tests).
+    pub server_url: Option<String>,
+    /// Optional bearer token for the MCP bridge endpoints.
+    pub bearer_token: Option<String>,
+}
+
+/// Per-session runtime policy metadata bound to an ACP session.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AcpSessionPolicy {
+    /// Escape Agent session identifier (`ses_...`) owning this ACP session.
+    pub opencode_session_id: Option<String>,
+    /// Disable direct filesystem/shell tools (native & MCP), exposing orchestration tools only.
+    pub restrict_direct_tools: bool,
+    /// Stable policy fingerprint so flag/agent changes cleanly refresh the ACP session.
+    pub policy_key: Option<String>,
+}
+
 /// Configuration for constructing an [`super::AntigravityAcpManager`].
 #[derive(Debug, Clone)]
 pub struct AntigravityAcpConfig {
@@ -103,6 +126,12 @@ pub struct PendingPermissionSnapshot {
     /// Full untruncated command when `kind == "execute"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// Backing MCP server name when `rawInput.ServerName` is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server_name: Option<String>,
+    /// Backing MCP tool name when `rawInput.ToolName` or `toolCall.name` is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tool_name: Option<String>,
     /// Available choices (plus any extracted `agy.security.warning`).
     pub options: Vec<PermissionChoiceSnapshot>,
 }
@@ -153,6 +182,14 @@ pub struct AcpSessionSummary {
     pub config_options: Vec<Value>,
     /// True once `INVALID_THINKING_SIGNATURE` damaged conversation history.
     pub broken: bool,
+    /// True when the ACP runtime advertised and accepted `_meta.antigravity.systemPrompt.append`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub system_prompt_appended: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Outcome returned by [`super::AntigravityAcpManager::send_prompt`].

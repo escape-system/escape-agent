@@ -20,6 +20,7 @@ mod run;
 mod spill;
 
 use outcome::{settle_flight_strip, settle_open};
+pub(in crate::turn) use run::build_shell_run_config;
 use run::run_tool;
 
 #[cfg(test)]

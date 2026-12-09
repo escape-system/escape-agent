@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use oc_antigravity::acp::outcome::{TurnOutcomeClassification, parse_rfc3339_utc_ms};
 use oc_antigravity::acp::{
-    ACP_PROVIDER_ID, AcpManagerEvent, AntigravityAcpManager, PromptAttachment,
-    fallback_resolved_model, normalize_acp_model_id,
+    ACP_PROVIDER_ID, AcpManagerEvent, AcpSessionPolicy, AntigravityAcpManager,
+    PendingPermissionSnapshot, PromptAttachment, fallback_resolved_model, normalize_acp_model_id,
 };
 use oc_llm::{Catalog, ResolvedModel};
 use oc_runtime::{
@@ -113,27 +113,23 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         let mut latest_usage = UsageAccumulator::default();
         let max_attempts = self.acp.list_profiles().len().clamp(2, 8);
 
-        for attempt in 0..max_attempts {
-            let prompt_for_attempt = match (attempt, existing_session_id.as_deref()) {
-                (0, None) | (1, _) => match request.transcript_summary.as_deref() {
-                    Some(summary) if !summary.trim().is_empty() => format!(
-                        "<conversation_history>\n{summary}\n</conversation_history>\n\n{}",
-                        request.prompt_text
-                    ),
-                    _ => request.prompt_text.clone(),
-                },
-                _ => request.prompt_text.clone(),
-            };
+        let policy = AcpSessionPolicy {
+            opencode_session_id: Some(request.session_id.clone()),
+            restrict_direct_tools: request.restricts_root_tools || request.agent_id == "organizer",
+            policy_key: Some(request.policy_signature.clone()),
+        };
 
-            let (summary, _) = match self
+        for attempt in 0..max_attempts {
+            let (summary, created_fresh) = match self
                 .acp
-                .prepare_chat_session(
+                .prepare_chat_session_with_policy(
                     &cwd,
                     existing_session_id.as_deref(),
                     Some("default"),
                     &request.model.id,
                     request.model.variant.as_deref(),
                     request.system_append.as_deref(),
+                    policy.clone(),
                 )
                 .await
             {
@@ -142,6 +138,13 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     return error_outcome(existing_session_id, err.to_string(), latest_usage);
                 }
             };
+
+            let prompt_for_attempt = build_prompt_for_attempt(
+                &request,
+                created_fresh,
+                attempt == 1,
+                summary.system_prompt_appended,
+            );
 
             let active_sid = summary.session_id.clone();
             let mut rx = self.acp.subscribe();
@@ -260,6 +263,40 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
     }
 }
 
+fn build_prompt_for_attempt(
+    request: &HarnessTurnRequest,
+    created_fresh: bool,
+    retry_after_rotation: bool,
+    system_prompt_appended: bool,
+) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    if created_fresh
+        && !system_prompt_appended
+        && let Some(sys) = request
+            .system_append
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        sections.push(format!(
+            "<system-instructions>\n{sys}\n</system-instructions>"
+        ));
+    }
+    if (created_fresh || retry_after_rotation)
+        && let Some(summary) = request
+            .transcript_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        sections.push(format!(
+            "<conversation_history>\n{summary}\n</conversation_history>"
+        ));
+    }
+    sections.push(request.prompt_text.clone());
+    sections.join("\n\n")
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct UsageAccumulator {
     input: i64,
@@ -355,37 +392,7 @@ fn handle_manager_event(
             let acp = Arc::clone(acp);
             let req = request.clone();
             tokio::spawn(async move {
-                let allow_opt = perm
-                    .options
-                    .iter()
-                    .find(|o| matches!(o.kind.as_str(), "allow_once" | "allow_always"))
-                    .map(|o| o.option_id.clone());
-                let reject_opt = perm
-                    .options
-                    .iter()
-                    .find(|o| matches!(o.kind.as_str(), "reject_once" | "reject_always"))
-                    .map(|o| o.option_id.clone());
-
-                let chosen = if req.permission_auto_allow {
-                    allow_opt
-                } else {
-                    let decision = req
-                        .permissions
-                        .resolve(PermissionAsk {
-                            session_id: req.session_id.clone(),
-                            message_id: req.assistant_message_id.clone(),
-                            tool_call_id: perm.tool_call_id.clone(),
-                            tool: perm.kind.clone().unwrap_or_else(|| "acp".to_owned()),
-                            action: perm.kind.clone().unwrap_or_else(|| "acp".to_owned()),
-                            resources: perm.command.clone().into_iter().collect(),
-                            message: perm.title.clone(),
-                        })
-                        .await;
-                    match decision {
-                        PermissionDecision::Allow => allow_opt,
-                        PermissionDecision::Deny { .. } => reject_opt,
-                    }
-                };
+                let chosen = decide_acp_permission(&req, &perm).await;
                 let _ = acp
                     .reply_permission(&perm.request_id, chosen.as_deref())
                     .await;
@@ -393,6 +400,140 @@ fn handle_manager_event(
         }
         _ => {}
     }
+}
+
+fn is_orchestration_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
+    let is_our_server = perm.mcp_server_name.as_deref().is_some_and(|name| {
+        matches!(
+            name,
+            "escape-agent" | "escape-agent-orchestrator" | "opencode"
+        )
+    });
+    if !is_our_server {
+        return false;
+    }
+    let Some(tool) = perm.mcp_tool_name.as_deref() else {
+        return false;
+    };
+    !oc_runtime::is_complex_root_restricted_tool(tool)
+}
+
+fn is_coordinator_blocked_permission(perm: &PendingPermissionSnapshot) -> bool {
+    if matches!(
+        perm.kind.as_deref(),
+        Some("execute" | "edit" | "delete" | "move")
+    ) {
+        return true;
+    }
+    let title_lower = perm
+        .title
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    title_lower.contains("run_command")
+        || title_lower.contains("replace_file_content")
+        || title_lower.contains("multi_replace_file_content")
+        || title_lower.contains("write_to_file")
+}
+
+async fn decide_acp_permission(
+    req: &HarnessTurnRequest,
+    perm: &PendingPermissionSnapshot,
+) -> Option<String> {
+    let allow_opt = perm
+        .options
+        .iter()
+        .find(|o| matches!(o.kind.as_str(), "allow_once" | "allow_always"))
+        .map(|o| o.option_id.clone());
+    let reject_opt = perm
+        .options
+        .iter()
+        .find(|o| matches!(o.kind.as_str(), "reject_once" | "reject_always"))
+        .map(|o| o.option_id.clone());
+
+    let orchestration_mcp = is_orchestration_mcp_permission(perm);
+    if req.restricts_root_tools && !orchestration_mcp {
+        tracing::info!(
+            session_id = %req.session_id,
+            agent_id = %req.agent_id,
+            kind = ?perm.kind,
+            title = ?perm.title,
+            "blocked native/direct ACP tool call under Complex Mode root delegation policy"
+        );
+        return reject_opt;
+    }
+    if req.agent_id == "organizer" && !orchestration_mcp && is_coordinator_blocked_permission(perm)
+    {
+        tracing::info!(
+            session_id = %req.session_id,
+            kind = ?perm.kind,
+            title = ?perm.title,
+            "blocked direct shell/edit ACP tool call on organizer coordinator"
+        );
+        return reject_opt;
+    }
+
+    if orchestration_mcp && req.orchestration_auto_allow {
+        return allow_opt;
+    }
+    if !orchestration_mcp && req.permission_auto_allow {
+        return allow_opt;
+    }
+
+    let tool_label = perm
+        .mcp_tool_name
+        .as_deref()
+        .or(perm.kind.as_deref())
+        .unwrap_or("acp")
+        .to_owned();
+    let action = if orchestration_mcp {
+        oc_runtime::tool_action(&tool_label).to_owned()
+    } else {
+        perm.kind.clone().unwrap_or_else(|| "acp".to_owned())
+    };
+    let decision = req
+        .permissions
+        .resolve(PermissionAsk {
+            session_id: req.session_id.clone(),
+            message_id: req.assistant_message_id.clone(),
+            tool_call_id: perm.tool_call_id.clone(),
+            tool: tool_label,
+            action,
+            resources: perm.command.clone().into_iter().collect(),
+            message: perm.title.clone(),
+        })
+        .await;
+    match decision {
+        PermissionDecision::Allow => allow_opt,
+        PermissionDecision::Deny { .. } => reject_opt,
+    }
+}
+
+fn unwrap_proxied_mcp_call(
+    raw_name: Option<&str>,
+    title: Option<&str>,
+    raw_input: Option<&Value>,
+) -> (Option<String>, Option<Value>) {
+    if let Some(obj) = raw_input.and_then(Value::as_object)
+        && obj
+            .get("ServerName")
+            .and_then(Value::as_str)
+            .is_some_and(|s| matches!(s, "escape-agent" | "escape-agent-orchestrator" | "opencode"))
+        && let Some(tool_name) = obj
+            .get("ToolName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let args = obj
+            .get("Arguments")
+            .or_else(|| obj.get("arguments"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        return (Some(tool_name.to_owned()), Some(args));
+    }
+    let name = raw_name.or(title).map(str::to_owned);
+    (name, raw_input.cloned())
 }
 
 fn project_session_update(
@@ -423,13 +564,12 @@ fn project_session_update(
                 return;
             };
             *emitted_output = true;
-            let name = update
-                .get("name")
-                .and_then(Value::as_str)
-                .or_else(|| update.get("title").and_then(Value::as_str))
-                .unwrap_or("tool")
-                .to_owned();
-            let input = update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+            let raw_name = update.get("name").and_then(Value::as_str);
+            let title = update.get("title").and_then(Value::as_str);
+            let (resolved_name, resolved_input) =
+                unwrap_proxied_mcp_call(raw_name, title, update.get("rawInput"));
+            let name = resolved_name.unwrap_or_else(|| "tool".to_owned());
+            let input = resolved_input.clone().unwrap_or_else(|| json!({}));
             let _ = tx.send(HarnessStreamEvent::ToolCallStart {
                 id: id.to_owned(),
                 name: name.clone(),
@@ -448,7 +588,7 @@ fn project_session_update(
                     id: id.to_owned(),
                     status,
                     name: Some(name),
-                    input: update.get("rawInput").cloned(),
+                    input: resolved_input,
                     output,
                     error,
                     metadata: update.get("title").map(|t| json!({ "title": t })),
@@ -462,11 +602,9 @@ fn project_session_update(
             let status = parse_tool_status(update.get("status").and_then(Value::as_str))
                 .unwrap_or(HarnessToolStatus::InProgress);
             let output = extract_tool_output(update);
-            let name = update
-                .get("name")
-                .and_then(Value::as_str)
-                .or_else(|| update.get("title").and_then(Value::as_str))
-                .map(str::to_owned);
+            let raw_name = update.get("name").and_then(Value::as_str);
+            let title = update.get("title").and_then(Value::as_str);
+            let (name, input) = unwrap_proxied_mcp_call(raw_name, title, update.get("rawInput"));
             let error = (status == HarnessToolStatus::Failed).then(|| {
                 output
                     .clone()
@@ -477,7 +615,7 @@ fn project_session_update(
                 id: id.to_owned(),
                 status,
                 name,
-                input: update.get("rawInput").cloned(),
+                input,
                 output,
                 error,
                 metadata: update.get("title").map(|t| json!({ "title": t })),

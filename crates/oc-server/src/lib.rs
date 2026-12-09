@@ -52,6 +52,7 @@ const BUS_CAPACITY: usize = 4096;
 pub struct AppState {
     info: ServerInfo,
     password: Option<Arc<str>>,
+    mcp_bridge_token: Arc<str>,
     pairing: Arc<PairingStore>,
     bus: broadcast::Sender<Arc<EventEnvelope>>,
     directory: Arc<PathBuf>,
@@ -103,12 +104,18 @@ impl AppState {
                 candidate.is_dir().then_some(candidate)
             });
         let allowed_hosts = auth::AllowedHosts::from_bind_hostname(info.hostname.as_deref());
+        let mcp_bridge_token: Arc<str> = Arc::from(format!(
+            "{}{}",
+            oc_types::EventId::new().as_str(),
+            oc_types::MessageId::new().as_str()
+        ));
         Self {
             info,
             // Empty means "no authentication", matching upstream `required()`.
             password: password
                 .filter(|password| !password.is_empty())
                 .map(Arc::from),
+            mcp_bridge_token,
             pairing: Arc::new(PairingStore::new()),
             bus,
             directory: Arc::new(directory),
@@ -470,6 +477,13 @@ impl AppState {
     #[must_use]
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref()
+    }
+
+    /// Ephemeral per-process token accepted on `/api/experimental/mcp/*` by
+    /// spawned `opencode mcp` stdio bridge processes.
+    #[must_use]
+    pub fn mcp_bridge_token(&self) -> &str {
+        &self.mcp_bridge_token
     }
 
     #[must_use]

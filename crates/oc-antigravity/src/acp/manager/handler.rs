@@ -21,7 +21,8 @@ use super::super::protocol::{
     RequestPermissionOutcome, RequestPermissionParams, RequestPermissionResult, SessionUpdate,
 };
 use super::types::{
-    AcpManagerEvent, PendingPermissionSnapshot, PendingQuestionSnapshot, PermissionChoiceSnapshot,
+    AcpManagerEvent, AcpSessionPolicy, AcpSessionSummary, PendingPermissionSnapshot,
+    PendingQuestionSnapshot, PermissionChoiceSnapshot,
 };
 
 #[derive(Debug, Clone)]
@@ -31,6 +32,21 @@ pub(super) struct SessionEntry {
     pub(super) system_prompt_append: Option<String>,
     pub(super) config_options: Vec<Value>,
     pub(super) broken: bool,
+    pub(super) policy: AcpSessionPolicy,
+    pub(super) system_prompt_appended: bool,
+}
+
+impl SessionEntry {
+    pub(super) fn summary(&self, session_id: &str) -> AcpSessionSummary {
+        AcpSessionSummary {
+            session_id: session_id.to_owned(),
+            cwd: self.cwd.clone(),
+            mode_id: self.mode_id.clone(),
+            config_options: self.config_options.clone(),
+            broken: self.broken,
+            system_prompt_appended: self.system_prompt_appended,
+        }
+    }
 }
 
 pub(super) enum PendingPermissionKind {
@@ -53,6 +69,7 @@ pub(super) enum PendingQuestionKind {
 
 pub(super) struct SharedRouterState {
     pub(super) sessions: RwLock<HashMap<String, SessionEntry>>,
+    pub(super) active_turn_session_id: std::sync::RwLock<Option<String>>,
     pub(super) pending_permissions: Mutex<HashMap<String, PendingPermissionKind>>,
     pub(super) pending_permission_snapshots: Mutex<HashMap<String, PendingPermissionSnapshot>>,
     pub(super) pending_questions: Mutex<HashMap<String, PendingQuestionKind>>,
@@ -125,14 +142,32 @@ impl AcpClientHandler for ManagerClientHandler {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<String> {
-        let roots: Vec<PathBuf> = self
+        let active_id = self
             .shared
-            .sessions
+            .active_turn_session_id
             .read()
-            .await
-            .values()
-            .map(|s| s.cwd.clone())
-            .collect();
+            .expect("active acp session lock")
+            .clone();
+        let (roots, blocked_by_policy): (Vec<PathBuf>, bool) = {
+            let sessions = self.shared.sessions.read().await;
+            let blocked = match active_id.as_deref().and_then(|id| sessions.get(id)) {
+                Some(entry) => entry.policy.restrict_direct_tools,
+                None => {
+                    !sessions.is_empty()
+                        && sessions
+                            .values()
+                            .all(|entry| entry.policy.restrict_direct_tools)
+                }
+            };
+            let roots = sessions.values().map(|s| s.cwd.clone()).collect();
+            (roots, blocked)
+        };
+        if blocked_by_policy {
+            return Err(AcpError::InvalidParams(
+                "Blocked by Complex Mode root delegation policy: direct filesystem reads are disabled on this root session. Call the `escape-agent` MCP `subagent` tool (e.g. `agent=\"organizer\"`) instead."
+                    .to_owned(),
+            ));
+        }
         if roots.is_empty() {
             return Err(AcpError::InvalidParams(
                 "no active ACP workspace roots to confine file reads".to_owned(),
@@ -282,7 +317,12 @@ fn is_our_mcp_request(params: &RequestPermissionParams) -> bool {
         .as_ref()
         .and_then(Value::as_object);
     raw.and_then(|o| o.get("ServerName").and_then(Value::as_str))
-        .is_some_and(|name| matches!(name, "escape-agent" | "opencode"))
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "escape-agent" | "escape-agent-orchestrator" | "opencode"
+            )
+        })
 }
 
 fn build_permission_snapshot(
@@ -293,6 +333,22 @@ fn build_permission_snapshot(
         params.tool_call.raw_input.as_ref(),
         params.tool_call.raw_output.as_ref(),
     );
+    let raw_obj = params
+        .tool_call
+        .raw_input
+        .as_ref()
+        .and_then(Value::as_object);
+    let mcp_server_name = raw_obj
+        .and_then(|obj| obj.get("ServerName").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mcp_tool_name = raw_obj
+        .and_then(|obj| obj.get("ToolName").and_then(Value::as_str))
+        .or(params.tool_call.name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let options = params
         .options
         .iter()
@@ -310,6 +366,8 @@ fn build_permission_snapshot(
         title: params.tool_call.title.clone(),
         kind: params.tool_call.kind.clone(),
         command,
+        mcp_server_name,
+        mcp_tool_name,
         options,
     }
 }

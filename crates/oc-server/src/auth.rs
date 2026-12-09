@@ -100,6 +100,17 @@ pub async fn host_guard(State(state): State<AppState>, req: Request, next: Next)
 
 /// Middleware requiring a valid credential when a password is configured.
 pub async fn require(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/api/experimental/mcp/")
+        && req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|token| constant_time_eq(token.trim(), state.mcp_bridge_token()))
+    {
+        return next.run(req).await;
+    }
+
     let Some(expected) = state.password() else {
         return next.run(req).await;
     };
