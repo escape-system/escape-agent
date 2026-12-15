@@ -288,7 +288,8 @@ async fn explore_denies_compound_shell_search_commands_while_allowing_git() {
     assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
     let msg = failures[0]["error"]["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("Use structured tools (`read`, `glob`, `grep`, `code_intel`)"),
+        msg.contains("Use structured tools (`read`, `glob`, `grep`, `code_intel`")
+            && msg.contains("no_ignore: true"),
         "expected helpful hint, got: {msg}"
     );
     let successes = harness.sink.data("session.tool.success");

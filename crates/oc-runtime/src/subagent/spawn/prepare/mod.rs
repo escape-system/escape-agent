@@ -239,7 +239,8 @@ pub(super) async fn prepare_spawn_context(
         None | Some(Value::Null) => {
             if caller_node.role == oc_subagents::Role::Coordinator
                 && caller_node.parent_id.is_some()
-                && role != oc_subagents::Role::Coordinator
+                && (role != oc_subagents::Role::Coordinator
+                    || (agent == "foreman" && caller_node.agent != "foreman"))
             {
                 SpawnPlacement::Parent
             } else if role == oc_subagents::Role::Coordinator

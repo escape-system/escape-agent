@@ -155,3 +155,35 @@ async fn grep_supports_modes_context_exclude_offset_and_missing_hints() {
         .unwrap_err();
     assert!(miss.message.contains("alpha.rs"), "{}", miss.message);
 }
+
+#[tokio::test]
+async fn respects_gitignore_by_default_and_searches_when_no_ignore_is_true() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "node_modules/\n").unwrap();
+    fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+    fs::write(
+        dir.path().join("node_modules/pkg/index.js"),
+        "export const SECRET_MARKER = 42;\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("app.js"), "console.log('clean');\n").unwrap();
+
+    let ignored = GrepTool
+        .execute(&ctx(dir.path()), json!({"pattern": "SECRET_MARKER"}))
+        .await
+        .expect("default grep succeeds");
+    assert_eq!(ignored.metadata.unwrap()["matches"], 0);
+
+    let unignored = GrepTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"pattern": "SECRET_MARKER", "no_ignore": true}),
+        )
+        .await
+        .expect("no_ignore grep succeeds");
+    let meta = unignored.metadata.unwrap();
+    assert_eq!(meta["matches"], 1);
+    let out = unignored.output.unwrap();
+    assert!(out.contains("node_modules/pkg/index.js"), "{out}");
+}

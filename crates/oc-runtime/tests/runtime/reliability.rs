@@ -5,16 +5,17 @@
 //! - Transient `503`/transport delayed `oc-jobs` retry + `SessionRetryScheduled` + Stop cancellation
 //! - Boot recovery auto-resume for interrupted active goals (respecting `idle_reason == "user"` and loop cap)
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use oc_jobs::{
-    BoxFuture, Job, JobConfig, JobEvents, JobKind, JobRunner, JobService, JobState, NewJob,
+    BoxFuture, Clock, Job, JobConfig, JobEvents, JobKind, JobRunner, JobService, JobState, NewJob,
     RunnerResult, SystemClock,
 };
 use oc_llm::FailureKind;
-use oc_runtime::{GoalTools, SubagentTools};
-use oc_store::{GoalPatch, NewMessage, NewSession};
+use oc_runtime::{GoalTools, Runtime, SubagentTools};
+use oc_store::{Delivery, GoalPatch, NewInbox, NewMessage, NewSession, Store};
 use oc_tools::ToolContext;
 use serde_json::{Value, json};
 
@@ -508,4 +509,241 @@ async fn boot_recovery_resumes_interrupted_active_goal_and_skips_user_stopped() 
             .any(|j| { j.notify_session_id.as_deref() == Some(stopped_root.as_str()) }),
         "user-stopped root must never be auto-resumed: {jobs:?}"
     );
+}
+
+#[derive(Debug)]
+struct RetryTestClock(AtomicI64);
+
+impl RetryTestClock {
+    fn new(now: i64) -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(now)))
+    }
+
+    fn advance(&self, ms: i64) {
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
+impl Clock for RetryTestClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn mono_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug, Default)]
+struct PromptWakeEvents {
+    store: OnceLock<Arc<Store>>,
+    runtime: OnceLock<Runtime>,
+}
+
+impl JobEvents for PromptWakeEvents {
+    fn changed(&self, _job: &Job) {}
+
+    fn prompt_due(&self, job: &Job, run_number: u32, due_ms: i64) {
+        let Some(sid) = job
+            .notify_session_id
+            .clone()
+            .or_else(|| job.owner_session.clone())
+        else {
+            return;
+        };
+        let Some(prompt) = job.prompt.clone() else {
+            return;
+        };
+        let (Some(store), Some(runtime)) = (self.store.get().cloned(), self.runtime.get().cloned())
+        else {
+            return;
+        };
+        let job_id = job.id.clone();
+        let source = job
+            .label
+            .clone()
+            .unwrap_or_else(|| "runtime:auto_retry".to_owned());
+        tokio::spawn(async move {
+            let _ = store
+                .enqueue(NewInbox {
+                    id: format!("msg_{job_id}_{run_number}"),
+                    session_id: sid.clone(),
+                    kind: "synthetic".to_owned(),
+                    payload: json!({
+                        "text": prompt,
+                        "metadata": {
+                            "source": source,
+                            "jobID": job_id,
+                            "runNumber": run_number,
+                        },
+                        "time": { "created": due_ms },
+                    }),
+                    delivery: Delivery::Queue,
+                })
+                .await;
+            let _ = runtime.notify(&sid).await;
+        });
+    }
+}
+
+fn has_subagent_state(msgs: &[Value], child_id: &str, state: &str) -> bool {
+    let needle = format!("state=\"{state}\"");
+    msgs.iter().any(|m| {
+        m.get("type").and_then(Value::as_str) == Some("synthetic")
+            && m.pointer("/metadata/childID").and_then(Value::as_str) == Some(child_id)
+            && m.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.contains(&needle))
+    })
+}
+
+async fn wait_for_completed_subagent_wake(harness: &Harness, child_id: &str) {
+    let done_deadline = tokio::time::Instant::now() + EVENT_WAIT;
+    loop {
+        let msgs = harness.messages().await;
+        assert!(
+            !has_subagent_state(&msgs, child_id, "cancelled"),
+            "retry watcher must never emit cancelled: {msgs:?}"
+        );
+        if has_subagent_state(&msgs, child_id, "completed") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < done_deadline,
+            "timed out waiting for <subagent state=\"completed\">: {msgs:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn wait_for_retry_scheduled(harness: &Harness, child_id: &str) {
+    let retry_deadline = tokio::time::Instant::now() + EVENT_WAIT;
+    while !harness
+        .sink
+        .data("session.retry.scheduled")
+        .iter()
+        .any(|d| d["sessionID"].as_str() == Some(child_id))
+    {
+        assert!(
+            tokio::time::Instant::now() < retry_deadline,
+            "child pending retry was never registered: {:?}",
+            harness.sink.kinds()
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn assert_child_retrying_in_roster(
+    roster: &std::sync::Arc<dyn oc_tools::Tool>,
+    harness: &Harness,
+    child_id: &str,
+) {
+    let roster_now = roster
+        .execute(&tool_ctx(harness, &harness.session), json!({}))
+        .await
+        .expect("roster snapshot");
+    let meta = roster_now.metadata.expect("roster meta");
+    let child_row = meta["children"]
+        .as_array()
+        .expect("children array")
+        .iter()
+        .find(|row| row["id"].as_str() == Some(child_id))
+        .expect("child row in roster");
+    assert_eq!(child_row["retrying"], json!(true), "row={child_row:?}");
+    assert_eq!(meta["counts"]["interrupted"], json!(1), "meta={meta:?}");
+}
+
+#[tokio::test]
+async fn subagent_retry_preserves_watcher_and_roster_until_completion() {
+    let clock = RetryTestClock::new(1_000_000);
+    let events = Arc::new(PromptWakeEvents::default());
+    let service = Arc::new(JobService::new(
+        JobConfig::default(),
+        Arc::new(OkRunner),
+        events.clone(),
+        clock.clone(),
+    ));
+    let harness = Harness::new(
+        vec![
+            Script::Failure {
+                kind: FailureKind::RateLimit,
+                message: "HTTP 429 Too Many Requests".to_owned(),
+            },
+            text_script("worker recovered after retry"),
+            text_script("parent received completed child"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    let runtime = harness.restart().with_jobs(Arc::clone(&service));
+    let _ = events.store.set(Arc::clone(&harness.store));
+    let _ = events.runtime.set(runtime.clone());
+
+    let tools = SubagentTools::new(runtime.clone()).registry();
+    let spawn = tools.get("subagent").expect("subagent").clone();
+    let roster = tools.get("roster").expect("roster").clone();
+    let spawned = spawn
+        .execute(
+            &tool_ctx(&harness, &harness.session),
+            json!({
+                "agent": "general",
+                "description": "transient rate-limited worker",
+                "prompt": "finish task",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn child");
+    let child_id = spawned.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("child id")
+        .to_owned();
+
+    runtime
+        .wait_idle(&child_id, IDLE_WAIT)
+        .await
+        .expect("child parked on retry");
+    wait_for_retry_scheduled(&harness, &child_id).await;
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let parent_msgs = harness.messages().await;
+    assert!(
+        !has_subagent_state(&parent_msgs, &child_id, "cancelled"),
+        "pending retry must not fire premature <subagent state=\"cancelled\">: {parent_msgs:?}"
+    );
+    assert_child_retrying_in_roster(&roster, &harness, &child_id).await;
+
+    let wait_runtime = runtime.clone();
+    let wait_ctx = tool_ctx(&harness, &harness.session);
+    let wait_task = tokio::spawn(async move {
+        SubagentTools::new(wait_runtime)
+            .registry()
+            .get("roster")
+            .expect("roster")
+            .execute(&wait_ctx, json!({"wait_all": true, "wait_seconds": 10}))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !wait_task.is_finished(),
+        "roster(wait_all=true) must stay parked while child has a pending retry"
+    );
+
+    clock.advance(15_000);
+    assert_eq!(service.tick_due().await, 1);
+
+    let wait_res = tokio::time::timeout(EVENT_WAIT, wait_task)
+        .await
+        .expect("wait_all finishes after retry succeeds")
+        .expect("join ok")
+        .expect("roster wait_all ok");
+    let final_meta = wait_res.metadata.expect("final meta");
+    assert_eq!(final_meta["counts"]["busy"], json!(0), "meta={final_meta:?}");
+    assert_eq!(final_meta["counts"]["interrupted"], json!(0), "meta={final_meta:?}");
+    assert_eq!(final_meta["counts"]["completed"], json!(1), "meta={final_meta:?}");
+
+    wait_for_completed_subagent_wake(&harness, &child_id).await;
+    let _ = runtime.wait_idle(&harness.session, IDLE_WAIT).await;
 }

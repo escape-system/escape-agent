@@ -365,8 +365,9 @@ impl Tool for GoalCompleteTool {
             .map_err(|error| store_error(&error))?
             .ok_or_else(|| ToolError::new(format!("goal {id} disappeared")))?;
 
-        self.runtime
-            .request_goal_check(&root)
+        let check_outcome = self
+            .runtime
+            .request_goal_check_detail(&root)
             .await
             .map_err(|error| {
                 ToolError::new(format!(
@@ -374,9 +375,23 @@ impl Tool for GoalCompleteTool {
                 ))
             })?;
 
+        let post_check = load_goal(&self.runtime, &root).await.unwrap_or(updated);
+        let post_status = post_check
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("active");
+        let summary = if post_status == "done" {
+            "Goal marked done.".to_owned()
+        } else if let Some((applied, reason)) = check_outcome {
+            let verb = if applied { "verdict" } else { "rejected" };
+            format!("Evidence recorded; goal remains {post_status} (observer {verb}: {reason}).")
+        } else {
+            format!("Evidence recorded; goal remains {post_status}.")
+        };
+
         Ok(ToolResult::text(format!(
-            "Evidence recorded; the observer will decide whether the goal is done.\n{}",
-            pretty(&updated)
+            "{summary}\n{}",
+            pretty(&post_check)
         )))
     }
 }

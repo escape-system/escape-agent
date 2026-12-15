@@ -193,7 +193,7 @@ impl Runtime {
                 let hint = if action == "shell"
                     && matches!(turn.agent_id.as_str(), "explore" | "heavy")
                 {
-                    " Use structured tools (`read`, `glob`, `grep`, `code_intel`) instead of shell file/search commands (use `code_intel(operation=\"git\")` for read-only git checks)."
+                    " Use structured tools (`read`, `glob`, `grep`, `code_intel`; pass `no_ignore: true` to `grep`/`glob` for gitignored paths like `node_modules`) instead of shell file/search commands (use `code_intel(operation=\"git\")` for read-only git checks)."
                 } else {
                     ""
                 };

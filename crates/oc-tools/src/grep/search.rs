@@ -120,7 +120,13 @@ pub(super) fn search_in(
         .transpose()
         .map_err(SearchError::InvalidPattern)?;
 
-    let files = collect_files(root, is_file, include.as_ref(), exclude.as_ref());
+    let files = collect_files(
+        root,
+        is_file,
+        include.as_ref(),
+        exclude.as_ref(),
+        options.no_ignore,
+    );
 
     match options.output_mode {
         OutputMode::FilesWithMatches => Ok(search_files_mode(
@@ -273,6 +279,7 @@ fn collect_files(
     is_file: bool,
     include: Option<&util::PathGlob>,
     exclude: Option<&util::PathGlob>,
+    no_ignore: bool,
 ) -> Vec<(PathBuf, String)> {
     if is_file {
         if crate::sandbox::is_protected_secret_path(root) {
@@ -288,7 +295,7 @@ fn collect_files(
     }
     let mut builder = ignore::WalkBuilder::new(root);
     builder
-        .standard_filters(true)
+        .standard_filters(!no_ignore)
         .hidden(false)
         .follow_links(false)
         .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new(".git"));

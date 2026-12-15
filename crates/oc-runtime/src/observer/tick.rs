@@ -78,6 +78,13 @@ impl Runtime {
     /// the host persists as `goal.updated`. A terminal goal is skipped, so a
     /// goal cannot be closed twice by two overlapping checks.
     pub async fn request_goal_check(&self, root_id: &str) -> Result<(), RuntimeError> {
+        self.request_goal_check_detail(root_id).await.map(|_| ())
+    }
+
+    pub(crate) async fn request_goal_check_detail(
+        &self,
+        root_id: &str,
+    ) -> Result<Option<(bool, String)>, RuntimeError> {
         let Some(host) = self.observer_host() else {
             return Err(RuntimeError::Config(
                 "observer is not configured; cannot run a goal check".to_owned(),
@@ -91,6 +98,7 @@ impl Runtime {
             .load(root_id)
             .await
             .map_err(|error| RuntimeError::Task(format!("goal check load failed: {error}")))?;
+        let mut transition_outcome = None;
         if let Some(ref mut current) = goal
             && !current.status.is_terminal()
         {
@@ -118,12 +126,13 @@ impl Runtime {
                 })?;
                 self.record_evaluation(root_id, "goal", transition.applied, &transition.reason)
                     .await;
+                transition_outcome = Some((transition.applied, transition.reason.clone()));
                 goal = Some(transition.goal);
             }
         }
         let run = host.engine.check_now(root_id, tree, goal).await;
         self.apply_observer_run(root_id, run).await;
-        Ok(())
+        Ok(transition_outcome)
     }
 
     async fn observer_pass(&self, host: &ObserverHost, root: &str) -> bool {
@@ -336,31 +345,56 @@ impl Runtime {
         self.record_evaluation(root, kind, ok, reason).await;
     }
 
-    /// Recent message ids of a root, as goal-evidence candidates.
+    /// Recent message and tool-call ids across the root's session tree, as
+    /// goal-evidence candidates.
     ///
-    /// `goal_complete` evidence is usually a message id; without this the judge
-    /// would reject every `done` verdict because [`oc_observer::GoalSnapshot`]
-    /// only knows tool-call ids.
+    /// `goal_complete` can be invoked by `root`, peer `organizer`, `foreman`,
+    /// or a child session; collecting recent ids across the tree avoids
+    /// rejecting valid coordinator/worker evidence ids.
     async fn recent_message_ids(&self, root: &str) -> Vec<String> {
-        let query = oc_store::MessageQuery {
-            session_id: root.to_owned(),
-            limit: 50,
-            order: oc_store::Order::Desc,
-            cursor: None,
-            kind: None,
-        };
-        match self.inner.config.store.list_messages(query).await {
-            Ok(page) => page
-                .items
-                .iter()
-                .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
-                .map(str::to_owned)
-                .collect(),
-            Err(error) => {
-                tracing::warn!(root = %root, %error, "goal check: message id lookup failed");
-                Vec::new()
+        let mut sessions = self.collect_tree_session_ids(root).await;
+        if !sessions.iter().any(|sid| sid == root) {
+            sessions.insert(0, root.to_owned());
+        }
+        let mut ids = Vec::new();
+        for sid in sessions {
+            let query = oc_store::MessageQuery {
+                session_id: sid.clone(),
+                limit: 25,
+                order: oc_store::Order::Desc,
+                cursor: None,
+                kind: None,
+            };
+            match self.inner.config.store.list_messages(query).await {
+                Ok(page) => {
+                    for item in &page.items {
+                        if let Some(id) = item.get("id").and_then(serde_json::Value::as_str)
+                            && !ids.iter().any(|existing| existing == id)
+                        {
+                            ids.push(id.to_owned());
+                        }
+                        if let Some(parts) =
+                            item.get("content").and_then(serde_json::Value::as_array)
+                        {
+                            for part in parts {
+                                if part.get("type").and_then(serde_json::Value::as_str)
+                                    == Some("tool")
+                                    && let Some(call_id) =
+                                        part.get("id").and_then(serde_json::Value::as_str)
+                                    && !ids.iter().any(|existing| existing == call_id)
+                                {
+                                    ids.push(call_id.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(root = %root, session = %sid, %error, "goal check: message id lookup failed");
+                }
             }
         }
+        ids
     }
 
     /// Record execution-level host flags so the next tick sees them.

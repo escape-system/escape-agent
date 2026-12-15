@@ -70,6 +70,7 @@ pub(super) struct SearchOptions<'a> {
     pub(super) after: usize,
     pub(super) literal: bool,
     pub(super) case_sensitive: bool,
+    pub(super) no_ignore: bool,
     pub(super) offset: usize,
     pub(super) limit: usize,
 }
@@ -150,6 +151,10 @@ impl Tool for GrepTool {
                     "type": "boolean",
                     "description": "Use case-sensitive matching (default: true)."
                 },
+                "no_ignore": {
+                    "type": "boolean",
+                    "description": "Include gitignored paths such as node_modules or build artifacts (default: false)."
+                },
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
@@ -188,6 +193,7 @@ impl Tool for GrepTool {
             .min(MAX_CONTEXT_LINES);
         let literal = util::optional_bool(&input, "literal")?.unwrap_or(false);
         let case_sensitive = util::optional_bool(&input, "caseSensitive")?.unwrap_or(true);
+        let no_ignore = util::optional_bool(&input, "no_ignore")?.unwrap_or(false);
         let offset = util::optional_u64(&input, "offset")?.map_or(0, util::to_usize);
         let limit = util::optional_u64(&input, "limit")?
             .map_or(DEFAULT_LIMIT, util::to_usize)
@@ -217,6 +223,7 @@ impl Tool for GrepTool {
                 after,
                 literal,
                 case_sensitive,
+                no_ignore,
                 offset,
                 limit,
             };

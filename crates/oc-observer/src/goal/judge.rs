@@ -37,7 +37,10 @@ pub fn judge_prompt(goal: &GoalSnapshot, recent_outcomes: &[RecentOutcome]) -> S
         }
     }
     if !goal.evidence.is_empty() {
-        let _ = writeln!(out, "Evidence so far: {}", goal.evidence.join(", "));
+        out.push_str("Evidence so far:\n");
+        for item in &goal.evidence {
+            let _ = writeln!(out, "- {item}");
+        }
     }
     if !goal.jobs.is_empty() {
         out.push_str("Linked conveyor jobs:\n");
@@ -70,7 +73,7 @@ pub fn judge_prompt(goal: &GoalSnapshot, recent_outcomes: &[RecentOutcome]) -> S
         "\nReply with JSON: {\"verdict\":\"done|continue|blocked|paused|wait\",\
          \"reason\":\"...\",\"next_step\":\"...\",\"evidence\":[\"tool_call_id\"],\
          \"wait_minutes\":30}\n\
-         Rules: done requires evidence ids from the recent list or evidence so far; wait at most the configured \
+         Rules: done requires exact ids copied from Recent outcomes or Evidence so far (never invent unrecorded strings in evidence); wait at most the configured \
          limit; use blocked only for a user or external dependency.\n",
     );
     out

@@ -127,6 +127,17 @@ fn judge_prompt_lists_criteria_and_outcomes() {
 }
 
 #[test]
+fn judge_prompt_renders_evidence_so_far_as_bullet_list() {
+    let mut g = goal(GoalPolicy::default());
+    g.evidence = vec!["call_check_1".to_owned(), "msg_org_2".to_owned()];
+    let prompt = judge_prompt(&g, &[]);
+    assert!(
+        prompt.contains("Evidence so far:\n- call_check_1\n- msg_org_2"),
+        "expected bullet list of evidence items: {prompt}"
+    );
+}
+
+#[test]
 fn done_rejects_unverified_mutations_even_with_valid_evidence() {
     let mut g = goal(GoalPolicy::default());
     g.jobs.push(GoalJobSummary {

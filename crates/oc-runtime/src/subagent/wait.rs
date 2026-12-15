@@ -189,10 +189,14 @@ async fn wait_child(
                 .await
                 .map_err(|error| runtime_error(&error))?
         };
+        // A child waiting out a scheduled transient auto-retry timer has not
+        // settled: keep watching until the retry runs or is cancelled.
+        let retrying = idle && runtime.has_pending_retry(child).await;
+        let settled_idle = idle && !retrying;
         // Once the child's prompt has been observed and the child is still busy,
         // skipping `list_all_messages` avoids repeated full-transcript loads on
         // intermediate wakes until the child settles or goes idle.
-        if started_observed && !idle {
+        if started_observed && !settled_idle {
             unstarted_since = None;
         } else {
             let messages = runtime
@@ -202,11 +206,11 @@ async fn wait_child(
             let (started, tail) = after_prompt(&messages, prompt_id);
             if started {
                 started_observed = true;
-                if !idle {
+                if !settled_idle {
                     observed_activity = true;
                 }
                 unstarted_since = None;
-            } else if messages.is_empty() && idle {
+            } else if messages.is_empty() && settled_idle {
                 let start = *unstarted_since.get_or_insert_with(tokio::time::Instant::now);
                 if start.elapsed() >= CHILD_START_GRACE {
                     return Ok(("failed".to_owned(), "child never started".to_owned()));
@@ -214,7 +218,7 @@ async fn wait_child(
             } else {
                 unstarted_since = None;
             }
-            if idle
+            if settled_idle
                 && started
                 && let Some(outcome) =
                     evaluate_idle_child(durable.as_deref(), tail, observed_activity)

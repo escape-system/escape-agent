@@ -468,6 +468,8 @@ fn parse_git_query(raw: &str, limit: usize, scope: Option<&str>) -> Result<Parse
         (trimmed, None)
     };
 
+    let (rest_ref, pathspecs) = split_rev_and_pathspecs(rest)?;
+
     let (subcommand, mut args): (&'static str, Vec<String>) = match verb {
         "status" => (
             "status",
@@ -478,7 +480,7 @@ fn parse_git_query(raw: &str, limit: usize, scope: Option<&str>) -> Result<Parse
             ],
         ),
         "log" => {
-            let count = parse_log_count(rest, limit);
+            let count = parse_log_count(rest_ref.as_deref(), limit);
             (
                 "log",
                 vec![
@@ -492,18 +494,29 @@ fn parse_git_query(raw: &str, limit: usize, scope: Option<&str>) -> Result<Parse
         }
         "diff" => {
             let mut v = vec!["diff".to_owned(), "--stat".to_owned()];
-            if let Some(rev) = rest.filter(|s| !s.is_empty()) {
-                validate_git_ref(rev)?;
+            if let Some(rev) = rest_ref.as_deref().filter(|s| !s.is_empty()) {
+                for tok in rev.split_whitespace() {
+                    validate_git_ref(tok)?;
+                }
                 if rev == "--patch" || rev == "patch" {
                     v = vec!["diff".to_owned()];
                 } else {
-                    v.push(rev.to_owned());
+                    for tok in rev.split_whitespace() {
+                        if tok == "--patch" {
+                            v.retain(|a| a != "--stat");
+                        } else {
+                            v.push(tok.to_owned());
+                        }
+                    }
                 }
             }
             ("diff", v)
         }
         "show" => {
-            let rev = rest.filter(|s| !s.is_empty()).unwrap_or("HEAD");
+            let rev = rest_ref
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
             validate_git_ref(rev)?;
             (
                 "show",
@@ -513,17 +526,50 @@ fn parse_git_query(raw: &str, limit: usize, scope: Option<&str>) -> Result<Parse
         "branch" => ("branch", vec!["branch".to_owned(), "-vv".to_owned()]),
         other => {
             return Err(ToolError::new(format!(
-                "Unsupported read-only git query '{other}'. Expected 'status', 'log' (or 'log:20'), 'diff' (or 'diff:<ref>' / 'diff:patch'), 'show:<rev>', or 'branch'."
+                "Unsupported read-only git query '{other}'. Expected 'status', 'log' (or 'log:20'), 'diff' (or 'diff:<ref>' / 'diff:patch' / 'diff -- <path>'), 'show:<rev>', or 'branch'."
             )));
         }
     };
 
-    if let Some(rel) = scope.filter(|s| !s.is_empty()) {
+    if !pathspecs.is_empty() {
+        args.push("--".to_owned());
+        args.extend(pathspecs);
+    } else if let Some(rel) = scope.filter(|s| !s.is_empty()) {
         args.push("--".to_owned());
         args.push(rel.to_owned());
     }
 
     Ok(ParsedGit { subcommand, args })
+}
+
+fn split_rev_and_pathspecs(rest: Option<&str>) -> Result<(Option<String>, Vec<String>), ToolError> {
+    let Some(raw) = rest.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok((None, Vec::new()));
+    };
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    let Some(sep_idx) = tokens.iter().position(|tok| *tok == "--") else {
+        return Ok((Some(raw.to_owned()), Vec::new()));
+    };
+    let rev = if sep_idx == 0 {
+        None
+    } else {
+        Some(tokens[..sep_idx].join(" "))
+    };
+    let mut pathspecs = Vec::new();
+    for path in &tokens[sep_idx + 1..] {
+        validate_git_pathspec(path)?;
+        pathspecs.push((*path).to_owned());
+    }
+    Ok((rev, pathspecs))
+}
+
+fn validate_git_pathspec(value: &str) -> Result<(), ToolError> {
+    if value.is_empty() || value.starts_with('-') {
+        return Err(ToolError::new(format!(
+            "Unsupported git option '{value}' in read-only git inspection."
+        )));
+    }
+    Ok(())
 }
 
 fn parse_log_count(rest: Option<&str>, default_limit: usize) -> usize {
@@ -586,4 +632,40 @@ fn xml_escape(input: &str) -> String {
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_git_query;
+
+    #[test]
+    fn parse_git_query_accepts_dash_dash_pathspecs_and_blocks_unsafe_flags() {
+        let diff_paths = parse_git_query("diff -- frontend/a.jsx frontend/b.jsx", 50, None)
+            .expect("diff -- <paths>");
+        assert_eq!(diff_paths.subcommand, "diff");
+        assert_eq!(
+            diff_paths.args,
+            vec!["diff", "--stat", "--", "frontend/a.jsx", "frontend/b.jsx"]
+        );
+
+        let rev_and_path =
+            parse_git_query("diff main -- frontend/a.jsx", 50, None).expect("diff <rev> -- <path>");
+        assert_eq!(
+            rev_and_path.args,
+            vec!["diff", "--stat", "main", "--", "frontend/a.jsx"]
+        );
+
+        let patch_and_path = parse_git_query("diff --patch -- frontend/a.jsx", 50, None)
+            .expect("diff --patch -- <path>");
+        assert_eq!(patch_and_path.args, vec!["diff", "--", "frontend/a.jsx"]);
+
+        let log_path = parse_git_query("log -n 5 -- docs", 50, None).expect("log -n 5 -- docs");
+        assert_eq!(
+            log_path.args,
+            vec!["log", "--oneline", "--decorate", "-n", "5", "--", "docs"]
+        );
+
+        assert!(parse_git_query("diff --ext-diff -- frontend/a.jsx", 50, None).is_err());
+        assert!(parse_git_query("diff -- --exec=evil", 50, None).is_err());
+    }
 }

@@ -451,8 +451,43 @@ impl Runtime {
             && let Some(jobs) = self.jobs()
         {
             let _ = jobs.cancel(job_id).await;
+            self.inner.roster_wake.notify_waiters();
         }
         removed
+    }
+
+    /// Returns true if `session_id` currently has a non-terminal scheduled
+    /// `runtime:auto_retry` job waiting to resume it.
+    pub(crate) async fn has_pending_retry(&self, session_id: &str) -> bool {
+        let job_id = {
+            let state = self.inner.reliability.lock().expect("reliability state");
+            state
+                .retries
+                .get(session_id)
+                .and_then(|pending| pending.job_id.clone())
+        };
+        let Some(job_id) = job_id else {
+            return false;
+        };
+        let still_waiting = if let Some(jobs) = self.jobs() {
+            jobs.job(&job_id)
+                .await
+                .is_some_and(|job| !job.state.is_terminal())
+        } else {
+            false
+        };
+        if !still_waiting {
+            let mut state = self.inner.reliability.lock().expect("reliability state");
+            if state
+                .retries
+                .get(session_id)
+                .and_then(|pending| pending.job_id.as_deref())
+                == Some(job_id.as_str())
+            {
+                state.retries.remove(session_id);
+            }
+        }
+        still_waiting
     }
 
     /// Cancels pending retries across `session_id` and its children/peers when the
@@ -521,6 +556,9 @@ impl Runtime {
                         .await;
                 }
             }
+        }
+        if cancelled_any {
+            self.inner.roster_wake.notify_waiters();
         }
         cancelled_any
     }

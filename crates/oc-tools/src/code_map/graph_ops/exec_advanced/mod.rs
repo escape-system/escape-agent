@@ -150,7 +150,14 @@ impl CodeMapTool {
         let trimmed = query.trim();
 
         if let Some(binary) = find_ripwire_binary() {
-            let mut args = vec![OsString::from(root.as_os_str())];
+            // `ripwire` only accepts `--in=DIR` alongside `--rank-by=churn-decay`;
+            // pattern/grep/regex/match scope directly via the positional target path.
+            let scope_target = if rel_scope.is_some() {
+                target_path
+            } else {
+                root.as_path()
+            };
+            let mut args = vec![OsString::from(scope_target.as_os_str())];
             let mode = if let Some(sexp) = trimmed.strip_prefix("match:") {
                 args.push(OsString::from(format!("--match={}", sexp.trim())));
                 "match"
@@ -182,9 +189,6 @@ impl CodeMapTool {
             }
             if let Some(c) = context_lines.filter(|_| mode != "pattern") {
                 args.push(OsString::from(format!("--grep-context={c}")));
-            }
-            if let Some(scope) = rel_scope.as_deref() {
-                args.push(OsString::from(format!("--in={scope}")));
             }
             args.push(OsString::from(format!("--limit={limit}")));
 

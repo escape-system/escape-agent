@@ -285,6 +285,31 @@ done
             );
         }
     }
+
+    let scoped_pattern = run_in_child(
+        work.path(),
+        "code_map",
+        &json!({
+            "operation": "pattern",
+            "query": "grep:KeyPool",
+            "path": "docs"
+        }),
+        Some(&bin),
+        Some(""),
+    );
+    assert!(
+        scoped_pattern["ok"].as_bool().unwrap(),
+        "scoped pattern failed: {scoped_pattern}"
+    );
+    let scoped_out = scoped_pattern["output"].as_str().unwrap();
+    assert!(
+        !scoped_out.contains("--in="),
+        "pattern must not pass --in= to ripwire outside churn-decay: {scoped_out}"
+    );
+    assert!(
+        scoped_out.contains("docs") && scoped_out.contains("--grep=KeyPool"),
+        "expected positional path scope and --grep flag: {scoped_out}"
+    );
 }
 
 #[tokio::test]

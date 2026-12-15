@@ -275,6 +275,9 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
     if let Some(idle_reason) = &node.idle_reason {
         value.insert("idleReason".to_owned(), Value::String(idle_reason.clone()));
     }
+    if node.status != "busy" && runtime.has_pending_retry(&node.id).await {
+        value.insert("retrying".to_owned(), Value::Bool(true));
+    }
     let store = &runtime.inner.config.store;
     let session = store
         .get_session(&node.id)
@@ -703,8 +706,15 @@ async fn evaluate_roster_children(
         );
     }
     let watched = active_watcher_children(runtime, caller);
+    let mut retrying = HashSet::new();
+    for id in busy_ids {
+        if runtime.has_pending_retry(id).await {
+            retrying.insert(id.as_str());
+        }
+    }
     let is_still_active = |id: &str| {
         watched.contains(id)
+            || retrying.contains(id)
             || tracked
                 .iter()
                 .any(|child| child.id == id && child.status == "busy")
@@ -739,15 +749,21 @@ async fn snapshot_busy_scope(
     let store = &runtime.inner.config.store;
     let initial_children = direct_and_peer_children(store, caller).await?;
     let watched = active_watcher_children(runtime, caller);
-    let mut all_active: HashSet<String> = initial_children
-        .into_iter()
-        .filter(|child| child.status == "busy" || watched.contains(&child.id))
-        .map(|child| child.id)
-        .collect();
+    let mut all_active = HashSet::new();
+    for child in initial_children {
+        if child.status == "busy"
+            || watched.contains(&child.id)
+            || runtime.has_pending_retry(&child.id).await
+        {
+            all_active.insert(child.id);
+        }
+    }
     if let Some(parent_id) = coordinator_parent {
         let siblings = siblings_of(store, parent_id, caller).await?;
         for sibling in siblings {
-            let is_busy_or_watched = sibling.status == "busy" || watched.contains(&sibling.id);
+            let is_busy_or_watched = sibling.status == "busy"
+                || watched.contains(&sibling.id)
+                || runtime.has_pending_retry(&sibling.id).await;
             if !is_busy_or_watched {
                 continue;
             }

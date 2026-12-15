@@ -64,6 +64,10 @@ impl Tool for GlobTool {
                     "type": "boolean",
                     "description": "Include hidden files and directories (default: false)."
                 },
+                "no_ignore": {
+                    "type": "boolean",
+                    "description": "Include gitignored paths such as node_modules or build artifacts (default: false)."
+                },
                 "include_dirs": {
                     "type": "boolean",
                     "description": "Include matching directories (suffixed with `/`, default: false)."
@@ -94,6 +98,7 @@ impl Tool for GlobTool {
         let search = util::optional_string(&input, "path")?;
         let exclude = util::optional_string(&input, "exclude")?;
         let hidden = util::optional_bool(&input, "hidden")?.unwrap_or(false);
+        let no_ignore = util::optional_bool(&input, "no_ignore")?.unwrap_or(false);
         let include_dirs = util::optional_bool(&input, "include_dirs")?.unwrap_or(false);
         let max_depth = util::optional_u64(&input, "max_depth")?.map(|d| util::to_usize(d.max(1)));
         let sort_by = GlobSortBy::parse(util::optional_string(&input, "sort_by")?.as_deref())?;
@@ -135,6 +140,7 @@ impl Tool for GlobTool {
                 pattern: &pattern_for_task,
                 exclude: exclude.as_deref(),
                 hidden,
+                no_ignore,
                 include_dirs,
                 max_depth,
                 sort_by,
@@ -181,6 +187,7 @@ struct WalkOptions<'a> {
     pattern: &'a str,
     exclude: Option<&'a str>,
     hidden: bool,
+    no_ignore: bool,
     include_dirs: bool,
     max_depth: Option<usize>,
     sort_by: GlobSortBy,
@@ -192,7 +199,7 @@ fn walk(opts: &WalkOptions<'_>) -> Result<(Vec<String>, usize, bool), String> {
     let exclude = opts.exclude.map(util::PathGlob::new).transpose()?;
     let mut builder = ignore::WalkBuilder::new(opts.root);
     builder
-        .standard_filters(true)
+        .standard_filters(!opts.no_ignore)
         .hidden(!opts.hidden)
         .follow_links(false)
         .max_depth(opts.max_depth)
@@ -338,5 +345,37 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.message.contains("nested/"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn glob_respects_gitignore_by_default_and_includes_ignored_with_no_ignore() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "node_modules/\n").unwrap();
+        fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        fs::write(dir.path().join("node_modules/pkg/index.js"), "").unwrap();
+        fs::write(dir.path().join("main.js"), "").unwrap();
+
+        let default_res = GlobTool
+            .execute(&ctx(dir.path()), json!({"pattern": "*.js"}))
+            .await
+            .expect("default glob succeeds");
+        let default_out = default_res.output.unwrap();
+        assert!(default_out.contains("main.js"), "{default_out}");
+        assert!(!default_out.contains("node_modules"), "{default_out}");
+
+        let no_ignore_res = GlobTool
+            .execute(
+                &ctx(dir.path()),
+                json!({"pattern": "*.js", "no_ignore": true}),
+            )
+            .await
+            .expect("no_ignore glob succeeds");
+        let no_ignore_out = no_ignore_res.output.unwrap();
+        assert!(no_ignore_out.contains("main.js"), "{no_ignore_out}");
+        assert!(
+            no_ignore_out.contains("node_modules/pkg/index.js"),
+            "{no_ignore_out}"
+        );
     }
 }

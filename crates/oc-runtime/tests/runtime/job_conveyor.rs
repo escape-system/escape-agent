@@ -171,3 +171,83 @@ async fn root_spawning_foreman_places_coordinator_peer_at_root_level() {
     assert!(node.parent_id.is_none());
     assert_eq!(node.depth, 0);
 }
+
+#[tokio::test]
+async fn organizer_spawning_foreman_attaches_under_root_as_coordinator() {
+    let harness = Harness::new(
+        vec![text_script("organizer idle"), text_script("foreman idle")],
+        Arc::new(AllowAll),
+        json!({"subagents": {"agents": {"foreman": {"role": "coordinator"}}}}),
+        None,
+    )
+    .await;
+    let spawn = subagent_tool(&harness, "subagent");
+
+    let org_res = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "coordinate pipeline",
+                "prompt": "coordinate",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn organizer");
+    let org_id = org_res.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+    harness
+        .runtime
+        .wait_idle(&org_id, IDLE_WAIT)
+        .await
+        .expect("organizer settled");
+
+    let foreman_res = spawn
+        .execute(
+            &tool_context(&harness, &org_id),
+            json!({
+                "agent": "foreman",
+                "description": "conveyor gatekeeper",
+                "prompt": "run verified build job",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("organizer spawns foreman");
+    let foreman_id = foreman_res.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("foreman id")
+        .to_owned();
+    harness
+        .runtime
+        .wait_idle(&foreman_id, IDLE_WAIT)
+        .await
+        .expect("foreman settled");
+
+    let node = harness
+        .store
+        .session_node(&foreman_id)
+        .await
+        .expect("node")
+        .expect("present");
+    assert_eq!(node.role, "coordinator");
+    assert_eq!(node.parent_id.as_deref(), Some(harness.session.as_str()));
+    assert!(node.peer_id.is_none());
+    assert_eq!(node.depth, 1);
+
+    let session_row = harness
+        .store
+        .get_session(&foreman_id)
+        .await
+        .expect("get_session")
+        .expect("present");
+    assert_eq!(
+        session_row
+            .pointer("/metadata/coordinatorID")
+            .and_then(Value::as_str),
+        Some(org_id.as_str())
+    );
+}
