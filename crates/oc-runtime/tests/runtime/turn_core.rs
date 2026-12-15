@@ -351,6 +351,74 @@ async fn explore_allows_piped_stream_shapers_after_git_while_blocking_file_args(
 }
 
 #[tokio::test]
+async fn heavy_allows_heredoc_file_writes_and_grep_filters_but_not_file_reads() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "shell",
+                "call_heavy_heredoc",
+                json!({
+                    "command": "cat > replay-check.txt <<'EOF'\nhello; ls /\nhead -n 3 secrets\nEOF\ntest -s replay-check.txt",
+                    "expectation": expectation()
+                }),
+            ),
+            named_tool_script(
+                "shell",
+                "call_heavy_grep_filter",
+                json!({
+                    "command": "printf 'KEY=1\\nA=2\\n' | grep -Ev 'KEY|SECRET' | head -5",
+                    "expectation": expectation()
+                }),
+            ),
+            named_tool_script(
+                "shell",
+                "call_heavy_cat_read",
+                json!({"command": "cat replay-check.txt", "expectation": expectation()}),
+            ),
+            named_tool_script(
+                "shell",
+                "call_heavy_grep_recursive",
+                json!({"command": "printf 'a\\n' | grep -r a", "expectation": expectation()}),
+            ),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                agent: Some("heavy".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch heavy agent");
+
+    harness.prompt("write a script then filter output").await;
+
+    let successes = harness.sink.data("session.tool.success");
+    assert_eq!(
+        successes.len(),
+        2,
+        "heredoc write and grep stdin filter succeed: {successes:?}"
+    );
+    let failures = harness.sink.data("session.tool.failed");
+    assert_eq!(
+        failures.len(),
+        2,
+        "file read via `cat` and recursive `grep` stay denied: {failures:?}"
+    );
+    for failure in &failures {
+        assert_eq!(failure["error"]["type"], "PermissionDeniedError");
+    }
+}
+
+#[tokio::test]
 async fn interrupt_mid_stream_runs_the_finalizer() {
     let harness = Harness::new(
         vec![Script::HangAfter(vec![

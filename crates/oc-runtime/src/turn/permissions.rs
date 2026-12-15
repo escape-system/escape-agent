@@ -99,6 +99,9 @@ impl Runtime {
         resource: &str,
         depth: usize,
     ) -> ConfigEffect {
+        // Data-only heredoc bodies are not commands; evaluate the command skeleton.
+        let normalized = crate::turn::verify::strip_inert_heredocs(resource);
+        let resource = normalized.as_str();
         let mut effect = self.effect(&turn.agent_id, &turn.session_rules, "shell", resource);
         if depth >= 6 {
             return effect;

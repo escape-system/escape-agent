@@ -134,7 +134,7 @@ impl CodeMapTool {
             let stderr = trimmed_stderr(&output.stderr).unwrap_or_else(|| "git failed".to_owned());
             return Err(ToolError::new(format!(
                 "code_intel(operation=\"git\", query=\"{}\") failed: {stderr}",
-                parsed.subcommand
+                query.unwrap_or("status").trim()
             )));
         }
 
@@ -498,33 +498,25 @@ fn parse_git_query(raw: &str, limit: usize, scope: Option<&str>) -> Result<Parse
         "diff" => {
             let mut v = vec!["diff".to_owned(), "--stat".to_owned()];
             if let Some(rev) = rest_ref.as_deref().filter(|s| !s.is_empty()) {
-                for tok in rev.split_whitespace() {
-                    validate_git_ref(tok)?;
-                }
                 if rev == "--patch" || rev == "patch" {
                     v = vec!["diff".to_owned()];
                 } else {
-                    for tok in rev.split_whitespace() {
-                        if tok == "--patch" {
-                            v.retain(|a| a != "--stat");
-                        } else {
-                            v.push(tok.to_owned());
-                        }
-                    }
+                    push_rev_tokens(&mut v, rev)?;
                 }
             }
             ("diff", v)
         }
         "show" => {
-            let rev = rest_ref
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("HEAD");
-            validate_git_ref(rev)?;
-            (
-                "show",
-                vec!["show".to_owned(), "--stat".to_owned(), rev.to_owned()],
-            )
+            // `rest_ref` may carry several whitespace-separated tokens (for example
+            // `5a7fefdc --stat`); each one is validated and passed as its own argv entry.
+            let mut v = vec!["show".to_owned(), "--stat".to_owned()];
+            if let Some(rev) = rest_ref.as_deref().filter(|s| !s.is_empty()) {
+                push_rev_tokens(&mut v, rev)?;
+            }
+            if !v.iter().skip(1).any(|a| !a.starts_with('-')) {
+                v.push("HEAD".to_owned());
+            }
+            ("show", v)
         }
         "branch" => ("branch", vec!["branch".to_owned(), "-vv".to_owned()]),
         other => {
@@ -588,8 +580,40 @@ fn parse_log_count(rest: Option<&str>, default_limit: usize) -> usize {
         .map_or(default, |n| n.clamp(1, 200))
 }
 
+/// Output-shaping flags that are safe to forward to read-only `git diff` / `git show`.
+const SAFE_GIT_FLAGS: &[&str] = &[
+    "--stat",
+    "--patch",
+    "--name-only",
+    "--name-status",
+    "--shortstat",
+];
+
+/// Append whitespace-separated revisions and safe output flags to `args`.
+fn push_rev_tokens(args: &mut Vec<String>, tokens: &str) -> Result<(), ToolError> {
+    for tok in tokens.split_whitespace() {
+        validate_git_ref(tok)?;
+        match tok {
+            "--stat" => {
+                if !args.iter().any(|a| a == "--stat") {
+                    args.push(tok.to_owned());
+                }
+            }
+            "--patch" => args.retain(|a| a != "--stat"),
+            "--name-only" | "--name-status" | "--shortstat" => {
+                args.retain(|a| a != "--stat");
+                if !args.iter().any(|a| a == tok) {
+                    args.push(tok.to_owned());
+                }
+            }
+            other => args.push(other.to_owned()),
+        }
+    }
+    Ok(())
+}
+
 fn validate_git_ref(value: &str) -> Result<(), ToolError> {
-    if value.starts_with('-') && value != "--patch" {
+    if value.starts_with('-') && !SAFE_GIT_FLAGS.contains(&value) {
         return Err(ToolError::new(format!(
             "Unsupported git option '{value}' in read-only git inspection."
         )));
@@ -642,6 +666,25 @@ mod tests {
     use super::parse_git_query;
 
     #[test]
+    fn show_splits_revision_and_safe_flags_into_separate_arguments() {
+        for raw in ["show:5a7fefdc --stat", "show 5a7fefdc --stat"] {
+            let parsed = parse_git_query(raw, 50, None).expect(raw);
+            assert_eq!(parsed.subcommand, "show");
+            assert_eq!(parsed.args, vec!["show", "--stat", "5a7fefdc"], "{raw}");
+        }
+        let patch = parse_git_query("show:HEAD~1 --patch", 50, None).expect("patch");
+        assert_eq!(patch.args, vec!["show", "HEAD~1"]);
+        let names = parse_git_query("show:abc123 --name-only", 50, None).expect("names");
+        assert_eq!(names.args, vec!["show", "abc123", "--name-only"]);
+        let default_head = parse_git_query("show", 50, None).expect("head");
+        assert_eq!(default_head.args, vec!["show", "--stat", "HEAD"]);
+        let flag_only = parse_git_query("show --stat", 50, None).expect("flag only");
+        assert_eq!(flag_only.args, vec!["show", "--stat", "HEAD"]);
+        let diff = parse_git_query("diff:main --stat", 50, None).expect("diff stat");
+        assert_eq!(diff.args, vec!["diff", "--stat", "main"]);
+    }
+
+    #[test]
     fn parse_git_query_accepts_dash_dash_pathspecs_and_blocks_unsafe_flags() {
         let diff_paths = parse_git_query("diff -- frontend/a.jsx frontend/b.jsx", 50, None)
             .expect("diff -- <paths>");
@@ -669,6 +712,7 @@ mod tests {
         );
 
         assert!(parse_git_query("diff --ext-diff -- frontend/a.jsx", 50, None).is_err());
+        assert!(parse_git_query("show:HEAD --ext-diff", 50, None).is_err());
         assert!(parse_git_query("diff -- --exec=evil", 50, None).is_err());
     }
 }
