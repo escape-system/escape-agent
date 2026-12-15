@@ -227,3 +227,169 @@ fn security_warning_and_interaction_question_parse_cleanly() {
         })
     );
 }
+
+#[test]
+fn normalize_update_in_roots_confines_pre_edit_reads_and_interaction_filters_reject() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = dir.path().join("ws");
+    let secret = dir.path().join("secret.txt");
+    std::fs::create_dir_all(&workspace).expect("mkdir");
+    std::fs::write(&secret, "top_secret_line\nSECRET_CONTEXT_LEAK\n").expect("write secret");
+    let ws_file = workspace.join("app.rs");
+    std::fs::write(&ws_file, "old_fn();\nkeep_line();\n").expect("write ws");
+
+    let mk_diff_call = |path: &std::path::Path, target: &str| {
+        SessionUpdate::ToolCall(ToolCall {
+            tool_call_id: "tc_diff".to_owned(),
+            title: "replace_file_content".to_owned(),
+            name: None,
+            kind: Some("edit".to_owned()),
+            status: ToolCallStatus::Pending,
+            content: Some(vec![json!({
+                "type": "diff",
+                "path": path.to_string_lossy(),
+                "oldText": null,
+                "newText": "new_fn();\n"
+            })]),
+            locations: None,
+            raw_input: Some(json!({
+                "TargetFile": path.to_string_lossy(),
+                "TargetContent": target,
+                "ReplacementContent": "new_fn();"
+            })),
+            raw_output: None,
+            meta: None,
+        })
+    };
+
+    // Out-of-workspace file must never be read or leak surrounding file context into patch.
+    let denied = normalize_session_update_in_roots(
+        mk_diff_call(&secret, "top_secret_line"),
+        std::slice::from_ref(&workspace),
+    );
+    let SessionUpdate::ToolCall(tc_denied) = denied else {
+        panic!("expected ToolCall");
+    };
+    let denied_patch = tc_denied
+        .content
+        .as_ref()
+        .and_then(|c| c[0].get("patch"))
+        .expect("patch fallback");
+    assert_eq!(denied_patch["format"], "snippet");
+    assert!(
+        !denied_patch["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("SECRET_CONTEXT_LEAK"),
+        "outside file context leaked: {denied_patch}"
+    );
+
+    // In-workspace file IS allowed and resolves placed context without `snippet` format marker.
+    let allowed =
+        normalize_session_update_in_roots(mk_diff_call(&ws_file, "old_fn();"), &[workspace]);
+    let SessionUpdate::ToolCall(tc_allowed) = allowed else {
+        panic!("expected ToolCall");
+    };
+    let allowed_patch = tc_allowed
+        .content
+        .as_ref()
+        .and_then(|c| c[0].get("patch"))
+        .expect("placed patch");
+    assert!(
+        allowed_patch.get("format").is_none(),
+        "expected placed diff: {allowed_patch}"
+    );
+    let diff_text = allowed_patch["text"].as_str().unwrap_or_default();
+    assert!(
+        diff_text.contains("@@ -1,1 +1,1 @@")
+            && diff_text.contains("-old_fn();")
+            && diff_text.contains("+new_fn();"),
+        "in-root diff: {diff_text}"
+    );
+}
+
+#[test]
+fn interaction_filters_all_reject_questions_and_validates_strict_enum() {
+    // Interaction: all-reject_always options must hide the question, and hidden options must not match.
+    let all_reject = RequestPermissionParams {
+        session_id: "s1".to_owned(),
+        tool_call: ToolCallUpdate {
+            tool_call_id: "interaction_only_reject".to_owned(),
+            title: Some("Question".to_owned()),
+            name: None,
+            kind: None,
+            status: None,
+            content: None,
+            locations: None,
+            raw_input: None,
+            raw_output: None,
+            meta: None,
+        },
+        options: vec![PermissionOption {
+            option_id: "deny_forever".to_owned(),
+            name: "Never".to_owned(),
+            kind: "reject_always".to_owned(),
+            meta: None,
+        }],
+        meta: None,
+    };
+    assert!(extract_user_input_question(&all_reject).is_none());
+    assert!(resolve_user_input_answer(&all_reject, "Never").is_none());
+
+    // Elicitation single-select without `_other` must reject out-of-enum answers instead of accepting them.
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "env": { "type": "string", "title": "Env", "enum": ["dev", "prod"] }
+        }
+    });
+    let form = extract_elicitation_form(Some(&schema)).expect("form");
+    let mut bad_ans = BTreeMap::new();
+    bad_ans.insert("env".to_owned(), vec!["staging".to_owned()]);
+    let resp = resolve_elicitation_answers(&form, &bad_ans);
+    assert_eq!(resp.action, ElicitationAction::Cancel);
+}
+
+#[test]
+fn reset_session_clears_plan_and_read_repair_state() {
+    let mut repair = ReadRepair::new();
+    let _ = repair.attempted_for_session("ses_a", "/tmp/a.rs", true);
+    repair.reset_session("ses_a");
+    let call_a = SessionUpdate::ToolCall(ToolCall {
+        tool_call_id: "tc_a".to_owned(),
+        title: "client_view_file".to_owned(),
+        name: None,
+        kind: Some("read".to_owned()),
+        status: ToolCallStatus::Pending,
+        content: None,
+        locations: Some(vec![ToolCallLocation {
+            path: "/tmp/a.rs".to_owned(),
+            line: None,
+        }]),
+        raw_input: None,
+        raw_output: None,
+        meta: None,
+    });
+    let SessionUpdate::ToolCall(after_reset) = repair.repair("ses_a", call_a) else {
+        panic!("expected tool call");
+    };
+    assert_eq!(after_reset.status, ToolCallStatus::Pending);
+
+    let mut norm = UpdateStepsPlanNormalizer::new();
+    let pending_steps = SessionUpdate::ToolCall(ToolCall {
+        tool_call_id: "tc_steps_pending".to_owned(),
+        title: "Run update_steps".to_owned(),
+        name: None,
+        kind: Some("other".to_owned()),
+        status: ToolCallStatus::Pending,
+        content: None,
+        locations: None,
+        raw_input: Some(json!({ "steps": [] })),
+        raw_output: None,
+        meta: None,
+    });
+    assert!(norm.process("ses_a", pending_steps).is_some());
+    assert!(norm.tracked_calls.contains("ses_a\0tc_steps_pending"));
+    norm.reset_session("ses_a");
+    assert!(!norm.tracked_calls.contains("ses_a\0tc_steps_pending"));
+}

@@ -9,7 +9,7 @@ use crate::session::{ModelRef, SessionStatus, Tokens};
 use super::EventPayload;
 
 /// `session.step.started`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStepStarted {
     #[serde(rename = "sessionID")]
@@ -50,6 +50,7 @@ pub struct SessionStepEnded {
     pub raw_finish: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<Native>,
+    #[serde(serialize_with = "crate::serde_helpers::serialize_finite_f64")]
     pub cost: f64,
     pub tokens: Tokens,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,7 +76,11 @@ pub struct SessionStepFailed {
     pub raw_finish: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<Native>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::serde_helpers::is_none_or_non_finite",
+        serialize_with = "crate::serde_helpers::serialize_finite_opt_f64"
+    )]
     pub cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Tokens>,
@@ -114,6 +119,7 @@ impl_event_payload!(SessionIdle, "session.idle", false, 1);
 pub struct SessionUsageUpdated {
     #[serde(rename = "sessionID")]
     pub session_id: SessionId,
+    #[serde(serialize_with = "crate::serde_helpers::serialize_finite_f64")]
     pub cost: f64,
     pub tokens: Tokens,
 }

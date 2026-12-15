@@ -26,7 +26,7 @@ impl ObserverEngine {
     /// Register a tool-call strip.
     pub fn observe_start(&self, strip: crate::registry::FlightStrip) {
         let root_id = strip.root_id.clone();
-        let now = self.clock.now_ms();
+        let now = self.clock.mono_ms();
         self.registry.open(strip);
         self.with_root(&root_id, |state| {
             state.last_activity_ms = Some(now);
@@ -43,7 +43,7 @@ impl ObserverEngine {
         if previous.state != StripState::Running {
             return;
         }
-        let now = self.clock.now_ms();
+        let now = self.clock.mono_ms();
         let root_id = previous.root_id;
         self.with_root(&root_id, |root| {
             root.last_activity_ms = Some(now);
@@ -69,7 +69,7 @@ impl ObserverEngine {
     /// Record a host execution signal.
     pub fn note_host_event(&self, root_id: &str, flag: super::HostFlag) {
         use super::HostFlag;
-        let now = self.clock.now_ms();
+        let now = self.clock.mono_ms();
         self.with_root(root_id, |root| match flag {
             HostFlag::StepEvent => root.last_activity_ms = Some(now),
             HostFlag::ExecutionFailed | HostFlag::ExecutionInterrupted => {
@@ -98,7 +98,7 @@ impl ObserverEngine {
     /// Current repair budget for a root.
     #[must_use]
     pub fn budget(&self, root_id: &str) -> super::BudgetState {
-        let now = self.clock.now_ms();
+        let now = self.clock.mono_ms();
         self.with_root(root_id, |state| {
             prune_all(state, now, &self.cfg);
             budget_from(state, &self.cfg)
@@ -152,9 +152,9 @@ impl ObserverEngine {
         // A user stop is terminal until the root actually runs again. The
         // durable signal lives on the tree rows (`interrupted` + `user`); the
         // host flag covers the window before that row is read back.
-        let root_active = tree
-            .iter()
-            .any(|row| row.sid == root_id && row.state == "busy");
+        let root_active = tree.iter().any(|row| {
+            row.sid == root_id && matches!(row.state.as_str(), "busy" | "waiting_permission")
+        });
         if root_active {
             self.with_root(root_id, |state| state.user_stopped = false);
         }
@@ -166,12 +166,14 @@ impl ObserverEngine {
         }
 
         let active_strips = self.registry.active(root_id);
-        let busy = tree.iter().any(|row| row.state == "busy");
+        let busy = tree
+            .iter()
+            .any(|row| matches!(row.state.as_str(), "busy" | "waiting_permission"));
         let stall = busy
             && active_strips.is_empty()
             && self.with_root(root_id, |state| {
                 state.last_activity_ms.is_some_and(|last| {
-                    now.wall_ms.saturating_sub(last) >= self.cfg.stall_seconds * MS_PER_SECOND
+                    now.mono_ms.saturating_sub(last) >= self.cfg.stall_seconds * MS_PER_SECOND
                 })
             });
         let overdue_ids: Vec<(String, u32)> = self.with_root(root_id, |state| {
@@ -214,7 +216,7 @@ impl ObserverEngine {
         }
 
         let gate = self.with_root(root_id, |state| {
-            prune_all(state, now.wall_ms, &self.cfg);
+            prune_all(state, now.mono_ms, &self.cfg);
             if state.escalated {
                 let root_used = u32::try_from(state.repairs.len()).unwrap_or(u32::MAX);
                 if root_used < self.cfg.max_repairs_per_10min {
@@ -236,7 +238,7 @@ impl ObserverEngine {
             let rate_limited = u32::try_from(calls).unwrap_or(u32::MAX)
                 >= self.cfg.max_calls_per_min
                 || state.last_call_ms.is_some_and(|last| {
-                    now.wall_ms.saturating_sub(last) < self.cfg.min_interval_ms
+                    now.mono_ms.saturating_sub(last) < self.cfg.min_interval_ms
                 });
             if rate_limited {
                 let reason =
@@ -249,9 +251,9 @@ impl ObserverEngine {
             }
             state.pending_wake = false;
             state.error_streak = 0;
-            state.last_call_ms = Some(now.wall_ms);
-            state.calls.push(now.wall_ms);
-            state.last_activity_ms = Some(now.wall_ms);
+            state.last_call_ms = Some(now.mono_ms);
+            state.calls.push(now.mono_ms);
+            state.last_activity_ms = Some(now.mono_ms);
             for (id, intervene_s) in &overdue_ids {
                 let backoff = (i64::from(*intervene_s) * MS_PER_SECOND).max(MIN_OVERDUE_BACKOFF_MS);
                 state
@@ -294,18 +296,21 @@ impl ObserverEngine {
             }
         };
         Some(
-            self.apply(root_id, &tree, goal.as_ref(), &verdict, now.wall_ms)
+            self.apply(root_id, &tree, goal.as_ref(), &verdict, now)
                 .await,
         )
     }
 
     /// True when the root is stopped by the user.
     ///
-    /// Any `interrupted` row with `idle_reason=user` in the tree counts, and
-    /// the in-memory host flag is OR-ed in so a stop is honored even before the
-    /// durable row is visible to this tick.
+    /// A root `interrupted` row with `idle_reason=user` counts (not child
+    /// timeouts or sibling interruptions), and the in-memory host flag is
+    /// OR-ed in so a stop is honored even before the durable row is visible to
+    /// this tick.
     pub(super) fn user_stopped(&self, root_id: &str, tree: &[TreeRow]) -> bool {
-        let durable = tree.iter().any(is_user_stopped_row);
+        let durable = tree
+            .iter()
+            .any(|row| row.sid == root_id && is_user_stopped_row(row));
         durable || self.with_root(root_id, |state| state.user_stopped)
     }
 
@@ -321,7 +326,7 @@ impl ObserverEngine {
     }
 
     pub(super) fn notify_unavailable(&self, root_id: &str, reason: &str) {
-        let now = self.clock.now_ms();
+        let now = self.clock.mono_ms();
         let allowed = self.with_root(root_id, |state| {
             if state.last_unavailable_notice_ms.is_some_and(|last| {
                 now.saturating_sub(last) < self.cfg.unavailable_notice_interval_ms

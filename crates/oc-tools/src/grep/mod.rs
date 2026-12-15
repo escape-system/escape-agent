@@ -99,7 +99,7 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search file contents using ripgrep's regular expression syntax or literal text matching. Prefer this (alongside `glob` and `code_map`) over running `rg`/`grep` in `shell`. Supports `path`, `include`/`exclude` globs, `output_mode` ('content' | 'files_with_matches' | 'count'), `context`/`before`/`after` lines, `offset`, and `limit`."
+        "Search file contents using ripgrep's regular expression syntax or literal text matching. Prefer this (alongside `glob` and `code_intel`) over running `rg`/`grep` in `shell`. Supports `path`, `include`/`exclude` globs, `output_mode` ('content' | 'files_with_matches' | 'count'), `context`/`before`/`after` lines, `offset`, and `limit`."
     }
 
     fn schema(&self) -> Value {

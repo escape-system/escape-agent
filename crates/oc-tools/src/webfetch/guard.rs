@@ -11,8 +11,8 @@ use crate::ToolError;
 /// A request target whose addresses have been checked and are pinned into the
 /// HTTP client, so the connection cannot be redirected by a second DNS answer.
 #[derive(Debug)]
-pub(super) struct Target {
-    pub(super) url: Url,
+pub(crate) struct Target {
+    pub(crate) url: Url,
     /// Lowercase DNS name to pin; `None` for literal IP hosts.
     domain: Option<String>,
     port: u16,
@@ -22,7 +22,7 @@ pub(super) struct Target {
 
 /// Validate scheme, credentials, and host, resolving DNS once and returning
 /// the vetted addresses for pinning.
-pub(super) async fn validate_target(url: &Url, display: &str) -> Result<Target, ToolError> {
+pub(crate) async fn validate_target(url: &Url, display: &str) -> Result<Target, ToolError> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(ToolError::new(format!(
             "URL must use http:// or https://: {display}"
@@ -88,12 +88,15 @@ pub(super) fn dns_pins(target: &Target) -> Option<(&str, Vec<SocketAddr>)> {
 }
 
 /// Reject a connection that landed on an address other than a vetted one.
-pub(super) fn verify_remote(
+pub(crate) fn verify_remote(
     target: &Target,
     response: &reqwest::Response,
 ) -> Result<(), ToolError> {
     let Some(remote) = response.remote_addr() else {
-        return Ok(());
+        return Err(ToolError::new(format!(
+            "Refusing to read {}: peer address unavailable for SSRF verification",
+            target.url
+        )));
     };
     if target.addresses.contains(&remote.ip()) {
         return Ok(());
@@ -190,6 +193,25 @@ fn is_blocked_v6(ip: Ipv6Addr) -> bool {
     {
         return is_blocked_v4(embedded_ipv4(segments[6], segments[7]));
     }
+    // 64:ff9b:1::/48 local-use NAT64
+    if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001 {
+        return true;
+    }
+    // ::ffff:0:0:0/96 IPv4-translated SIIT
+    if segments[..4].iter().all(|segment| *segment == 0)
+        && segments[4] == 0xffff
+        && segments[5] == 0
+    {
+        return is_blocked_v4(embedded_ipv4(segments[6], segments[7]));
+    }
+    // 2001:2::/48 benchmarking and 2001:10::/28 / 2001:20::/28 ORCHID
+    if segments[0] == 0x2001
+        && ((segments[1] == 0x0002 && segments[2] == 0)
+            || (segments[1] & 0xfff0) == 0x0010
+            || (segments[1] & 0xfff0) == 0x0020)
+    {
+        return true;
+    }
     // 100::/64 discard-only
     segments[0] == 0x0100 && segments[1..4].iter().all(|segment| *segment == 0)
 }
@@ -267,5 +289,62 @@ mod tests {
             let error = validate_target(&url, text).await.unwrap_err();
             assert!(error.message.contains("blocked"), "{}", error.message);
         }
+    }
+
+    #[test]
+    fn extended_special_ipv6_ranges_are_blocked() {
+        for addr in [
+            "64:ff9b:1::1",
+            "::ffff:127.0.0.1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+        ] {
+            assert!(
+                is_blocked_ip(addr.parse().expect("ip")),
+                "{addr} must be blocked"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_remote_rejects_unexpected_peer_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                    )
+                    .await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+        let resp = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .expect("send");
+        let expected_other = make_target(
+            None,
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+            addr.port(),
+        );
+        assert!(verify_remote(&expected_other, &resp).is_err());
+
+        let expected_match = make_target(None, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)], addr.port());
+        assert!(verify_remote(&expected_match, &resp).is_ok());
+        let _ = server.await;
     }
 }

@@ -384,8 +384,9 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `MAX_BOX_WRITE_CHARS = 60_000`, `BOX_READ_CHUNK = 20_000`.
 - `Runtime::with_jobs(Arc<JobService>)` attaches the job conveyor scheduler (`jobs()` returns it; compat `with_lanes` / `lanes()` aliases map to the same service).
 - `ProcessJobRunner` implements `JobRunner`: `new(tokens)`, `unbound()` +
-  `bind(&service)`, `for_service(&service)`. It spawns the platform shell in
-  `job.cwd`, shares one temp file for stdout+stderr under
+  `bind(&service)` + `bind_context(config, store)`, `for_service(&service)`. It
+  spawns the platform shell in `job.cwd` (honoring `tools.{sandbox,writable_paths,scrub_secrets}`
+  and `session.metadata.environment`), shares one temp file for stdout+stderr under
   `<temp>/opencode-jobs`, and returns `RunnerResult::output_path`.
 - Pre-write snapshots: the turn loop calls the crate-private
   `crate::snapshot::capture_before_tool(runtime, session_id, message_id,

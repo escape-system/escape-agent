@@ -10,7 +10,7 @@ use super::parse::build_indexed_file;
 use crate::{ToolContext, ToolError};
 
 /// Maximum number of workspaces cached in the native graph index pool.
-const MAX_CACHED_ROOTS: usize = 2;
+const MAX_CACHED_ROOTS: usize = 8;
 /// Idle cached workspaces older than this are evicted on the next lookup.
 const MAX_IDLE_AGE: Duration = Duration::from_secs(600);
 

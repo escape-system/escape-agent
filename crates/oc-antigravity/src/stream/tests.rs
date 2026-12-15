@@ -322,3 +322,70 @@ fn prompt_block_reason_and_nested_response_error_surface_cleanly() {
         .expect_err("nested error should fail");
     assert!(matches!(err, StreamDecodeFailure::QuotaExhausted(_)));
 }
+
+#[test]
+fn dedup_preserves_repeated_incremental_lines_and_similar_sentences() {
+    let acc_code = "fn example() {\n    return Ok(());\n";
+    let dup_line = "    return Ok(());\n";
+    assert_eq!(compute_dedup_delta(acc_code, dup_line), dup_line);
+
+    let s1 = "The value of x is 1 in this test case.";
+    let s2 = "The value of y is 2 in this test case.";
+    assert_eq!(compute_dedup_delta(s1, s2), s2);
+}
+
+#[test]
+fn decoder_caches_multi_thought_signatures_separately_and_coerces_enum_args() {
+    let sig_cache = Arc::new(Mutex::new(
+        SignatureCache::load(None, crate::config::SignatureCacheConfig::default(), 1000)
+            .expect("cache"),
+    ));
+    let tool = oc_llm::ToolDef::new(
+        "set_port",
+        "Set port",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "port": { "type": "integer", "enum": [80, 443, 8080] }
+            }
+        }),
+    );
+    let mut decoder = CloudCodeSseDecoder::new(
+        ModelFamily::Claude,
+        "ses_multi".to_owned(),
+        Some(sig_cache.clone()),
+        1000,
+    )
+    .with_tool_schemas(&[tool]);
+
+    let sse = concat!(
+        "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[",
+        "{\"thought\":true,\"text\":\"First independent thought block\",\"thoughtSignature\":\"sig_first_thought_0123456789\"},",
+        "{\"thought\":true,\"text\":\"Second independent thought block\",\"thoughtSignature\":\"sig_second_thought_012345678\"},",
+        "{\"functionCall\":{\"id\":\"call_port\",\"name\":\"set_port\",\"args\":{\"port\":\"8080\"}}}",
+        "]},\"finishReason\":\"STOP\"}]}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut events = decoder.push_bytes(sse.as_bytes()).expect("push");
+    events.extend(decoder.finish().expect("finish"));
+
+    let mut guard = sig_cache.lock().expect("lock");
+    assert_eq!(
+        guard
+            .get("ses_multi", "First independent thought block", 1100)
+            .map(|h| h.signature),
+        Some("sig_first_thought_0123456789".to_owned())
+    );
+    assert_eq!(
+        guard
+            .get("ses_multi", "Second independent thought block", 1100)
+            .map(|h| h.signature),
+        Some("sig_second_thought_012345678".to_owned())
+    );
+
+    let tool_input = events.iter().find_map(|e| match e {
+        LlmEvent::ToolCall { name, input, .. } if name == "set_port" => Some(input.clone()),
+        _ => None,
+    });
+    assert_eq!(tool_input, Some(serde_json::json!({ "port": 8080 })));
+}

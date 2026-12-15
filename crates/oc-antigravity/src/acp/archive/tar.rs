@@ -34,18 +34,12 @@ fn extract_tar_stream(reader: &mut dyn Read, dest_dir: &Path) -> Result<Vec<Path
                 "tar archive exceeds {MAX_ARCHIVE_ENTRIES} entries"
             )));
         }
+        verify_tar_checksum(&header)?;
         let typeflag = header[156];
         let header_size = parse_tar_number(&header[124..136])?;
-        let size = pax_size.take().unwrap_or(header_size);
-        let mode = parse_tar_number(&header[100..108])?;
-        let raw_name = parse_ustar_path(&header);
-        let name = gnu_long_path
-            .take()
-            .or_else(|| pax_path.take())
-            .unwrap_or(raw_name);
 
         if typeflag == b'x' || typeflag == b'g' {
-            let meta_bytes = read_tar_payload_bytes(reader, size, 128 * 1024)?;
+            let meta_bytes = read_tar_payload_bytes(reader, header_size, 128 * 1024)?;
             let parsed = parse_pax_records(&meta_bytes);
             if typeflag == b'x' {
                 pax_path = parsed.path;
@@ -54,13 +48,21 @@ fn extract_tar_stream(reader: &mut dyn Read, dest_dir: &Path) -> Result<Vec<Path
             continue;
         }
         if typeflag == b'L' {
-            let long_bytes = read_tar_payload_bytes(reader, size, 16 * 1024)?;
+            let long_bytes = read_tar_payload_bytes(reader, header_size, 16 * 1024)?;
             let trimmed = String::from_utf8_lossy(&long_bytes)
                 .trim_end_matches('\0')
                 .to_owned();
             gnu_long_path = Some(trimmed);
             continue;
         }
+
+        let size = pax_size.take().unwrap_or(header_size);
+        let mode = parse_tar_number(&header[100..108])?;
+        let raw_name = parse_ustar_path(&header);
+        // Evaluate BOTH takes eagerly so an unused PAX `path` never leaks onto a later entry.
+        let gnu_override = gnu_long_path.take();
+        let pax_override = pax_path.take();
+        let name = gnu_override.or(pax_override).unwrap_or(raw_name);
 
         handle_tar_entry(
             reader,
@@ -97,6 +99,10 @@ fn handle_tar_entry(
         if !trimmed.is_empty() {
             let dir = safe_dest_path(dest_dir, name)?;
             fs::create_dir_all(&dir)?;
+        }
+        if size > 0 {
+            validate_size_budget(size, total_bytes)?;
+            copy_exact_bounded(reader, &mut std::io::sink(), size)?;
         }
         skip_tar_padding(reader, size)?;
         return Ok(());
@@ -143,13 +149,52 @@ fn read_exact_or_eof(reader: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<b
     Ok(true)
 }
 
+fn verify_tar_checksum(header: &[u8; 512]) -> Result<()> {
+    let expected = parse_tar_number(&header[148..156])?;
+    let mut unsigned_sum: u64 = 0;
+    for (idx, &b) in header.iter().enumerate() {
+        let val = if (148..156).contains(&idx) {
+            u64::from(b' ')
+        } else {
+            u64::from(b)
+        };
+        unsigned_sum += val;
+    }
+    if expected == unsigned_sum {
+        return Ok(());
+    }
+    // Historical compatibility for signed-char tar writers.
+    let mut signed_sum: i64 = 0;
+    for (idx, &b) in header.iter().enumerate() {
+        let val = if (148..156).contains(&idx) {
+            i64::from(b' ')
+        } else {
+            i64::from(b.cast_signed())
+        };
+        signed_sum += val;
+    }
+    if u64::try_from(signed_sum).is_ok_and(|s| s == expected) {
+        return Ok(());
+    }
+    Err(AcpError::Protocol(format!(
+        "tar header checksum mismatch (expected {expected}, got {unsigned_sum})"
+    )))
+}
+
 fn parse_tar_number(field: &[u8]) -> Result<u64> {
     if let Some(&first) = field.first()
         && first & 0x80 != 0
     {
-        let mut acc: u64 = u64::from(first & 0x7f);
+        if first & 0x40 != 0 {
+            return Err(AcpError::Protocol(
+                "negative base-256 tar number is invalid".to_owned(),
+            ));
+        }
+        let mut acc: u64 = u64::from(first & 0x3f);
         for &b in &field[1..] {
-            acc = (acc << 8) | u64::from(b);
+            acc = acc.checked_shl(8).ok_or_else(|| {
+                AcpError::Protocol("base-256 tar number overflows u64".to_owned())
+            })? | u64::from(b);
         }
         return Ok(acc);
     }
@@ -202,18 +247,33 @@ fn parse_pax_records(bytes: &[u8]) -> PaxMeta {
         path: None,
         size: None,
     };
-    let text = String::from_utf8_lossy(bytes);
-    for line in text.lines() {
-        let Some((_len, rest)) = line.split_once(' ') else {
-            continue;
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(sp_rel) = bytes[pos..].iter().position(|&b| b == b' ') else {
+            break;
         };
-        if let Some((key, value)) = rest.split_once('=') {
+        let Ok(len_str) = std::str::from_utf8(&bytes[pos..pos + sp_rel]) else {
+            break;
+        };
+        let Ok(rec_len) = len_str.parse::<usize>() else {
+            break;
+        };
+        if rec_len <= sp_rel + 2 || pos + rec_len > bytes.len() {
+            break;
+        }
+        let body_start = pos + sp_rel + 1;
+        let body_end = (pos + rec_len).saturating_sub(1);
+        let body = &bytes[body_start..body_end];
+        if let Some(eq_rel) = body.iter().position(|&b| b == b'=') {
+            let key = std::str::from_utf8(&body[..eq_rel]).unwrap_or("");
+            let value = String::from_utf8_lossy(&body[eq_rel + 1..]);
             match key {
-                "path" => meta.path = Some(value.to_owned()),
+                "path" => meta.path = Some(value.into_owned()),
                 "size" => meta.size = value.parse::<u64>().ok(),
                 _ => {}
             }
         }
+        pos += rec_len;
     }
     meta
 }

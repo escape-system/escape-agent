@@ -79,6 +79,9 @@ pub enum AcpError {
     /// The agent did not advertise the required capability.
     #[error("ACP agent does not support {0}")]
     Unsupported(&'static str),
+    /// The caller invoked an unknown or unsupported JSON-RPC client method.
+    #[error("unsupported ACP client method: {0}")]
+    MethodNotFound(String),
     /// The agent speaks an incompatible protocol version.
     #[error("ACP agent speaks protocol version {agent}, but this client supports {client}")]
     UnsupportedVersion {

@@ -22,12 +22,33 @@ impl AntigravityService {
         index: usize,
         force_refresh: bool,
     ) -> Result<ActiveCredentials> {
-        let now = now_ms();
-        let (acct, packed_refresh) = {
+        let hash = {
             let mgr = lock_accounts(&self.inner.accounts)?;
-            let a = mgr.accounts().get(index).cloned().ok_or_else(|| {
-                AntigravityError::NoAccounts(format!("account index {index} not found"))
+            mgr.accounts()
+                .get(index)
+                .map(|a| a.token_hash.clone())
+                .ok_or_else(|| {
+                    AntigravityError::NoAccounts(format!("account index {index} not found"))
+                })?
+        };
+        self.credentials_for_account_by_hash(&hash, force_refresh)
+            .await
+    }
+
+    /// Ensure the account identified by stable `account_hash` has a valid access token
+    /// and effective project ID, safe across concurrent `remove_account` mutations.
+    pub async fn credentials_for_account_by_hash(
+        &self,
+        account_hash: &str,
+        force_refresh: bool,
+    ) -> Result<ActiveCredentials> {
+        let now = now_ms();
+        let (mut acct, packed_refresh) = {
+            let mgr = lock_accounts(&self.inner.accounts)?;
+            let idx = mgr.find_index_by_hash(account_hash).ok_or_else(|| {
+                AntigravityError::NoAccounts(format!("account `{account_hash}` not found"))
             })?;
+            let a = mgr.accounts()[idx].clone();
             let packed = format_refresh_parts(&RefreshParts {
                 refresh_token: a.refresh_token.clone(),
                 project_id: a.project_id.clone(),
@@ -53,7 +74,7 @@ impl AntigravityService {
         };
 
         let access_token = if access_token_expired(&auth_details, now) {
-            self.refresh_and_persist_token(index, &acct, &packed_refresh, &auth_details, now)
+            self.refresh_and_persist_token(&mut acct, &packed_refresh, &auth_details, now)
                 .await?
         } else {
             cached.map(|c| c.access).unwrap_or_default()
@@ -63,23 +84,32 @@ impl AntigravityService {
             .resolve_project_for_account(&acct, &access_token)
             .await?;
 
+        let (account_index, fresh_acct) = {
+            let mgr = lock_accounts(&self.inner.accounts)?;
+            if let Some(idx) = mgr.find_index_by_hash(&acct.token_hash) {
+                (idx, mgr.accounts()[idx].clone())
+            } else {
+                (0, acct)
+            }
+        };
+
         Ok(ActiveCredentials {
-            account_index: index,
-            account_hash: acct.token_hash.clone(),
+            account_index,
+            account_hash: fresh_acct.token_hash.clone(),
             access_token,
             project_id,
-            account: acct,
+            account: fresh_acct,
         })
     }
 
     async fn refresh_and_persist_token(
         &self,
-        index: usize,
-        acct: &AccountMetadataV4,
+        acct: &mut AccountMetadataV4,
         packed_refresh: &str,
         auth_details: &OAuthAuthDetails,
         now: i64,
     ) -> Result<String> {
+        let old_hash = acct.token_hash.clone();
         let refreshed = match self
             .inner
             .refresh_coord
@@ -95,11 +125,12 @@ impl AntigravityService {
             Err(err) => {
                 if matches!(err, AntigravityError::TokenRefresh { revoked: true, .. })
                     && let Ok(mut mgr) = lock_accounts(&self.inner.accounts)
+                    && let Some(idx) = mgr.find_index_by_hash(&old_hash)
                 {
-                    let _ = mgr.mark_revoked(index);
+                    let _ = mgr.mark_revoked(idx);
                 }
                 tracing::warn!(
-                    account_index = index,
+                    account_hash = %old_hash,
                     revoked = matches!(err, AntigravityError::TokenRefresh { revoked: true, .. }),
                     error = %err,
                     "antigravity: access token refresh failed"
@@ -108,9 +139,13 @@ impl AntigravityService {
             }
         };
 
+        let new_hash = account_token_hash(&refreshed.refresh_token);
         if let Ok(mut tc) = self.inner.token_cache.lock() {
+            if new_hash != old_hash {
+                tc.remove(&old_hash);
+            }
             tc.insert(
-                account_token_hash(&refreshed.refresh_token),
+                new_hash.clone(),
                 CachedAccessToken {
                     access: refreshed.access.clone(),
                     expires: refreshed.expires,
@@ -120,65 +155,91 @@ impl AntigravityService {
 
         let (target_store_id, refresh_val) = if let Some(ref rotated) = refreshed.rotated_refresh {
             let new_parts = parse_refresh_parts(rotated);
-            let sid = lock_accounts(&self.inner.accounts)?
-                .apply_token_rotation(index, new_parts.refresh_token)?;
+            let mut mgr = lock_accounts(&self.inner.accounts)?;
+            let sid = if let Some(idx) = mgr.find_index_by_hash(&old_hash) {
+                mgr.apply_token_rotation(idx, new_parts.refresh_token.clone())?
+            } else {
+                acct.store_credential_id.clone()
+            };
+            acct.refresh_token = new_parts.refresh_token;
+            acct.token_hash = new_hash;
+            acct.revoked = false;
             (sid, rotated.clone())
         } else {
             (acct.store_credential_id.clone(), packed_refresh.to_owned())
         };
 
         if let (Some(store), Some(cid)) = (&self.inner.store, target_store_id) {
-            let value = json!({
-                "type": "oauth",
-                "methodID": ANTIGRAVITY_METHOD_ID,
-                "refresh": refresh_val,
-                "access": refreshed.access,
-                "expires": refreshed.expires,
-                "metadata": self
-                    .preserved_credential_metadata(&cid, acct.email.as_deref())
-                    .await,
-            });
-            // The refresh token grant already rotated upstream state, so the durable write
-            // must land: retry once, then surface the failure instead of losing it.
-            let mut last_err = None;
-            for attempt in 0..2 {
-                match store
-                    .update_credential(
-                        &cid,
-                        CredentialPatch {
-                            label: None,
-                            value: Some(value.clone()),
-                            active: None,
-                        },
-                    )
-                    .await
-                {
-                    Ok(Some(_)) => {
-                        last_err = None;
-                        break;
-                    }
-                    Ok(None) => {
-                        last_err = Some(AntigravityError::Storage(format!(
-                            "credential `{cid}` vanished while persisting refreshed token"
-                        )));
-                    }
-                    Err(err) => last_err = Some(AntigravityError::Store(err)),
-                }
-                if attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-            if let Some(err) = last_err {
-                tracing::error!(
-                    credential = %cid,
-                    error = %err,
-                    "antigravity: failed to persist refreshed OAuth token; credential row is stale"
-                );
-                return Err(err);
-            }
+            self.persist_refreshed_store_credential(
+                store,
+                &cid,
+                acct.email.as_deref(),
+                &refresh_val,
+                &refreshed.access,
+                refreshed.expires,
+            )
+            .await?;
         }
 
         Ok(refreshed.access)
+    }
+
+    async fn persist_refreshed_store_credential(
+        &self,
+        store: &std::sync::Arc<oc_store::Store>,
+        cid: &str,
+        email: Option<&str>,
+        refresh_val: &str,
+        access: &str,
+        expires: i64,
+    ) -> Result<()> {
+        let value = json!({
+            "type": "oauth",
+            "methodID": ANTIGRAVITY_METHOD_ID,
+            "refresh": refresh_val,
+            "access": access,
+            "expires": expires,
+            "metadata": self.preserved_credential_metadata(cid, email).await,
+        });
+        // The refresh token grant already rotated upstream state, so the durable write
+        // must land: retry once, then surface the failure instead of losing it.
+        let mut last_err = None;
+        for attempt in 0..2 {
+            match store
+                .update_credential(
+                    cid,
+                    CredentialPatch {
+                        label: None,
+                        value: Some(value.clone()),
+                        active: None,
+                    },
+                )
+                .await
+            {
+                Ok(Some(_)) => {
+                    last_err = None;
+                    break;
+                }
+                Ok(None) => {
+                    last_err = Some(AntigravityError::Storage(format!(
+                        "credential `{cid}` vanished while persisting refreshed token"
+                    )));
+                }
+                Err(err) => last_err = Some(AntigravityError::Store(err)),
+            }
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        if let Some(err) = last_err {
+            tracing::error!(
+                credential = %cid,
+                error = %err,
+                "antigravity: failed to persist refreshed OAuth token; credential row is stale"
+            );
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Load the `metadata` object already stored on `credential_id` so a token refresh
@@ -263,18 +324,21 @@ impl AntigravityService {
             )
         };
         if let Some(sel) = selected {
-            return self.credentials_for_account(sel.index, false).await;
+            return self
+                .credentials_for_account_by_hash(&sel.account.token_hash, false)
+                .await;
         }
         // Fallback: try the first non-disabled, non-revoked, non-verification-locked account
         // if all accounts are temporarily throttled. Never bypass disabled/revoked/ToS locks.
-        let fallback_idx = {
+        let fallback_hash = {
             let mgr = lock_accounts(&self.inner.accounts)?;
             mgr.accounts()
                 .iter()
-                .position(|a| a.enabled && !a.revoked && !a.verification_required)
+                .find(|a| a.enabled && !a.revoked && !a.verification_required)
+                .map(|a| a.token_hash.clone())
         };
-        if let Some(idx) = fallback_idx {
-            return self.credentials_for_account(idx, false).await;
+        if let Some(hash) = fallback_hash {
+            return self.credentials_for_account_by_hash(&hash, false).await;
         }
         Err(AntigravityError::NoAccounts(
             "no Google Antigravity account authenticated; run `opencode auth login`".to_owned(),
@@ -287,19 +351,18 @@ impl AntigravityService {
     /// stop the sweep; the first error is returned only when every attempt failed.
     pub async fn proactive_refresh_tokens(&self, buffer_ms: i64) -> Result<usize> {
         let now = now_ms();
-        let indices: Vec<usize> = {
+        let hashes: Vec<String> = {
             let mgr = lock_accounts(&self.inner.accounts)?;
-            (0..mgr.len())
-                .filter(|&i| {
-                    let a = &mgr.accounts()[i];
-                    a.enabled && !a.revoked && !a.verification_required
-                })
+            mgr.accounts()
+                .iter()
+                .filter(|a| a.enabled && !a.revoked && !a.verification_required)
+                .map(|a| a.token_hash.clone())
                 .collect()
         };
 
         let mut refreshed = 0;
         let mut first_err: Option<AntigravityError> = None;
-        for idx in indices {
+        for hash in hashes {
             let needs_refresh = {
                 let mgr = match lock_accounts(&self.inner.accounts) {
                     Ok(m) => m,
@@ -308,15 +371,15 @@ impl AntigravityService {
                         continue;
                     }
                 };
-                let Some(acct) = mgr.accounts().get(idx) else {
+                if mgr.find_index_by_hash(&hash).is_none() {
                     continue;
-                };
+                }
                 let cached = self
                     .inner
                     .token_cache
                     .lock()
                     .ok()
-                    .and_then(|tc| tc.get(&acct.token_hash).cloned());
+                    .and_then(|tc| tc.get(&hash).cloned());
                 match cached {
                     Some(token) => token.expires <= now + buffer_ms,
                     None => true,
@@ -325,7 +388,7 @@ impl AntigravityService {
             if !needs_refresh {
                 continue;
             }
-            match self.credentials_for_account(idx, true).await {
+            match self.credentials_for_account_by_hash(&hash, true).await {
                 Ok(_) => refreshed += 1,
                 Err(err) => {
                     first_err.get_or_insert(err);

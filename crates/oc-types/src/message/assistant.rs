@@ -35,8 +35,11 @@ pub enum ToolState {
     },
     Running {
         input: Map<String, Value>,
-        /// Required upstream; tolerated as absent here.
-        #[serde(skip_serializing_if = "Option::is_none")]
+        /// Required upstream; tolerated as absent here and serialized as `{}`.
+        #[serde(
+            default,
+            serialize_with = "crate::serde_helpers::serialize_running_metadata"
+        )]
         metadata: Option<Map<String, Value>>,
     },
     Completed {
@@ -149,7 +152,11 @@ pub struct AssistantMessage {
     pub raw_finish: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<Native>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::serde_helpers::is_none_or_non_finite",
+        serialize_with = "crate::serde_helpers::serialize_finite_opt_f64"
+    )]
     pub cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Tokens>,

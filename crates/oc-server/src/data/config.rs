@@ -339,9 +339,14 @@ pub async fn agents(
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let config = require_config(&state)?;
     let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let agents = config
+        .agents()
+        .into_iter()
+        .map(redact_agent_headers)
+        .collect();
     Ok(Json(LocationEnvelope::new(
         resolved.reference(),
-        Value::Array(config.agents()),
+        Value::Array(agents),
     )))
 }
 
@@ -362,5 +367,31 @@ pub async fn agent(
                 .into(),
         );
     };
-    Ok(Json(LocationEnvelope::new(resolved.reference(), agent)))
+    Ok(Json(LocationEnvelope::new(
+        resolved.reference(),
+        redact_agent_headers(agent),
+    )))
+}
+
+fn redact_agent_headers(mut agent: Value) -> Value {
+    if let Some(headers) = agent
+        .pointer_mut("/request/headers")
+        .and_then(Value::as_object_mut)
+    {
+        for (key, value) in headers.iter_mut() {
+            let lower = key.to_ascii_lowercase();
+            let sensitive = matches!(
+                lower.as_str(),
+                "authorization" | "proxy-authorization" | "cookie" | "set-cookie" | "x-api-key"
+            ) || lower.contains("token")
+                || lower.contains("secret")
+                || lower.contains("password")
+                || lower.contains("api-key")
+                || lower.contains("apikey");
+            if sensitive {
+                *value = Value::String("[REDACTED]".to_owned());
+            }
+        }
+    }
+    agent
 }

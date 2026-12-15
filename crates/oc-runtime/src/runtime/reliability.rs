@@ -490,9 +490,73 @@ impl Runtime {
         still_waiting
     }
 
-    /// Cancels pending retries across `session_id` and its children/peers when the
-    /// user presses Stop, publishing `SessionExecutionInterrupted` + `Idle` if an
-    /// active retry countdown was cleared while no actor was mid-step.
+    /// Cancels pending retries across the target `sessions` list when an interrupt
+    /// occurs, publishing `SessionExecutionInterrupted` + `Idle` for idle retrying
+    /// sessions when `reason == InterruptReason::User`.
+    pub(crate) async fn cancel_pending_retries_for_sessions(
+        &self,
+        sessions: &[String],
+        reason: InterruptReason,
+    ) -> bool {
+        let mut cancelled_any = false;
+        for id in sessions {
+            let actor_running = self.is_actor_running(id);
+            if let Some(pending) = self.cancel_pending_retry(id).await
+                && pending.job_id.is_some()
+            {
+                cancelled_any = true;
+                if !actor_running && reason == InterruptReason::User {
+                    let directory = self.resolve_session_directory(id).await;
+                    let _ = self
+                        .inner
+                        .config
+                        .store
+                        .mark_session_idle_with_reason(
+                            id,
+                            now_millis(),
+                            "interrupted",
+                            Some("user"),
+                        )
+                        .await;
+                    let _ = self
+                        .emit(
+                            id,
+                            &directory,
+                            oc_types::payload::SessionExecutionInterrupted {
+                                session_id: Runtime::session_id(id),
+                                reason,
+                            },
+                        )
+                        .await;
+                    let _ = self
+                        .emit(
+                            id,
+                            &directory,
+                            SessionStatusUpdated {
+                                session_id: Runtime::session_id(id),
+                                status: SessionStatus::Idle,
+                            },
+                        )
+                        .await;
+                    let _ = self
+                        .emit(
+                            id,
+                            &directory,
+                            SessionIdle {
+                                session_id: Runtime::session_id(id),
+                            },
+                        )
+                        .await;
+                }
+            }
+        }
+        if cancelled_any {
+            self.inner.roster_wake.notify_waiters();
+        }
+        cancelled_any
+    }
+
+    #[allow(dead_code)]
     pub(crate) async fn cancel_tree_pending_retries(
         &self,
         session_id: &str,
@@ -505,62 +569,8 @@ impl Runtime {
                 targets.push(id);
             }
         }
-        let mut cancelled_any = false;
-        for id in targets {
-            let actor_running = self.is_actor_running(&id);
-            if let Some(pending) = self.cancel_pending_retry(&id).await
-                && pending.job_id.is_some()
-            {
-                cancelled_any = true;
-                if !actor_running && reason == InterruptReason::User {
-                    let directory = self.resolve_session_directory(&id).await;
-                    let _ = self
-                        .inner
-                        .config
-                        .store
-                        .mark_session_idle_with_reason(
-                            &id,
-                            now_millis(),
-                            "interrupted",
-                            Some("user"),
-                        )
-                        .await;
-                    let _ = self
-                        .emit(
-                            &id,
-                            &directory,
-                            oc_types::payload::SessionExecutionInterrupted {
-                                session_id: Runtime::session_id(&id),
-                                reason,
-                            },
-                        )
-                        .await;
-                    let _ = self
-                        .emit(
-                            &id,
-                            &directory,
-                            SessionStatusUpdated {
-                                session_id: Runtime::session_id(&id),
-                                status: SessionStatus::Idle,
-                            },
-                        )
-                        .await;
-                    let _ = self
-                        .emit(
-                            &id,
-                            &directory,
-                            SessionIdle {
-                                session_id: Runtime::session_id(&id),
-                            },
-                        )
-                        .await;
-                }
-            }
-        }
-        if cancelled_any {
-            self.inner.roster_wake.notify_waiters();
-        }
-        cancelled_any
+        self.cancel_pending_retries_for_sessions(&targets, reason)
+            .await
     }
 
     /// Schedules a durable delayed `JobKind::Prompt` wakeup when a transient
@@ -873,6 +883,16 @@ impl Runtime {
         if has_live_wakeup {
             return;
         }
+        if self.is_actor_running(root_id)
+            || self
+                .next_deliverable(root_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return;
+        }
         let recent_resumes = existing_jobs
             .iter()
             .filter(|j| {
@@ -934,9 +954,29 @@ impl Runtime {
         tokio::spawn(async move {
             let root_id = runtime.session_root_id(&session).await;
             if session != root_id {
-                // Allow a settled child/coordinator watcher or peer `talk` wakeup to
-                // start the root session first so we only evaluate when the tree truly paused.
-                tokio::task::yield_now().await;
+                // Wait for any active watcher on `session` to finish delivering its
+                // result to `root_id` (or wake on shutdown) instead of relying on
+                // a single `yield_now` race.
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    let watcher_active = runtime
+                        .inner
+                        .subagents
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .active_watchers
+                        .keys()
+                        .any(|(_, child)| child == &session);
+                    if !watcher_active || tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    tokio::select! {
+                        biased;
+                        () = runtime.inner.shutdown.cancelled() => return,
+                        () = runtime.inner.roster_wake.notified() => {}
+                        () = tokio::time::sleep_until(deadline) => break,
+                    }
+                }
                 if runtime
                     .next_deliverable(&root_id)
                     .await
@@ -1068,9 +1108,12 @@ fn is_recoverable_transient_error(error: &StructuredError) -> bool {
         || msg.contains("http 504")
         || msg.contains("http 429")
         || msg.contains("503 service")
-        || msg.contains("unavailable")
+        || (msg.contains("unavailable")
+            && !msg.contains("modelunavailable")
+            && error.status.is_none_or(|s| s >= 500 || s == 429))
         || msg.contains("overloaded")
         || msg.contains("rate limit")
+        || msg.contains("rate_limit")
         || msg.contains("stream closed")
         || msg.contains("connection reset")
         || msg.contains("timed out")

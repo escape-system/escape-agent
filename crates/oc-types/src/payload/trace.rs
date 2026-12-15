@@ -56,7 +56,7 @@ pub struct SessionToolInputEnded {
 impl_event_payload!(SessionToolInputEnded, "session.tool.input.ended", true, 1);
 
 /// `session.tool.called`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionToolCalled {
     #[serde(rename = "sessionID")]
@@ -73,7 +73,7 @@ pub struct SessionToolCalled {
 impl_event_payload!(SessionToolCalled, "session.tool.called", true, 1);
 
 /// `session.tool.progress` (ephemeral).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionToolProgress {
     #[serde(rename = "sessionID")]
@@ -87,7 +87,7 @@ pub struct SessionToolProgress {
 impl_event_payload!(SessionToolProgress, "session.tool.progress", false, 1);
 
 /// `session.tool.success`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionToolSuccess {
     #[serde(rename = "sessionID")]
@@ -106,7 +106,7 @@ pub struct SessionToolSuccess {
 impl_event_payload!(SessionToolSuccess, "session.tool.success", true, 2);
 
 /// `session.tool.failed`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionToolFailed {
     #[serde(rename = "sessionID")]

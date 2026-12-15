@@ -7,7 +7,8 @@ use oc_types::message::{AssistantPart, FinishReason, StructuredError, ToolState}
 use oc_types::payload::{
     SessionRequestEnvelope, SessionStepEnded, SessionStepFailed, SessionStepStarted,
     SessionStepStreamed, SessionTextDelta, SessionTextEnded, SessionTextStarted, SessionToolCalled,
-    SessionToolInputDelta, SessionToolInputEnded, SessionToolInputStarted, SessionUsageUpdated,
+    SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded, SessionToolInputStarted,
+    SessionUsageUpdated,
 };
 use oc_types::{MessageId, ModelRef, Tokens};
 
@@ -205,12 +206,61 @@ impl Runtime {
         tokens: Option<Tokens>,
         cost: f64,
     ) -> Result<(), RuntimeError> {
+        let now = oc_types::now_millis();
+        let cost = oc_types::serde_helpers::finite_f64(cost);
+        let aborted_tool_err = StructuredError::new(
+            "ToolAbortedError",
+            "Tool execution did not complete before step failed.",
+        );
+        let mut failed_tools = Vec::new();
+        for part in &mut state.content {
+            let AssistantPart::Tool(tool) = part else {
+                continue;
+            };
+            if matches!(
+                tool.state,
+                ToolState::Streaming { .. } | ToolState::Running { .. }
+            ) {
+                let already_ran = matches!(&tool.state, ToolState::Running { .. })
+                    && (tool.executed == Some(true) || tool.time.ran.is_some());
+                let input = match &tool.state {
+                    ToolState::Running { input, .. } => input.clone(),
+                    _ => serde_json::Map::new(),
+                };
+                tool.state = ToolState::Error {
+                    input,
+                    error: aborted_tool_err.clone(),
+                    content: None,
+                    metadata: None,
+                };
+                tool.executed = Some(already_ran);
+                tool.time.completed = Some(now);
+                failed_tools.push((tool.id.clone(), already_ran));
+            }
+        }
         state.error = Some(error.clone());
         state.finish = Some(FinishReason::Error);
-        state.completed = Some(oc_types::now_millis());
+        state.completed = Some(now);
         state.tokens = tokens.clone();
         state.cost = Some(cost);
         self.persist_assistant(session, &state).await?;
+        for (tool_id, executed) in failed_tools {
+            self.emit(
+                session,
+                &turn.directory,
+                SessionToolFailed {
+                    session_id: Runtime::session_id(session),
+                    assistant_message_id: state.id.clone(),
+                    id: tool_id,
+                    error: aborted_tool_err.clone(),
+                    content: None,
+                    metadata: None,
+                    executed,
+                    native: None,
+                },
+            )
+            .await?;
+        }
         self.emit(
             session,
             &turn.directory,
@@ -275,13 +325,16 @@ impl Runtime {
             error,
             state,
             kind: _,
-            retry_after_ms: _,
+            retry_after_ms,
             reusable: _,
         } = failure;
         let original = RuntimeError::Llm(error);
         let tokens = state.tokens.clone();
-        let cost = state.cost.unwrap_or(0.0);
-        let structured = original.structured();
+        let cost = oc_types::serde_helpers::finite_f64(state.cost.unwrap_or(0.0));
+        let mut structured = original.structured();
+        if structured.retry_after_ms.is_none() {
+            structured.retry_after_ms = retry_after_ms.and_then(|ms| i64::try_from(ms).ok());
+        }
         self.fail_step(session, turn, state, structured, tokens, cost)
             .await?;
         Err(original)
@@ -305,26 +358,19 @@ impl Runtime {
         session: &str,
         turn: &ResolvedTurn,
         failure: StreamFailure,
-        transport_retryable: bool,
+        _transport_retryable: bool,
     ) -> Result<Option<AssistantState>, RuntimeError> {
         if failure.reusable {
             return Ok(Some(failure.state));
         }
-        let has_tools = failure
-            .state
-            .content
-            .iter()
-            .any(|part| matches!(part, AssistantPart::Tool(_)));
-        if transport_retryable && !has_tools {
-            let mut state = failure.state;
-            state.clear_draft_for_retry();
-            self.persist_assistant(session, &state).await?;
-            return Ok(Some(state));
-        }
         let original = RuntimeError::Llm(failure.error);
         let tokens = failure.state.tokens.clone();
-        let cost = failure.state.cost.unwrap_or(0.0);
-        let structured = original.structured();
+        let cost = oc_types::serde_helpers::finite_f64(failure.state.cost.unwrap_or(0.0));
+        let mut structured = original.structured();
+        if structured.retry_after_ms.is_none() {
+            structured.retry_after_ms =
+                failure.retry_after_ms.and_then(|ms| i64::try_from(ms).ok());
+        }
         self.fail_step(session, turn, failure.state, structured, tokens, cost)
             .await?;
         Ok(None)
@@ -768,7 +814,7 @@ impl Runtime {
                 biased;
                 () = cancel.cancelled() => {
                     if let Some(mut batch) = eager.take() {
-                        batch.abort_only(cancel.reason()).await;
+                        batch.abort_only(self, &calls, cancel.reason()).await;
                     }
                     self.clear_subagent_prewarm(session);
                     self.schedule_finalizer(session.to_owned(), turn.directory.clone(), state)
@@ -806,6 +852,19 @@ impl Runtime {
                 }
                 oc_llm::LlmEvent::TextDelta { delta } => {
                     self.mark_streamed(session, turn, &mut state).await?;
+                    let (ordinal, created_part) = state.ensure_text();
+                    if created_part {
+                        self.emit(
+                            session,
+                            &turn.directory,
+                            SessionTextStarted {
+                                session_id: Runtime::session_id(session),
+                                assistant_message_id: id.clone(),
+                                ordinal: ordinal_u32(ordinal),
+                            },
+                        )
+                        .await?;
+                    }
                     state.append_text(&delta);
                     self.emit(
                         session,
@@ -813,7 +872,7 @@ impl Runtime {
                         SessionTextDelta {
                             session_id: Runtime::session_id(session),
                             assistant_message_id: id.clone(),
-                            ordinal: ordinal_u32(state.open_text.unwrap_or(0)),
+                            ordinal: ordinal_u32(ordinal),
                             delta,
                         },
                     )
@@ -821,7 +880,19 @@ impl Runtime {
                 }
                 oc_llm::LlmEvent::TextEnd { text } => {
                     self.mark_streamed(session, turn, &mut state).await?;
-                    let (ordinal, _) = state.ensure_text();
+                    let (ordinal, created_part) = state.ensure_text();
+                    if created_part {
+                        self.emit(
+                            session,
+                            &turn.directory,
+                            SessionTextStarted {
+                                session_id: Runtime::session_id(session),
+                                assistant_message_id: id.clone(),
+                                ordinal: ordinal_u32(ordinal),
+                            },
+                        )
+                        .await?;
+                    }
                     if let Some(AssistantPart::Text(part)) = state.content.get_mut(ordinal) {
                         part.text.clone_from(&text);
                     }
@@ -1024,7 +1095,10 @@ impl Runtime {
                     state.raw_finish = Some(reason);
                     let tokens = tokens_from_usage(&usage);
                     state.tokens = Some(tokens.clone());
-                    let cost = oc_llm::model_cost(&base_request.model.model, &usage);
+                    let cost = oc_types::serde_helpers::finite_f64(oc_llm::model_cost(
+                        &base_request.model.model,
+                        &usage,
+                    ));
                     state.cost = Some(cost);
                     self.inner
                         .config
@@ -1062,7 +1136,9 @@ impl Runtime {
         self.close_text(session, turn, &mut state).await?;
         if let Some(message) = provider_error {
             if let Some(mut batch) = eager.take() {
-                batch.abort_only(oc_types::InterruptReason::Shutdown).await;
+                batch
+                    .abort_only(self, &calls, oc_types::InterruptReason::Shutdown)
+                    .await;
             }
             self.clear_subagent_prewarm(session);
             // A classifiable in-band provider/transport error advances the model
@@ -1089,7 +1165,7 @@ impl Runtime {
         }
         if cancel.is_cancelled() {
             if let Some(mut batch) = eager.take() {
-                batch.abort_only(cancel.reason()).await;
+                batch.abort_only(self, &calls, cancel.reason()).await;
             }
             self.clear_subagent_prewarm(session);
             self.schedule_finalizer(session.to_owned(), turn.directory.clone(), state)
@@ -1098,7 +1174,9 @@ impl Runtime {
         }
         if state.finish.is_none() {
             if let Some(mut batch) = eager.take() {
-                batch.abort_only(oc_types::InterruptReason::Shutdown).await;
+                batch
+                    .abort_only(self, &calls, oc_types::InterruptReason::Shutdown)
+                    .await;
             }
             self.clear_subagent_prewarm(session);
             let message = "stream closed before finish event";
@@ -1232,7 +1310,7 @@ impl Runtime {
             .clone()
             .unwrap_or_else(|| step.tokens.clone());
         step.state.tokens = Some(tokens.clone());
-        let cost = step.state.cost.unwrap_or(step.cost);
+        let cost = oc_types::serde_helpers::finite_f64(step.state.cost.unwrap_or(step.cost));
         step.state.cost = Some(cost);
 
         let duration_ms = step

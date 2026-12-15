@@ -23,7 +23,7 @@ pub struct SessionAgentSelected {
 impl_event_payload!(SessionAgentSelected, "session.agent.selected", true, 1);
 
 /// `session.model.selected`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionModelSelected {
     #[serde(rename = "sessionID")]
@@ -55,7 +55,7 @@ pub struct SessionModelFallback {
 impl_event_payload!(SessionModelFallback, "session.model.fallback", true, 1);
 
 /// `session.metadata.updated`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMetadataUpdated {
     #[serde(rename = "sessionID")]
@@ -76,7 +76,7 @@ pub struct SessionPermissions {
 
 impl_event_payload!(SessionPermissions, "session.permissions", true, 1);
 /// `session.synthetic`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSynthetic {
     #[serde(rename = "sessionID")]
@@ -91,7 +91,7 @@ pub struct SessionSynthetic {
 impl_event_payload!(SessionSynthetic, "session.synthetic", true, 1);
 
 /// `session.retry.scheduled`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRetryScheduled {
     #[serde(rename = "sessionID")]

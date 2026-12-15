@@ -74,7 +74,10 @@ pub(in crate::code_map) fn native_pack_task(
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         let max_chars = max_tokens.saturating_mul(4).max(400);
-        let mut out = format!("<ctx task=\"{task}\">\n<sigs>\n");
+        let mut out = format!(
+            "<ctx task=\"{}\">\n<sigs>\n",
+            crate::code_map::files::xml_attr(task)
+        );
         let mut focal_ids = Vec::new();
 
         for (_, id) in scored.into_iter().take(limit.min(16)) {
@@ -108,7 +111,10 @@ pub(in crate::code_map) fn native_pack_task(
             let slice = strip_comments_and_blank_runs(&file.lines[start..end].join("\n"));
             let entry = format!(
                 "  <body symbol=\"{}\" file=\"{}:{}\">\n{}\n  </body>\n",
-                sym.sym.name, sym.rel_path, sym.start_line, slice
+                crate::code_map::files::xml_attr(&sym.sym.name),
+                crate::code_map::files::xml_attr(&sym.rel_path),
+                sym.start_line,
+                slice
             );
             if out.len() + entry.len() <= max_chars || out.len() < 400 {
                 out.push_str(&entry);

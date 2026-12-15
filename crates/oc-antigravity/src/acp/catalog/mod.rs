@@ -273,8 +273,20 @@ pub fn select_acp_model_configs(
         } else {
             candidates
                 .iter()
-                .find(|cand| options.iter().any(|opt| opt == cand))
-                .cloned()
+                .find_map(|cand| {
+                    options
+                        .iter()
+                        .find(|opt| opt == &cand)
+                        .map(|s| (*s).to_owned())
+                })
+                .or_else(|| {
+                    candidates.iter().find_map(|cand| {
+                        options
+                            .iter()
+                            .find(|opt| opt.eq_ignore_ascii_case(cand))
+                            .map(|s| (*s).to_owned())
+                    })
+                })
         };
         if let Some(value) = chosen
             && current != Some(value.as_str())

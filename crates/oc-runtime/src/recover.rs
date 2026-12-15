@@ -46,7 +46,6 @@ impl Runtime {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let was_busy = is_session_busy(session);
             let mut changed = false;
             for message in self.list_all_messages(id).await? {
                 let repaired = match message.get("type").and_then(Value::as_str) {
@@ -286,21 +285,68 @@ impl Runtime {
                 return Ok(());
             }
         }
-        let reason = "server restarted before this subagent completed";
+        let outcome = self
+            .recovered_child_delivery(child, child_info.as_ref())
+            .await?;
         crate::subagent::deliver_subagent_result(
             self,
             &parent,
             child,
             &agent,
             &description,
-            (
-                "failed".to_owned(),
-                "The server restarted before this subagent completed.".to_owned(),
-                Some(reason.to_owned()),
-            ),
+            outcome,
         )
         .await;
         Ok(())
+    }
+
+    async fn recovered_child_delivery(
+        &self,
+        child: &str,
+        child_info: Option<&Value>,
+    ) -> Result<(String, String, Option<String>), RuntimeError> {
+        let child_idle_reason = child_info
+            .and_then(|s| s.get("idleReason"))
+            .and_then(Value::as_str);
+        Ok(match self.recovered_child_outcome(child).await? {
+            Some(settled) if settled.state == "completed" => {
+                let text = if settled.text.trim().is_empty() {
+                    "subagent completed".to_owned()
+                } else {
+                    settled.text
+                };
+                ("completed".to_owned(), text, None)
+            }
+            Some(settled) if settled.state == "failed" => {
+                let text = if settled.text.trim().is_empty() {
+                    "The subagent failed before completing.".to_owned()
+                } else {
+                    settled.text
+                };
+                (
+                    "failed".to_owned(),
+                    text,
+                    Some("subagent failed before server restart".to_owned()),
+                )
+            }
+            Some(settled) if settled.state == "cancelled" && child_idle_reason == Some("user") => {
+                let text = if settled.text.trim().is_empty() {
+                    "The subagent was cancelled by user.".to_owned()
+                } else {
+                    settled.text
+                };
+                (
+                    "cancelled".to_owned(),
+                    text,
+                    Some("cancelled by user".to_owned()),
+                )
+            }
+            _ => (
+                "failed".to_owned(),
+                "The server restarted before this subagent completed.".to_owned(),
+                Some("server restarted before this subagent completed".to_owned()),
+            ),
+        })
     }
 }
 
@@ -356,8 +402,9 @@ fn order_children_first(sessions: &mut [Value]) {
         .filter_map(|session| {
             let id = session.get("id").and_then(Value::as_str)?.to_owned();
             let parent = session
-                .pointer("/metadata/peerID")
+                .pointer("/metadata/coordinatorID")
                 .and_then(Value::as_str)
+                .or_else(|| session.pointer("/metadata/peerID").and_then(Value::as_str))
                 .or_else(|| session.get("parentID").and_then(Value::as_str))
                 .map(str::to_owned);
             Some((id, parent))
@@ -458,8 +505,15 @@ impl Runtime {
                     _ => {}
                 }
             }
+            if events.len() < 1_000 {
+                break;
+            }
             after = last.seq;
         }
+        Ok(match (last_terminal, open_after_terminal) {
+            (Some(outcome), false) => ExecutionWindow::Settled(outcome),
+            _ => ExecutionWindow::NeedsTerminal,
+        })
     }
 
     /// Repairs one assistant message, reporting a settled child's real outcome

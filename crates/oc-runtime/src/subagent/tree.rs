@@ -25,7 +25,7 @@ fn node_from_row(row: &SessionNodeRow) -> oc_subagents::SessionNode {
     }
 }
 
-pub(super) async fn load_node(
+pub(crate) async fn load_node(
     runtime: &Runtime,
     id: &str,
 ) -> Result<oc_subagents::SessionNode, ToolError> {
@@ -41,7 +41,7 @@ pub(super) async fn load_node(
         .ok_or_else(|| ToolError::new(format!("SessionNotFoundError: session {id} does not exist")))
 }
 
-pub(super) async fn load_info(runtime: &Runtime, id: &str) -> Result<SessionInfo, ToolError> {
+pub(crate) async fn load_info(runtime: &Runtime, id: &str) -> Result<SessionInfo, ToolError> {
     let value = runtime
         .inner
         .config
@@ -106,7 +106,7 @@ pub(super) async fn authorize_digest(
 }
 
 /// Load `ids` plus every ancestor into a tree usable by the policy checks.
-pub(super) async fn load_tree(
+pub(crate) async fn load_tree(
     runtime: &Runtime,
     ids: &[String],
 ) -> Result<BTreeMap<String, oc_subagents::SessionNode>, ToolError> {
@@ -139,7 +139,7 @@ pub(super) fn spawn_error(error: &SpawnError) -> ToolError {
     ToolError::new(format!("SpawnForbiddenError: {error}"))
 }
 
-pub(super) fn message_error(error: &MessageError) -> ToolError {
+pub(crate) fn message_error(error: &MessageError) -> ToolError {
     ToolError::new(format!("SiblingScopeError: {error}"))
 }
 
@@ -178,6 +178,6 @@ pub(super) fn optional_bool(input: &Value, key: &str) -> Option<bool> {
     input.get(key).and_then(Value::as_bool)
 }
 
-pub(super) fn runtime_error(error: &crate::RuntimeError) -> ToolError {
+pub(crate) fn runtime_error(error: &crate::RuntimeError) -> ToolError {
     ToolError::new(format!("RuntimeError: {error}"))
 }

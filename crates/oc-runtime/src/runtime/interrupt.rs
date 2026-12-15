@@ -79,7 +79,10 @@ impl Runtime {
                 cancelled_any = true;
             }
         }
-        if self.cancel_tree_pending_retries(session_id, reason).await {
+        if self
+            .cancel_pending_retries_for_sessions(&tree, reason)
+            .await
+        {
             cancelled_any = true;
         }
         Ok(cancelled_any)

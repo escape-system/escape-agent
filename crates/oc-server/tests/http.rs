@@ -1142,3 +1142,137 @@ async fn static_assets_etag_and_cache_work() {
     assert_eq!(repeat.headers().get(ETAG).unwrap(), &etag);
     assert_eq!(repeat.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
 }
+
+#[tokio::test]
+async fn loopback_unauthenticated_rejects_cross_site_state_mutations() {
+    let app = router(state(None));
+
+    for (origin, sec_fetch_site) in [
+        (Some("http://evil.example"), None),
+        (Some("null"), None),
+        (None, Some("cross-site")),
+    ] {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header(HOST, "127.0.0.1:4096")
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(orig) = origin {
+            builder = builder.header(ORIGIN, orig);
+        }
+        if let Some(site) = sec_fetch_site {
+            builder = builder.header("sec-fetch-site", site);
+        }
+        let resp = app
+            .clone()
+            .oneshot(builder.body(Body::from("{}")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "expected 403 for origin={origin:?} site={sec_fetch_site:?}"
+        );
+    }
+
+    for origin in ["http://localhost:5173", "tauri://localhost"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/session")
+                    .header(HOST, "127.0.0.1:4096")
+                    .header(ORIGIN, origin)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "trusted loopback/desktop origin {origin} must not be rejected"
+        );
+    }
+}
+
+#[tokio::test]
+async fn agent_route_redacts_secret_headers_and_empty_parent_id_lists_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("opencode.json");
+    std::fs::write(
+        &cfg_path,
+        json!({
+            "agents": {
+                "custom-secret": {
+                    "mode": "subagent",
+                    "description": "Custom",
+                    "request": {
+                        "headers": {
+                            "Authorization": "Bearer super-secret-jwt",
+                            "X-Api-Key": "sk-test-secret",
+                            "X-Custom-Header": "public-value"
+                        }
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = oc_config::ConfigService::load(oc_config::LoadOptions::new(dir.path())).unwrap();
+    let store = std::sync::Arc::new(oc_store::Store::open_memory().await.unwrap());
+    let now = oc_types::now_millis();
+    store
+        .create_session(oc_store::NewSession {
+            id: "ses_list_all_1".to_owned(),
+            parent_id: None,
+            project_id: "prj_1".to_owned(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            title: Some("root".to_owned()),
+            agent: Some("engineer".to_owned()),
+            model: None,
+            metadata: None,
+            permissions: None,
+            time_created: now,
+        })
+        .await
+        .unwrap();
+    let app = router(
+        state(None)
+            .with_config(std::sync::Arc::new(config))
+            .with_store(store),
+    );
+
+    let one = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/agent/custom-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(one.status(), StatusCode::OK);
+    let body = json_body(one).await;
+    let headers = &body["data"]["request"]["headers"];
+    assert_eq!(headers["Authorization"], "[REDACTED]");
+    assert_eq!(headers["X-Api-Key"], "[REDACTED]");
+    assert_eq!(headers["X-Custom-Header"], "public-value");
+
+    let list = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/session?parentID=")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+    let list_body = json_body(list).await;
+    assert_eq!(list_body["data"].as_array().unwrap().len(), 1);
+}

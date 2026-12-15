@@ -141,11 +141,16 @@ fn copy_single_executable(
     Ok(vec![dest])
 }
 
-pub(super) fn safe_dest_path(dest_dir: &Path, raw_rel: &str) -> Result<PathBuf> {
+pub(in crate::acp) fn safe_dest_path(dest_dir: &Path, raw_rel: &str) -> Result<PathBuf> {
     if raw_rel.contains('\0') {
         return Err(AcpError::InvalidParams(
             "archive entry contains NUL byte".to_owned(),
         ));
+    }
+    if raw_rel.starts_with('/') || raw_rel.starts_with('\\') {
+        return Err(AcpError::InvalidParams(format!(
+            "archive entry must be relative: {raw_rel}"
+        )));
     }
     let trimmed = raw_rel.trim_start_matches("./");
     let mut clean = PathBuf::new();
@@ -153,7 +158,7 @@ pub(super) fn safe_dest_path(dest_dir: &Path, raw_rel: &str) -> Result<PathBuf> 
         if segment.is_empty() || segment == "." {
             continue;
         }
-        if segment == ".." || segment.contains(':') {
+        if segment == ".." || segment.contains(':') || is_windows_reserved_name(segment) {
             return Err(AcpError::InvalidParams(format!(
                 "archive entry escapes destination: {raw_rel}"
             )));
@@ -175,6 +180,61 @@ pub(super) fn safe_dest_path(dest_dir: &Path, raw_rel: &str) -> Result<PathBuf> 
     Ok(dest_dir.join(clean))
 }
 
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end();
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub(super) fn looks_like_unix_executable(norm_name: &str, extracted_path: &Path) -> bool {
+    let base = norm_name.rsplit('/').next().unwrap_or(norm_name);
+    let has_exec_ext = Path::new(base)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("sh") || ext.eq_ignore_ascii_case("exe"));
+    if has_exec_ext || !base.contains('.') {
+        return true;
+    }
+    let Ok(mut file) = File::open(extracted_path) else {
+        return false;
+    };
+    let mut magic = [0_u8; 4];
+    let Ok(n) = file.read(&mut magic) else {
+        return false;
+    };
+    (n >= 2 && &magic[..2] == b"#!")
+        || (n == 4 && &magic == b"\x7fELF")
+        || (n == 4
+            && matches!(
+                magic,
+                [0xFE, 0xED, 0xFA, 0xCE | 0xCF]
+                    | [0xCE | 0xCF, 0xFA, 0xED, 0xFE]
+                    | [0xCA, 0xFE, 0xBA, 0xBE]
+            ))
+}
+
 pub(super) fn validate_size_budget(size: u64, total_bytes: &mut u64) -> Result<()> {
     if size > MAX_ARCHIVE_ENTRY_BYTES {
         return Err(AcpError::Protocol(format!(
@@ -193,7 +253,7 @@ pub(super) fn validate_size_budget(size: u64, total_bytes: &mut u64) -> Result<(
 }
 
 #[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
-pub(super) fn set_executable_mode(path: &Path, executable: bool) -> Result<()> {
+pub(in crate::acp) fn set_executable_mode(path: &Path, executable: bool) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

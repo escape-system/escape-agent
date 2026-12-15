@@ -65,7 +65,9 @@ fn main() {
 }
 
 async fn run_login() {
-    println!("To sign in, visit: https://accounts.google.com/o/oauth2/v2/auth?client_id=test");
+    println!(
+        "Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/auth?client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=fake_state_123"
+    );
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     if let Ok(Some(code)) = lines.next_line().await
         && !code.trim().is_empty()

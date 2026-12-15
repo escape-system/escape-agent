@@ -35,7 +35,7 @@ pub struct SessionTextDelta {
 impl_event_payload!(SessionTextDelta, "session.text.delta", false, 1);
 
 /// `session.text.ended`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTextEnded {
     #[serde(rename = "sessionID")]
@@ -51,7 +51,7 @@ pub struct SessionTextEnded {
 impl_event_payload!(SessionTextEnded, "session.text.ended", true, 1);
 
 /// `session.reasoning.started`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionReasoningStarted {
     #[serde(rename = "sessionID")]
@@ -85,7 +85,7 @@ pub struct SessionReasoningDelta {
 impl_event_payload!(SessionReasoningDelta, "session.reasoning.delta", false, 1);
 
 /// `session.reasoning.ended`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionReasoningEnded {
     #[serde(rename = "sessionID")]

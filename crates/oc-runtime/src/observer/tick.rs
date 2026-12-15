@@ -25,6 +25,9 @@ impl Runtime {
         };
         let mut tickers = host.tickers.lock().expect("observer tickers");
         if tickers.contains_key(&root) {
+            let mut epochs = host.ticker_epochs.lock().expect("observer ticker epochs");
+            let entry = epochs.entry(root).or_insert(0);
+            *entry = entry.saturating_add(1);
             return;
         }
         let runtime = self.clone();
@@ -43,13 +46,35 @@ impl Runtime {
             if self.inner.shutdown.is_cancelled() {
                 return;
             }
+            let epoch_before = host
+                .ticker_epochs
+                .lock()
+                .expect("observer ticker epochs")
+                .get(&root)
+                .copied()
+                .unwrap_or(0);
             if self.observer_pass(&host, &root).await {
                 idle_passes = 0;
             } else {
                 idle_passes = idle_passes.saturating_add(1);
                 if idle_passes >= 10 {
+                    let any_actor_running = self
+                        .collect_tree_session_ids(&root)
+                        .await
+                        .into_iter()
+                        .any(|id| self.is_actor_running(&id));
                     let mut tickers = host.tickers.lock().expect("observer tickers");
-                    if host.engine.registry().active(&root).is_empty() {
+                    let epoch_now = host
+                        .ticker_epochs
+                        .lock()
+                        .expect("observer ticker epochs")
+                        .get(&root)
+                        .copied()
+                        .unwrap_or(0);
+                    if !any_actor_running
+                        && epoch_now == epoch_before
+                        && host.engine.registry().active(&root).is_empty()
+                    {
                         tickers.remove(&root);
                         return;
                     }

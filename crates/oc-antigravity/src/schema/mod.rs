@@ -84,15 +84,43 @@ pub fn to_gemini_schema(schema: &Value) -> Value {
 }
 
 fn collect_defs(root: &Value, defs: &mut HashMap<String, Value>) {
-    if let Some(obj) = root.as_object() {
-        for key in ["$defs", "definitions"] {
-            if let Some(Value::Object(map)) = obj.get(key) {
-                for (name, val) in map {
-                    defs.insert(format!("#/{key}/{name}"), val.clone());
-                    defs.insert(name.clone(), val.clone());
+    collect_defs_recursive(root, "#", defs, 0);
+}
+
+fn collect_defs_recursive(
+    node: &Value,
+    pointer: &str,
+    defs: &mut HashMap<String, Value>,
+    depth: usize,
+) {
+    if depth > 24 {
+        return;
+    }
+    match node {
+        Value::Object(obj) => {
+            for key in ["$defs", "definitions"] {
+                if let Some(Value::Object(map)) = obj.get(key) {
+                    for (name, val) in map {
+                        let full_ptr = format!("{pointer}/{key}/{name}");
+                        defs.insert(full_ptr, val.clone());
+                        defs.entry(format!("#/{key}/{name}"))
+                            .or_insert_with(|| val.clone());
+                        defs.entry(name.clone()).or_insert_with(|| val.clone());
+                    }
                 }
             }
+            for (k, v) in obj {
+                let child_ptr = format!("{pointer}/{k}");
+                collect_defs_recursive(v, &child_ptr, defs, depth + 1);
+            }
         }
+        Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                let child_ptr = format!("{pointer}/{idx}");
+                collect_defs_recursive(item, &child_ptr, defs, depth + 1);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -100,6 +128,14 @@ fn ensure_non_empty_object_schema(node: &mut Value) {
     let Some(obj) = node.as_object_mut() else {
         return;
     };
+    if let Some(Value::Object(props)) = obj.get_mut("properties") {
+        for val in props.values_mut() {
+            ensure_non_empty_object_schema(val);
+        }
+    }
+    if let Some(items) = obj.get_mut("items") {
+        ensure_non_empty_object_schema(items);
+    }
     let is_obj = obj
         .get("type")
         .and_then(Value::as_str)
@@ -124,6 +160,151 @@ fn ensure_non_empty_object_schema(node: &mut Value) {
                 json!([EMPTY_SCHEMA_PLACEHOLDER_NAME]),
             );
         }
+    }
+}
+
+/// Coerce model tool-call string arguments back to their declared JSON schema types
+/// when an upstream Gemini/Protobuf declaration forced non-string `enum`/`const` values
+/// into strings.
+pub fn coerce_tool_args_for_schema(args: &mut Value, original_schema: &Value) {
+    let mut defs = HashMap::new();
+    collect_defs(original_schema, &mut defs);
+    let mut visited = HashSet::new();
+    coerce_value_against_schema(args, original_schema, &defs, &mut visited, 0);
+}
+
+fn resolve_schema_ref<'a>(
+    node: &'a Value,
+    defs: &'a HashMap<String, Value>,
+    visited: &mut HashSet<String>,
+) -> &'a Value {
+    let mut cur = node;
+    for _ in 0..8 {
+        let Some(ref_path) = cur.get("$ref").and_then(Value::as_str) else {
+            break;
+        };
+        if !visited.insert(ref_path.to_owned()) {
+            break;
+        }
+        if let Some(target) = defs
+            .get(ref_path)
+            .or_else(|| ref_path.rsplit('/').next().and_then(|k| defs.get(k)))
+        {
+            cur = target;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn find_property_schema<'a>(schema: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Some(prop) = schema.get("properties").and_then(|p| p.get(key)) {
+        return Some(prop);
+    }
+    if let Some(branches) = schema.get("allOf").and_then(Value::as_array) {
+        for branch in branches {
+            if let Some(found) = find_property_schema(branch, key) {
+                return Some(found);
+            }
+        }
+    }
+    for union_key in ["anyOf", "oneOf"] {
+        if let Some(variants) = schema.get(union_key).and_then(Value::as_array) {
+            for variant in variants {
+                if let Some(found) = find_property_schema(variant, key) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn value_matches_non_string(item: &Value, s: &str) -> bool {
+    match item {
+        Value::Bool(b) => (s == "true" && *b) || (s == "false" && !*b),
+        Value::Null => s == "null",
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                s.parse::<i64>().is_ok_and(|parsed| parsed == i)
+            } else if let Some(u) = n.as_u64() {
+                s.parse::<u64>().is_ok_and(|parsed| parsed == u)
+            } else if let Some(f) = n.as_f64() {
+                s.parse::<f64>().is_ok_and(|parsed| {
+                    parsed.is_finite() && (parsed - f).abs() <= 1e-12 * f.abs().max(1.0)
+                })
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+fn coerce_string_from_schema(s: &str, schema: &Value) -> Option<Value> {
+    if let Some(const_val) = schema.get("const")
+        && value_matches_non_string(const_val, s)
+    {
+        return Some(const_val.clone());
+    }
+    if let Some(arr) = schema.get("enum").and_then(Value::as_array) {
+        for item in arr {
+            if value_matches_non_string(item, s) {
+                return Some(item.clone());
+            }
+        }
+    }
+    None
+}
+
+fn coerce_value_against_schema(
+    val: &mut Value,
+    schema: &Value,
+    defs: &HashMap<String, Value>,
+    visited: &mut HashSet<String>,
+    depth: usize,
+) {
+    if depth > 16 {
+        return;
+    }
+    let resolved = resolve_schema_ref(schema, defs, visited);
+    match val {
+        Value::Object(map) => {
+            for (k, child) in map.iter_mut() {
+                if let Some(prop_schema) = find_property_schema(resolved, k) {
+                    coerce_value_against_schema(child, prop_schema, defs, visited, depth + 1);
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(item_schema) = resolved.get("items") {
+                for item in items.iter_mut() {
+                    coerce_value_against_schema(item, item_schema, defs, visited, depth + 1);
+                }
+            }
+        }
+        Value::String(s) => {
+            if let Some(coerced) = coerce_string_from_schema(s, resolved) {
+                *val = coerced;
+                return;
+            }
+            for comb in ["allOf", "anyOf", "oneOf"] {
+                if let Some(branches) = resolved.get(comb).and_then(Value::as_array) {
+                    for branch in branches {
+                        let branch_resolved = resolve_schema_ref(branch, defs, visited);
+                        if let Some(coerced) = coerce_string_from_schema(s, branch_resolved) {
+                            *val = coerced;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(ref_path) = schema.get("$ref").and_then(Value::as_str) {
+        visited.remove(ref_path);
     }
 }
 

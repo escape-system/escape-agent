@@ -104,6 +104,33 @@ pub fn repair_contents_thinking(
     cache: Option<&mut SignatureCache>,
     now_ms: i64,
 ) {
+    repair_contents_thinking_with_options(
+        contents,
+        family,
+        thinking_enabled,
+        keep_thinking,
+        true,
+        session_key,
+        cache,
+        now_ms,
+    );
+}
+
+/// Recover signatures from [`SignatureCache`], optionally falling back to
+/// `SKIP_THOUGHT_SIGNATURE` when `allow_synthetic_signatures` is true, and repair
+/// broken tool-call/thinking sequences across Cloud Code `contents`.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
+pub fn repair_contents_thinking_with_options(
+    contents: &mut Vec<Value>,
+    family: ModelFamily,
+    thinking_enabled: bool,
+    keep_thinking: bool,
+    allow_synthetic_signatures: bool,
+    session_key: &str,
+    cache: Option<&mut SignatureCache>,
+    now_ms: i64,
+) {
     let mut cache = cache;
 
     for msg in contents.iter_mut() {
@@ -159,9 +186,13 @@ pub fn repair_contents_thinking(
                     continue;
                 }
 
-                // Gemini family accepts sentinel when signature is unrecoverable, or drop if disabled.
+                // Gemini family accepts sentinel when signature is unrecoverable and allowed,
+                // or drops unsigned thoughts when thinking is stripped or sentinels disabled.
+                if !thinking_enabled && !keep_thinking {
+                    continue;
+                }
                 if sig.is_none() {
-                    if !thinking_enabled && !keep_thinking {
+                    if !allow_synthetic_signatures {
                         continue;
                     }
                     if let Some(obj) = part.as_object_mut() {
@@ -236,9 +267,18 @@ pub fn repair_contents_thinking(
                             }
                         }
                     }
-                    let resolved_sig = sig.unwrap_or_else(|| SKIP_THOUGHT_SIGNATURE.to_owned());
-                    if let Some(obj) = part.as_object_mut() {
-                        obj.insert("thoughtSignature".to_owned(), Value::String(resolved_sig));
+                    if allow_synthetic_signatures || sig.is_some() {
+                        let resolved_sig = sig.unwrap_or_else(|| SKIP_THOUGHT_SIGNATURE.to_owned());
+                        if let Some(obj) = part.as_object_mut() {
+                            obj.insert("thoughtSignature".to_owned(), Value::String(resolved_sig));
+                        }
+                    } else if let Some(obj) = part.as_object_mut()
+                        && obj
+                            .get("thoughtSignature")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s == SKIP_THOUGHT_SIGNATURE)
+                    {
+                        obj.remove("thoughtSignature");
                     }
                 }
                 cleaned.push(part);

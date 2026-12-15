@@ -30,7 +30,8 @@ pub use interaction::{
     resolve_user_input_answer,
 };
 pub use payload::{
-    TOOL_TEXT_LIMIT, bound_head_command, bound_tail_text, extract_command, normalize_session_update,
+    TOOL_TEXT_LIMIT, bound_head_command, bound_tail_text, extract_command,
+    normalize_session_update, normalize_session_update_in_roots,
 };
 
 const READ_PATH_KEYS: [&str; 5] = [
@@ -89,7 +90,7 @@ struct OpenRead {
 pub struct ReadRepair {
     open_reads: HashMap<String, OpenRead>,
     open_order: Vec<String>,
-    early_outcomes: Vec<(String, ReadOutcome)>,
+    early_outcomes: Vec<(Option<String>, String, ReadOutcome)>,
 }
 
 impl ReadRepair {
@@ -99,16 +100,44 @@ impl ReadRepair {
         Self::default()
     }
 
-    /// Clears pending state at turn boundaries so stale rows never match.
+    /// Clears pending state across all sessions so stale rows never match.
     pub fn reset(&mut self) {
         self.open_reads.clear();
         self.open_order.clear();
         self.early_outcomes.clear();
     }
 
-    /// Records a `fs/read_text_file` attempt. Returns `(session_id, tool_call_id)`
-    /// when a matching open read should immediately be surfaced as `completed`.
+    /// Clears pending state only for `session_id`, isolating concurrent prompts.
+    pub fn reset_session(&mut self, session_id: &str) {
+        self.open_reads
+            .retain(|_, entry| entry.session_id != session_id);
+        let remaining = &self.open_reads;
+        self.open_order.retain(|id| remaining.contains_key(id));
+        self.early_outcomes
+            .retain(|(sid, _, _)| sid.as_deref() != Some(session_id));
+    }
+
+    /// Records a `fs/read_text_file` attempt without session scoping (legacy helper).
     pub fn attempted(&mut self, path: &str, served: bool) -> Option<(String, String)> {
+        self.attempted_inner(None, path, served)
+    }
+
+    /// Records a `fs/read_text_file` attempt scoped strictly to `session_id`.
+    pub fn attempted_for_session(
+        &mut self,
+        session_id: &str,
+        path: &str,
+        served: bool,
+    ) -> Option<(String, String)> {
+        self.attempted_inner(Some(session_id), path, served)
+    }
+
+    fn attempted_inner(
+        &mut self,
+        session_id: Option<&str>,
+        path: &str,
+        served: bool,
+    ) -> Option<(String, String)> {
         let outcome = if served {
             ReadOutcome::Served
         } else {
@@ -116,6 +145,7 @@ impl ReadRepair {
         };
         for id in &self.open_order {
             if let Some(entry) = self.open_reads.get_mut(id)
+                && session_id.is_none_or(|sid| entry.session_id == sid)
                 && entry.path == path
                 && entry.outcome.is_none()
             {
@@ -123,7 +153,8 @@ impl ReadRepair {
                 return served.then(|| (entry.session_id.clone(), id.clone()));
             }
         }
-        self.early_outcomes.push((path.to_owned(), outcome));
+        self.early_outcomes
+            .push((session_id.map(str::to_owned), path.to_owned(), outcome));
         None
     }
 
@@ -179,8 +210,11 @@ impl ReadRepair {
         if self.open_reads.contains_key(tool_call_id) {
             return;
         }
-        let early_pos = self.early_outcomes.iter().position(|(p, _)| p == &path);
-        let outcome = early_pos.map(|idx| self.early_outcomes.remove(idx).1);
+        let early_pos = self
+            .early_outcomes
+            .iter()
+            .position(|(sid, p, _)| p == &path && sid.as_deref().is_none_or(|s| s == session_id));
+        let outcome = early_pos.map(|idx| self.early_outcomes.remove(idx).2);
         self.open_reads.insert(
             tool_call_id.to_owned(),
             OpenRead {
@@ -265,6 +299,12 @@ impl UpdateStepsPlanNormalizer {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Drops any incomplete `update_steps` call tracking for `session_id` at turn boundaries.
+    pub fn reset_session(&mut self, session_id: &str) {
+        let prefix = format!("{session_id}\0");
+        self.tracked_calls.retain(|k| !k.starts_with(&prefix));
     }
 
     /// Transforms `update` or returns `None` if an `update_steps` follow-up carries no steps.

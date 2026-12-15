@@ -9,6 +9,24 @@ use crate::runtime::{Runtime, RuntimeError};
 
 use super::repair::{RepairCommand, switch_model_target};
 
+struct RestartGuard {
+    runtime: Runtime,
+    session_id: String,
+}
+
+impl Drop for RestartGuard {
+    fn drop(&mut self) {
+        self.runtime
+            .inner
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .restarting
+            .remove(&self.session_id);
+        self.runtime.inner.roster_wake.notify_waiters();
+    }
+}
+
 /// The runtime performed the command; `detail` says what it did.
 fn applied(detail: String) -> RepairOutcome {
     RepairOutcome {
@@ -290,12 +308,6 @@ impl Runtime {
         session_id: &str,
         note: &str,
     ) -> Result<RepairOutcome, RuntimeError> {
-        if !self
-            .interrupt_with_reason(session_id, InterruptReason::Superseded)
-            .await?
-        {
-            tracing::debug!(session = %session_id, "observer restart found no running execution");
-        }
         let Some(prompt) = self.session_text(session_id, "user", Order::Asc).await? else {
             tracing::warn!(
                 session = %session_id,
@@ -307,6 +319,29 @@ impl Runtime {
         };
         let text = format!("{prompt}\n\n[observer restart] {note}");
         let root = self.session_root(session_id).await?;
+
+        {
+            self.inner
+                .subagents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .restarting
+                .insert(session_id.to_owned());
+        }
+        let _restart_guard = RestartGuard {
+            runtime: self.clone(),
+            session_id: session_id.to_owned(),
+        };
+
+        if !self
+            .interrupt_with_reason(session_id, InterruptReason::Superseded)
+            .await?
+        {
+            tracing::debug!(session = %session_id, "observer restart found no running execution");
+        }
+        let _ = self
+            .wait_idle(session_id, std::time::Duration::from_secs(5))
+            .await;
         if self.observer_synthetic(session_id, &text, &root).await? {
             Ok(applied(format!("replayed the prompt of {session_id}")))
         } else {
@@ -383,6 +418,15 @@ impl Runtime {
         } else {
             text.to_owned()
         };
+        if self.has_pending_retry(session_id).await {
+            tracing::info!(
+                session = %session_id,
+                "repost skipped: a transient retry timer is already pending"
+            );
+            return Ok(refused(format!(
+                "repost skipped: {session_id} already has a scheduled retry"
+            )));
+        }
         if self.has_pending_deliverable(session_id).await? {
             tracing::info!(
                 session = %session_id,
@@ -424,14 +468,19 @@ impl Runtime {
         steps: Option<u32>,
     ) -> Result<RepairOutcome, RuntimeError> {
         let requested = steps.unwrap_or_else(|| self.configured_extension_steps());
-        if !self.grant_step_budget(session_id, requested) {
+        let Some(granted) = self.grant_step_budget(session_id, requested) else {
+            let reason = if self.is_actor_running(session_id) {
+                "exhausted step budget ceiling"
+            } else {
+                "has no running turn to extend"
+            };
             return Ok(refused(format!(
-                "request_budget_extension refused: {session_id} has no running turn to extend"
+                "request_budget_extension refused: {session_id} {reason}"
             )));
-        }
+        };
         let root = self.session_root(session_id).await?;
         let notice = format!(
-            "Step budget extended (+{requested} steps requested by observer). \
+            "Step budget extended (+{granted} steps granted by observer). \
              Continue deepening your investigation or verification methodically."
         );
         if let Err(error) = self.observer_synthetic(session_id, &notice, &root).await {
@@ -443,11 +492,11 @@ impl Runtime {
                 "observer budget grant notice failed"
             );
             return Ok(applied(format!(
-                "granted {requested} extra steps to {session_id}; the notice could not be queued: {error}"
+                "granted {granted} extra steps to {session_id}; the notice could not be queued: {error}"
             )));
         }
         Ok(applied(format!(
-            "granted {requested} extra steps to {session_id}"
+            "granted {granted} extra steps to {session_id}"
         )))
     }
 

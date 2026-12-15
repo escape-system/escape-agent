@@ -43,19 +43,30 @@ impl Tool for WriteTool {
         let path = util::required_string(&input, "path")?;
         let content = util::required_string(&input, "content")?;
         let absolute = util::resolve(ctx, &path);
+        if crate::sandbox::is_protected_secret_path(&absolute) {
+            return Err(ToolError::new(format!(
+                "Access denied: tool `write` may not modify protected credential artifact `{path}`."
+            )));
+        }
         let _file_guard = util::lock_file(&absolute).await;
 
-        let existed = absolute.exists();
-        let existing_bom = fs::read(&absolute).is_ok_and(|bytes| util::has_bom(&bytes));
-        let (content_bom, body) = util::split_bom(&content);
-        let bytes = util::join_bom(body, existing_bom || content_bom).into_bytes();
+        let existed = tokio::task::spawn_blocking(move || -> Result<bool, ToolError> {
+            let existed = absolute.exists();
+            let existing_bom = fs::read(&absolute).is_ok_and(|bytes| util::has_bom(&bytes));
+            let (content_bom, body) = util::split_bom(&content);
+            let bytes = util::join_bom(body, existing_bom || content_bom).into_bytes();
 
-        util::atomic_write(&absolute, &bytes)
-            .map_err(|error| ToolError::new(format!("Unable to write {path}: {error}")))?;
+            util::atomic_write(&absolute, &bytes)
+                .map_err(|error| ToolError::new(format!("Unable to write {path}: {error}")))?;
+            Ok(existed)
+        })
+        .await
+        .map_err(|error| ToolError::new(format!("Write task failed: {error}")))??;
 
         Ok(ToolResult::text(format!(
-            "{} file successfully: {path}",
-            if existed { "Wrote" } else { "Created" }
+            "{} file successfully: {}",
+            if existed { "Wrote" } else { "Created" },
+            input["path"].as_str().unwrap_or_default()
         )))
     }
 }

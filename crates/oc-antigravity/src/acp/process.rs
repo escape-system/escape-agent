@@ -25,6 +25,7 @@ pub struct RuntimeProcess {
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     pid: Option<u32>,
+    exited: bool,
 }
 
 impl RuntimeProcess {
@@ -93,6 +94,7 @@ impl RuntimeProcess {
             stdin,
             stdout,
             pid,
+            exited: false,
         })
     }
 
@@ -130,36 +132,61 @@ impl RuntimeProcess {
             .await
             .is_ok()
         {
+            self.exited = true;
             return;
         }
-        signal_tree(self.pid, self.child.id(), true);
+        signal_tree_async(self.pid, self.child.id(), true).await;
         if tokio::time::timeout(FORCE_KILL_AFTER, self.child.wait())
             .await
             .is_ok()
         {
+            self.exited = true;
             return;
         }
-        signal_tree(self.pid, self.child.id(), false);
+        signal_tree_async(self.pid, self.child.id(), false).await;
         let _ = tokio::time::timeout(FORCE_KILL_AFTER, self.child.wait()).await;
+        self.exited = true;
     }
 
     /// Kills the child tree immediately (crash/teardown path).
     pub async fn kill(mut self) {
-        signal_tree(self.pid, self.child.id(), false);
+        signal_tree_async(self.pid, self.child.id(), false).await;
         let _ = tokio::time::timeout(FORCE_KILL_AFTER, self.child.wait()).await;
+        self.exited = true;
     }
 }
 
+impl Drop for RuntimeProcess {
+    fn drop(&mut self) {
+        if self.exited || self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        signal_tree(self.pid, self.child.id(), false);
+    }
+}
+
+pub(crate) async fn signal_tree_async(
+    original_pid: Option<u32>,
+    current_pid: Option<u32>,
+    term_first: bool,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        signal_tree(original_pid, current_pid, term_first);
+    })
+    .await;
+}
+
 #[cfg_attr(not(unix), allow(unused_variables))]
-fn signal_tree(original_pid: Option<u32>, current_pid: Option<u32>, term_first: bool) {
+pub(crate) fn signal_tree(original_pid: Option<u32>, current_pid: Option<u32>, term_first: bool) {
     let pid = current_pid.or(original_pid);
     #[cfg(unix)]
-    if let Some(pid) = pid {
+    if let Some(pid) = pid
+        && pid > 1
+    {
         let signal = if term_first { "-TERM" } else { "-KILL" };
         // Negative pid signals the process group created at spawn.
         let _ = std::process::Command::new("kill")
-            .arg(signal)
-            .arg(format!("-{pid}"))
+            .args([signal, "--", &format!("-{pid}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();

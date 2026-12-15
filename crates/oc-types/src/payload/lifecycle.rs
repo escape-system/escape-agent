@@ -10,7 +10,7 @@ use crate::session::{ModelRef, SessionLocation};
 use super::EventPayload;
 
 /// `session.created`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCreated {
     #[serde(rename = "sessionID")]

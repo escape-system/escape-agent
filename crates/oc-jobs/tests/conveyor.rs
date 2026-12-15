@@ -437,3 +437,318 @@ async fn restart_checkpoints_before_hook_and_emits_wakeup_on_restore() {
     let _ = Arc::<AtomicUsize>::default();
     let _ = JobError::Shutdown;
 }
+
+#[tokio::test]
+async fn repeating_command_respects_max_runs() {
+    let clock = TestClock::new(10_000);
+    let runner = Arc::new(RecordingRunner::default());
+    let events = Arc::new(RecordingEvents::default());
+    let svc = JobService::new(JobConfig::default(), runner, events, clock.clone());
+
+    let first_id = svc
+        .enqueue(
+            "default".to_owned(),
+            NewJob {
+                schedule: Some(JobScheduleSpec {
+                    every_ms: Some(5_000),
+                    max_runs: Some(2),
+                    ..Default::default()
+                }),
+                ..new_cmd("echo repeat-cmd")
+            },
+        )
+        .await
+        .expect("enqueue repeating cmd");
+
+    clock.advance(5_000);
+    assert_eq!(svc.tick_due().await, 1);
+    let run1 = svc
+        .wait(&first_id, Duration::from_secs(2))
+        .await
+        .expect("run1");
+    assert!(matches!(run1.state, JobState::Succeeded { exit: 0 }));
+    assert_eq!(run1.run_count, 1);
+
+    let repeat_id = svc
+        .jobs(None, true)
+        .await
+        .into_iter()
+        .find(|j| j.id != first_id)
+        .expect("repeat scheduled job")
+        .id;
+
+    clock.advance(5_000);
+    assert_eq!(svc.tick_due().await, 1);
+    let run2 = svc
+        .wait(&repeat_id, Duration::from_secs(2))
+        .await
+        .expect("run2");
+    assert!(matches!(run2.state, JobState::Succeeded { exit: 0 }));
+    assert_eq!(run2.run_count, 2);
+    assert_eq!(
+        svc.jobs(None, true).await.len(),
+        2,
+        "max_runs=2 must stop after second run"
+    );
+}
+
+struct GateRunner {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl JobRunner for GateRunner {
+    fn run<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, RunnerResult> {
+        let is_gate = job.command == "echo gate";
+        Box::pin(async move {
+            if is_gate {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            RunnerResult::success()
+        })
+    }
+}
+
+#[tokio::test]
+async fn queue_full_backoff_avoids_busy_spin_and_waiting_dep_deadlock() {
+    let gate_runner = Arc::new(GateRunner {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let full_clock = TestClock::new(20_000);
+    let mut cfg = JobConfig::default().with_lane("default", 1);
+    cfg.max_queue = 1;
+    let full_svc = JobService::new(
+        cfg,
+        gate_runner.clone(),
+        Arc::new(RecordingEvents::default()),
+        full_clock.clone(),
+    );
+
+    let gate_id = full_svc
+        .enqueue("default".to_owned(), new_cmd("echo gate"))
+        .await
+        .expect("gate");
+    gate_runner.started.notified().await;
+    let occupant_id = full_svc
+        .enqueue("default".to_owned(), new_cmd("echo occupant"))
+        .await
+        .expect("occupant fills queue");
+
+    let sched_id = full_svc
+        .enqueue(
+            "default".to_owned(),
+            NewJob {
+                schedule: Some(JobScheduleSpec {
+                    delay_ms: Some(100),
+                    ..Default::default()
+                }),
+                ..new_cmd("echo sched-full")
+            },
+        )
+        .await
+        .expect("sched");
+
+    let mut blocker = new_cmd("echo blocker");
+    blocker.hold = true;
+    let blocker_id = full_svc
+        .enqueue("cargo:repo".to_owned(), blocker)
+        .await
+        .expect("blocker");
+    let mut dep_full = new_cmd("echo dep-full");
+    dep_full.depends_on = vec![blocker_id.clone()];
+    let dep_id = full_svc
+        .enqueue("default".to_owned(), dep_full)
+        .await
+        .expect("dep");
+
+    full_clock.advance(100);
+    assert_eq!(full_svc.tick_due().await, 0);
+    assert!(matches!(
+        full_svc.job(&sched_id).await.expect("sched backoff").state,
+        JobState::Scheduled { run_at_ms: 21_100 }
+    ));
+
+    full_svc.release(&blocker_id).await.expect("release");
+    let _ = full_svc
+        .wait(&blocker_id, Duration::from_secs(2))
+        .await
+        .expect("blocker done");
+    assert!(matches!(
+        full_svc.job(&dep_id).await.expect("dep backoff").state,
+        JobState::Scheduled { run_at_ms: 21_100 }
+    ));
+
+    gate_runner.release.notify_waiters();
+    let _ = full_svc
+        .wait(&gate_id, Duration::from_secs(2))
+        .await
+        .expect("gate done");
+    let _ = full_svc
+        .wait(&occupant_id, Duration::from_secs(2))
+        .await
+        .expect("occupant done");
+}
+
+#[tokio::test]
+async fn waiting_dependents_retarget_on_merge_and_split() {
+    let clock = TestClock::new(30_000);
+    let runner = Arc::new(RecordingRunner::default());
+    let events = Arc::new(RecordingEvents::default());
+    let svc = JobService::new(JobConfig::default(), runner, events, clock);
+
+    // 1) Merge retargets existing WaitingDep dependent.
+    let mut a = new_cmd("echo a");
+    a.hold = true;
+    let a_id = svc.enqueue("cargo:repo".to_owned(), a).await.expect("a");
+    let mut b = new_cmd("echo b");
+    b.hold = true;
+    let b_id = svc.enqueue("cargo:repo".to_owned(), b).await.expect("b");
+    let mut after_merge = new_cmd("echo after-merge");
+    after_merge.depends_on = vec![a_id.clone()];
+    let after_merge_id = svc
+        .enqueue("default".to_owned(), after_merge)
+        .await
+        .expect("after_merge");
+
+    let merged = svc
+        .merge_jobs(MergeRequest {
+            job_ids: vec![a_id, b_id],
+            command: None,
+            separator: None,
+            priority: None,
+            owner_session: None,
+            label: None,
+            hold: true,
+        })
+        .await
+        .expect("merge");
+    assert!(matches!(
+        svc.job(&after_merge_id).await.expect("retargeted").state,
+        JobState::WaitingDep { ref depends_on } if depends_on == std::slice::from_ref(&merged.id)
+    ));
+    svc.release(&merged.id).await.expect("release merged");
+    let merged_dep_done = svc
+        .wait(&after_merge_id, Duration::from_secs(2))
+        .await
+        .expect("after_merge done");
+    assert!(matches!(
+        merged_dep_done.state,
+        JobState::Succeeded { exit: 0 }
+    ));
+
+    // 2) Split retargets existing WaitingDep dependent to split children.
+    let mut parent = new_cmd("echo p1 && echo p2");
+    parent.hold = true;
+    let parent_id = svc
+        .enqueue("cargo:repo".to_owned(), parent)
+        .await
+        .expect("parent");
+    let mut after_split = new_cmd("echo after-split");
+    after_split.depends_on = vec![parent_id.clone()];
+    let after_split_id = svc
+        .enqueue("default".to_owned(), after_split)
+        .await
+        .expect("after_split");
+    let children = svc
+        .split_job(SplitRequest {
+            job_id: parent_id,
+            commands: vec!["echo p1".to_owned(), "echo p2".to_owned()],
+            sequential: true,
+            priority: None,
+            reason: None,
+        })
+        .await
+        .expect("split");
+    svc.release(&children[0].id)
+        .await
+        .expect("release first child");
+    let split_dep_done = svc
+        .wait(&after_split_id, Duration::from_secs(2))
+        .await
+        .expect("after_split done");
+    assert!(matches!(
+        split_dep_done.state,
+        JobState::Succeeded { exit: 0 }
+    ));
+}
+
+#[tokio::test]
+async fn unsubscribe_and_restore_settle_waiting_dependents() {
+    let clock = TestClock::new(30_000);
+    let runner = Arc::new(RecordingRunner::default());
+    let events = Arc::new(RecordingEvents::default());
+    let svc = JobService::new(JobConfig::default(), runner.clone(), events, clock.clone());
+
+    // 3) Unsubscribe failing last subscriber cancels job and cascades to WaitingDep dependent.
+    let mut solo = new_cmd("echo solo");
+    solo.hold = true;
+    let solo_id = svc.enqueue("default".to_owned(), solo).await.expect("solo");
+    let mut blocked = new_cmd("echo blocked-by-unsub");
+    blocked.depends_on = vec![solo_id.clone()];
+    let blocked_id = svc
+        .enqueue("default".to_owned(), blocked)
+        .await
+        .expect("blocked");
+    let still_active = svc.unsubscribe(&solo_id, "ses_1").await.expect("unsub");
+    assert!(!still_active);
+    let blocked_done = svc
+        .wait(&blocked_id, Duration::from_secs(2))
+        .await
+        .expect("cascade unsub");
+    assert!(matches!(blocked_done.state, JobState::Failed { .. }));
+
+    // 4) Restore settles WaitingDep whose upstream dependency already succeeded.
+    let ok_rec = JobRecord {
+        id: "job_90".to_owned(),
+        depends_on: Vec::new(),
+        ..legacy_ticket_record()
+    };
+    let waiting_rec = JobRecord {
+        id: "job_91".to_owned(),
+        kind: JobKind::Command,
+        lane: "default".to_owned(),
+        command: "echo restored-child".to_owned(),
+        cwd: PathBuf::from("/repo"),
+        priority: 0,
+        owner_session: None,
+        notify_session_id: None,
+        notify_on_finish: false,
+        prompt: None,
+        reason: None,
+        label: None,
+        state: JobState::WaitingDep {
+            depends_on: vec!["job_90".to_owned()],
+        },
+        depends_on: vec!["job_90".to_owned()],
+        parent_job_id: None,
+        merged_into: None,
+        merged_from: Vec::new(),
+        schedule: None,
+        run_count: 0,
+        queued_ms: 900_000,
+        started_ms: None,
+        finished_ms: None,
+        output_path: None,
+        subscribers: Vec::new(),
+        metadata: None,
+    };
+    let restored = JobService::restore(
+        JobConfig::default(),
+        runner,
+        Arc::new(RecordingEvents::default()),
+        clock,
+        Arc::new(MemorySource(vec![ok_rec, waiting_rec])),
+    )
+    .await
+    .expect("restore");
+    let restored_child = restored
+        .wait("job_91", Duration::from_secs(2))
+        .await
+        .expect("restored dep unlocked");
+    assert!(matches!(
+        restored_child.state,
+        JobState::Succeeded { exit: 0 }
+    ));
+}

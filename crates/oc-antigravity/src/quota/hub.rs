@@ -33,78 +33,85 @@ pub(super) async fn fetch_hub_quota(
 
     match hub_req.send().await {
         Ok(resp) if resp.status().is_success() => {
-            if let Ok(parsed) = resp.json::<FetchAvailableModelsResponse>().await {
-                let mut ordered_agent_ids: Vec<String> = Vec::new();
-                for sort in &parsed.agent_model_sorts {
-                    for grp in &sort.groups {
-                        for mid in &grp.model_ids {
-                            if !ordered_agent_ids.contains(mid) {
-                                ordered_agent_ids.push(mid.clone());
+            match resp.json::<FetchAvailableModelsResponse>().await {
+                Ok(parsed) => {
+                    let mut ordered_agent_ids: Vec<String> = Vec::new();
+                    for sort in &parsed.agent_model_sorts {
+                        for grp in &sort.groups {
+                            for mid in &grp.model_ids {
+                                if !ordered_agent_ids.contains(mid) {
+                                    ordered_agent_ids.push(mid.clone());
+                                }
                             }
                         }
                     }
-                }
-                let has_agent_sorts = !ordered_agent_ids.is_empty();
-                let mut candidate_ids: Vec<String> = if has_agent_sorts {
-                    ordered_agent_ids
-                } else {
-                    parsed.models.keys().cloned().collect()
-                };
-                // Also include any tiered member of `groupedModels` whose group or sibling is present.
-                if has_agent_sorts {
-                    for k in parsed.models.keys() {
-                        let base = canonical_quota_model_id(k);
-                        if parsed.grouped_models.contains_key(&base) && !candidate_ids.contains(k) {
-                            candidate_ids.push(k.clone());
+                    let has_agent_sorts = !ordered_agent_ids.is_empty();
+                    let mut candidate_ids: Vec<String> = if has_agent_sorts {
+                        ordered_agent_ids
+                    } else {
+                        parsed.models.keys().cloned().collect()
+                    };
+                    // Also include any tiered member of `groupedModels` whose group or sibling is present.
+                    if has_agent_sorts {
+                        for k in parsed.models.keys() {
+                            let base = canonical_quota_model_id(k);
+                            if parsed.grouped_models.contains_key(&base)
+                                && !candidate_ids.contains(k)
+                            {
+                                candidate_ids.push(k.clone());
+                            }
                         }
                     }
-                }
 
-                for id in candidate_ids {
-                    let Some(entry) = parsed.models.get(&id) else {
-                        continue;
-                    };
-                    if entry.disabled.unwrap_or(false)
-                        || is_skipped_quota_model(&id, entry.display_name.as_deref())
-                    {
-                        continue;
+                    for id in candidate_ids {
+                        let Some(entry) = parsed.models.get(&id) else {
+                            continue;
+                        };
+                        if entry.disabled.unwrap_or(false)
+                            || is_skipped_quota_model(&id, entry.display_name.as_deref())
+                        {
+                            continue;
+                        }
+                        let rem = entry
+                            .quota_info
+                            .as_ref()
+                            .and_then(|q| q.remaining_fraction)
+                            .map(|v| v.clamp(0.0, 1.0));
+                        let reset_ms = entry
+                            .quota_info
+                            .as_ref()
+                            .and_then(|q| q.reset_time.as_deref())
+                            .and_then(parse_rfc3339_ms);
+
+                        if let Some(group) = classify_hub_quota_group(&id)
+                            && let Some(r) = rem
+                        {
+                            merge_group_snapshot(groups, group, r, reset_ms);
+                        }
+
+                        let base_id = canonical_quota_model_id(&id);
+                        let display_name = entry.display_name.clone().or_else(|| {
+                            parsed
+                                .grouped_models
+                                .get(&base_id)
+                                .and_then(|g| g.display_name.clone())
+                        });
+
+                        discovered_models.push(DiscoveredModelInfo {
+                            id,
+                            display_name,
+                            max_tokens: entry.max_tokens,
+                            max_output_tokens: entry.max_output_tokens,
+                            supports_thinking: entry.supports_thinking.unwrap_or(false),
+                            remaining_fraction: rem,
+                            reset_time_ms: reset_ms,
+                        });
                     }
-                    let rem = entry
-                        .quota_info
-                        .as_ref()
-                        .and_then(|q| q.remaining_fraction)
-                        .map(|v| v.clamp(0.0, 1.0));
-                    let reset_ms = entry
-                        .quota_info
-                        .as_ref()
-                        .and_then(|q| q.reset_time.as_deref())
-                        .and_then(parse_rfc3339_ms);
-
-                    if let Some(group) = classify_hub_quota_group(&id)
-                        && let Some(r) = rem
-                    {
-                        merge_group_snapshot(groups, group, r, reset_ms);
-                    }
-
-                    let base_id = canonical_quota_model_id(&id);
-                    let display_name = entry.display_name.clone().or_else(|| {
-                        parsed
-                            .grouped_models
-                            .get(&base_id)
-                            .and_then(|g| g.display_name.clone())
-                    });
-
-                    discovered_models.push(DiscoveredModelInfo {
-                        id,
-                        display_name,
-                        max_tokens: entry.max_tokens,
-                        max_output_tokens: entry.max_output_tokens,
-                        supports_thinking: entry.supports_thinking.unwrap_or(false),
-                        remaining_fraction: rem,
-                        reset_time_ms: reset_ms,
-                    });
+                    populate_hub_quota_groups(groups, discovered_models);
                 }
-                populate_hub_quota_groups(groups, discovered_models);
+                Err(err) => {
+                    warnings.push(format!("fetchAvailableModels invalid JSON: {err}"));
+                }
             }
         }
         Ok(resp) => warnings.push(format!(

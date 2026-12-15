@@ -248,12 +248,14 @@ impl AntigravityService {
         }
         let svc = self.clone();
         tokio::spawn(async move {
-            if check_manifest {
-                let _ = svc
+            if check_manifest
+                && let Some(updated) = svc
                     .inner
                     .version
                     .refresh_from_manifest(&svc.inner.http, &svc.inner.endpoints.manifest_url)
-                    .await;
+                    .await
+            {
+                let _ = crate::version::VersionTracker::global().set_once(&updated);
             }
             if refresh_models {
                 let _ = svc.refresh_quotas_and_models().await;
@@ -287,13 +289,20 @@ impl AntigravityService {
         .max(1);
         let quota_tick_secs = quota_interval.saturating_mul(60);
 
-        let svc = self.clone();
+        let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(tick_secs));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Consume the immediate t=0 tick so startup refresh is not double-fired alongside
+            // `spawn_background_version_check`, and hold a Weak handle so ServiceInner::drop runs.
+            ticker.tick().await;
             let mut since_quota = 0_u64;
             loop {
                 ticker.tick().await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let svc = Self { inner };
                 if proactive_on && let Err(err) = svc.proactive_refresh_tokens(buffer_ms).await {
                     tracing::debug!(error = %err, "antigravity: proactive token refresh sweep failed");
                 }

@@ -223,6 +223,7 @@ pub(super) struct ProviderEntryInput<'a> {
     pub(super) catalog: Option<&'a Catalog>,
     pub(super) config: Option<&'a ConfigService>,
     pub(super) credentials: &'a [Value],
+    pub(super) antigravity_enabled: bool,
     pub(super) ag_refresh: Option<&'a AntigravityFetchData>,
     pub(super) probe: Option<&'a (ProviderQuotaProbeResult, bool)>,
     pub(super) rate_limit: Option<ProviderRateLimit>,
@@ -234,6 +235,7 @@ pub(super) struct ProviderEntryInput<'a> {
 pub(super) fn build_provider_entry(input: ProviderEntryInput<'_>) -> ProviderQuotaEntry {
     let provider_id = input.provider_id;
     let use_antigravity = provider_id == ANTIGRAVITY_PROVIDER_ID
+        && (input.antigravity_enabled || input.ag_refresh.is_some())
         && (input.ag_refresh.is_some_and(|ag| !ag.accounts.is_empty())
             || !has_direct_google_api_key(input.catalog, input.config, input.credentials));
 

@@ -5,7 +5,8 @@ use crate::constants::{oauth_client_id, oauth_client_secret};
 use crate::error::{AntigravityError, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
-use tokio::sync::{Mutex, watch};
+use std::sync::Mutex;
+use tokio::sync::watch;
 
 /// Result of a token refresh operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,11 +82,66 @@ struct GoogleOAuthErrorBody {
     error_description: Option<String>,
 }
 
+struct InflightCleanupGuard<'a> {
+    inflight: &'a Mutex<HashMap<String, watch::Receiver<Option<FlightResult>>>>,
+    key: String,
+    active: bool,
+}
+
+impl Drop for InflightCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let mut map = self
+                .inflight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.remove(&self.key);
+        }
+    }
+}
+
+enum InflightSlot<'a> {
+    Leader(
+        watch::Sender<Option<FlightResult>>,
+        InflightCleanupGuard<'a>,
+    ),
+    Follower(watch::Receiver<Option<FlightResult>>),
+}
+
 impl TokenRefreshCoordinator {
     /// Create an empty token refresh coordinator.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn acquire_inflight_slot(&self, key: String) -> InflightSlot<'_> {
+        let mut map = self
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing_rx) = map.get(&key).cloned() {
+            return InflightSlot::Follower(existing_rx);
+        }
+        let (tx, rx) = watch::channel(None);
+        map.insert(key.clone(), rx);
+        InflightSlot::Leader(
+            tx,
+            InflightCleanupGuard {
+                inflight: &self.inflight,
+                key,
+                active: true,
+            },
+        )
+    }
+
+    fn finish_inflight_leader(&self, key: &str, guard: &mut InflightCleanupGuard<'_>) {
+        let mut map = self
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(key);
+        guard.active = false;
     }
 
     /// Refresh the access token for `auth`, coalescing concurrent callers sharing the same refresh token.
@@ -108,39 +164,29 @@ impl TokenRefreshCoordinator {
 
         let key = parts.refresh_token.clone();
 
-        let leader_tx = {
-            let mut map = self.inflight.lock().await;
-            if let Some(existing_rx) = map.get(&key).cloned() {
-                drop(map);
-                let mut rx = existing_rx;
-                loop {
-                    if let Some(res) = rx.borrow_and_update().clone() {
-                        return unwrap_flight_result(res);
-                    }
-                    if rx.changed().await.is_err() {
-                        return Err(AntigravityError::TokenRefresh {
-                            status: 500,
-                            code: None,
-                            message: "in-flight token refresh aborted".to_owned(),
-                            revoked: false,
-                        });
-                    }
+        let (leader_tx, mut cleanup_guard) = match self.acquire_inflight_slot(key.clone()) {
+            InflightSlot::Follower(mut rx) => loop {
+                if let Some(res) = rx.borrow_and_update().clone() {
+                    return unwrap_flight_result(res);
                 }
-            }
-            let (tx, rx) = watch::channel(None);
-            map.insert(key.clone(), rx);
-            tx
+                if rx.changed().await.is_err() {
+                    return Err(AntigravityError::TokenRefresh {
+                        status: 500,
+                        code: None,
+                        message: "in-flight token refresh aborted".to_owned(),
+                        revoked: false,
+                    });
+                }
+            },
+            InflightSlot::Leader(tx, guard) => (tx, guard),
         };
 
         let result = perform_refresh(client, token_url, &parts, &auth.refresh, now_ms).await;
         let snapshot = result.as_ref().map_err(RefreshErrorSnapshot::from).cloned();
 
-        // Remove entry first or after sending? Waiters already hold `rx` cloned from the channel,
-        // and `send` delivers `Some(snapshot)` to all existing `rx` receivers even after map removal.
-        {
-            let mut map = self.inflight.lock().await;
-            map.remove(&key);
-        }
+        // Remove entry before notifying waiters so retries after cancellation or error
+        // never observe a stale watch receiver.
+        self.finish_inflight_leader(&key, &mut cleanup_guard);
         let _ = leader_tx.send(Some(snapshot));
 
         result

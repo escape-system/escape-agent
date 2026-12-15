@@ -13,6 +13,41 @@ use super::super::{PartitionMeta, SpawnContext, SpawnedPartitionChild};
 use crate::subagent::tree::{budget_error, runtime_error, store_error};
 use crate::subagent::wait::enqueue_prompt;
 
+pub(in crate::subagent::spawn) struct SpawnSlotGuard {
+    runtime: Runtime,
+    owner: String,
+    count: u32,
+    released: bool,
+}
+
+impl SpawnSlotGuard {
+    pub(in crate::subagent::spawn) fn release(mut self) {
+        if !self.released {
+            self.released = true;
+            self.runtime
+                .inner
+                .subagents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .release_in_flight(&self.owner, self.count);
+        }
+    }
+}
+
+impl Drop for SpawnSlotGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.runtime
+                .inner
+                .subagents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .release_in_flight(&self.owner, self.count);
+        }
+    }
+}
+
 pub(in crate::subagent::spawn) async fn reserve_spawn_slots(
     runtime: &Runtime,
     caller: &str,
@@ -20,16 +55,31 @@ pub(in crate::subagent::spawn) async fn reserve_spawn_slots(
     active_children: u32,
     count: u32,
     cancel: Option<&CancellationToken>,
-) -> Result<(), ToolError> {
+) -> Result<SpawnSlotGuard, ToolError> {
     loop {
         let result = {
-            let mut state = runtime.inner.subagents.lock().expect("subagent state");
-            state
+            let mut state = runtime
+                .inner
+                .subagents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = state
                 .spawn_budget(caller, limits, active_children)
-                .try_spawn_batch(count, oc_types::now_millis())
+                .try_spawn_batch(count, oc_types::now_millis());
+            if res.is_ok() {
+                state.reserve_in_flight(caller, count);
+            }
+            res
         };
         match result {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                return Ok(SpawnSlotGuard {
+                    runtime: runtime.clone(),
+                    owner: caller.to_owned(),
+                    count,
+                    released: false,
+                });
+            }
             Err(
                 ref error @ BudgetError::RateLimited {
                     retry_after_ms,

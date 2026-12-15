@@ -22,14 +22,15 @@ pub(in crate::code_map) fn native_affected(
 
         let mut seed_ids: HashSet<usize> = HashSet::new();
         for seed in &raw_seeds {
-            let seed_norm = seed.replace('\\', "/").to_lowercase();
+            let seed_norm = seed.replace('\\', "/");
+            let seed_norm = seed_norm.strip_prefix("./").unwrap_or(&seed_norm);
             let mut matched_file = false;
-            for sym in ws.symbols_in_scope(&root, target_path) {
-                if sym.rel_path.to_lowercase().ends_with(&seed_norm)
-                    || sym.rel_path.to_lowercase().contains(&seed_norm)
-                {
-                    seed_ids.insert(sym.id);
-                    matched_file = true;
+            if !seed_norm.is_empty() {
+                for sym in ws.symbols_in_scope(&root, target_path) {
+                    if path_matches_seed(&sym.rel_path, seed_norm) {
+                        seed_ids.insert(sym.id);
+                        matched_file = true;
+                    }
                 }
             }
             if !matched_file {
@@ -85,7 +86,7 @@ pub(in crate::code_map) fn native_affected(
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or(seed);
-                    !stem.is_empty() && joined.contains(stem)
+                    contains_identifier_token(&joined, stem)
                 });
                 if hits && seen_tests.insert(file.rel_path.clone()) {
                     affected_tests.push(format!("  test_file {}", file.rel_path));
@@ -97,16 +98,46 @@ pub(in crate::code_map) fn native_affected(
         }
 
         let count = affected_tests.len();
+        let seeds_attr = crate::code_map::files::xml_attr(seed_csv);
         let body = if affected_tests.is_empty() {
-            format!("<affected seeds=\"{seed_csv}\" tests=\"0\"/>")
+            format!("<affected seeds=\"{seeds_attr}\" tests=\"0\"/>")
         } else {
             format!(
-                "<affected seeds=\"{seed_csv}\" tests=\"{count}\">\n{}\n</affected>",
+                "<affected seeds=\"{seeds_attr}\" tests=\"{count}\">\n{}\n</affected>",
                 affected_tests.join("\n")
             )
         };
         Ok((body, count))
     })
+}
+
+fn path_matches_seed(rel_path: &str, seed_norm: &str) -> bool {
+    let rel = rel_path.to_ascii_lowercase();
+    let seed = seed_norm.to_ascii_lowercase();
+    rel == seed || rel.ends_with(&format!("/{seed}")) || seed.ends_with(&format!("/{rel}"))
+}
+
+fn contains_identifier_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = haystack.as_bytes();
+    let mut from = 0_usize;
+    while let Some(rel) = haystack[from..].find(needle) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_ident(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        from = start + 1;
+        while from < bytes.len() && !haystack.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    false
 }
 
 pub(super) fn is_test_path_or_symbol(rel_path: &str, name: &str) -> bool {
@@ -157,7 +188,11 @@ pub(in crate::code_map) fn native_trace(
                     });
                 let entry = format!(
                     "  <frame file=\"{}:{line_num}\" symbol=\"{}\" span=\"{}..{}\">\n{}\n  </frame>\n",
-                    sym.rel_path, sym.sym.name, sym.start_line, sym.end_line, snippet
+                    crate::code_map::files::xml_attr(&sym.rel_path),
+                    crate::code_map::files::xml_attr(&sym.sym.name),
+                    sym.start_line,
+                    sym.end_line,
+                    snippet
                 );
                 if out.len() + entry.len() <= max_chars || resolved == 0 {
                     out.push_str(&entry);
@@ -209,10 +244,7 @@ pub(crate) fn native_affected_tests_for_files(
                 continue;
             }
             for sym in &ws.all_symbols {
-                let matched = sym.rel_path == norm
-                    || sym.rel_path.ends_with(&format!("/{norm}"))
-                    || norm.ends_with(&format!("/{}", sym.rel_path));
-                if matched {
+                if path_matches_seed(&sym.rel_path, norm) {
                     seed_ids.push(sym.id);
                 }
             }

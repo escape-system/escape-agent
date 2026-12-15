@@ -113,7 +113,7 @@ impl Tool for SubagentTool {
                     "type": "integer",
                     "minimum": 2,
                     "maximum": 16,
-                    "description": "Batch mode: automatically partition the task via `code_map` graph clustering into N disjoint slices and launch N parallel workers in one call. Do not pass `partition_index` unless launching a single slice instead."
+                    "description": "Batch mode: automatically partition the task via `code_intel` graph clustering into N disjoint slices and launch N parallel workers in one call. Do not pass `partition_index` unless launching a single slice instead."
                 },
                 "partition_index": {
                     "type": "integer",
@@ -285,6 +285,20 @@ impl Tool for SubagentTool {
         ctx_spawn.annotate_metadata(&mut result);
         Ok(result)
     }
+}
+
+pub(super) fn guard_sync_harness_deadlock(
+    background: bool,
+    caller_in_harness: bool,
+    child_in_harness: bool,
+    agent: &str,
+) -> Result<(), ToolError> {
+    if !background && caller_in_harness && child_in_harness {
+        return Err(ToolError::new(format!(
+            "Cannot run `subagent(agent=\"{agent}\", background=false)` synchronously inside an active serialized external-harness turn because parent and child share the harness session lock. Call `subagent` with `background: true` (or omit `background`) and finish this step so the child runs and wakes you automatically."
+        )));
+    }
+    Ok(())
 }
 
 impl SpawnContext {

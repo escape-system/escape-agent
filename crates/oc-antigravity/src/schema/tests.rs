@@ -41,3 +41,62 @@ fn resolves_defs_strips_unsupported_and_injects_placeholder() {
     assert_eq!(gemini["type"], "OBJECT");
     assert_eq!(gemini["properties"]["target"]["type"], "STRING");
 }
+
+#[test]
+fn allof_preserves_properties_required_const_nested_defs_and_placeholder() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "meta": { "type": "object" },
+            "nested_ref": { "$ref": "#/properties/container/$defs/Port" },
+            "container": {
+                "type": "object",
+                "$defs": {
+                    "Port": { "const": 8080, "type": "integer" }
+                },
+                "properties": {
+                    "enabled": { "type": "boolean", "enum": [true, false] }
+                }
+            }
+        },
+        "required": ["meta"],
+        "allOf": [
+            {
+                "type": "object",
+                "properties": { "from_branch_1": { "type": "string" } },
+                "required": ["from_branch_1"]
+            },
+            {
+                "type": "object",
+                "properties": { "from_branch_2": { "type": "number" } },
+                "required": ["from_branch_2"]
+            }
+        ]
+    });
+
+    let cleaned = clean_json_schema_for_antigravity(&schema, true);
+    let props = cleaned["properties"].as_object().expect("props");
+    assert!(props.contains_key("meta"));
+    assert!(props.contains_key("from_branch_1"));
+    assert!(props.contains_key("from_branch_2"));
+
+    let req = cleaned["required"].as_array().expect("req");
+    assert!(req.contains(&json!("meta")));
+    assert!(req.contains(&json!("from_branch_1")));
+    assert!(req.contains(&json!("from_branch_2")));
+
+    assert_eq!(props["nested_ref"]["type"], "string");
+    assert_eq!(props["nested_ref"]["enum"], json!(["8080"]));
+    assert_eq!(
+        props["meta"]["properties"][EMPTY_SCHEMA_PLACEHOLDER_NAME]["type"],
+        "boolean"
+    );
+
+    let mut args = json!({
+        "nested_ref": "8080",
+        "container": { "enabled": "true" }
+    });
+    coerce_tool_args_for_schema(&mut args, &schema);
+    assert_eq!(args["nested_ref"], json!(8080));
+    assert_eq!(args["container"]["enabled"], json!(true));
+}

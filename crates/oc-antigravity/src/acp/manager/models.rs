@@ -36,7 +36,7 @@ impl AntigravityAcpManager {
         let discovered = self
             .discovered_models
             .read()
-            .expect("acp discovered models lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         acp_catalog_models(&discovered)
     }
@@ -51,7 +51,7 @@ impl AntigravityAcpManager {
         let mut guard = self
             .discovered_models
             .write()
-            .expect("acp discovered models lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = parsed;
     }
 
@@ -60,7 +60,7 @@ impl AntigravityAcpManager {
         let discovered = self
             .discovered_models
             .read()
-            .expect("acp discovered models lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         overlay_acp_catalog(catalog, &discovered);
     }
@@ -75,7 +75,7 @@ impl AntigravityAcpManager {
         let discovered = self
             .discovered_models
             .read()
-            .expect("acp discovered models lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         resolve_acp_catalog_model(base_catalog, &discovered, reference)
     }
@@ -178,12 +178,24 @@ impl AntigravityAcpManager {
 
         let changes = select_acp_model_configs(&summary.config_options, model_id, variant);
         if changes.is_empty() {
-            let has_model_opt = summary.config_options.iter().any(|opt| {
+            let model_opt = summary.config_options.iter().find(|opt| {
                 opt.get("id").and_then(Value::as_str) == Some("model")
                     || opt.get("category").and_then(Value::as_str) == Some("model")
             });
-            if !has_model_opt {
-                let (clean_id, _) = normalize_acp_model_id(model_id);
+            let (clean_id, _) = normalize_acp_model_id(model_id);
+            let already_on_model = model_opt.is_some_and(|opt| {
+                opt.get("currentValue")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cur| cur == clean_id || cur.starts_with(&format!("{clean_id}-")))
+            });
+            if !already_on_model {
+                if model_opt.is_some() {
+                    tracing::warn!(
+                        session_id = %summary.session_id,
+                        requested_model = model_id,
+                        "requested ACP model did not match runtime configOptions; falling back to session/set_model"
+                    );
+                }
                 if let Err(err) = self.set_session_model(&summary.session_id, clean_id).await {
                     tracing::debug!(error = %err, model = %clean_id, "session/set_model skipped");
                 }

@@ -26,7 +26,7 @@ pub(crate) use quota::QuotaPolicy;
 /// need.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SubagentSettings {
-    pub(super) limits: Limits,
+    pub(crate) limits: Limits,
     pub(super) timeout: Duration,
     pub(super) background_default: bool,
     pub(super) digest_model: Option<String>,

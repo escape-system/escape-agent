@@ -87,14 +87,20 @@ pub(super) fn parse_and_validate_model(
         Some(client) => client.resolve_model(&catalog, reference).ok(),
         None => catalog.resolve(reference).ok(),
     };
-    // Fallback: the Antigravity service's own merged built-in + discovered
-    // catalog. It also understands `#tier` shorthands and un-prefixed ids.
-    let resolved = resolved.or_else(|| {
-        services
-            .antigravity
-            .as_ref()
-            .and_then(|ag| ag.resolve_catalog_model(&catalog, reference))
-    });
+    // Fallback: the Antigravity services' own merged built-in + discovered
+    // catalogs (legacy direct hook if enabled, then ToS-safe ACP harness manager).
+    let resolved = resolved
+        .or_else(|| {
+            services
+                .antigravity
+                .as_ref()
+                .and_then(|ag| ag.resolve_catalog_model(&catalog, reference))
+        })
+        .or_else(|| {
+            services
+                .antigravity_acp
+                .resolve_catalog_model(&catalog, reference)
+        });
     let Some(resolved) = resolved else {
         let error =
             catalog

@@ -195,7 +195,13 @@ impl JobService {
                     });
                 } else if matches!(job.state, JobState::Scheduled { .. }) {
                     needs_timer = true;
-                } else if matches!(job.state, JobState::Failed { .. }) && publish {
+                } else if matches!(job.state, JobState::Succeeded { .. })
+                    && (publish || active_dep_targets.contains(&id))
+                {
+                    settled_for_deps.push((id.clone(), true));
+                } else if matches!(job.state, JobState::Failed { .. } | JobState::Cancelled)
+                    && (publish || active_dep_targets.contains(&id))
+                {
                     settled_for_deps.push((id.clone(), false));
                 }
                 let (sender, _rx) = watch::channel(job.clone());

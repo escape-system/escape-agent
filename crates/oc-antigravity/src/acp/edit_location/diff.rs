@@ -175,11 +175,12 @@ fn group_into_hunks(ops: &[DiffOp<'_>], context: usize) -> Vec<DiffHunk> {
 
 pub(super) fn shift_placed_hunks(placed: &[(usize, Vec<DiffHunk>)]) -> Vec<DiffHunk> {
     let mut out = Vec::new();
-    let mut cumulative_shift: isize = 0;
+    let mut prior_chunks_shift: isize = 0;
     for (line, hunks) in placed {
+        let mut chunk_delta: isize = 0;
         for h in hunks {
             let old_start = h.old_start + line - 1;
-            let raw_new = (h.new_start + line - 1).cast_signed() + cumulative_shift;
+            let raw_new = (h.new_start + line - 1).cast_signed() + prior_chunks_shift;
             let new_start = usize::try_from(raw_new.max(1)).unwrap_or(1);
             out.push(DiffHunk {
                 old_start,
@@ -189,8 +190,9 @@ pub(super) fn shift_placed_hunks(placed: &[(usize, Vec<DiffHunk>)]) -> Vec<DiffH
                 lines: h.lines.clone(),
                 changed: h.changed,
             });
-            cumulative_shift += h.new_len.cast_signed() - h.old_len.cast_signed();
+            chunk_delta += h.new_len.cast_signed() - h.old_len.cast_signed();
         }
+        prior_chunks_shift += chunk_delta;
     }
     out
 }

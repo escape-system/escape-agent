@@ -65,20 +65,17 @@ impl AccountManager {
         Ok(idx)
     }
 
-    /// Find an account index by `"all"`/`1`-based or `0`-based index, email, label, `token_hash`, or `store_credential_id`.
+    /// Find an account index by `0`-based index, email, label, `token_hash`, or `store_credential_id`.
     #[must_use]
     pub fn find_account(&self, identifier: &str) -> Option<usize> {
         let needle = identifier.trim();
         if needle.is_empty() {
             return None;
         }
-        if let Ok(idx) = needle.parse::<usize>() {
-            if idx < self.storage.accounts.len() {
-                return Some(idx);
-            }
-            if idx >= 1 && idx <= self.storage.accounts.len() {
-                return Some(idx - 1);
-            }
+        if let Ok(idx) = needle.parse::<usize>()
+            && idx < self.storage.accounts.len()
+        {
+            return Some(idx);
         }
         self.storage.accounts.iter().position(|a| {
             a.token_hash.eq_ignore_ascii_case(needle)
@@ -92,6 +89,15 @@ impl AccountManager {
                     .as_deref()
                     .is_some_and(|id| id == needle)
         })
+    }
+
+    /// Look up the current pool index matching `account_hash`.
+    #[must_use]
+    pub fn find_index_by_hash(&self, account_hash: &str) -> Option<usize> {
+        self.storage
+            .accounts
+            .iter()
+            .position(|a| a.token_hash == account_hash)
     }
 
     /// Set the sticky active account across both families.
@@ -249,9 +255,13 @@ impl AccountManager {
             return Ok(None);
         }
         let store_id = acct.store_credential_id.clone();
+        let old_hash = acct.token_hash.clone();
         acct.refresh_token = new_refresh_token;
         acct.token_hash = account_token_hash(&acct.refresh_token);
+        let new_hash = acct.token_hash.clone();
         acct.revoked = false;
+        self.health.rename_key(&old_hash, &new_hash);
+        self.buckets.rename_key(&old_hash, &new_hash);
         self.save()?;
         Ok(store_id)
     }

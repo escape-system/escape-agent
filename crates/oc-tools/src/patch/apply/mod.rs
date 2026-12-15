@@ -38,8 +38,37 @@ pub(super) async fn execute(ctx: &ToolContext, input: Value) -> Result<ToolResul
         .into_iter()
         .map(|target| util::resolve(ctx, &target))
         .collect();
+    for lock_path in &lock_paths {
+        if crate::sandbox::is_protected_secret_path(lock_path) {
+            return Err(ToolError::new(format!(
+                "Access denied: tool `patch` may not modify protected credential artifact `{}`.",
+                lock_path.display()
+            )));
+        }
+    }
     let _file_guards = util::lock_files(&lock_paths).await;
+    let directory = ctx.directory.clone();
+    let cwd = ctx.cwd.clone();
+    let session_id = ctx.session_id.clone();
+    let cancel = ctx.cancel.clone();
+    let whole_read = ctx.whole_read;
 
+    tokio::task::spawn_blocking(move || {
+        let sync_ctx = ToolContext {
+            session_id,
+            directory,
+            cwd,
+            cancel,
+            whole_read,
+        };
+        execute_patch_sync(&sync_ctx, hunks)
+    })
+    .await
+    .map_err(|error| ToolError::new(format!("Patch task failed: {error}")))?
+}
+
+#[allow(clippy::too_many_lines)] // Single synchronous prepare/apply pipeline on blocking pool.
+fn execute_patch_sync(ctx: &ToolContext, hunks: Vec<Hunk>) -> Result<ToolResult, ToolError> {
     let mut state: HashMap<PathBuf, Option<String>> = HashMap::new();
     let mut prepared: Vec<Prepared> = Vec::new();
 
@@ -48,18 +77,28 @@ pub(super) async fn execute(ctx: &ToolContext, input: Value) -> Result<ToolResul
             Hunk::Add { path, contents } => {
                 let target = util::resolve(ctx, &path);
                 let resource = util::relative_display(&ctx.directory, &target);
+                reject_oversized(&target, &resource)?;
+                if contents.len() as u64 > crate::read::MAX_FILE_BYTES {
+                    return Err(verification(format!(
+                        "File content too large to add {resource}: {} bytes exceeds {} byte limit",
+                        contents.len(),
+                        crate::read::MAX_FILE_BYTES
+                    )));
+                }
                 let content = if contents.is_empty() || contents.ends_with('\n') {
                     contents
                 } else {
                     format!("{contents}\n")
                 };
-                let (_, after) = util::split_bom(&content);
+                let (has_bom, after) = util::split_bom(&content);
                 let after = after.to_string();
-                state.insert(target.clone(), Some(content));
+                let disk_content = util::join_bom(&after, has_bom);
+                state.insert(target.clone(), Some(disk_content.clone()));
                 prepared.push(Prepared::Add {
                     target,
                     resource,
                     after,
+                    content: disk_content,
                 });
             }
             Hunk::Delete { path } => {
@@ -123,13 +162,24 @@ pub(super) async fn execute(ctx: &ToolContext, input: Value) -> Result<ToolResul
                 let before = util::split_bom(&original).1.to_string();
                 let after = content;
 
-                let move_target = move_path
-                    .map(|destination| {
+                let move_target = match move_path {
+                    Some(destination) => {
                         let absolute = util::resolve(ctx, &destination);
-                        let display = util::relative_display(&ctx.directory, &absolute);
-                        (absolute, display)
-                    })
-                    .filter(|(absolute, _)| !same_file(&target, absolute));
+                        if same_file(&target, &absolute) {
+                            None
+                        } else {
+                            let display = util::relative_display(&ctx.directory, &absolute);
+                            if crate::sandbox::is_protected_secret_path(&absolute) {
+                                return Err(verification(format!(
+                                    "cannot move to protected credential artifact {display}"
+                                )));
+                            }
+                            reject_oversized(&absolute, &display)?;
+                            Some((absolute, display))
+                        }
+                    }
+                    None => None,
+                };
 
                 if let Some((absolute, _)) = &move_target {
                     state.insert(target.clone(), None);
@@ -173,6 +223,7 @@ enum Prepared {
         target: PathBuf,
         resource: String,
         after: String,
+        content: String,
     },
     Delete {
         target: PathBuf,
@@ -252,9 +303,10 @@ fn apply_prepared(prepared: Vec<Prepared>) -> Result<Vec<(char, String)>, ToolEr
             Prepared::Add {
                 target,
                 resource,
-                after,
+                content,
+                ..
             } => {
-                if let Err(error) = util::atomic_write(&target, after.as_bytes()) {
+                if let Err(error) = util::atomic_write(&target, content.as_bytes()) {
                     let rollback_errors = rollback_touched(&touched, &originals);
                     return Err(failure(
                         format!("Failed to write {resource}: {error}"),
@@ -362,7 +414,7 @@ fn snapshot_original(originals: &mut HashMap<PathBuf, OriginalState>, path: &Pat
     }
     let state = match fs::metadata(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => OriginalState::Absent,
-        Ok(meta) if meta.is_file() => {
+        Ok(meta) if meta.is_file() && meta.len() <= crate::read::MAX_FILE_BYTES => {
             fs::read(path).map_or(OriginalState::Unreadable, OriginalState::File)
         }
         Err(_) | Ok(_) => OriginalState::Unreadable,

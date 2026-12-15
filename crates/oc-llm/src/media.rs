@@ -35,17 +35,19 @@ pub fn clean_mime(mime: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// True when the MIME type (or extension for missing/generic MIME) identifies SVG.
+/// True when the MIME type or filename extension identifies SVG.
 #[must_use]
 pub fn is_svg_mime(mime: &str, filename: Option<&str>) -> bool {
     let cleaned = clean_mime(mime);
-    if cleaned == "image/svg+xml" {
+    if cleaned == "image/svg+xml" || cleaned.contains("svg") {
         return true;
     }
-    if (cleaned.is_empty() || GENERIC_MIME_TYPES.contains(&cleaned.as_str()))
-        && let Some(name) = filename
+    if let Some(name) = filename
+        && std::path::Path::new(name.trim())
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz"))
     {
-        return name.trim().to_ascii_lowercase().ends_with(".svg");
+        return true;
     }
     false
 }
@@ -122,9 +124,108 @@ pub fn sniff_image_mime_from_base64(encoded: &str) -> Option<&'static str> {
     sniff_image_mime(&decoded[..prefix_len])
 }
 
+fn decode_base64_slice(slice: &str) -> Option<Vec<u8>> {
+    if slice.len() < 4 {
+        return None;
+    }
+    let usable = slice.len() - (slice.len() % 4);
+    let aligned = if usable >= 4 { &slice[..usable] } else { slice };
+    STANDARD
+        .decode(aligned)
+        .or_else(|_| STANDARD_NO_PAD.decode(aligned))
+        .or_else(|_| URL_SAFE.decode(aligned))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(aligned))
+        .ok()
+}
+
+fn looks_like_svg_or_html_payload(bytes: &[u8]) -> bool {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = stripped
+        .iter()
+        .position(|b| !b.is_ascii_whitespace() && *b != 0)
+        .map_or(&[][..], |idx| &stripped[idx..]);
+    let prefix: String = trimmed
+        .iter()
+        .take(512)
+        .map(|b| b.to_ascii_lowercase() as char)
+        .collect();
+    if prefix.starts_with("<svg")
+        || prefix.starts_with("<?xml")
+        || prefix.starts_with("<!doctype svg")
+        || prefix.starts_with("<!doctype html")
+        || prefix.starts_with("<html")
+        || prefix.starts_with("<script")
+    {
+        return true;
+    }
+    let window: String = bytes
+        .iter()
+        .map(|b| b.to_ascii_lowercase() as char)
+        .collect();
+    window.contains("<svg ")
+        || window.contains("<svg>")
+        || window.contains("</svg>")
+        || window.contains("<!doctype svg")
+        || window.contains("http://www.w3.org/2000/svg")
+}
+
+/// Detect base64 payloads carrying inline SVG / XML / HTML or raster-header + `<svg>` polyglots
+/// using bounded head and tail inspection windows.
+#[must_use]
+pub fn looks_like_svg_base64(encoded: &str) -> bool {
+    let raw = match encoded.split_once(',') {
+        Some((prefix, rest))
+            if prefix
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("data:") =>
+        {
+            if prefix.to_ascii_lowercase().contains("svg") {
+                return true;
+            }
+            rest
+        }
+        _ => encoded,
+    };
+
+    let head: String = raw
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .take(2048)
+        .collect();
+    if let Some(decoded) = decode_base64_slice(&head)
+        && looks_like_svg_or_html_payload(&decoded)
+    {
+        return true;
+    }
+
+    if raw.len() > 2048 {
+        let mut tail_rev: Vec<char> = raw
+            .chars()
+            .rev()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .take(2048)
+            .collect();
+        tail_rev.reverse();
+        let tail: String = tail_rev.into_iter().collect();
+        for offset in 0..4 {
+            if offset >= tail.len() {
+                break;
+            }
+            if let Some(decoded) = decode_base64_slice(&tail[offset..])
+                && looks_like_svg_or_html_payload(&decoded)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Resolve the effective image MIME type from a declared MIME and base64 bytes.
 ///
-/// - Rejects SVG (`None`) so SVGs are never sent to raster vision endpoints.
+/// - Rejects SVG (`None`), including `.svg` filenames paired with raster MIMEs,
+///   base64 `<svg>` payloads, and raster-header + `<svg>` polyglots.
 /// - Prefers magic bytes when `png`/`jpeg`/`gif`/`webp` is detected, fixing
 ///   extension/content mismatches that cause Anthropic/Gemini HTTP 400 errors.
 /// - Falls back to the cleaned declared `image/*` type if non-SVG bytes do not
@@ -135,7 +236,7 @@ pub fn resolve_image_mime(
     base64_data: &str,
     filename: Option<&str>,
 ) -> Option<String> {
-    if is_svg_mime(declared, filename) {
+    if is_svg_mime(declared, filename) || looks_like_svg_base64(base64_data) {
         return None;
     }
     let cleaned = clean_mime(declared);
@@ -189,6 +290,28 @@ mod tests {
                 &STANDARD.encode(b"<svg/>"),
                 Some("icon.svg")
             ),
+            None
+        );
+        // Declared raster MIME with `.svg` extension, `<svg>` body, or raster+SVG polyglot must all be rejected.
+        assert_eq!(
+            resolve_image_mime("image/png", &jpg, Some("disguised.svg")),
+            None
+        );
+        assert_eq!(
+            resolve_image_mime(
+                "image/png",
+                &STANDARD.encode(
+                    b"  <?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+                ),
+                Some("photo.png")
+            ),
+            None
+        );
+        let mut polyglot = b"GIF89a\x01\x00\x01\x00\x00\xff\x00".to_vec();
+        polyglot.resize(4096, b' ');
+        polyglot.extend_from_slice(b"<svg onload=\"alert(1)\"></svg>");
+        assert_eq!(
+            resolve_image_mime("image/gif", &STANDARD.encode(&polyglot), Some("poly.gif")),
             None
         );
     }

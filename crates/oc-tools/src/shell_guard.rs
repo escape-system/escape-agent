@@ -48,12 +48,48 @@ pub fn check_shell_command(command: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn strip_trailing_comment(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in cmd.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => {
+                escaped = true;
+                out.push(ch);
+            }
+            '\'' if !in_double => {
+                in_single = !in_single;
+                out.push(ch);
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                out.push(ch);
+            }
+            '#' if !in_single && !in_double => break,
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn is_help_or_version(cmd: &str) -> bool {
-    let lower = cmd.to_lowercase();
-    lower.contains(" --help")
-        || lower.ends_with(" -h")
-        || lower.contains(" --version")
-        || lower.ends_with(" -v")
+    let uncommented = strip_trailing_comment(cmd);
+    let clauses = split_shell_clauses(uncommented.trim());
+    if clauses.len() != 1 || clauses[0].1 != ClauseSep::End {
+        return false;
+    }
+    let lower = clauses[0].0.trim().to_lowercase();
+    let before_double_dash = lower.split(" -- ").next().unwrap_or(&lower);
+    let mut tokens = before_double_dash.split_whitespace();
+    let _cmd = tokens.next();
+    tokens.any(|tok| matches!(tok, "--help" | "-h" | "--version" | "-v"))
 }
 
 fn is_hardline_blocked(cmd: &str) -> bool {
@@ -67,40 +103,45 @@ fn is_hardline_blocked(cmd: &str) -> bool {
         return true;
     }
 
-    // System shutdown / halt
-    if (lower.starts_with("shutdown")
-        || lower.contains("; shutdown")
-        || lower.contains("&& shutdown"))
-        && (lower.contains(" -h") || lower.contains(" -r") || lower.contains(" now"))
-    {
-        return true;
-    }
-    if lower == "reboot"
-        || lower.starts_with("reboot ")
-        || lower.contains("; reboot")
-        || lower == "poweroff"
-        || lower.starts_with("poweroff ")
-        || lower == "init 0"
-    {
-        return true;
+    let stripped = strip_data_heredocs(&lower);
+
+    // Direct write to raw block devices (with or without whitespace after `>` / `of=`)
+    let compact_redir = stripped.replace("> ", ">").replace(">>", ">");
+    for dev in ["/dev/sd", "/dev/nvme", "/dev/hd", "/dev/vd"] {
+        if compact_redir.contains(&format!(">{dev}")) || stripped.contains(&format!("of={dev}")) {
+            return true;
+        }
     }
 
-    // Direct write to raw block devices
-    if lower.contains("> /dev/sd")
-        || lower.contains("> /dev/nvme")
-        || lower.contains("> /dev/hd")
-        || (lower.contains("dd ") && lower.contains("of=/dev/sd"))
-        || (lower.contains("dd ") && lower.contains("of=/dev/nvme"))
-    {
-        return true;
+    // System shutdown / halt / reboot across any clause (including sudo/env wrappers)
+    for (raw_clause, _) in split_shell_clauses(&stripped) {
+        let mut clause = normalize_clause(raw_clause);
+        while let Some(rest) = clause
+            .strip_prefix("sudo ")
+            .or_else(|| clause.strip_prefix("doas "))
+        {
+            clause = rest.trim_start();
+        }
+        let mut parts = clause.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let cmd_base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+        if matches!(cmd_base, "reboot" | "poweroff" | "halt") {
+            return true;
+        }
+        if cmd_base == "init" && parts.next() == Some("0") {
+            return true;
+        }
+        if cmd_base == "shutdown"
+            && parts.any(|arg| matches!(arg, "-h" | "-r" | "-p" | "now" | "+0"))
+        {
+            return true;
+        }
     }
 
-    // Root / home directory recursive deletion (rm -rf / or rm -rf ~)
-    if is_root_or_home_deletion(&lower) {
-        return true;
-    }
-
-    false
+    // Root / home directory recursive deletion (rm -rf / or Windows equivalents)
+    is_root_or_home_deletion(&lower)
 }
 
 fn strip_data_heredocs(cmd: &str) -> String {
@@ -133,19 +174,38 @@ fn detect_heredoc_delimiter(line: &str) -> Option<String> {
                 continue;
             }
             let prefix = line[..i].to_lowercase();
-            // Do not strip heredocs fed directly into a shell interpreter.
+            // Do not strip heredocs fed directly into a shell or script interpreter.
             let feeds_shell =
                 prefix
                     .split([';', '&', '|', '('])
                     .next_back()
                     .is_some_and(|clause| {
-                        let c = clause.trim();
-                        c == "sh"
-                            || c == "bash"
-                            || c == "zsh"
-                            || c.starts_with("sh ")
-                            || c.starts_with("bash ")
-                            || c.starts_with("zsh ")
+                        let clause_norm = normalize_clause(clause);
+                        let tokens: Vec<&str> = clause_norm.split_whitespace().collect();
+                        tokens.iter().any(|tok| {
+                            let base = tok
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(tok)
+                                .trim_end_matches(".exe");
+                            matches!(
+                                base,
+                                "sh" | "bash"
+                                    | "zsh"
+                                    | "dash"
+                                    | "ksh"
+                                    | "ash"
+                                    | "mksh"
+                                    | "python"
+                                    | "python2"
+                                    | "python3"
+                                    | "perl"
+                                    | "ruby"
+                                    | "node"
+                                    | "pwsh"
+                                    | "powershell"
+                            )
+                        })
                     });
             if feeds_shell {
                 return None;
@@ -171,48 +231,126 @@ fn detect_heredoc_delimiter(line: &str) -> Option<String> {
     None
 }
 
-fn is_root_or_home_deletion(lower: &str) -> bool {
-    let stripped = strip_data_heredocs(lower);
-    if !stripped.contains("rm") {
+fn is_dangerous_delete_target(raw_token: &str) -> bool {
+    let unquoted = crate::sandbox::strip_quotes_and_escapes(raw_token);
+    let trimmed = unquoted.trim();
+    if trimmed.is_empty() {
         return false;
     }
+    let normalized = trimmed.replace('\\', "/");
+    let collapsed = normalized.trim_end_matches('/');
+    // Bare `/`, `//`, `/.`, `/*`
+    if normalized.chars().all(|c| c == '/')
+        || collapsed == "/."
+        || collapsed == "/"
+        || (normalized.starts_with('/') && normalized.trim_start_matches('/') == "*")
+        || trimmed == "~"
+        || collapsed == "~"
+        || trimmed == "$home"
+        || trimmed == "${home}"
+        || trimmed == "$home/*"
+        || trimmed == "${home}/*"
+        || trimmed == "$env:userprofile"
+        || trimmed == "%userprofile%"
+    {
+        return true;
+    }
+    // Windows drive root (`c:`, `c:/`, `c:/*`)
+    let bytes = normalized.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(&normalized[2..], "" | "/" | "/*" | "/.")
+}
 
-    for (raw_clause, _) in split_shell_clauses(&stripped) {
-        let mut has_rm = false;
-        let mut has_recursive = false;
-        let mut targets_root_or_home = false;
+fn clause_has_root_deletion(raw_clause: &str) -> bool {
+    let mut has_rm = false;
+    let mut has_recursive = false;
+    let mut targets_root_or_home = false;
+    let mut is_win_del = false;
 
-        for token in raw_clause.split_whitespace() {
-            let cmd_token = token.trim_start_matches('\\');
-            let base = cmd_token.rsplit('/').next().unwrap_or(cmd_token);
-            if !has_rm && base == "rm" {
+    for raw_token in raw_clause.split_whitespace() {
+        let unquoted = crate::sandbox::strip_quotes_and_escapes(raw_token);
+        let token = unquoted.as_str();
+        let cmd_token = token.trim_start_matches('\\');
+        let base = cmd_token
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(cmd_token)
+            .trim_end_matches(".exe");
+
+        // Nested shell `-c "..."` invocation
+        if matches!(
+            base,
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "pwsh" | "powershell" | "cmd"
+        ) && raw_clause != raw_token
+            && let Some((_, nested)) = raw_clause.split_once("-c ")
+            && is_root_or_home_deletion(nested.trim().trim_matches(['"', '\'']))
+        {
+            return true;
+        }
+
+        if !has_rm && !is_win_del {
+            if base == "rm" {
                 has_rm = true;
                 continue;
             }
-            if has_rm
-                && token.starts_with('-')
-                && (token == "--recursive"
-                    || (!token.starts_with("--") && (token.contains('r') || token.contains('R'))))
-            {
-                has_recursive = true;
-            }
-            if has_rm
-                && (token == "/"
-                    || token == "/*"
-                    || token == "~"
-                    || token == "$home"
-                    || token == "${home}")
-            {
-                targets_root_or_home = true;
+            if matches!(base, "remove-item" | "rd" | "rmdir" | "del" | "ri") {
+                is_win_del = true;
+                continue;
             }
         }
-
-        if has_rm && has_recursive && targets_root_or_home {
-            return true;
+        if has_rm
+            && token.starts_with('-')
+            && (token == "--recursive"
+                || (!token.starts_with("--") && (token.contains('r') || token.contains('R'))))
+        {
+            has_recursive = true;
+        }
+        if is_win_del
+            && (matches!(token, "-recurse" | "-r" | "/s") || token.starts_with("-recurse"))
+        {
+            has_recursive = true;
+        }
+        if (has_rm || is_win_del) && is_dangerous_delete_target(raw_token) {
+            targets_root_or_home = true;
         }
     }
 
+    (has_rm || is_win_del) && has_recursive && targets_root_or_home
+}
+
+fn has_python_root_rmtree(s: &str) -> bool {
+    let mut rest = s;
+    while let Some(idx) = rest.find("rmtree(") {
+        let after = &rest[idx + "rmtree(".len()..];
+        let arg = after.split([',', ')']).next().unwrap_or("").trim();
+        let unquoted = arg.trim_matches(['"', '\'']);
+        if !unquoted.is_empty() && is_dangerous_delete_target(unquoted) {
+            return true;
+        }
+        rest = after;
+    }
     false
+}
+
+fn is_root_or_home_deletion(lower: &str) -> bool {
+    let stripped = strip_data_heredocs(lower);
+    if has_python_root_rmtree(&stripped) {
+        return true;
+    }
+    if !stripped.contains("rm")
+        && !stripped.contains("remove-item")
+        && !stripped.contains("rmdir")
+        && !stripped.contains("rd ")
+        && !stripped.contains("del ")
+    {
+        return false;
+    }
+
+    split_shell_clauses(&stripped)
+        .into_iter()
+        .any(|(raw_clause, _)| clause_has_root_deletion(raw_clause))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,9 +367,37 @@ fn split_shell_clauses(cmd: &str) -> Vec<(&str, ClauseSep)> {
     let mut clauses = Vec::new();
     let mut start = 0;
     let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
 
     while i < len {
-        match bytes[i] {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && !in_single {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if in_single || in_double {
+            i += 1;
+            continue;
+        }
+        match b {
             b'|' if i + 1 < len && bytes[i + 1] == b'|' => {
                 clauses.push((&cmd[start..i], ClauseSep::AndOr));
                 i += 2;
@@ -452,5 +618,28 @@ mod tests {
 
         // But docker compose up -d is allowed
         assert!(check_shell_command("docker compose up -d").is_ok());
+    }
+
+    #[test]
+    fn blocks_shell_guard_bypass_regressions() {
+        for blocked in [
+            "/bin/bash <<'EOF'\nrm -rf /\nEOF",
+            "python3 <<'EOF'\nimport shutil; shutil.rmtree('/')\nEOF",
+            "npm run dev -- --help",
+            "vite # --help",
+            "rm -rf \"/\"",
+            "rm -rf //",
+            "sh -c \"rm -rf /\"",
+            "echo bad >/dev/sda",
+            "dd if=/dev/zero of=/dev/nvme0n1",
+            "sudo reboot",
+            "Remove-Item C:\\ -Recurse -Force",
+        ] {
+            assert!(
+                check_shell_command(blocked).is_err(),
+                "must block bypass: {blocked}"
+            );
+        }
+        assert!(check_shell_command("echo \"a; nohup b\"").is_ok());
     }
 }

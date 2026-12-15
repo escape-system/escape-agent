@@ -184,44 +184,40 @@ impl AcpClientHandler for ManagerClientHandler {
             .shared
             .active_turn_session_id
             .read()
-            .expect("active acp session lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let (roots, blocked_by_policy): (Vec<PathBuf>, bool) = {
-            let sessions = self.shared.sessions.read().await;
-            let blocked = match active_id.as_deref().and_then(|id| sessions.get(id)) {
-                Some(entry) => entry.policy.restrict_direct_tools,
-                None => {
-                    !sessions.is_empty()
-                        && sessions
-                            .values()
-                            .all(|entry| entry.policy.restrict_direct_tools)
-                }
-            };
-            let roots = sessions.values().map(|s| s.cwd.clone()).collect();
-            (roots, blocked)
+        let Some(active_session_id) = active_id else {
+            return Err(AcpError::InvalidParams(
+                "no active ACP turn session to confine file reads".to_owned(),
+            ));
         };
-        if blocked_by_policy {
+        let entry = self
+            .shared
+            .sessions
+            .read()
+            .await
+            .get(&active_session_id)
+            .cloned()
+            .ok_or_else(|| {
+                AcpError::InvalidParams(format!(
+                    "unknown active ACP session '{active_session_id}' for file read"
+                ))
+            })?;
+        if entry.policy.restrict_direct_tools {
             return Err(AcpError::InvalidParams(
                 "Blocked by Complex Mode root delegation policy: direct filesystem reads are disabled on this root session. Call the `escape-agent` MCP `subagent` tool (e.g. `agent=\"organizer\"`) instead."
                     .to_owned(),
             ));
         }
-        if roots.is_empty() {
-            return Err(AcpError::InvalidParams(
-                "no active ACP workspace roots to confine file reads".to_owned(),
-            ));
-        }
-        let outcome = read_confined_text_file(
-            &roots,
-            roots.first().map(PathBuf::as_path),
-            path,
-            line,
-            limit,
-        )
-        .await;
+        let roots = vec![entry.cwd.clone()];
+        let outcome = read_confined_text_file(&roots, Some(&entry.cwd), path, line, limit).await;
         let served = outcome.is_ok();
-        if let Some((session_id, tool_call_id)) =
-            self.shared.read_repair.lock().await.attempted(path, served)
+        if let Some((session_id, tool_call_id)) = self
+            .shared
+            .read_repair
+            .lock()
+            .await
+            .attempted_for_session(&active_session_id, path, served)
         {
             self.shared.emit(AcpManagerEvent::SessionUpdate {
                 session_id,
@@ -272,13 +268,22 @@ impl AcpClientHandler for ManagerClientHandler {
             return Ok(RequestPermissionResult { outcome });
         }
 
-        let mode_id = self
+        let (mode_id, policy) = self
             .shared
             .sessions
             .read()
             .await
             .get(&params.session_id)
-            .map_or_else(|| "default".to_owned(), |s| s.mode_id.clone());
+            .map_or_else(
+                || ("default".to_owned(), AcpSessionPolicy::default()),
+                |s| (s.mode_id.clone(), s.policy.clone()),
+            );
+
+        if policy_blocks_tool_call(&policy, &params) {
+            return Ok(RequestPermissionResult {
+                outcome: params.reject_outcome(),
+            });
+        }
 
         if let Some(outcome) = evaluate_mode_auto_outcome(&mode_id, &params) {
             return Ok(RequestPermissionResult { outcome });
@@ -330,6 +335,49 @@ impl AcpClientHandler for ManagerClientHandler {
             .emit(AcpManagerEvent::QuestionRequested { request: snapshot });
         Ok(rx.await.unwrap_or_else(|_| json!({ "action": "cancel" })))
     }
+}
+
+fn policy_blocks_tool_call(policy: &AcpSessionPolicy, params: &RequestPermissionParams) -> bool {
+    if is_our_mcp_request(params) {
+        return false;
+    }
+    if policy.restrict_direct_tools {
+        return true;
+    }
+    if policy.read_only_direct_tools {
+        let read_only_kind = matches!(
+            params.tool_call.kind.as_deref(),
+            Some("read" | "search" | "think" | "fetch")
+        );
+        return !read_only_kind || is_mutating_or_exec_raw(params);
+    }
+    false
+}
+
+fn is_mutating_or_exec_raw(params: &RequestPermissionParams) -> bool {
+    params
+        .tool_call
+        .raw_input
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|raw| {
+            [
+                "CommandLine",
+                "command_line",
+                "commandLine",
+                "command",
+                "TargetFile",
+                "target_file",
+                "TargetContent",
+                "ReplacementContent",
+                "CodeMarkdown",
+                "CodeChunks",
+                "PatchText",
+                "patchText",
+            ]
+            .iter()
+            .any(|k| raw.contains_key(*k))
+        })
 }
 
 fn evaluate_mode_auto_outcome(

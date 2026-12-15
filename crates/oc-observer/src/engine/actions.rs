@@ -1,5 +1,6 @@
 //! Verdict dispatch (`apply`), the nudge/inspect budgets and the goal actions.
 
+use crate::clock::EngineNow;
 use crate::goal::GoalSnapshot;
 use crate::input::TreeRow;
 use crate::verdict::{ObserverAction, ObserverVerdict};
@@ -15,8 +16,9 @@ impl ObserverEngine {
         tree: &[TreeRow],
         goal: Option<&GoalSnapshot>,
         verdict: &ObserverVerdict,
-        now: i64,
+        now: EngineNow,
     ) -> ObserverRun {
+        let mono_ms = now.mono_ms;
         match verdict.action {
             ObserverAction::None => ObserverRun::Verdict {
                 verdict: verdict.clone(),
@@ -31,13 +33,13 @@ impl ObserverEngine {
                 }
                 let allowed = self.with_root(root_id, |state| {
                     let window = state.nudges.entry(target.clone()).or_default();
-                    prune_vec(window, now, self.cfg.budget_window_ms);
+                    prune_vec(window, mono_ms, self.cfg.budget_window_ms);
                     if u32::try_from(window.len()).unwrap_or(u32::MAX)
                         >= self.cfg.max_nudges_per_target_10min
                     {
                         return false;
                     }
-                    window.push(now);
+                    window.push(mono_ms);
                     true
                 });
                 if !allowed {
@@ -58,13 +60,13 @@ impl ObserverEngine {
             ObserverAction::Inspect => {
                 let target = verdict.target.clone().unwrap_or_default();
                 let allowed = self.with_root(root_id, |state| {
-                    prune_vec(&mut state.inspects, now, self.cfg.budget_window_ms);
+                    prune_vec(&mut state.inspects, mono_ms, self.cfg.budget_window_ms);
                     if u32::try_from(state.inspects.len()).unwrap_or(u32::MAX)
                         >= self.cfg.max_inspects_per_10min
                     {
                         return false;
                     }
-                    state.inspects.push(now);
+                    state.inspects.push(mono_ms);
                     true
                 });
                 if !allowed {
@@ -82,9 +84,9 @@ impl ObserverEngine {
                     verdict: verdict.clone(),
                 }
             }
-            ObserverAction::Repair => self.apply_repair(root_id, tree, verdict, now).await,
+            ObserverAction::Repair => self.apply_repair(root_id, tree, verdict, mono_ms).await,
             ObserverAction::GoalDone | ObserverAction::GoalBlocked | ObserverAction::GoalFailed => {
-                self.apply_goal(root_id, tree, goal, verdict, now)
+                self.apply_goal(root_id, tree, goal, verdict, now.wall_ms)
             }
         }
     }

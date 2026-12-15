@@ -55,24 +55,38 @@ fn window_repetition_dominated(text: &str, total_chars: usize) -> bool {
         return false;
     }
 
-    let chars: Vec<char> = text.chars().collect();
-    let mut window_counts: HashMap<String, usize> = HashMap::new();
-
-    // Sample windows every 20 characters to remain linear in runtime
-    let step = 20;
-    for i in (0..chars.len().saturating_sub(REPEAT_WINDOW)).step_by(step) {
-        let window: String = chars[i..i + REPEAT_WINDOW].iter().collect();
-        *window_counts.entry(window).or_insert(0) += 1;
+    let char_starts: Vec<usize> = text.char_indices().map(|(idx, _)| idx).collect();
+    if char_starts.len() < REPEAT_WINDOW {
+        return false;
     }
-
-    let min_samples = (total_chars / 2) / step;
-    for count in window_counts.values() {
-        if *count >= MIN_REPEAT_COUNT && *count >= min_samples.max(MIN_REPEAT_COUNT) {
-            return true;
+    let last_start = char_starts.len() - REPEAT_WINDOW;
+    // Track (non-empty count, last char index seen, non-overlapping characters covered).
+    let mut windows: HashMap<&str, (usize, usize, usize)> =
+        HashMap::with_capacity(last_start.min(4096) + 1);
+    for i in 0..=last_start {
+        let byte_start = char_starts[i];
+        let byte_end = char_starts
+            .get(i + REPEAT_WINDOW)
+            .copied()
+            .unwrap_or(text.len());
+        let slice = &text[byte_start..byte_end];
+        let entry = windows.entry(slice).or_insert((0, 0, 0));
+        if entry.0 == 0 {
+            entry.0 = 1;
+            entry.1 = i;
+            entry.2 = REPEAT_WINDOW;
+        } else {
+            let advance = (i - entry.1).min(REPEAT_WINDOW);
+            entry.0 += 1;
+            entry.1 = i;
+            entry.2 += advance;
         }
     }
 
-    false
+    let min_covered = total_chars / 2;
+    windows
+        .into_values()
+        .any(|(count, _, covered)| count >= MIN_REPEAT_COUNT && covered >= min_covered)
 }
 
 #[cfg(test)]
@@ -110,6 +124,14 @@ mod tests {
     fn catches_degenerate_repeating_paragraph() {
         let para = "The quick brown fox jumps over the lazy dog and runs around the block repeatedly until dawn.\n";
         let text = para.repeat(15);
+        assert!(is_repetition_dominated(&text));
+    }
+
+    #[test]
+    fn catches_exact_period_60_repeat_without_sample_blindspot() {
+        // Prefix offsets alignment so fixed grid stepping could previously miss a 60-char loop.
+        let unit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab\n";
+        let text = format!("Header sentence.\n{}", unit.repeat(25));
         assert!(is_repetition_dominated(&text));
     }
 }

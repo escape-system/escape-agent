@@ -158,3 +158,16 @@ fn done_rejects_unverified_mutations_even_with_valid_evidence() {
     assert_eq!(rejected.goal.status, GoalStatus::Active);
     assert!(rejected.reason.contains("unverified code changes"));
 }
+
+#[test]
+fn done_rejects_empty_criteria_shortcut_with_unverified_goal_evidence() {
+    let mut g = goal(GoalPolicy::default());
+    g.criteria.clear();
+    g.total = 0;
+    g.done = 0;
+    g.evidence = vec!["fabricated_id".to_owned()];
+
+    let rejected = apply_verdict(&g, &verdict(GoalVerdictKind::Done, &[]), 1_000);
+    assert!(!rejected.applied);
+    assert_eq!(rejected.goal.status, GoalStatus::Active);
+}

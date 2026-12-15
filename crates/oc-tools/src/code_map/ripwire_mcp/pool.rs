@@ -106,6 +106,30 @@ fn canonical_root(root: &Path) -> PathBuf {
     fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
+struct ReaperDropGuard(tokio::runtime::Id);
+
+impl Drop for ReaperDropGuard {
+    fn drop(&mut self) {
+        let mut evicted = Vec::new();
+        if let Ok(mut state) = global_pool().lock() {
+            state.slots.retain(|key, slot| {
+                if key.runtime_id == self.0 {
+                    evicted.push(Arc::clone(slot));
+                    false
+                } else {
+                    true
+                }
+            });
+            state.reaper_runtimes.remove(&self.0);
+        }
+        for slot in evicted {
+            if let Ok(mut guard) = slot.daemon.try_lock() {
+                guard.take();
+            }
+        }
+    }
+}
+
 fn ensure_reaper_for_runtime(runtime: &tokio::runtime::Handle, pool: &mut PoolState) {
     let runtime_id = runtime.id();
     if pool.reaper_runtimes.contains(&runtime_id) {
@@ -113,6 +137,7 @@ fn ensure_reaper_for_runtime(runtime: &tokio::runtime::Handle, pool: &mut PoolSt
     }
     pool.reaper_runtimes.insert(runtime_id);
     runtime.spawn(async move {
+        let _drop_guard = ReaperDropGuard(runtime_id);
         loop {
             tokio::time::sleep(REAPER_INTERVAL).await;
             let now = Instant::now();

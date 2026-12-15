@@ -32,7 +32,7 @@ pub(crate) mod settings;
 mod spawn;
 mod state;
 mod talk;
-mod tree;
+pub(crate) mod tree;
 mod wait;
 mod write;
 

@@ -117,6 +117,13 @@ fn score_map_symbol(
     let graph_boost = match rank_by {
         Some("coupling") => fan_out * 1.5 + fan_in * 0.5,
         Some("risk") => (fan_in + 1.0) * (fan_out + 1.0) * 0.4,
+        Some("authority") => {
+            fan_in * 2.2 + fan_out * 0.1 + if sym.sym.doc.is_some() { 1.5 } else { 0.0 }
+        }
+        Some("churn" | "churn_decay" | "churn-decay") => {
+            let span = usize_to_f32(sym.end_line.saturating_sub(sym.start_line) + 1).ln_1p();
+            (fan_in + fan_out) * 0.8 + span * 1.2
+        }
         _ => fan_in * 1.4 + fan_out * 0.3,
     };
     weight += graph_boost;
@@ -176,8 +183,9 @@ pub(in crate::code_map) fn native_map(
         ranked_files.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         let mut out = format!(
-            "<code_map query=\"{query}\" root=\"{}\">\n",
-            relative_to(&ctx.directory, target_path)
+            "<code_map query=\"{}\" root=\"{}\">\n",
+            crate::code_map::files::xml_attr(query),
+            crate::code_map::files::xml_attr(&relative_to(&ctx.directory, target_path)),
         );
         let max_chars = max_tokens.saturating_mul(4);
         let mut total_files = 0usize;

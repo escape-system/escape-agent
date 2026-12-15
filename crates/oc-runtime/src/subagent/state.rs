@@ -36,8 +36,10 @@ pub(crate) struct SubagentState {
     pub(super) digests: DigestCache,
     pub(super) digest_rate: std::collections::HashMap<String, VecDeque<i64>>,
     pub(crate) active_watchers: HashMap<(String, String), (u64, String)>,
+    pub(crate) restarting: HashSet<String>,
     pub(super) next_watcher_id: u64,
     pub(super) seen_queue_inbox_ids: std::collections::HashMap<String, HashSet<String>>,
+    pub(super) in_flight_spawns: HashMap<String, u32>,
     pub(super) warm_callers: std::collections::HashMap<String, WarmCallerSlot>,
 }
 
@@ -54,13 +56,29 @@ impl SubagentState {
         current_children: u32,
     ) -> &mut SpawnBudget {
         let rate = limits.max_children.clamp(16, 64);
+        let in_flight = self.in_flight_spawns.get(session).copied().unwrap_or(0);
+        let effective = current_children.saturating_add(in_flight);
         let budget = self
             .spawn
             .entry(session.to_owned())
             .or_insert_with(|| SpawnBudget::new(limits.max_children, rate));
         budget.reconfigure(limits.max_children, rate);
-        budget.sync_active(current_children);
+        budget.sync_active(effective);
         budget
+    }
+
+    pub(super) fn reserve_in_flight(&mut self, session: &str, count: u32) {
+        let entry = self.in_flight_spawns.entry(session.to_owned()).or_insert(0);
+        *entry = entry.saturating_add(count);
+    }
+
+    pub(super) fn release_in_flight(&mut self, session: &str, count: u32) {
+        if let Some(entry) = self.in_flight_spawns.get_mut(session) {
+            *entry = entry.saturating_sub(count);
+            if *entry == 0 {
+                self.in_flight_spawns.remove(session);
+            }
+        }
     }
 
     pub(super) fn sibling_budget(&mut self, session: &str, limits: &Limits) -> &mut SiblingBudget {

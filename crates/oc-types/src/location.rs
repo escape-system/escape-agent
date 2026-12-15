@@ -26,7 +26,7 @@ pub struct EventLocation {
 }
 
 /// `{ location, data }` envelope. The generated client does not unwrap it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocationEnvelope<T> {
     pub location: LocationRef,
     pub data: T,
@@ -40,7 +40,7 @@ impl<T> LocationEnvelope<T> {
 }
 
 /// `{ data }` envelope. The generated client unwraps it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataEnvelope<T> {
     pub data: T,
 }
@@ -49,5 +49,38 @@ impl<T> DataEnvelope<T> {
     #[must_use]
     pub fn new(data: T) -> Self {
         Self { data }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_and_data_envelopes_round_trip() {
+        let project = ProjectRef {
+            id: ProjectId::from_wire("prj_0123456789abABCDEFGHIJKLMN"),
+            directory: "/work".to_owned(),
+            canonical: "/work".to_owned(),
+        };
+        let loc_env = LocationEnvelope::new(
+            LocationRef {
+                directory: "/work".to_owned(),
+                project,
+            },
+            42_u32,
+        );
+        let loc_val = serde_json::to_value(&loc_env).unwrap();
+        assert_eq!(
+            serde_json::from_value::<LocationEnvelope<u32>>(loc_val).unwrap(),
+            loc_env
+        );
+
+        let data_env = DataEnvelope::new("ok".to_owned());
+        let data_val = serde_json::to_value(&data_env).unwrap();
+        assert_eq!(
+            serde_json::from_value::<DataEnvelope<String>>(data_val).unwrap(),
+            data_env
+        );
     }
 }

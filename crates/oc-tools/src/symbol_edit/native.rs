@@ -54,13 +54,8 @@ pub(super) async fn execute_native_symbol_edit(
     let _guard = util::lock_file(&target.abs_path).await;
     let snap = read_snapshot(&ctx.directory, &target.abs_path)?;
     let content_lf = body_text.unwrap_or_default().replace("\r\n", "\n");
-    let after_lf = splice_symbol_span(
-        &snap.clean_lf,
-        target.start_line,
-        target.end_line,
-        op,
-        &content_lf,
-    )?;
+    let eff_start = effective_start_line(target, op, &content_lf);
+    let after_lf = splice_symbol_span(&snap.clean_lf, eff_start, target.end_line, op, &content_lf)?;
 
     if after_lf == snap.clean_lf {
         return Ok(ToolResult::text(format!(
@@ -99,6 +94,29 @@ pub(super) async fn execute_native_symbol_edit(
         "repo_rel": display_rel,
         "files": [diff_entry],
     })))
+}
+
+pub(super) fn effective_start_line(
+    target: &crate::code_map::NativeSymbolLocation,
+    op: SymbolOp,
+    content_lf: &str,
+) -> usize {
+    match op {
+        SymbolOp::InsertBefore | SymbolOp::Preview => target.start_line,
+        SymbolOp::Replace => {
+            let trimmed = content_lf.trim_start();
+            let includes_docs_or_attrs = trimmed.starts_with("///")
+                || trimmed.starts_with("#[")
+                || trimmed.starts_with('@')
+                || trimmed.starts_with("/**");
+            if includes_docs_or_attrs {
+                target.start_line
+            } else {
+                target.decl_start_line
+            }
+        }
+        SymbolOp::InsertAfter | SymbolOp::Plan => target.decl_start_line,
+    }
 }
 
 pub(super) fn splice_symbol_span(

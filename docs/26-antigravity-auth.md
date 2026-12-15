@@ -35,9 +35,9 @@ Architecture and interface contract for `oc-antigravity`, the native Rust port o
   (`/v1internal:streamGenerateContent?alt=sse`) using `oc-llm::LlmTransportHook`
   on `SharedLlmClient`, preserving standard API-key Gemini behavior when an API
   key (`GEMINI_API_KEY` or `key` credential) is used on non-Antigravity models.
-- Expose Antigravity model definitions (Gemini 2.5 / 3 / 3.8 / 4 Argon &
-  Hydrogen + Claude Sonnet/Opus 4.5–5.5 + GPT-OSS 120B defaults, grouped
-  thinking tiers `low/medium/high/xhigh`, live
+- Expose Antigravity model definitions (Gemini 2.5 / 3 / 3.1 Pro / 3.5 Flash Lite / 3.8 /
+  4 Argon, Carbon, Hydrogen & Neon + Claude Sonnet/Opus 4.5–5.5 + GPT-OSS 120B defaults,
+  grouped thinking tiers `low/medium/high/xhigh`, live
   `/v1internal:fetchAvailableModels` catalog discovery auto-refreshed on OAuth
   login and startup, and dynamic runtime catalog resolution via
   `SharedLlmClient::resolve_model`) and the `google_search` grounding tool.

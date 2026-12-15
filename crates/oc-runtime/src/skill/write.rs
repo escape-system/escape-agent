@@ -1,6 +1,5 @@
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use oc_config::SkillSource;
 use oc_tools::{Tool, ToolContext, ToolError, ToolResult};
@@ -112,16 +111,15 @@ impl Tool for SkillWriteTool {
         let existing = find_skill(config, &ctx.directory, &id);
         let created = existing.is_none() && !target.exists();
         if !overwrite {
-            if let Some(existing) = &existing
-                && existing.source != SkillSource::Agent
-            {
-                return Err(ToolError::new(format!(
-                    "skill `{id}` already exists at {} from source {:?}; pass `overwrite: true` to replace it",
-                    existing.path.display(),
-                    existing.source
-                )));
-            }
-            if target.exists() {
+            if let Some(existing) = &existing {
+                if existing.source != SkillSource::Agent {
+                    return Err(ToolError::new(format!(
+                        "skill `{id}` already exists at {} from source {:?}; pass `overwrite: true` to replace it",
+                        existing.path.display(),
+                        existing.source
+                    )));
+                }
+            } else if target.exists() {
                 return Err(ToolError::new(format!(
                     "{} already exists; pass `overwrite: true` to replace it",
                     target.display()
@@ -147,7 +145,7 @@ impl Tool for SkillWriteTool {
             }),
         );
 
-        let findings = super::lint::lint(config, &target, Some(&id), &document);
+        let findings = super::lint::lint(config, &ctx.directory, &target, Some(&id), &document);
         Ok(ToolResult::text(
             serde_json::to_string_pretty(&json!({
                 "id": id,
@@ -228,28 +226,6 @@ fn yaml_string(value: &str) -> String {
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), ToolError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| ToolError::new(format!("{} has no parent directory", path.display())))?;
-    std::fs::create_dir_all(parent)
-        .map_err(|error| ToolError::new(format!("cannot create {}: {error}", parent.display())))?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let temp = parent.join(format!(".SKILL.md.tmp-{}-{stamp}", std::process::id()));
-    if let Err(error) = std::fs::write(&temp, text) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(ToolError::new(format!(
-            "cannot write {}: {error}",
-            temp.display()
-        )));
-    }
-    if let Err(error) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(ToolError::new(format!(
-            "cannot replace {}: {error}",
-            path.display()
-        )));
-    }
-    Ok(())
+    oc_tools::util::atomic_write(path, text.as_bytes())
+        .map_err(|error| ToolError::new(format!("cannot replace {}: {error}", path.display())))
 }

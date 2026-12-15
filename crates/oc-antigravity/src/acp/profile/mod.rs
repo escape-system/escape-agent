@@ -75,8 +75,7 @@ impl AntigravityProfile {
             set_private_dir_perms(dir)?;
         }
         let settings_path = self.acp_dir.join("settings.json");
-        std::fs::write(&settings_path, auth.settings_json())?;
-        set_private_file_perms(&settings_path)?;
+        crate::storage::write_private_atomic(&settings_path, auth.settings_json().as_bytes())?;
 
         let home = user_home.map(PathBuf::from).or_else(default_user_home);
         if let Some(home) = home {
@@ -159,7 +158,12 @@ impl AntigravityProfile {
         }
         for key in [
             "PATH",
+            "PATHEXT",
+            "COMSPEC",
             "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "LOCALAPPDATA",
+            "APPDATA",
             "TMPDIR",
             "TEMP",
             "TMP",
@@ -175,21 +179,19 @@ impl AntigravityProfile {
     /// Copies the profile token to `usage_home/.gemini/antigravity-cli/antigravity-oauth-token`
     /// so `agy usage --json` reads the current instance sign-in without touching user `$HOME`.
     pub fn sync_usage_token(&self) -> Result<bool> {
-        let usage_token = self
-            .usage_home
-            .join(".gemini")
-            .join("antigravity-cli")
-            .join("antigravity-oauth-token");
+        let usage_gemini = self.usage_home.join(".gemini");
+        let usage_cli_dir = usage_gemini.join("antigravity-cli");
+        let usage_token = usage_cli_dir.join("antigravity-oauth-token");
         if !self.token_path.is_file() {
             let _ = std::fs::remove_file(&usage_token);
             return Ok(false);
         }
-        if let Some(parent) = usage_token.parent() {
-            std::fs::create_dir_all(parent)?;
-            set_private_dir_perms(parent)?;
+        for dir in [&self.usage_home, &usage_gemini, &usage_cli_dir] {
+            std::fs::create_dir_all(dir)?;
+            set_private_dir_perms(dir)?;
         }
-        std::fs::copy(&self.token_path, &usage_token)?;
-        set_private_file_perms(&usage_token)?;
+        let token_bytes = std::fs::read(&self.token_path)?;
+        crate::storage::write_private_atomic(&usage_token, &token_bytes)?;
         Ok(true)
     }
 
@@ -233,16 +235,6 @@ fn set_private_dir_perms(dir: &Path) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-#[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
-fn set_private_file_perms(file: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
 }

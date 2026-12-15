@@ -11,12 +11,16 @@ use crate::accounts::ModelFamily;
 use crate::rotation::RateLimitReason;
 use crate::signature_cache::SignatureCache;
 use dedup::compute_dedup_delta;
-use oc_llm::{LlmEvent, Usage};
+use oc_llm::{LlmEvent, ToolDef, Usage};
 use parse::{
     append_utf8_chunk, extract_sse_data, map_finish_reason, pop_next_sse_frame, update_usage,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+const MAX_SSE_FRAME_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STREAM_ACCUMULATED_BYTES: usize = 32 * 1024 * 1024;
 
 /// Stateful decoder for Cloud Code Assist SSE byte chunks.
 #[derive(Debug)]
@@ -26,6 +30,8 @@ pub struct CloudCodeSseDecoder {
     text_started: bool,
     full_text: String,
     full_reasoning: String,
+    current_thought: String,
+    current_thought_signed: bool,
     tool_calls_emitted: usize,
     finish_reason: Option<String>,
     prompt_block_reason: Option<String>,
@@ -34,6 +40,7 @@ pub struct CloudCodeSseDecoder {
     family: ModelFamily,
     session_key: String,
     signature_cache: Option<Arc<Mutex<SignatureCache>>>,
+    tool_schemas: HashMap<String, Value>,
     now_ms: i64,
 }
 
@@ -52,6 +59,8 @@ impl CloudCodeSseDecoder {
             text_started: false,
             full_text: String::new(),
             full_reasoning: String::new(),
+            current_thought: String::new(),
+            current_thought_signed: false,
             tool_calls_emitted: 0,
             finish_reason: None,
             prompt_block_reason: None,
@@ -60,8 +69,19 @@ impl CloudCodeSseDecoder {
             family,
             session_key,
             signature_cache,
+            tool_schemas: HashMap::new(),
             now_ms,
         }
+    }
+
+    /// Attach original caller tool schemas so stringified non-string enums are coerced back.
+    #[must_use]
+    pub fn with_tool_schemas(mut self, tools: &[ToolDef]) -> Self {
+        self.tool_schemas = tools
+            .iter()
+            .map(|t| (t.name.clone(), t.input_schema.clone()))
+            .collect();
+        self
     }
 
     /// True if any meaningful text, reasoning, or tool call has been emitted so far.
@@ -72,7 +92,17 @@ impl CloudCodeSseDecoder {
 
     /// Push raw UTF-8 chunk bytes into the decoder and collect newly decoded [`LlmEvent`]s.
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<Vec<LlmEvent>, StreamDecodeFailure> {
+        if self.raw_bytes.len().saturating_add(chunk.len()) > MAX_SSE_FRAME_BUFFER_BYTES {
+            return Err(StreamDecodeFailure::Fatal(
+                "Cloud Code SSE raw buffer exceeded 16 MiB limit".to_owned(),
+            ));
+        }
         append_utf8_chunk(&mut self.raw_bytes, chunk, &mut self.buffer);
+        if self.buffer.len() > MAX_SSE_FRAME_BUFFER_BYTES {
+            return Err(StreamDecodeFailure::Fatal(
+                "Cloud Code SSE frame buffer exceeded 16 MiB limit".to_owned(),
+            ));
+        }
         let mut events = Vec::new();
 
         while let Some(frame) = pop_next_sse_frame(&mut self.buffer) {
@@ -82,6 +112,16 @@ impl CloudCodeSseDecoder {
                 }
                 self.handle_json_frame(&data, &mut events)?;
             }
+        }
+        if self
+            .full_text
+            .len()
+            .saturating_add(self.full_reasoning.len())
+            > MAX_STREAM_ACCUMULATED_BYTES
+        {
+            return Err(StreamDecodeFailure::Fatal(
+                "Cloud Code SSE accumulated text exceeded 32 MiB limit".to_owned(),
+            ));
         }
         Ok(events)
     }
@@ -217,27 +257,46 @@ impl CloudCodeSseDecoder {
             .unwrap_or(false);
         if is_thought {
             let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
-            let delta = compute_dedup_delta(&self.full_reasoning, text);
+            if self.current_thought_signed
+                && !text.is_empty()
+                && !text.starts_with(&self.current_thought)
+                && !self.current_thought.ends_with(text)
+            {
+                self.current_thought.clear();
+                self.current_thought_signed = false;
+            }
+            let delta = if self.current_thought.is_empty()
+                && !text.is_empty()
+                && !self.full_reasoning.is_empty()
+                && text != self.full_reasoning
+            {
+                compute_dedup_delta(&self.current_thought, text)
+            } else {
+                compute_dedup_delta(&self.full_reasoning, text)
+            };
             if !delta.is_empty() {
                 self.close_text_if_open(events);
                 self.full_reasoning.push_str(delta);
+                self.current_thought.push_str(delta);
                 self.emitted_any_output = true;
                 events.push(LlmEvent::ReasoningDelta {
                     delta: delta.to_owned(),
                 });
             }
-            if let Some(signature) = sig
-                && !self.full_reasoning.trim().is_empty()
-                && let Some(ref cache) = self.signature_cache
-                && let Ok(mut guard) = cache.lock()
-            {
-                guard.store(
-                    &self.session_key,
-                    &self.full_reasoning,
-                    signature,
-                    self.family,
-                    self.now_ms,
-                );
+            if let Some(signature) = sig {
+                self.current_thought_signed = true;
+                if !self.current_thought.trim().is_empty()
+                    && let Some(ref cache) = self.signature_cache
+                    && let Ok(mut guard) = cache.lock()
+                {
+                    guard.store(
+                        &self.session_key,
+                        &self.current_thought,
+                        signature,
+                        self.family,
+                        self.now_ms,
+                    );
+                }
             }
             return;
         }
@@ -245,6 +304,8 @@ impl CloudCodeSseDecoder {
         if let Some(text) = part.get("text").and_then(Value::as_str)
             && !text.is_empty()
         {
+            self.current_thought.clear();
+            self.current_thought_signed = false;
             let delta = compute_dedup_delta(&self.full_text, text);
             if !delta.is_empty() {
                 if !self.text_started {
@@ -262,6 +323,8 @@ impl CloudCodeSseDecoder {
         if let Some(fc) = part.get("functionCall")
             && let Some(name) = fc.get("name").and_then(Value::as_str)
         {
+            self.current_thought.clear();
+            self.current_thought_signed = false;
             self.process_function_call_part(fc, name, sig, events);
         }
     }
@@ -286,10 +349,13 @@ impl CloudCodeSseDecoder {
                 || format!("unnamed-call-{}", self.tool_calls_emitted),
                 str::to_owned,
             );
-        let input = fc
+        let mut input = fc
             .get("args")
             .cloned()
             .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        if let Some(orig_schema) = self.tool_schemas.get(name) {
+            crate::schema::coerce_tool_args_for_schema(&mut input, orig_schema);
+        }
         if let Some(signature) = sig
             && let Some(ref cache) = self.signature_cache
             && let Ok(mut guard) = cache.lock()

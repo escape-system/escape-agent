@@ -104,8 +104,8 @@ pub struct ToolTime {
 
 /// A transcript message, flattened with its `type` discriminator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Message {
-    #[serde(flatten)]
     pub body: MessageBody,
 }
 

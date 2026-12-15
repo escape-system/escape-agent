@@ -392,4 +392,47 @@ mod tests {
             "the qualifier is persisted wherever the terminal it qualifies is"
         );
     }
+
+    #[test]
+    fn non_finite_cost_on_step_and_usage_events_never_serializes_null() {
+        let ended = SessionStepEnded {
+            session_id: SessionId::from_wire("ses_0123456789abABCDEFGHIJKLMN"),
+            assistant_message_id: MessageId::from_wire("msg_0123456789abABCDEFGHIJKLMN"),
+            finish: crate::message::FinishReason::Stop,
+            raw_finish: None,
+            native: None,
+            cost: f64::NAN,
+            tokens: crate::session::Tokens::default(),
+            snapshot: None,
+            files: None,
+        };
+        let ended_data = ended.data();
+        assert_eq!(ended_data["cost"], 0.0);
+        assert!(!ended_data.to_string().contains("null"));
+
+        let failed = SessionStepFailed {
+            session_id: SessionId::from_wire("ses_0123456789abABCDEFGHIJKLMN"),
+            assistant_message_id: MessageId::from_wire("msg_0123456789abABCDEFGHIJKLMN"),
+            error: crate::message::StructuredError::new("ProviderError", "boom"),
+            finish: None,
+            raw_finish: None,
+            native: None,
+            cost: Some(f64::INFINITY),
+            tokens: None,
+            snapshot: None,
+            files: None,
+        };
+        let failed_data = failed.data();
+        assert!(failed_data.get("cost").is_none());
+        assert!(!failed_data.to_string().contains("null"));
+
+        let usage = SessionUsageUpdated {
+            session_id: SessionId::from_wire("ses_0123456789abABCDEFGHIJKLMN"),
+            cost: f64::NEG_INFINITY,
+            tokens: crate::session::Tokens::default(),
+        };
+        let usage_data = usage.data();
+        assert_eq!(usage_data["cost"], 0.0);
+        assert!(!usage_data.to_string().contains("null"));
+    }
 }

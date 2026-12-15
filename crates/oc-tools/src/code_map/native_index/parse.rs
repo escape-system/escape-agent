@@ -152,6 +152,10 @@ pub(super) fn build_indexed_file(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Brace/string/raw-string lexical span scanner."
+)]
 fn compute_symbol_end_line(
     lines: &[String],
     ext: &str,
@@ -192,28 +196,98 @@ fn compute_symbol_end_line(
     // Brace / semicolon scan for C-family, Rust, TS/JS, Go.
     let mut depth: i32 = 0;
     let mut saw_open = false;
+    let mut raw_hashes: Option<usize> = None;
+    let mut in_template = false;
     for (offset, line) in lines[start_idx..limit_idx].iter().enumerate() {
-        let code = strip_line_comment_outside_strings(line);
+        let bytes = line.as_bytes();
         let mut in_string: Option<u8> = None;
         let mut escaped = false;
-        for &b in code.as_bytes() {
-            if let Some(q) = in_string {
-                if escaped {
-                    escaped = false;
-                    continue;
-                }
-                if b == b'\\' {
-                    escaped = true;
-                    continue;
-                }
-                if b == q {
-                    in_string = None;
+        let mut i = 0_usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(hashes) = raw_hashes {
+                if b == b'"'
+                    && bytes[i + 1..].len() >= hashes
+                    && bytes[i + 1..i + 1 + hashes].iter().all(|c| *c == b'#')
+                {
+                    raw_hashes = None;
+                    i += 1 + hashes;
+                } else {
+                    i += 1;
                 }
                 continue;
             }
+            if in_template {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'`' {
+                    in_template = false;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(q) = in_string {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == q {
+                    in_string = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break;
+            }
+            if ext_low == "rs" {
+                let rp = if b == b'r'
+                    && (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_'))
+                {
+                    Some(i)
+                } else if matches!(b, b'b' | b'c')
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1] == b'r'
+                    && (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_'))
+                {
+                    Some(i + 1)
+                } else {
+                    None
+                };
+                if let Some(rp) = rp {
+                    let mut k = rp + 1;
+                    while k < bytes.len() && bytes[k] == b'#' {
+                        k += 1;
+                    }
+                    if k < bytes.len() && bytes[k] == b'"' {
+                        raw_hashes = Some(k - (rp + 1));
+                        i = k + 1;
+                        continue;
+                    }
+                }
+                if b == b'\'' {
+                    if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                        i += 4;
+                        continue;
+                    }
+                    if i + 2 < bytes.len()
+                        && bytes[i + 1] != b'\\'
+                        && bytes[i + 1] != b'\''
+                        && bytes[i + 2] == b'\''
+                    {
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
             match b {
-                b'"' | b'\'' | b'`' => {
+                b'"' | b'\'' => {
                     in_string = Some(b);
+                }
+                b'`' => {
+                    in_template = true;
                 }
                 b'{' => {
                     depth += 1;
@@ -230,11 +304,13 @@ fn compute_symbol_end_line(
                 }
                 _ => {}
             }
+            i += 1;
         }
     }
     (start_line_1 + 12).min(total)
 }
 
+#[allow(dead_code)]
 fn strip_line_comment_outside_strings(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_string: Option<u8> = None;

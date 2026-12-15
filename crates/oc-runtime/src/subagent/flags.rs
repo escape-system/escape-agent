@@ -220,7 +220,7 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
     format!(
         "[Execution Flags: Complex Level {level}/4 — {max_depth}-Level Multi-Agent Orchestrator]\n\
          - Hierarchy depth limit: max_depth = {max_depth} (Root = depth 0; workers reach depth {max_depth}).\n\
-         - You are the Root Primary Orchestrator (depth = 0). Do NOT call direct file, search, edit, or shell tools (`read`, `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_map`, `shell`, `job`) yourself.\n\
+         - You are the Root Primary Orchestrator (depth = 0). Do NOT call direct file, search, edit, or shell tools (`read`, `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_intel`, `shell`, `job`) yourself.\n\
          - Preferred pattern: delegate cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`, placed as a `peerID` peer at your level; open it via `subagent(agent=\"organizer\", description=..., prompt=..., background=true)`, and reuse its `sessionID` across subsequent waves via `subagent(sessionID=\"<organizer_id>\", description=..., prompt=..., background=true)` — prefer `subagent(sessionID=...)` over `talk` for new work waves so completion wakes root automatically). State what you want achieved concisely without calling `key_health` yourself; `organizer` inspects `key_health(include_models=true)`, selects selectable models & healthy keys, attaches worker subagents ({worker_pool}) onto your main session while managing retries/`roster`, and wakes you once with ONE consolidated synthesis.\n\
          - {direct_rule}\n\
          - Once `organizer` (or background workers) is running, FINISH YOUR STEP cleanly so completion wakes you automatically — do NOT sit in repeated `roster` polling loops from root.\n\
@@ -296,12 +296,12 @@ fn heavy_mode_block(
         if is_coordinated {
             let _ = writeln!(
                 heavy_block,
-                "- Coordinated Heavy worker discipline: inspect files with `read`, `code_map`, `glob`, and `grep` (never `shell` for reading/searching), and avoid ad-hoc `shell` build/test loops — let your coordinator dispatch `foreman` (or use `foreman`/`job` only when verification was explicitly assigned to you)."
+                "- Coordinated Heavy worker discipline: inspect files with `read`, `code_intel`, `glob`, and `grep` (never `shell` for reading/searching), and avoid ad-hoc `shell` build/test loops — let your coordinator dispatch `foreman` (or use `foreman`/`job` only when verification was explicitly assigned to you)."
             );
         } else {
             let _ = writeln!(
                 heavy_block,
-                "- Use `read`, `code_map`, `glob`, and `grep` for inspection instead of `shell` file/search commands, and delegate workspace compile/lint/test gates to `foreman` (when available) or `job` instead of repeated ad-hoc `shell` runs."
+                "- Use `read`, `code_intel`, `glob`, and `grep` for inspection instead of `shell` file/search commands, and delegate workspace compile/lint/test gates to `foreman` (when available) or `job` instead of repeated ad-hoc `shell` runs."
             );
         }
     }

@@ -95,7 +95,8 @@ pub(super) fn collect_tool_lines(
                 }
             }
             "shell" => {
-                if shell_failure.is_none()
+                if !verify::shell_verification_pending(metadata.as_ref())
+                    && shell_failure.is_none()
                     && let Some(command) = input.get("command").and_then(Value::as_str)
                     && verify::is_verification_command(command)
                 {
@@ -123,7 +124,7 @@ pub(super) fn collect_tool_lines(
     }
 }
 
-pub(super) fn tool_text(content: &[ToolContent]) -> String {
+pub(in crate::turn) fn tool_text(content: &[ToolContent]) -> String {
     content
         .iter()
         .map(|part| match part {

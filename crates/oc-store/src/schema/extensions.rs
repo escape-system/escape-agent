@@ -154,3 +154,7 @@ CREATE INDEX IF NOT EXISTS job_queued_idx ON job(queued DESC, id DESC);
 CREATE INDEX IF NOT EXISTS job_state_idx ON job(state_kind, run_at);
 CREATE INDEX IF NOT EXISTS job_lane_idx ON job(lane, queued DESC);
 ";
+
+/// Persist observer goal wait timer deadlines across ticks and restarts.
+pub(super) const GOAL_WAIT_STARTED: &str = "ALTER TABLE goal ADD COLUMN wait_started_ms INTEGER;";
+pub(super) const GOAL_WAIT_UNTIL: &str = "ALTER TABLE goal ADD COLUMN wait_until_ms INTEGER;";

@@ -58,8 +58,12 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// message still contributes its role, so a message cannot hash to nothing.
 #[must_use]
 pub fn canonical_message(role: &str, parts: &[String]) -> String {
-    let mut out =
-        String::with_capacity(role.len() + 1 + parts.iter().map(String::len).sum::<usize>());
+    let mut out = String::with_capacity(
+        role.len()
+            + 1
+            + parts.iter().map(String::len).sum::<usize>()
+            + parts.len().saturating_sub(1),
+    );
     out.push_str(role);
     out.push('\u{1e}');
     for (index, part) in parts.iter().enumerate() {

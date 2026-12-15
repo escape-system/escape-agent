@@ -351,3 +351,254 @@ async fn signature_cache_persists_across_service_restart() {
         "sig_persisted_restart_check_123456"
     );
 }
+
+#[tokio::test]
+async fn complete_oauth_rejects_state_mismatch_and_returns_newly_added_summary() {
+    let base = serve(
+        Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "ya29.second",
+                            "refresh_token": "1//second-refresh",
+                            "expires_in": 3600
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/userinfo",
+                axum::routing::get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "email": "second@example.com" })),
+                    )
+                }),
+            )
+            .route(
+                "/v1internal:loadCodeAssist",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "cloudaicompanionProject": { "id": "proj-2" } })),
+                    )
+                }),
+            ),
+    )
+    .await;
+
+    let svc = AntigravityService::in_memory_for_test(
+        None,
+        AntigravityConfig::default(),
+        AntigravityEndpoints::mock(&base),
+    )
+    .await
+    .expect("svc");
+
+    // Seed account #0 first so newly added account is at index 1.
+    svc.upsert_exchange_result(
+        AntigravityTokenExchange {
+            refresh: "1//first|proj-1".to_owned(),
+            refresh_token: "1//first".to_owned(),
+            access: "ya29.first".to_owned(),
+            expires: now_ms() + 3_600_000,
+            email: Some("first@example.com".to_owned()),
+            project_id: "proj-1".to_owned(),
+            explicit_project_id: Some("proj-1".to_owned()),
+            managed_project_id: None,
+        },
+        None,
+    )
+    .await
+    .expect("seed first");
+
+    let prep_bad = svc
+        .start_oauth(Some("proj-2".to_owned()), None, true, Some(0))
+        .await
+        .expect("prepare");
+    let csrf_err = svc
+        .complete_oauth(
+            &prep_bad.attempt_id,
+            Some("http://127.0.0.1:51121/oauth-callback?code=4/abc&state=forged_state"),
+        )
+        .await
+        .expect_err("CSRF state mismatch must fail");
+    assert!(
+        csrf_err.to_string().contains("mismatch"),
+        "unexpected err: {csrf_err}"
+    );
+
+    let prep_good = svc
+        .start_oauth(Some("proj-2".to_owned()), None, true, Some(0))
+        .await
+        .expect("prepare 2");
+    let parsed_auth = url::Url::parse(&prep_good.url).expect("parse auth url");
+    let mut redirect_uri = String::new();
+    let mut expected_state = String::new();
+    for (k, v) in parsed_auth.query_pairs() {
+        if k == "redirect_uri" {
+            redirect_uri = v.into_owned();
+        } else if k == "state" {
+            expected_state = v.into_owned();
+        }
+    }
+    let callback = format!("{redirect_uri}?code=4/good-code&state={expected_state}");
+    let summary = svc
+        .complete_oauth(&prep_good.attempt_id, Some(&callback))
+        .await
+        .expect("complete valid oauth");
+    assert_eq!(summary.email.as_deref(), Some("second@example.com"));
+}
+
+#[tokio::test]
+async fn token_refresh_coordinator_cleans_inflight_after_future_drop() {
+    use crate::auth::OAuthAuthDetails;
+    use crate::token::TokenRefreshCoordinator;
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let base = serve(Router::new().route(
+        "/token",
+        post({
+            let entered = entered.clone();
+            let release = release.clone();
+            let calls = calls.clone();
+            move || {
+                let entered = entered.clone();
+                let release = release.clone();
+                let calls = calls.clone();
+                async move {
+                    if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        entered.notify_waiters();
+                        release.notified().await;
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "access_token": "ya29.recovered", "expires_in": 3600 })),
+                    )
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let coord = Arc::new(TokenRefreshCoordinator::new());
+    let http = reqwest::Client::new();
+    let auth = OAuthAuthDetails {
+        refresh: "1//cancel-test|p".to_owned(),
+        access: None,
+        expires: None,
+    };
+
+    let coord1 = coord.clone();
+    let http1 = http.clone();
+    let url1 = format!("{base}/token");
+    let auth1 = auth.clone();
+    let handle = tokio::spawn(async move {
+        coord1
+            .refresh_access_token(&http1, &url1, &auth1, 1000)
+            .await
+    });
+    entered.notified().await;
+    handle.abort();
+    let _ = handle.await;
+
+    release.notify_waiters();
+    let recovered = coord
+        .refresh_access_token(&http, &format!("{base}/token"), &auth, 2000)
+        .await
+        .expect("subsequent refresh must not remain wedged");
+    assert_eq!(recovered.access, "ya29.recovered");
+}
+
+#[test]
+fn sticky_pid_offset_and_zero_based_find_account_and_search_guards() {
+    use crate::AccountSelectionStrategy;
+    use crate::accounts::{AccountManager, ModelFamily};
+    use crate::config::AntigravityConfig;
+    use crate::constants::HeaderStyle;
+    use crate::search::{GoogleSearchOutput, SearchCitation, validate_search_urls};
+    use crate::storage::{AccountMetadataV4, AccountStorageV4};
+    use std::collections::HashMap;
+
+    let cfg = AntigravityConfig {
+        account_selection_strategy: AccountSelectionStrategy::Sticky,
+        pid_offset_enabled: true,
+        ..AntigravityConfig::default()
+    };
+    let mut mgr = AccountManager::from_storage(None, AccountStorageV4::default(), cfg);
+    for (email, tok) in [("a@ex.com", "t-a"), ("b@ex.com", "t-b")] {
+        let a = AccountMetadataV4 {
+            email: Some(email.to_owned()),
+            label: None,
+            refresh_token: tok.to_owned(),
+            project_id: None,
+            managed_project_id: None,
+            added_at: 0,
+            last_used: 0,
+            enabled: true,
+            rate_limit_reset_times: HashMap::new(),
+            cached_tier: None,
+            cached_quota: None,
+            verification_required: false,
+            verification_required_at: None,
+            verification_required_reason: None,
+            verification_url: None,
+            revoked: false,
+            fingerprint: None,
+            fingerprint_history: Vec::new(),
+            token_hash: String::new(),
+            store_credential_id: None,
+        };
+        mgr.upsert_account(a, false).expect("upsert");
+    }
+
+    // Strict 0-based `find_account` without ambiguous len fallback.
+    assert_eq!(mgr.find_account("0"), Some(0));
+    assert_eq!(mgr.find_account("1"), Some(1));
+    assert_eq!(mgr.find_account("2"), None);
+
+    let first = mgr
+        .select_for_request(
+            ModelFamily::Gemini,
+            HeaderStyle::Antigravity,
+            "gemini-4-hydrogen",
+            10_000,
+            &[],
+        )
+        .expect("first");
+    let second = mgr
+        .select_for_request(
+            ModelFamily::Gemini,
+            HeaderStyle::Antigravity,
+            "gemini-4-hydrogen",
+            10_001,
+            &[],
+        )
+        .expect("second");
+    assert_eq!(
+        first.index, second.index,
+        "sticky cursor must not jump every call when pid_offset_enabled=true"
+    );
+
+    // Search URL validation and markdown link escaping.
+    let err = validate_search_urls(&["javascript:alert(1)".to_owned()]).expect_err("js blocked");
+    assert!(err.to_string().contains("scheme"));
+    let md = GoogleSearchOutput {
+        answer: "Answer".to_owned(),
+        citations: vec![SearchCitation {
+            title: "Evil [link]".to_owned(),
+            uri: "https://ex.com/(a)".to_owned(),
+        }],
+        web_search_queries: Vec::new(),
+        url_statuses: Vec::new(),
+    }
+    .to_markdown(None);
+    assert!(md.contains(r"[Evil \[link\]](https://ex.com/%28a%29)"));
+    let _unused: HashMap<String, usize> = HashMap::new();
+}

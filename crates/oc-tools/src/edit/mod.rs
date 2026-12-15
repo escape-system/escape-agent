@@ -12,6 +12,7 @@ mod tests;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::path::Path;
 
 use crate::read::MAX_FILE_BYTES;
 use crate::util;
@@ -87,132 +88,198 @@ impl Tool for EditTool {
         }
 
         let absolute = util::resolve(ctx, &path);
+        if crate::sandbox::is_protected_secret_path(&absolute) {
+            return Err(ToolError::new(format!(
+                "Access denied: tool `edit` may not modify protected credential artifact `{path}`."
+            )));
+        }
         let _file_guard = util::lock_file(&absolute).await;
-        reject_oversized(&absolute, &path)?;
-        let bytes = util::read_file_in(&ctx.directory, &absolute, &path)?;
-        let (source_bom, source) = util::decode_bytes(&bytes);
+        let directory = ctx.directory.clone();
 
-        // Strings that differ only in \r change line endings themselves and
-        // therefore apply to the LF view only when line endings are not the target.
-        let endings_only = old_string.replace('\r', "") == new_string.replace('\r', "");
-
-        let (spans, replacement, view_for_hint) = if endings_only {
-            (
-                find_occurrences(&source, &old_string),
-                new_string.clone(),
-                None,
+        tokio::task::spawn_blocking(move || {
+            execute_edit_sync(
+                &directory,
+                &absolute,
+                &path,
+                &old_string,
+                &new_string,
+                replace_all,
             )
-        } else {
-            let mut normalized_new = new_string.replace("\r\n", "\n");
-            let (view, map) = lf_view(&source);
-            let search = old_string.replace("\r\n", "\n");
-
-            let mut spans = find_occurrences(&source, &old_string);
-            if spans.is_empty() {
-                spans = find_occurrences(&view, &search)
-                    .into_iter()
-                    .map(|span| to_source(span, &map))
-                    .collect();
-            }
-            if spans.is_empty() {
-                spans = find_unicode(&view, &search)
-                    .into_iter()
-                    .map(|span| to_source(span, &map))
-                    .collect();
-            }
-            if spans.is_empty() {
-                spans = find_line_occurrences(&view, &search)
-                    .into_iter()
-                    .map(|span| to_source(span, &map))
-                    .collect();
-            }
-            if spans.is_empty()
-                && !replace_all
-                && let Some((indented_span, reindented_new)) =
-                    find_unique_indented_occurrence(&view, &search, &normalized_new)
-            {
-                spans = vec![to_source(indented_span, &map)];
-                normalized_new = reindented_new;
-            }
-            (spans, normalized_new, Some(view))
-        };
-
-        let matches = spans.len();
-        if matches == 0 {
-            if !replace_all
-                && let Some(ref view) = view_for_hint
-                && replacement.trim().len() >= 8
-                && find_occurrences(view, &replacement).len() == 1
-            {
-                let (_, source_body) = util::split_bom(&source);
-                let diff = crate::diff::file_diff(&path, source_body, source_body, "modified");
-                return Ok(ToolResult::new(
-                    Some(format!(
-                        "Edited {path} (0 replacements; target text is already present)"
-                    )),
-                    None,
-                    Some(json!({"files": [diff]})),
-                ));
-            }
-            let hint = if let Some(view) = view_for_hint.as_deref() {
-                closest_context_hint(view, &old_string, &path)
-            } else {
-                let (fallback_view, _) = lf_view(&source);
-                closest_context_hint(&fallback_view, &old_string, &path)
-            }
-            .unwrap_or_default();
-            return Err(ToolError::new(format!(
-                "Could not find oldString in {path}. It must match exactly, including whitespace and indentation.{hint}"
-            )));
-        }
-        if matches > 1 && !replace_all {
-            let line_summary = match_line_numbers(&source, &spans);
-            return Err(ToolError::new(format!(
-                "Found {matches} matches for oldString{line_summary}, but expected exactly one. {UNAMBIGUOUS_HINT}"
-            )));
-        }
-
-        let file_ending = util::line_ending(&source, "\n");
-        let selected: Vec<Span> = if replace_all { spans } else { vec![spans[0]] };
-
-        let mut result = source.clone();
-        for span in selected.iter().rev() {
-            let region = &source[span.start..span.end];
-            let text = if endings_only {
-                replacement.clone()
-            } else {
-                let fallback = util::line_ending(region, &file_ending);
-                util::with_region_endings(region, &replacement, &fallback)
-            };
-            result.replace_range(span.start..span.end, &text);
-        }
-
-        if result == source {
-            return Err(ToolError::new(if endings_only {
-                format!("No changes to apply: {path} already has those line endings.")
-            } else {
-                format!(
-                    "No changes to apply: the edit leaves {path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString."
-                )
-            }));
-        }
-
-        let replacement_bom = result.starts_with(util::BOM);
-        let (_, result_text) = util::split_bom(&result);
-        let bom = source_bom || replacement_bom;
-        let output_bytes = util::join_bom(result_text, bom).into_bytes();
-        util::atomic_write(&absolute, &output_bytes)
-            .map_err(|error| ToolError::new(format!("Unable to edit {path}: {error}")))?;
-
-        let diff = crate::diff::file_diff(&path, &source, result_text, "modified");
-        let content = format!(
-            "Edited {path} ({matches} replacement{})",
-            if matches == 1 { "" } else { "s" }
-        );
-        Ok(ToolResult::new(
-            Some(content),
-            None,
-            Some(json!({"files": [diff]})),
-        ))
+        })
+        .await
+        .map_err(|error| ToolError::new(format!("Edit task failed: {error}")))?
     }
+}
+
+fn shared_context_matches_edit(old_lf: &str, new_lf: &str) -> bool {
+    let old_lines: Vec<&str> = old_lf
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let new_lines: Vec<&str> = new_lf
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if old_lines.iter().any(|ol| {
+        ol.len() >= 6
+            && !matches!(*ol, "};" | "});" | "]," | "}," | "else {" | "} else {")
+            && new_lines.contains(ol)
+    }) {
+        return true;
+    }
+    if old_lines.len() <= 2 && new_lines.len() <= 2 {
+        let a = old_lf.trim().as_bytes();
+        let b = new_lf.trim().as_bytes();
+        let min_len = a.len().min(b.len());
+        let mut prefix = 0;
+        while prefix < min_len && a[prefix] == b[prefix] {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while prefix + suffix < min_len && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix] {
+            suffix += 1;
+        }
+        return prefix + suffix >= 6 && (prefix + suffix) * 2 >= min_len;
+    }
+    false
+}
+
+#[allow(clippy::too_many_lines)] // Single synchronous read-match-atomic-write flow on blocking pool.
+fn execute_edit_sync(
+    directory: &Path,
+    absolute: &Path,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<ToolResult, ToolError> {
+    reject_oversized(absolute, path)?;
+    let bytes = util::read_file_in(directory, absolute, path)?;
+    let (source_bom, source) = util::decode_bytes(&bytes);
+
+    // Strings that differ only in \r change line endings themselves and
+    // therefore apply to the LF view only when line endings are not the target.
+    let endings_only = old_string.replace('\r', "") == new_string.replace('\r', "");
+    let search_lf = old_string.replace("\r\n", "\n");
+
+    let (spans, replacement, view_for_hint) = if endings_only {
+        (
+            find_occurrences(&source, old_string),
+            new_string.to_owned(),
+            None,
+        )
+    } else {
+        let mut normalized_new = new_string.replace("\r\n", "\n");
+        let (view, map) = lf_view(&source);
+
+        let mut spans = find_occurrences(&source, old_string);
+        if spans.is_empty() {
+            spans = find_occurrences(&view, &search_lf)
+                .into_iter()
+                .map(|span| to_source(span, &map))
+                .collect();
+        }
+        if spans.is_empty() {
+            spans = find_unicode(&view, &search_lf)
+                .into_iter()
+                .map(|span| to_source(span, &map))
+                .collect();
+        }
+        if spans.is_empty() {
+            spans = find_line_occurrences(&view, &search_lf)
+                .into_iter()
+                .map(|span| to_source(span, &map))
+                .collect();
+        }
+        if spans.is_empty()
+            && !replace_all
+            && let Some((indented_span, reindented_new)) =
+                find_unique_indented_occurrence(&view, &search_lf, &normalized_new)
+        {
+            spans = vec![to_source(indented_span, &map)];
+            normalized_new = reindented_new;
+        }
+        (spans, normalized_new, Some(view))
+    };
+
+    let matches = spans.len();
+    if matches == 0 {
+        if !replace_all
+            && let Some(ref view) = view_for_hint
+            && replacement.trim().len() >= 8
+            && shared_context_matches_edit(&search_lf, &replacement)
+            && find_occurrences(view, &replacement).len() == 1
+        {
+            let (_, source_body) = util::split_bom(&source);
+            let diff = crate::diff::file_diff(path, source_body, source_body, "modified");
+            return Ok(ToolResult::new(
+                Some(format!(
+                    "Edited {path} (0 replacements; target text is already present)"
+                )),
+                None,
+                Some(json!({"files": [diff]})),
+            ));
+        }
+        let hint = if let Some(view) = view_for_hint.as_deref() {
+            closest_context_hint(view, old_string, path)
+        } else {
+            let (fallback_view, _) = lf_view(&source);
+            closest_context_hint(&fallback_view, old_string, path)
+        }
+        .unwrap_or_default();
+        return Err(ToolError::new(format!(
+            "Could not find oldString in {path}. It must match exactly, including whitespace and indentation.{hint}"
+        )));
+    }
+    if matches > 1 && !replace_all {
+        let line_summary = match_line_numbers(&source, &spans);
+        return Err(ToolError::new(format!(
+            "Found {matches} matches for oldString{line_summary}, but expected exactly one. {UNAMBIGUOUS_HINT}"
+        )));
+    }
+
+    let file_ending = util::line_ending(&source, "\n");
+    let selected: Vec<Span> = if replace_all { spans } else { vec![spans[0]] };
+
+    let mut result = source.clone();
+    for span in selected.iter().rev() {
+        let region = &source[span.start..span.end];
+        let text = if endings_only {
+            replacement.clone()
+        } else {
+            let fallback = util::line_ending(region, &file_ending);
+            util::with_region_endings(region, &replacement, &fallback)
+        };
+        result.replace_range(span.start..span.end, &text);
+    }
+
+    if result == source {
+        return Err(ToolError::new(if endings_only {
+            format!("No changes to apply: {path} already has those line endings.")
+        } else {
+            format!(
+                "No changes to apply: the edit leaves {path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString."
+            )
+        }));
+    }
+
+    let replacement_bom = result.starts_with(util::BOM);
+    let (_, result_text) = util::split_bom(&result);
+    let bom = source_bom || replacement_bom;
+    let output_bytes = util::join_bom(result_text, bom).into_bytes();
+    util::atomic_write(absolute, &output_bytes)
+        .map_err(|error| ToolError::new(format!("Unable to edit {path}: {error}")))?;
+
+    let diff = crate::diff::file_diff(path, &source, result_text, "modified");
+    let content = format!(
+        "Edited {path} ({matches} replacement{})",
+        if matches == 1 { "" } else { "s" }
+    );
+    Ok(ToolResult::new(
+        Some(content),
+        None,
+        Some(json!({"files": [diff]})),
+    ))
 }

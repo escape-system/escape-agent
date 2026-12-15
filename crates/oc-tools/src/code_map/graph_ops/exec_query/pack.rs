@@ -53,7 +53,8 @@ fn filter_communities_xml(xml: &str, filter: &str) -> Option<String> {
     }
     (!kept.is_empty()).then(|| {
         format!(
-            "<communities filter=\"{filter}\">\n{}\n</communities>",
+            "<communities filter=\"{}\">\n{}\n</communities>",
+            crate::code_map::files::xml_attr(filter),
             kept.join("\n")
         )
     })

@@ -9,7 +9,7 @@ use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
 
@@ -27,7 +27,7 @@ type CallbackReceiver = oneshot::Receiver<std::result::Result<OAuthCallbackCaptu
 
 #[derive(Clone)]
 struct CallbackAppState {
-    expected_state: Option<String>,
+    expected_state: Arc<OnceLock<String>>,
     tx: Arc<Mutex<Option<CallbackSender>>>,
 }
 
@@ -62,6 +62,7 @@ pub fn is_remote_environment() -> bool {
 #[derive(Debug)]
 pub struct LoopbackOAuthListener {
     addr: SocketAddr,
+    expected_state: Arc<OnceLock<String>>,
     rx: CallbackReceiver,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
@@ -90,8 +91,12 @@ impl LoopbackOAuthListener {
 
         let (result_tx, result_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let expected_lock = Arc::new(OnceLock::new());
+        if let Some(state_val) = expected_state {
+            let _ = expected_lock.set(state_val);
+        }
         let state = CallbackAppState {
-            expected_state,
+            expected_state: Arc::clone(&expected_lock),
             tx: Arc::new(Mutex::new(Some(result_tx))),
         };
 
@@ -108,9 +113,15 @@ impl LoopbackOAuthListener {
 
         Ok(Self {
             addr: local_addr,
+            expected_state: expected_lock,
             rx: result_rx,
             shutdown_tx: Some(shutdown_tx),
         })
+    }
+
+    /// Sets the expected OAuth `state` after binding an ephemeral/custom port.
+    pub fn set_expected_state(&self, expected_state: impl Into<String>) {
+        let _ = self.expected_state.set(expected_state.into());
     }
 
     /// Actual bound socket address.
@@ -187,7 +198,7 @@ async fn handle_callback(
     };
 
     let got_state = params.get("state").cloned();
-    if let Some(ref expected) = state.expected_state
+    if let Some(expected) = state.expected_state.get()
         && got_state.as_deref() != Some(expected.as_str())
     {
         if let Some(tx) = state.tx.lock().await.take() {

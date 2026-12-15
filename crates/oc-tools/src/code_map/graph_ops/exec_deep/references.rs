@@ -294,7 +294,14 @@ impl CodeMapTool {
             return Ok(hit);
         }
 
-        let res = Self::execute_references_native(ctx, target_path, query, limit)?;
+        let ctx_owned = ctx.clone();
+        let target_owned = target_path.to_path_buf();
+        let query_owned = query.to_owned();
+        let res = tokio::task::spawn_blocking(move || {
+            Self::execute_references_native(&ctx_owned, &target_owned, &query_owned, limit)
+        })
+        .await
+        .map_err(|e| ToolError::new(format!("References task failed: {e}")))??;
         let mut out = res.output.unwrap_or_default();
         let mut metadata = res
             .metadata

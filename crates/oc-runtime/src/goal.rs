@@ -234,13 +234,6 @@ impl Tool for GoalUpdateTool {
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::new("stored goal has no id"))?
             .to_owned();
-        let (_, unverified) = self.runtime.collect_tree_goal_linkage(&root).await;
-        if !unverified.is_empty() {
-            return Err(ToolError::new(format!(
-                "VerificationRequiredError: cannot complete goal `{id}` while unverified code changes or failed checks remain: {}. Run passing tests/checks (or delegate via `foreman`/`job`) before calling `goal_complete`.",
-                unverified.join(", ")
-            )));
-        }
 
         let patch = GoalPatch {
             last_progress: progress.as_ref().map(|_| now_millis()),
@@ -334,12 +327,11 @@ impl Tool for GoalCompleteTool {
                 unverified.join(", ")
             )));
         }
-        let rounds = goal
-            .get("rounds")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            .saturating_add(1);
-        let rounds = u32::try_from(rounds).unwrap_or(u32::MAX);
+        if self.runtime.observer_host().is_none() {
+            return Err(ToolError::new(
+                "observer is not configured; cannot run a goal check",
+            ));
+        }
 
         let mut merged = string_list(goal.get("evidence"));
         for item in evidence {
@@ -356,7 +348,6 @@ impl Tool for GoalCompleteTool {
             .update_goal(
                 &id,
                 GoalPatch {
-                    rounds: Some(rounds),
                     evidence: Some(merged),
                     ..GoalPatch::default()
                 },

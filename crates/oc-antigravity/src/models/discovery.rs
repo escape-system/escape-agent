@@ -44,19 +44,16 @@ pub fn load_discovered_models(path: &Path) -> Result<DiscoveredModelCache> {
     Ok(serde_json::from_str(&raw)?)
 }
 
-/// Persist discovered model cache atomically.
+/// Persist discovered model cache atomically with private permissions (`0o600` on Unix).
 pub fn save_discovered_models(path: &Path, cache: &DiscoveredModelCache) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(cache)?)?;
-    std::fs::rename(&tmp, path)?;
+    let payload = serde_json::to_string_pretty(cache)?;
+    crate::storage::write_private_atomic(path, payload.as_bytes())?;
     Ok(())
 }
 
 pub(super) fn insert_discovered_models(map: &mut Map<String, Value>, cache: &DiscoveredModelCache) {
     let mut tiered_groups: BTreeMap<String, Vec<(&str, &DiscoveredModelInfo)>> = BTreeMap::new();
+    let mut best_limits: BTreeMap<String, (Option<u64>, Option<u64>)> = BTreeMap::new();
 
     for (raw_id, info) in &cache.models {
         if is_skipped_discovered_id(raw_id) {
@@ -64,10 +61,7 @@ pub(super) fn insert_discovered_models(map: &mut Map<String, Value>, cache: &Dis
         }
         let catalog_id = catalog_id_for_raw(raw_id);
         if map.contains_key(&catalog_id) {
-            // A built-in spec is only the cold-start floor: Cloud Code's live
-            // limits win, so a context window it shrinks or grows never stays
-            // frozen at the compiled-in number.
-            apply_live_limits(map, &catalog_id, info);
+            record_max_limits(&mut best_limits, &catalog_id, info);
             continue;
         }
         if map.contains_key(raw_id) {
@@ -76,7 +70,7 @@ pub(super) fn insert_discovered_models(map: &mut Map<String, Value>, cache: &Dis
         if let Some((base, tier)) = split_tier_suffix(raw_id) {
             let base_catalog_id = catalog_id_for_raw(base);
             if map.contains_key(&base_catalog_id) {
-                apply_live_limits(map, &base_catalog_id, info);
+                record_max_limits(&mut best_limits, &base_catalog_id, info);
                 continue;
             }
             if map.contains_key(base) || is_legacy_gemini3_tier(base) {
@@ -91,6 +85,10 @@ pub(super) fn insert_discovered_models(map: &mut Map<String, Value>, cache: &Dis
         insert_single_discovered_model(map, &catalog_id, raw_id, info);
     }
 
+    for (catalog_id, (max_ctx, max_out)) in best_limits {
+        apply_live_limit_values(map, &catalog_id, max_ctx, max_out);
+    }
+
     for (base, entries) in tiered_groups {
         if entries.len() >= 2 || base.starts_with("gemini-") || base.starts_with("claude-") {
             insert_tiered_discovered_group(map, &base, &entries);
@@ -101,10 +99,30 @@ pub(super) fn insert_discovered_models(map: &mut Map<String, Value>, cache: &Dis
     }
 }
 
+fn record_max_limits(
+    best_limits: &mut BTreeMap<String, (Option<u64>, Option<u64>)>,
+    catalog_id: &str,
+    info: &DiscoveredModelInfo,
+) {
+    let entry = best_limits
+        .entry(catalog_id.to_owned())
+        .or_insert((None, None));
+    if let Some(ctx) = info.max_tokens.filter(|v| *v > 0) {
+        entry.0 = Some(entry.0.map_or(ctx, |cur| cur.max(ctx)));
+    }
+    if let Some(out) = info.max_output_tokens.filter(|v| *v > 0) {
+        entry.1 = Some(entry.1.map_or(out, |cur| cur.max(out)));
+    }
+}
+
 /// Overwrite a built-in entry's `limit.context` / `limit.output` with the
-/// non-zero values Cloud Code reported. Absent or zero live values keep the
-/// built-in number; nothing is invented.
-fn apply_live_limits(map: &mut Map<String, Value>, catalog_id: &str, info: &DiscoveredModelInfo) {
+/// maximum non-zero values Cloud Code reported across its variants.
+fn apply_live_limit_values(
+    map: &mut Map<String, Value>,
+    catalog_id: &str,
+    max_ctx: Option<u64>,
+    max_out: Option<u64>,
+) {
     let Some(limit) = map
         .get_mut(catalog_id)
         .and_then(|entry| entry.get_mut("limit"))
@@ -112,10 +130,10 @@ fn apply_live_limits(map: &mut Map<String, Value>, catalog_id: &str, info: &Disc
     else {
         return;
     };
-    if let Some(context) = info.max_tokens.filter(|value| *value > 0) {
+    if let Some(context) = max_ctx {
         limit.insert("context".to_owned(), json!(context));
     }
-    if let Some(output) = info.max_output_tokens.filter(|value| *value > 0) {
+    if let Some(output) = max_out {
         limit.insert("output".to_owned(), json!(output));
     }
 }

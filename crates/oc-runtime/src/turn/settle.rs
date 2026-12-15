@@ -35,7 +35,6 @@ impl Runtime {
         );
         match &outcome {
             ExecutionOutcome::Failed(error) => {
-                self.note_observer_execution(session, true).await;
                 if !terminal.outcome_published()
                     && !terminal.idle_published()
                     && self
@@ -43,10 +42,12 @@ impl Runtime {
                         .await
                         .is_some()
                 {
+                    self.clear_background_request(session);
                     terminal.mark_idle();
                     terminal.mark_outcome();
                     return Ok(());
                 }
+                self.note_observer_execution(session, true).await;
                 self.clear_retry_state(session);
             }
             ExecutionOutcome::Interrupted(_) => {

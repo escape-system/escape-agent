@@ -109,14 +109,13 @@ impl BusObserverNotifier {
         reason: &str,
         goal: &GoalSnapshot,
     ) {
-        // `GoalPatch` has no columns for `wait_until_ms` / `wait_started_ms`;
-        // those clocks stay engine-only (see `StoreGoalStore::save`).
         let patch = GoalPatch {
             status: Some(status.to_owned()),
             rounds: Some(goal.rounds),
             stalls: Some(goal.stalls),
             last_progress: Some(goal.last_progress_ms),
             evidence: Some(goal.evidence.clone()),
+            ..GoalPatch::default()
         };
         let payload = json!({
             "rootID": root_id,

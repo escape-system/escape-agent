@@ -55,6 +55,16 @@ pub(super) const BUILTIN_SPECS: &[BuiltinSpec] = &[
         variants: VariantPreset::Effort(&["low", "medium", "high"]),
     },
     BuiltinSpec {
+        id: "antigravity-gemini-4-carbon",
+        name: "Gemini 4 Carbon (Antigravity)",
+        family: "gemini",
+        context: 1_048_576,
+        output: 65_536,
+        base_url: ANTIGRAVITY_ENDPOINT_DAILY,
+        release_date: "2026-11-01",
+        variants: VariantPreset::Effort(&["low", "medium", "high"]),
+    },
+    BuiltinSpec {
         id: "antigravity-gemini-3.8-flash",
         name: "Gemini 3.8 Flash (Antigravity)",
         family: "gemini",
@@ -72,7 +82,7 @@ pub(super) const BUILTIN_SPECS: &[BuiltinSpec] = &[
         output: 65_536,
         base_url: ANTIGRAVITY_ENDPOINT_DAILY,
         release_date: "2026-07-21",
-        variants: VariantPreset::None,
+        variants: VariantPreset::Effort(&["extra-low", "low", "medium", "high"]),
     },
     BuiltinSpec {
         id: "antigravity-claude-opus-5-5",

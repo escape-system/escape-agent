@@ -76,16 +76,33 @@ impl CompactionLevel {
         }
     }
 
+    /// Context-window-bounded variant of [`Self::keep_tokens`], preventing
+    /// `Light` from expanding `keep_tokens` beyond a small model's trigger/window ceiling.
+    #[must_use]
+    pub fn keep_tokens_for_window(self, configured: u64, max_budget: u64) -> u64 {
+        self.keep_tokens(configured).min(max_budget)
+    }
+
+    /// Parse a single explicit grade token (`1..=4`, `l1..=l4`, or canonical
+    /// `light|standard|deep|full`), plus optional English aliases when `allow_aliases` is true.
+    fn parse_token_with_aliases(raw: &str, allow_aliases: bool) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "l1" | "light" => Some(Self::Light),
+            "2" | "l2" | "standard" => Some(Self::Standard),
+            "3" | "l3" | "deep" => Some(Self::Deep),
+            "4" | "l4" | "full" => Some(Self::Full),
+            "soft" | "micro" if allow_aliases => Some(Self::Light),
+            "normal" | "default" | "medium" if allow_aliases => Some(Self::Standard),
+            "high" | "aggressive" | "hard" if allow_aliases => Some(Self::Deep),
+            "max" | "clean" | "reset" if allow_aliases => Some(Self::Full),
+            _ => None,
+        }
+    }
+
     /// Parse a single grade token (`1..=4` or named alias like `light`, `standard`, `deep`, `full`).
     #[must_use]
     pub fn parse_token(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "1" | "l1" | "light" | "soft" | "micro" => Some(Self::Light),
-            "2" | "l2" | "standard" | "normal" | "default" | "medium" => Some(Self::Standard),
-            "3" | "l3" | "deep" | "high" | "aggressive" | "hard" => Some(Self::Deep),
-            "4" | "l4" | "full" | "max" | "clean" | "reset" => Some(Self::Full),
-            _ => None,
-        }
+        Self::parse_token_with_aliases(raw, true)
     }
 
     /// Parse a grade from a JSON wire value (integer `1..=4` or keyword string).
@@ -114,7 +131,10 @@ impl CompactionLevel {
         let split_at = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
         let first = &trimmed[..split_at];
         let rest = trimmed[split_at..].trim();
-        if let Some(level) = Self::parse_token(first) {
+        // When a focus note follows the command, only accept unambiguous grade
+        // numbers (`1..=4`, `l1..=l4`) or canonical names (`light|standard|deep|full`)
+        // so English prose like `/compact clean up errors` is not misparsed as `Full`.
+        if let Some(level) = Self::parse_token_with_aliases(first, rest.is_empty()) {
             return CompactionCommandArgs {
                 level,
                 explicit_level: true,

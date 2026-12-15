@@ -301,9 +301,32 @@ impl RuntimeError {
     /// Wire error used by assistant messages and terminal execution events.
     #[must_use]
     pub fn structured(&self) -> StructuredError {
+        let mut status: Option<u16> = None;
+        let mut retry_after_ms: Option<i64> = None;
         let kind = match self {
             Self::Store(_) | Self::Task(_) => "InternalError",
-            Self::Llm(_) => "ProviderError",
+            Self::Llm(err) => {
+                use oc_llm::LlmError;
+                match err {
+                    LlmError::Http {
+                        status: code,
+                        retry_after_ms: retry_ms,
+                        ..
+                    } => {
+                        status = Some(*code);
+                        retry_after_ms = retry_ms.and_then(|ms| i64::try_from(ms).ok());
+                        "ProviderError"
+                    }
+                    LlmError::Failure { message, .. } => {
+                        status = parse_embedded_http_status(message);
+                        "ProviderError"
+                    }
+                    LlmError::UnknownProvider { .. }
+                    | LlmError::UnknownModel { .. }
+                    | LlmError::UnknownVariant { .. } => "ModelNotFoundError",
+                    _ => "ProviderError",
+                }
+            }
             Self::Config(_) => "ConfigError",
             Self::SessionNotFound(_) | Self::InvalidSession(_) => "NotFoundError",
             Self::AgentNotFound(_) => "AgentNotFoundError",
@@ -311,6 +334,19 @@ impl RuntimeError {
             Self::Cancelled | Self::Shutdown => "MessageAbortedError",
             Self::Timeout(_) => "TimeoutError",
         };
-        StructuredError::new(kind, self.to_string())
+        let mut out = StructuredError::new(kind, self.to_string());
+        out.status = status;
+        out.retry_after_ms = retry_after_ms;
+        out
+    }
+}
+
+fn parse_embedded_http_status(message: &str) -> Option<u16> {
+    let rest = message.strip_prefix("HTTP ")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.len() == 3 {
+        digits.parse::<u16>().ok()
+    } else {
+        None
     }
 }

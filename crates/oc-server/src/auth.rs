@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN, WWW_AUTHENTICATE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN, REFERER, WWW_AUTHENTICATE};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
@@ -94,6 +94,17 @@ pub async fn host_guard(State(state): State<AppState>, req: Request, next: Next)
             );
             return error.respond();
         }
+    }
+    if state.password().is_none()
+        && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+        && !loopback_csrf_allowed(&req, state.cors_origins())
+    {
+        return oc_types::ApiError::new(
+            StatusCode::FORBIDDEN.as_u16(),
+            "ForbiddenError",
+            "Cross-origin state-mutating request rejected",
+        )
+        .respond();
     }
     next.run(req).await
 }
@@ -212,6 +223,49 @@ fn same_origin(req: &Request) -> bool {
         return false;
     };
     origin_url_matches_host(&origin, host_name, host_port)
+}
+
+fn loopback_csrf_allowed(req: &Request, extra_origins: &[String]) -> bool {
+    if req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
+    {
+        return false;
+    }
+    let header_value = req
+        .headers()
+        .get(ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.headers().get(REFERER).and_then(|v| v.to_str().ok()));
+    let Some(raw) = header_value else {
+        return true;
+    };
+    if raw == "oc://renderer"
+        || raw == "tauri://localhost"
+        || extra_origins.iter().any(|allowed| allowed == raw)
+    {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    let is_local_loopback = parsed.scheme() == "http"
+        && parsed.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host == "127.0.0.1"
+                || host == "[::1]"
+                || host == "::1"
+        });
+    if is_local_loopback {
+        return true;
+    }
+    let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let (host_name, host_port) = split_host(host);
+    origin_url_matches_host(&parsed, host_name, host_port)
 }
 
 fn origin_url_matches_host(origin: &url::Url, host_name: &str, host_port: Option<u16>) -> bool {

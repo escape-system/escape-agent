@@ -19,9 +19,12 @@ mod outcome;
 mod run;
 mod spill;
 
+pub(in crate::turn) use outcome::{
+    redact_metadata, redact_structured_error, tool_content_with_limit,
+};
 use outcome::{settle_flight_strip, settle_open};
-pub(in crate::turn) use run::build_shell_run_config;
 use run::run_tool;
+pub(in crate::turn) use run::{build_shell_run_config, record_tree_verification_for_tool};
 
 #[cfg(test)]
 use oc_types::message::ToolContent;
@@ -174,12 +177,62 @@ impl EagerToolBatch {
         drained
     }
 
-    pub(in crate::turn) async fn abort_only(&mut self, reason: InterruptReason) {
+    pub(in crate::turn) async fn abort_only(
+        &mut self,
+        runtime: &Runtime,
+        calls: &[PendingToolCall],
+        reason: InterruptReason,
+    ) {
+        let mut child_sessions = HashSet::<String>::new();
+        for (_, _, meta) in self.drain_progress() {
+            if let Some(sid) = meta.get("sessionID").and_then(Value::as_str) {
+                child_sessions.insert(sid.to_owned());
+            }
+        }
+        while let Some(joined) = self.set.try_join_next() {
+            if let Ok((index, outcome)) = joined {
+                if let Some(sid) = outcome_session_id(&outcome) {
+                    child_sessions.insert(sid);
+                }
+                settle_flight_strip(
+                    self.observer.as_deref(),
+                    &self.root_id,
+                    calls.first().map(|_| "").unwrap_or_default(),
+                    "",
+                    self.depth,
+                    calls,
+                    &self.open,
+                    index,
+                    &outcome,
+                );
+            }
+        }
         self.eager_cancel.cancel(reason);
         self.set.abort_all();
-        while self.set.join_next().await.is_some() {}
+        while let Some(joined) = self.set.join_next().await {
+            if let Ok((_index, outcome)) = joined
+                && let Some(sid) = outcome_session_id(&outcome)
+            {
+                child_sessions.insert(sid);
+            }
+        }
+        for child_sid in child_sessions {
+            let _ = runtime.interrupt_with_reason(&child_sid, reason).await;
+        }
         settle_open(self.observer.as_deref(), &self.open, "cancelled");
     }
+}
+
+fn outcome_session_id(outcome: &ToolOutcome) -> Option<String> {
+    let meta = match outcome {
+        ToolOutcome::Completed { metadata, .. } | ToolOutcome::Failed { metadata, .. } => {
+            metadata.as_ref()
+        }
+        ToolOutcome::Cancelled => None,
+    }?;
+    meta.get("sessionID")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -324,7 +377,7 @@ impl Runtime {
         Ok(())
     }
 }
-pub(super) fn strip_expectation(
+pub(in crate::turn) fn strip_expectation(
     tool: &str,
     input: Value,
 ) -> (

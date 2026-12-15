@@ -11,9 +11,13 @@ use oc_jobs::{
     SplitRequest, classify,
 };
 use oc_store::{Delivery, NewInbox};
+use oc_subagents::{Policy, Role};
 use oc_tools::{Tool, ToolContext, ToolError, ToolResult, util};
 use oc_types::MessageId;
 use serde_json::{Value, json};
+
+use crate::subagent::settings::settings_for_session;
+use crate::subagent::tree::{load_info, load_node, load_tree, message_error, runtime_error};
 
 use super::{DEFAULT_TIMEOUT_MS, NO_TIMEOUT, clamp_priority, optional_i64};
 
@@ -95,6 +99,78 @@ impl JobTool {
             .jobs()
             .ok_or_else(|| ToolError::new("The job conveyor service is not available."))
     }
+
+    async fn ensure_session_in_tree(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+    ) -> Result<(), ToolError> {
+        if target_id == caller_id {
+            return Ok(());
+        }
+        let exists = self
+            .runtime
+            .inner
+            .config
+            .store
+            .get_session(target_id)
+            .await
+            .map_err(|error| ToolError::new(format!("StoreError: {error}")))?
+            .is_some();
+        if !exists {
+            return Err(ToolError::new(format!(
+                "SessionNotFoundError: session `{target_id}` does not exist"
+            )));
+        }
+        let caller_root = self.runtime.session_root_id(caller_id).await;
+        let target_root = self.runtime.session_root_id(target_id).await;
+        if caller_root != target_root {
+            return Err(ToolError::new(format!(
+                "PermissionDeniedError: session `{target_id}` is outside this session tree"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn authorize_job_access(&self, caller_id: &str, job: &Job) -> Result<(), ToolError> {
+        let Some(owner) = job.owner_session.as_deref() else {
+            let caller = load_node(&self.runtime, caller_id).await?;
+            if caller.depth == 0 || caller.role == Role::Coordinator {
+                return Ok(());
+            }
+            return Err(ToolError::new(format!(
+                "PermissionDeniedError: worker session `{caller_id}` may not access unowned job `{}`",
+                job.id
+            )));
+        };
+        self.ensure_session_in_tree(caller_id, owner).await
+    }
+
+    async fn load_authorized_job(
+        &self,
+        jobs: &JobService,
+        caller_id: &str,
+        job_id: &str,
+    ) -> Result<Job, ToolError> {
+        let job = jobs
+            .job(job_id)
+            .await
+            .ok_or_else(|| ToolError::new(format!("unknown job `{job_id}`")))?;
+        self.authorize_job_access(caller_id, &job).await?;
+        Ok(job)
+    }
+
+    async fn authorize_depends_on(
+        &self,
+        jobs: &JobService,
+        caller_id: &str,
+        depends_on: &[String],
+    ) -> Result<(), ToolError> {
+        for dep_id in depends_on {
+            self.load_authorized_job(jobs, caller_id, dep_id).await?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -116,16 +192,16 @@ impl Tool for JobTool {
         match action.as_str() {
             "queue" => self.queue(ctx, &input).await,
             "schedule" => self.schedule(ctx, &input).await,
-            "order" => self.order(&input).await,
-            "hold" => self.hold(&input).await,
-            "release" => self.release(&input).await,
+            "order" => self.order(ctx, &input).await,
+            "hold" => self.hold(ctx, &input).await,
+            "release" => self.release(ctx, &input).await,
             "merge" => self.merge(ctx, &input).await,
-            "split" => self.split(&input).await,
-            "status" | "list" => self.status(&input).await,
-            "wait" => self.wait(&input).await,
-            "cancel" => self.cancel(&input).await,
+            "split" => self.split(ctx, &input).await,
+            "status" | "list" => self.status(ctx, &input).await,
+            "wait" => self.wait(ctx, &input).await,
+            "cancel" => self.cancel(ctx, &input).await,
             "restart" => self.restart(ctx, &input).await,
-            "notify" => self.notify(&input).await,
+            "notify" => self.notify(ctx, &input).await,
             other => Err(ToolError::new(format!(
                 "Invalid arguments: unknown job action `{other}`"
             ))),
@@ -142,10 +218,23 @@ impl JobTool {
         }
         let cwd = resolve_cwd(ctx, input)?;
         let priority = clamp_priority(optional_i64(input, "priority")?.unwrap_or(0));
-        let owner = util::optional_string(input, "owner")?.or_else(|| Some(ctx.session_id.clone()));
+        let owner_override =
+            util::optional_string(input, "owner")?.filter(|s| !s.trim().is_empty());
+        if let Some(ref target) = owner_override {
+            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+        }
+        let owner = owner_override.or_else(|| Some(ctx.session_id.clone()));
+        let notify_target =
+            util::optional_string(input, "session_id")?.filter(|s| !s.trim().is_empty());
+        if let Some(ref target) = notify_target {
+            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+        }
+        let notify_session_id = notify_target.or_else(|| owner.clone());
         let notify_on_finish = util::optional_bool(input, "notify")?.unwrap_or(true);
         let hold = util::optional_bool(input, "hold")?.unwrap_or(false);
         let depends_on = string_array(input, "depends_on")?;
+        self.authorize_depends_on(&jobs, &ctx.session_id, &depends_on)
+            .await?;
         let lane =
             match util::optional_string(input, "lane")?.filter(|lane| !lane.trim().is_empty()) {
                 Some(lane) => lane,
@@ -171,8 +260,8 @@ impl JobTool {
                     command,
                     cwd,
                     priority,
-                    owner_session: owner.clone(),
-                    notify_session_id: util::optional_string(input, "session_id")?.or(owner),
+                    owner_session: owner,
+                    notify_session_id,
                     notify_on_finish,
                     prompt: None,
                     reason: util::optional_string(input, "reason")?,
@@ -225,11 +314,22 @@ impl JobTool {
                 |c| classify(c, &cwd).map_or_else(|| "default".to_owned(), |r| r.lane),
             ),
         };
-        let owner = util::optional_string(input, "owner")?.or_else(|| Some(ctx.session_id.clone()));
-        let notify_session_id =
-            util::optional_string(input, "session_id")?.or_else(|| owner.clone());
+        let owner_override =
+            util::optional_string(input, "owner")?.filter(|s| !s.trim().is_empty());
+        if let Some(ref target) = owner_override {
+            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+        }
+        let owner = owner_override.or_else(|| Some(ctx.session_id.clone()));
+        let notify_target =
+            util::optional_string(input, "session_id")?.filter(|s| !s.trim().is_empty());
+        if let Some(ref target) = notify_target {
+            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+        }
+        let notify_session_id = notify_target.or_else(|| owner.clone());
         let schedule = parse_schedule_spec(input)?;
         let depends_on = string_array(input, "depends_on")?;
+        self.authorize_depends_on(&jobs, &ctx.session_id, &depends_on)
+            .await?;
         if schedule.is_none() && depends_on.is_empty() {
             return Err(ToolError::new(
                 "Invalid arguments: `schedule` requires a timer (`delay_ms`/`at_ms`/`every_ms`/`cron`) or `depends_on`",
@@ -261,9 +361,11 @@ impl JobTool {
         Ok(ok_json(json!({ "id": id, "job": job })))
     }
 
-    async fn order(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn order(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let id = target_job_id(input)?;
+        self.load_authorized_job(&jobs, &ctx.session_id, &id)
+            .await?;
         let priority = optional_i64(input, "priority")?.ok_or_else(|| {
             ToolError::new("Invalid arguments: missing required argument `priority`")
         })?;
@@ -273,9 +375,11 @@ impl JobTool {
         Ok(ok_json(json!({ "jobId": id, "priority": priority })))
     }
 
-    async fn hold(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn hold(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let id = target_job_id(input)?;
+        self.load_authorized_job(&jobs, &ctx.session_id, &id)
+            .await?;
         let job = jobs
             .hold(&id)
             .await
@@ -283,9 +387,11 @@ impl JobTool {
         Ok(ok_json(json!({ "job": job })))
     }
 
-    async fn release(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn release(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let id = target_job_id(input)?;
+        self.load_authorized_job(&jobs, &ctx.session_id, &id)
+            .await?;
         let job = jobs
             .release(&id)
             .await
@@ -296,18 +402,32 @@ impl JobTool {
     async fn merge(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let job_ids = string_array(input, "job_ids")?;
+        for job_id in &job_ids {
+            self.load_authorized_job(&jobs, &ctx.session_id, job_id)
+                .await?;
+        }
         let command = util::optional_string(input, "command")?;
         if let Some(cmd) = &command
             && let Err(reason) = oc_tools::shell_guard::check_shell_command(cmd)
         {
             return Err(ToolError::new(reason));
         }
+        let separator = util::optional_string(input, "separator")?;
+        if let Some(sep) = separator.as_deref() {
+            if let Err(reason) = oc_tools::shell_guard::check_shell_command(sep) {
+                return Err(ToolError::new(reason));
+            }
+            let sample = format!("echo ok {sep} echo ok");
+            if let Err(reason) = oc_tools::shell_guard::check_shell_command(&sample) {
+                return Err(ToolError::new(reason));
+            }
+        }
         let priority = optional_i64(input, "priority")?.map(clamp_priority);
         let merged = jobs
             .merge_jobs(MergeRequest {
                 job_ids,
                 command,
-                separator: util::optional_string(input, "separator")?,
+                separator,
                 priority,
                 owner_session: Some(ctx.session_id.clone()),
                 label: util::optional_string(input, "label")?,
@@ -318,9 +438,11 @@ impl JobTool {
         Ok(ok_json(json!({ "job": merged })))
     }
 
-    async fn split(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn split(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let job_id = target_job_id(input)?;
+        self.load_authorized_job(&jobs, &ctx.session_id, &job_id)
+            .await?;
         let commands = string_array(input, "commands")?;
         for cmd in &commands {
             if let Err(reason) = oc_tools::shell_guard::check_shell_command(cmd) {
@@ -341,13 +463,18 @@ impl JobTool {
         Ok(ok_json(json!({ "parentId": job_id, "jobs": children })))
     }
 
-    async fn status(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn status(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let job_id = optional_target_job_id(input)?;
         let lane = util::optional_string(input, "lane")?.filter(|v| !v.is_empty());
         let include_terminal = util::optional_bool(input, "include_terminal")?.unwrap_or(false);
         let output = if let Some(id) = job_id {
-            let job = jobs.job(&id).await;
+            let job = if let Some(found) = jobs.job(&id).await {
+                self.authorize_job_access(&ctx.session_id, &found).await?;
+                Some(found)
+            } else {
+                None
+            };
             let mut value = json!({ "job": job });
             if let Some(job) = job.as_ref() {
                 attach_job_output(&mut value, job);
@@ -355,15 +482,27 @@ impl JobTool {
             value
         } else {
             let statuses = jobs.status(lane.as_deref()).await;
-            let list = jobs.jobs(lane.as_deref(), include_terminal).await;
+            let raw_list = jobs.jobs(lane.as_deref(), include_terminal).await;
+            let mut list = Vec::with_capacity(raw_list.len());
+            for job in raw_list {
+                if self
+                    .authorize_job_access(&ctx.session_id, &job)
+                    .await
+                    .is_ok()
+                {
+                    list.push(job);
+                }
+            }
             json!({ "lanes": statuses, "jobs": list })
         };
         Ok(ok_json(output))
     }
 
-    async fn wait(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn wait(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let job_id = target_job_id(input)?;
+        self.load_authorized_job(&jobs, &ctx.session_id, &job_id)
+            .await?;
         let timeout = wait_timeout(input)?;
         let result = jobs.wait(&job_id, timeout).await;
         if result.is_ok() {
@@ -385,9 +524,11 @@ impl JobTool {
         Ok(ok_json(output))
     }
 
-    async fn cancel(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn cancel(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
         let id = target_job_id(input)?;
+        self.load_authorized_job(&jobs, &ctx.session_id, &id)
+            .await?;
         let cancelled = jobs
             .cancel(&id)
             .await
@@ -397,14 +538,26 @@ impl JobTool {
 
     async fn restart(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let jobs = self.jobs()?;
+        let caller = load_node(&self.runtime, &ctx.session_id).await?;
+        if caller.depth > 0 && caller.role != Role::Coordinator {
+            return Err(ToolError::new(
+                "PermissionDeniedError: worker subagents may not trigger a server restart",
+            ));
+        }
         let cwd = resolve_cwd(ctx, input)?;
-        let session_id =
-            util::optional_string(input, "session_id")?.or_else(|| Some(ctx.session_id.clone()));
+        let target_session =
+            util::optional_string(input, "session_id")?.filter(|s| !s.trim().is_empty());
+        if let Some(ref sid) = target_session {
+            self.ensure_session_in_tree(&ctx.session_id, sid).await?;
+        }
+        let session_id = target_session.or_else(|| Some(ctx.session_id.clone()));
         let reason = util::optional_string(input, "reason")?;
         let resume_prompt = util::optional_string(input, "resume_prompt")?
             .or_else(|| util::optional_string(input, "prompt").ok().flatten());
         let delay_ms = util::optional_u64(input, "delay_ms")?;
         let depends_on = string_array(input, "depends_on")?;
+        self.authorize_depends_on(&jobs, &ctx.session_id, &depends_on)
+            .await?;
         let job = jobs
             .request_restart(RestartRequest {
                 session_id,
@@ -423,7 +576,7 @@ impl JobTool {
         })))
     }
 
-    async fn notify(&self, input: &Value) -> Result<ToolResult, ToolError> {
+    async fn notify(&self, ctx: &ToolContext, input: &Value) -> Result<ToolResult, ToolError> {
         let session_id = util::required_string(input, "session_id")?;
         let text = util::required_string(input, "text")?;
         if text.trim().is_empty() {
@@ -431,21 +584,48 @@ impl JobTool {
                 "Invalid arguments: `text` must not be empty",
             ));
         }
+        self.ensure_session_in_tree(&ctx.session_id, &session_id)
+            .await?;
+        let settings = settings_for_session(&self.runtime, &ctx.session_id).await;
+        let from_node = load_node(&self.runtime, &ctx.session_id).await?;
+        let to_node = load_node(&self.runtime, &session_id).await?;
+        let to_info = load_info(&self.runtime, &session_id).await?;
+        let tree = load_tree(&self.runtime, &[ctx.session_id.clone(), session_id.clone()]).await?;
+        Policy::new(settings.limits)
+            .can_message(&from_node, &to_node, &tree)
+            .map_err(|error| message_error(&error))?;
+
         let message_id = MessageId::new().into_inner();
+        let metadata = json!({
+            "source": "peer",
+            "from": ctx.session_id,
+            "agent": from_node.agent,
+            "kind": "note",
+            "via": "job_notify",
+        });
         self.runtime
-            .enqueue_and_emit(NewInbox {
+            .enqueue_materialized(NewInbox {
                 id: message_id.clone(),
                 session_id: session_id.clone(),
                 kind: "synthetic".to_owned(),
-                payload: json!({ "text": text, "peer": true }),
+                payload: json!({
+                    "text": text,
+                    "kind": "note",
+                    "from": ctx.session_id,
+                    "agent": from_node.agent,
+                    "sender_session_id": ctx.session_id,
+                    "sender_agent": from_node.agent,
+                    "metadata": metadata,
+                }),
                 delivery: Delivery::Steer,
             })
             .await
-            .map_err(|error| ToolError::new(error.to_string()))?;
+            .map_err(|error| runtime_error(&error))?;
         self.runtime
             .notify(&session_id)
             .await
-            .map_err(|error| ToolError::new(error.to_string()))?;
+            .map_err(|error| runtime_error(&error))?;
+        let _ = to_info;
         Ok(ok_json(
             json!({ "sessionID": session_id, "messageID": message_id }),
         ))
@@ -537,11 +717,11 @@ fn attach_job_output(output: &mut Value, job: &Job) {
         return;
     };
     if let Some(obj) = output.as_object_mut() {
-        obj.insert("outputTruncated".to_owned(), json!(tail.truncated));
-        obj.insert(
-            "outputTail".to_owned(),
-            Value::String(super::output::tail_body(tail)),
-        );
+        let truncated = tail.truncated;
+        let body = super::output::tail_body(tail);
+        let redacted = oc_tools::sandbox::redact_sensitive_output(&body).unwrap_or(body);
+        obj.insert("outputTruncated".to_owned(), json!(truncated));
+        obj.insert("outputTail".to_owned(), Value::String(redacted));
     }
 }
 

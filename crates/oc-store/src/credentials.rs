@@ -133,7 +133,7 @@ impl Store {
                         let newest: Option<String> = transaction
                             .query_row(
                                 "SELECT id FROM credential WHERE integration_id = ?1
-                                     ORDER BY id DESC LIMIT 1",
+                                     ORDER BY rowid DESC LIMIT 1",
                                 [&integration_id],
                                 |row| row.get(0),
                             )
@@ -160,13 +160,13 @@ impl Store {
             .ok_or_else(|| StoreError::Corrupt(format!("credential {id_for_read} vanished")))
     }
 
-    /// Lists every credential ordered by integration and then id (ascending ids
-    /// encode creation time).
+    /// Lists every credential ordered by integration and insertion order
+    /// (`rowid` stays monotonic even across ID timestamp wrap-arounds).
     pub async fn list_credentials(&self) -> Result<Vec<Value>, StoreError> {
         self.read(|connection| {
             let sql = format!(
                 "SELECT {CREDENTIAL_COLUMNS} FROM credential
-                 ORDER BY integration_id ASC, id ASC"
+                 ORDER BY integration_id ASC, rowid ASC"
             );
             let mut statement = connection.prepare(&sql)?;
             let mut rows = statement.query([])?;

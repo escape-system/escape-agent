@@ -23,10 +23,12 @@ fn parses_rfc3339_utc() {
 
 #[test]
 fn parse_rfc3339_rejects_multibyte_fraction_without_panicking() {
-    // A non-ASCII code point in the fractional part used to be byte-sliced (`&padded[..3]`).
-    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.ΩΩΩZ"), Some(0));
-    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.1Ω2Z"), Some(120));
-    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.ΩZ"), Some(0));
+    // Non-ASCII / non-digit fractional characters must never panic or silently normalize.
+    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.ΩΩΩZ"), None);
+    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.1Ω2Z"), None);
+    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.ΩZ"), None);
+    assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.Z"), None);
+    assert_eq!(parse_rfc3339_ms("2026-02-31T00:00:00Z"), None);
 }
 
 #[test]

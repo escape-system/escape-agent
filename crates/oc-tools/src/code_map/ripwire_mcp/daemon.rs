@@ -12,23 +12,12 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::super::ripwire::ALLOWED_RIPWIRE_ENV_VARS;
 use super::client::{drain_stderr_pipe, spawn_retrying_busy_executable};
 use super::wire::{extract_mcp_text, truncate_snippet};
 use super::{McpCallError, McpToolOutput};
 
-/// Environment variables passed through to `ripwire --mcp`, matching CLI execution.
-const ALLOWED_ENV_VARS: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LANG",
-    "LC_ALL",
-    "TMPDIR",
-    "XDG_CACHE_HOME",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "NO_COLOR",
-];
+const MAX_MCP_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(super) struct McpDaemon {
@@ -66,7 +55,7 @@ impl McpDaemon {
             .stderr(Stdio::piped())
             .env_clear()
             .kill_on_drop(true);
-        for key in ALLOWED_ENV_VARS {
+        for key in ALLOWED_RIPWIRE_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
             }
@@ -175,13 +164,10 @@ impl McpDaemon {
                 "uri": "ripwire://legend-dict/full"
             }
         });
-        if self.write_json(&dict_req).await.is_ok()
-            && let Err(err @ (McpCallError::Timeout { .. } | McpCallError::Cancelled)) = self
-                .read_response_for_id(dict_id, cancel, deadline, timeout, false)
-                .await
-        {
-            return Err(err);
-        }
+        self.write_json(&dict_req).await?;
+        let _ = self
+            .read_response_for_id(dict_id, cancel, deadline, timeout, false)
+            .await?;
 
         Ok(())
     }
@@ -220,6 +206,37 @@ impl McpDaemon {
         Ok(())
     }
 
+    async fn read_bounded_line(&mut self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+        buf.clear();
+        loop {
+            let available = self.stdout.fill_buf().await?;
+            if available.is_empty() {
+                return Ok(buf.len());
+            }
+            if let Some(nl) = available.iter().position(|b| *b == b'\n') {
+                let take = nl + 1;
+                if buf.len().saturating_add(take) > MAX_MCP_LINE_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "ripwire --mcp response line exceeded 16 MiB limit",
+                    ));
+                }
+                buf.extend_from_slice(&available[..take]);
+                self.stdout.consume(take);
+                return Ok(buf.len());
+            }
+            let len = available.len();
+            if buf.len().saturating_add(len) > MAX_MCP_LINE_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "ripwire --mcp response line exceeded 16 MiB limit",
+                ));
+            }
+            buf.extend_from_slice(available);
+            self.stdout.consume(len);
+        }
+    }
+
     async fn read_response_for_id(
         &mut self,
         expected_id: u64,
@@ -228,9 +245,8 @@ impl McpDaemon {
         timeout: Duration,
         allow_cli_fallback_on_non_json: bool,
     ) -> Result<Value, McpCallError> {
-        let mut line = String::new();
+        let mut raw_line = Vec::new();
         loop {
-            line.clear();
             let read_res = tokio::select! {
                 () = cancel.cancelled() => {
                     return Err(McpCallError::Cancelled);
@@ -238,7 +254,7 @@ impl McpDaemon {
                 () = tokio::time::sleep_until(deadline) => {
                     return Err(McpCallError::Timeout { timeout });
                 }
-                res = self.stdout.read_line(&mut line) => res,
+                res = self.read_bounded_line(&mut raw_line) => res,
             };
 
             let bytes_read = match read_res {
@@ -270,6 +286,7 @@ impl McpDaemon {
                 });
             }
 
+            let line = String::from_utf8_lossy(&raw_line);
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;

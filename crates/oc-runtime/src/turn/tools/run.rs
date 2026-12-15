@@ -217,6 +217,18 @@ pub(super) async fn run_tool(
             };
             let (mut tool_parts, mut tool_metadata) =
                 tool_content_with_limit(&result, &turn.directory, &call.id, inline_limit);
+            if call.name == "shell"
+                && tool_metadata
+                    .as_ref()
+                    .and_then(|meta| meta.get("sandboxFallback"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            {
+                tracing::warn!(
+                    session = %context.session_id,
+                    "shell sandbox mode `auto` fell back to unsandboxed execution (bwrap unavailable)"
+                );
+            }
             maybe_attach_post_edit_intelligence(
                 &runtime,
                 &turn.directory,
@@ -449,7 +461,7 @@ fn push_unique_code_file(root: &Path, raw: &str, out: &mut Vec<String>) {
     }
 }
 
-async fn record_tree_verification_for_tool(
+pub(in crate::turn) async fn record_tree_verification_for_tool(
     runtime: &Runtime,
     session_id: &str,
     tool_name: &str,
@@ -458,6 +470,9 @@ async fn record_tree_verification_for_tool(
 ) {
     match tool_name {
         "shell" => {
+            if crate::turn::verify::shell_verification_pending(metadata) {
+                return;
+            }
             let Some(command) = input.get("command").and_then(Value::as_str) else {
                 return;
             };

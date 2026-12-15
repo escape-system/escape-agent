@@ -256,3 +256,47 @@ async fn multi_profile_pool_switches_and_rotates_cleanly() {
     let after_del = reopened.remove_profile("work").await.expect("remove work");
     assert_eq!(after_del.len(), 1);
 }
+
+#[tokio::test]
+async fn code_login_process_with_fake_agent_preserves_home_and_cancels_cleanly() {
+    use oc_antigravity::acp::discovery::{AntigravityRuntime, RuntimeSource, RuntimeVersion};
+    use oc_antigravity::acp::profile::{
+        AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, CodeLoginProcess,
+        LoginRedirectKind,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state_dir = tmp.path().join("state");
+    let user_home = tmp.path().join("user_home");
+    let isolated_cfg = user_home.join(".gemini/config");
+    std::fs::create_dir_all(&isolated_cfg).expect("mkdir");
+    std::fs::write(isolated_cfg.join("mcp_config.json"), "{}").expect("write mcp");
+
+    let profile = AntigravityProfile::for_instance(&state_dir, "default");
+    let auth = AntigravityAuthConfig {
+        auth_method: AntigravityAuthMethod::OAuthPersonal,
+        ..AntigravityAuthConfig::default()
+    };
+    let runtime = AntigravityRuntime {
+        program: std::path::PathBuf::from(env!("CARGO_BIN_EXE_fake_acp_agent")),
+        version: RuntimeVersion::new(1, 5, 22),
+        source: RuntimeSource::Configured,
+    };
+
+    let proc = CodeLoginProcess::start_with_home(
+        &runtime,
+        &profile,
+        &auth,
+        Some(&user_home),
+        tmp.path(),
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("start --login");
+    assert_eq!(proc.authorization.kind, LoginRedirectKind::Code);
+    assert_eq!(proc.authorization.state, "fake_state_123");
+    #[cfg(unix)]
+    assert!(profile.gemini_home.join("config/mcp_config.json").exists());
+
+    proc.cancel().await;
+}

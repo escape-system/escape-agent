@@ -206,25 +206,30 @@ async fn fetch_gemini_cli_quota(
 
     match cli_req.send().await {
         Ok(resp) if resp.status().is_success() => {
-            if let Ok(parsed) = resp.json::<RetrieveUserQuotaResponse>().await {
-                for bucket in parsed.buckets {
-                    let Some(rem) = bucket.remaining_fraction.map(|v| v.clamp(0.0, 1.0)) else {
-                        continue;
-                    };
-                    let reset_ms = bucket.reset_time.as_deref().and_then(parse_rfc3339_ms);
-                    merge_group_snapshot(groups, "gemini-cli", rem, reset_ms);
-                    // Per-model buckets stay visible so one exhausted model cannot hide
-                    // the healthy ones behind the aggregate `gemini-cli` minimum.
-                    if let Some(model_id) = bucket.model_id.map(|m| m.trim().to_owned())
-                        && !model_id.is_empty()
-                    {
-                        merge_group_snapshot(
-                            groups,
-                            &format!("gemini-cli:{model_id}"),
-                            rem,
-                            reset_ms,
-                        );
+            match resp.json::<RetrieveUserQuotaResponse>().await {
+                Ok(parsed) => {
+                    for bucket in parsed.buckets {
+                        let Some(rem) = bucket.remaining_fraction.map(|v| v.clamp(0.0, 1.0)) else {
+                            continue;
+                        };
+                        let reset_ms = bucket.reset_time.as_deref().and_then(parse_rfc3339_ms);
+                        merge_group_snapshot(groups, "gemini-cli", rem, reset_ms);
+                        // Per-model buckets stay visible so one exhausted model cannot hide
+                        // the healthy ones behind the aggregate `gemini-cli` minimum.
+                        if let Some(model_id) = bucket.model_id.map(|m| m.trim().to_owned())
+                            && !model_id.is_empty()
+                        {
+                            merge_group_snapshot(
+                                groups,
+                                &format!("gemini-cli:{model_id}"),
+                                rem,
+                                reset_ms,
+                            );
+                        }
                     }
+                }
+                Err(err) => {
+                    warnings.push(format!("retrieveUserQuota invalid JSON: {err}"));
                 }
             }
         }

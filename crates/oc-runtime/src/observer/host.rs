@@ -34,6 +34,7 @@ pub(crate) struct ObserverHost {
     pub(super) goals: Arc<dyn GoalStore>,
     repairs: Mutex<Option<UnboundedReceiver<RepairCommand>>>,
     pub(super) tickers: Mutex<HashMap<String, JoinHandle<()>>>,
+    pub(super) ticker_epochs: Mutex<HashMap<String, u64>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -53,6 +54,7 @@ impl ObserverHost {
             goals: binding.goals,
             repairs: Mutex::new(Some(binding.repairs)),
             tickers: Mutex::new(HashMap::new()),
+            ticker_epochs: Mutex::new(HashMap::new()),
             worker: Mutex::new(None),
         }
     }

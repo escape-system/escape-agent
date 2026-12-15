@@ -22,8 +22,8 @@ pub(super) fn resolve_and_clean(
     }
 
     let mut out = Map::new();
-    apply_const_and_combinators(obj, &mut out, defs, visited, depth);
     apply_type_field(obj, &mut out);
+    apply_const_and_combinators(obj, &mut out, defs, visited, depth);
 
     let mut hints = Vec::new();
     for (k, v) in obj {
@@ -86,14 +86,17 @@ fn apply_const_and_combinators(
     depth: usize,
 ) {
     if let Some(const_val) = obj.get("const") {
-        out.insert("enum".to_owned(), Value::Array(vec![const_val.clone()]));
-        let inferred = match const_val {
-            Value::Bool(_) => "boolean",
-            Value::Number(n) if n.is_i64() => "integer",
-            Value::Number(_) => "number",
-            _ => "string",
+        let const_str = match const_val {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
         };
-        out.insert("type".to_owned(), Value::String(inferred.to_owned()));
+        // Gemini/Protobuf enum fields only accept strings, so `const` normalizes to a
+        // single-value string enum matching `clean_property_entry("enum", ...)`.
+        out.insert(
+            "enum".to_owned(),
+            Value::Array(vec![Value::String(const_str)]),
+        );
+        out.insert("type".to_owned(), Value::String("string".to_owned()));
     }
 
     for union_key in ["anyOf", "oneOf"] {
@@ -121,9 +124,30 @@ fn apply_const_and_combinators(
                         }
                         continue;
                     }
+                    if k == "required"
+                        && let Some(b_req) = v.as_array()
+                    {
+                        merge_required_array(out, b_req);
+                        continue;
+                    }
                     out.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
+        }
+    }
+}
+
+fn merge_required_array(out: &mut Map<String, Value>, items: &[Value]) {
+    let existing = out
+        .entry("required".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(arr) = existing.as_array_mut() else {
+        *existing = Value::Array(items.to_vec());
+        return;
+    };
+    for item in items {
+        if !arr.contains(item) {
+            arr.push(item.clone());
         }
     }
 }
@@ -164,7 +188,18 @@ fn clean_property_entry(
                     cleaned_props
                         .insert(pk.clone(), resolve_and_clean(pv, defs, visited, depth + 1));
                 }
-                out.insert("properties".to_owned(), Value::Object(cleaned_props));
+                if let Some(Value::Object(existing)) = out.get_mut("properties") {
+                    for (pk, pv) in cleaned_props {
+                        existing.insert(pk, pv);
+                    }
+                } else {
+                    out.insert("properties".to_owned(), Value::Object(cleaned_props));
+                }
+            }
+        }
+        "required" => {
+            if let Some(arr) = val.as_array() {
+                merge_required_array(out, arr);
             }
         }
         "items" => {

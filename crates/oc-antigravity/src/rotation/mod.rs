@@ -55,9 +55,8 @@ pub fn parse_rate_limit_reason(status: u16, body: &str) -> RateLimitReason {
     let upper = body.to_ascii_uppercase();
     // Quota-family reasons win over the generic rate-limit arm: a 429 whose body says
     // `Resource has been exhausted (e.g. check quota)` is a depleted quota window, which
-    // needs the longer cooldown plus a family-wide base-key cooldown, not a burst ceiling.
-    // `MODEL_CAPACITY_EXHAUSTED` is treated the same way (it is an account-wide quota stop
-    // upstream, not a per-model RPM ceiling).
+    // needs the longer cooldown on that quota key rather than a short burst ceiling.
+    // `MODEL_CAPACITY_EXHAUSTED` is treated the same way so transient saturation backs off cleanly.
     if upper.contains("RESOURCE_EXHAUSTED")
         || upper.contains("RESOURCE EXHAUSTED")
         || upper.contains("RESOURCE HAS BEEN EXHAUSTED")
@@ -94,7 +93,7 @@ pub fn parse_rate_limit_reason(status: u16, body: &str) -> RateLimitReason {
 #[must_use]
 pub fn parse_duration_ms(input: &str) -> Option<i64> {
     let s = input.trim();
-    if s.is_empty() {
+    if s.is_empty() || s.starts_with('-') {
         return None;
     }
 
@@ -109,30 +108,33 @@ pub fn parse_duration_ms(input: &str) -> Option<i64> {
 
     let mut total_ms: f64 = 0.0;
     let mut matched_any = false;
-    let bytes = s.as_bytes();
-    let mut i = 0;
+    let mut rest = s;
 
-    while i < bytes.len() {
-        if !(bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-            i += 1;
-            continue;
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
         }
-        let num_start = i;
-        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-            i += 1;
+        if rest.starts_with('-') {
+            return None;
         }
-        let Ok(num) = s[num_start..i].parse::<f64>() else {
+        let num_end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if num_end == 0 {
+            return None;
+        }
+        let Ok(num) = rest[..num_end].parse::<f64>() else {
             return None;
         };
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let unit_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-            i += 1;
-        }
-        let unit = s[unit_start..i].to_ascii_lowercase();
+        rest = rest[num_end..].trim_start();
+        let unit_end = rest
+            .find(|c: char| !(c.is_alphabetic() || c == 'µ' || c == 'μ'))
+            .unwrap_or(rest.len());
+        let unit = rest[..unit_end].to_ascii_lowercase();
         let multiplier = match unit.as_str() {
+            "ns" => 1e-6,
+            "us" | "µs" | "μs" => 1e-3,
             "ms" | "millisecond" | "milliseconds" => 1.0,
             "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
             "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
@@ -142,6 +144,7 @@ pub fn parse_duration_ms(input: &str) -> Option<i64> {
         };
         total_ms += num * multiplier;
         matched_any = true;
+        rest = &rest[unit_end..];
     }
 
     if matched_any && total_ms.is_finite() && total_ms >= 0.0 {
@@ -235,7 +238,7 @@ fn extract_duration_from_message(msg: &str) -> Option<i64> {
         "retry after ",
         "wait ",
     ] {
-        if let Some(idx) = lower.find(marker) {
+        for (idx, _) in lower.match_indices(marker) {
             let tail = &lower[idx + marker.len()..];
             let token: String = tail
                 .chars()

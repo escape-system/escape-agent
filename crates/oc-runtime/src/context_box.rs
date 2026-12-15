@@ -1084,15 +1084,15 @@ impl Tool for BoxMetaTool {
         )?;
         let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let new_key = optional_str(&input, "new_key");
-        if let Some(target_key) = new_key.as_deref()
-            && self
+        if let Some(target_key) = new_key.as_deref() {
+            let effect = self
                 .runtime
-                .stored_session_effect(&session, "box:write", target_key)
-                == ConfigEffect::Deny
-        {
-            return Err(ToolError::new(format!(
-                "box:write permission denied for target key `{target_key}`"
-            )));
+                .stored_session_effect(&session, "box:write", target_key);
+            if effect == ConfigEffect::Deny {
+                return Err(ToolError::new(format!(
+                    "box:write permission denied for target key `{target_key}`"
+                )));
+            }
         }
         let kind = optional_enum(
             &input,

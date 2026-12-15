@@ -679,3 +679,108 @@ async fn crash_recovery_marks_busy_session_with_no_messages_idle() {
         vec!["session.execution.interrupted".to_owned()]
     );
 }
+
+#[tokio::test]
+async fn settled_succeeded_detached_child_delivers_completed_on_recovery() {
+    let harness = Harness::new(
+        vec![text_script("parent acknowledged")],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    let now = oc_types::now_millis();
+    let child_id = "ses_settled_child_recovery";
+
+    create_child(&harness, &harness.session, child_id, "general").await;
+
+    // Parent has a detached subagent tool call marked completed + metadata status=running.
+    harness
+        .store
+        .append_message(NewMessage {
+            id: "msg_parent_spawn".to_owned(),
+            session_id: harness.session.clone(),
+            kind: "assistant".to_owned(),
+            data: json!({
+                "time": { "created": now, "completed": now + 10 },
+                "agent": "engineer",
+                "model": { "providerID": "test", "id": "alpha" },
+                "finish": "tool-calls",
+                "content": [{
+                    "type": "tool",
+                    "id": "call_sub_1",
+                    "name": "subagent",
+                    "executed": true,
+                    "state": {
+                        "status": "completed",
+                        "input": { "agent": "general", "description": "work", "background": true },
+                        "content": [{"type": "text", "text": "spawned"}],
+                        "metadata": { "sessionID": child_id, "status": "running" }
+                    },
+                    "time": { "created": now, "completed": now + 5 }
+                }]
+            }),
+            time_created: now,
+        })
+        .await
+        .expect("parent msg");
+
+    // Child completed cleanly with final assistant output and succeeded terminal before restart.
+    harness
+        .store
+        .append_event(NewEvent {
+            id: "evt_child_ok".to_owned(),
+            aggregate_id: child_id.to_owned(),
+            kind: "session.execution.succeeded".to_owned(),
+            data: json!({ "sessionID": child_id }),
+            durable: true,
+            version: 1,
+            created: now + 20,
+        })
+        .await
+        .expect("child terminal");
+    harness
+        .store
+        .mark_session_busy(child_id, now + 1)
+        .await
+        .expect("busy before idle repair");
+    harness
+        .store
+        .append_message(NewMessage {
+            id: "msg_child_done".to_owned(),
+            session_id: child_id.to_owned(),
+            kind: "assistant".to_owned(),
+            data: json!({
+                "time": { "created": now + 15, "completed": now + 20 },
+                "agent": "general",
+                "model": { "providerID": "test", "id": "alpha" },
+                "finish": "stop",
+                "content": [{"type": "text", "text": "verified child output"}]
+            }),
+            time_created: now + 15,
+        })
+        .await
+        .expect("child assistant");
+
+    let runtime = harness.restart();
+    runtime.start().await.expect("start recovery");
+
+    let deadline = Instant::now() + EVENT_WAIT;
+    let synthetic = loop {
+        let messages = harness.messages().await;
+        if let Some(found) = messages.into_iter().find(|m| m["type"] == "synthetic") {
+            break found;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "recovered child delivery never arrived in parent transcript"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let text = synthetic["text"].as_str().unwrap_or("");
+    assert!(
+        text.contains(&format!("sessionID=\"{child_id}\" state=\"completed\""))
+            && text.contains("verified child output"),
+        "settled child must deliver completed output, not failed: {text}"
+    );
+}

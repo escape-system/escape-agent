@@ -98,7 +98,7 @@ pub(super) async fn fetch(
     }
 }
 
-pub(super) fn build_client(timeout: Duration, target: &Target) -> Result<Client, ToolError> {
+pub(crate) fn build_client(timeout: Duration, target: &Target) -> Result<Client, ToolError> {
     let mut builder = Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())

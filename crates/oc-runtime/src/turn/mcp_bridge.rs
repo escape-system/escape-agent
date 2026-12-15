@@ -9,16 +9,31 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use oc_config::Effect as ConfigEffect;
-use oc_tools::{ToolContext, ToolDefinition, ToolError, ToolResult};
+use oc_tools::{Tool, ToolContext, ToolDefinition, ToolError, ToolResult};
+use oc_types::message::StructuredError;
 use oc_types::{MessageId, SessionInfo};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::runtime::{CancelToken, Runtime, RuntimeError};
 
 use super::permissions::{authorize_tool_call, tool_action};
 use super::session::is_complex_root_restricted_tool;
-use super::tools::build_shell_run_config;
-use super::types::{AuthFailure, PendingToolCall};
+use super::tools::{
+    build_shell_run_config, record_tree_verification_for_tool, redact_metadata,
+    redact_structured_error, strip_expectation, tool_content_with_limit,
+};
+use super::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
+
+struct PreparedBridgeTool {
+    turn: ResolvedTurn,
+    tool: Arc<dyn Tool>,
+    input_map: Map<String, Value>,
+    sanitized_input: Value,
+    pending: PendingToolCall,
+    cancel: Arc<CancelToken>,
+    root_restricted: bool,
+    heavy_primary: bool,
+}
 
 fn is_orchestration_bridge_tool(name: &str) -> bool {
     matches!(
@@ -121,8 +136,91 @@ impl Runtime {
         session_id: &str,
         include_direct_tools: bool,
         tool_name: &str,
-        mut input: Value,
+        input: Value,
     ) -> Result<Result<ToolResult, ToolError>, RuntimeError> {
+        let prepared = match self
+            .prepare_bridge_tool_call(session_id, include_direct_tools, tool_name, input)
+            .await?
+        {
+            Ok(p) => p,
+            Err(err) => return Ok(Err(err)),
+        };
+
+        let node = self.inner.config.store.session_node(session_id).await?;
+        let root_id = node
+            .as_ref()
+            .map_or_else(|| session_id.to_owned(), |n| n.root_id.clone());
+        let depth = node.as_ref().map_or(0, |n| n.depth);
+        let started_strip = if let Some(engine) = self.observer().as_deref()
+            && let Some(strip) = crate::observer::flight_strip(
+                &root_id,
+                session_id,
+                &prepared.turn.agent_id,
+                depth,
+                &prepared.pending,
+            ) {
+            engine.observe_start(strip);
+            true
+        } else {
+            false
+        };
+
+        let tool_token = prepared.cancel.token.child_token();
+        let call_id = &prepared.pending.id;
+        let _tool_cancel =
+            self.register_tool_cancel(call_id, session_id, tool_name, tool_token.clone());
+        let ctx = ToolContext {
+            session_id: session_id.to_owned(),
+            directory: PathBuf::from(&prepared.turn.directory),
+            cwd: PathBuf::from(&prepared.turn.directory),
+            cancel: Some(tool_token.clone()),
+            whole_read: !prepared.root_restricted
+                && (prepared.turn.agent_id == "heavy" || prepared.heavy_primary),
+        };
+        let shell_cfg = build_shell_run_config(self, &prepared.turn);
+        let key_health = self.key_health_source();
+        let semantic_oracle = self.semantic_oracle();
+        let res = tokio::select! {
+            biased;
+            () = prepared.cancel.cancelled() => {
+                Err(ToolError::new("Tool execution cancelled by user."))
+            }
+            () = tool_token.cancelled() => Err(ToolError::new(format!(
+                "Tool call {call_id:?} ({tool_name}) was cancelled."
+            ))),
+            result = oc_tools::shell::with_shell_config(
+                shell_cfg,
+                oc_tools::code_map::with_semantic_oracle(
+                    semantic_oracle,
+                    oc_tools::key_health::with_key_health_source(
+                        Some(key_health),
+                        prepared.tool.execute(&ctx, prepared.sanitized_input),
+                    ),
+                ),
+            ) => result,
+        };
+
+        let final_res = self
+            .finalize_bridge_result(
+                session_id,
+                tool_name,
+                call_id,
+                &prepared.turn,
+                &prepared.input_map,
+                res,
+                started_strip,
+            )
+            .await;
+        Ok(final_res)
+    }
+
+    async fn prepare_bridge_tool_call(
+        &self,
+        session_id: &str,
+        include_direct_tools: bool,
+        tool_name: &str,
+        mut input: Value,
+    ) -> Result<Result<PreparedBridgeTool, ToolError>, RuntimeError> {
         let info = self.load_bridge_session_info(session_id).await?;
         let directory = info.location.directory.clone();
         let turn = self.resolve_turn_with_tools(&info, &directory, false)?;
@@ -159,24 +257,27 @@ impl Runtime {
 
         if let Some(obj) = input.as_object_mut() {
             obj.remove("toolSummary");
-            obj.remove("expectation");
         }
-        let input_map = match &input {
-            Value::Object(map) => map.clone(),
-            _ => serde_json::Map::new(),
-        };
+        let (input_map, expectation, invalid) = strip_expectation(tool_name, input);
+        if let Some(err) = invalid {
+            return Ok(Err(ToolError::new(err.message)));
+        }
+        if let Err(reason) = oc_tools::sandbox::pre_tool_use_secret_guard(tool_name, &input_map) {
+            return Ok(Err(ToolError::new(reason)));
+        }
+        let sanitized_input = Value::Object(input_map.clone());
 
         let call_id = format!("mcp_{}", oc_types::MessageId::new().as_str());
         let pending = PendingToolCall {
             index: 0,
             id: call_id,
             name: tool_name.to_owned(),
-            input: input_map,
-            expectation: None,
+            input: input_map.clone(),
+            expectation,
             invalid: None,
         };
         let msg_id = MessageId::new();
-        let cancel = Arc::new(CancelToken::new());
+        let cancel = self.bridge_cancel_token(session_id);
         if let Err(failure) = authorize_tool_call(self, &turn, &msg_id, &pending, &cancel).await {
             let reason = match failure {
                 AuthFailure::Denied(err) => err.message,
@@ -185,24 +286,105 @@ impl Runtime {
             return Ok(Err(ToolError::new(reason)));
         }
 
-        let ctx = ToolContext {
-            session_id: session_id.to_owned(),
-            directory: PathBuf::from(&turn.directory),
-            cwd: PathBuf::from(&turn.directory),
-            cancel: None,
-            whole_read: !policy.root_restricted
-                && (turn.agent_id == "heavy" || policy.flags.heavy.primary),
-        };
-        let shell_cfg = build_shell_run_config(self, &turn);
-        let key_health = self.key_health_source();
-        let res = oc_tools::shell::with_shell_config(
-            shell_cfg,
-            oc_tools::key_health::with_key_health_source(
-                Some(key_health),
-                tool.execute(&ctx, input),
-            ),
+        Ok(Ok(PreparedBridgeTool {
+            turn,
+            tool,
+            input_map,
+            sanitized_input,
+            pending,
+            cancel,
+            root_restricted: policy.root_restricted,
+            heavy_primary: policy.flags.heavy.primary,
+        }))
+    }
+
+    fn bridge_cancel_token(&self, session_id: &str) -> Arc<CancelToken> {
+        let active = self
+            .inner
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .and_then(|handle| {
+                handle
+                    .cancel
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            });
+        active.map_or_else(
+            || Arc::new(self.inner.shutdown.child()),
+            |parent| Arc::new(parent.child()),
         )
-        .await;
-        Ok(res)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finalize_bridge_result(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        call_id: &str,
+        turn: &super::types::ResolvedTurn,
+        input_map: &Map<String, Value>,
+        res: Result<ToolResult, ToolError>,
+        started_strip: bool,
+    ) -> Result<ToolResult, ToolError> {
+        match res {
+            Ok(mut result) => {
+                let (parts, tool_metadata) = tool_content_with_limit(
+                    &result,
+                    &turn.directory,
+                    call_id,
+                    turn.tool_output.max_bytes,
+                );
+                let text = crate::turn::stats::tool_text(&parts);
+                if !text.is_empty() || result.output.is_some() {
+                    result.output = Some(text);
+                }
+                result.content = serde_json::to_value(&parts).ok();
+                result.metadata = tool_metadata.as_ref().map(|m| Value::Object(m.clone()));
+                record_tree_verification_for_tool(
+                    self,
+                    session_id,
+                    tool_name,
+                    input_map,
+                    tool_metadata.as_ref(),
+                )
+                .await;
+                if started_strip && let Some(engine) = self.observer().as_deref() {
+                    let outcome = ToolOutcome::Completed {
+                        index: 0,
+                        input: input_map.clone(),
+                        content: parts,
+                        metadata: tool_metadata,
+                        executed: true,
+                    };
+                    let (state, text) = crate::observer::strip_result(&outcome);
+                    engine.observe_settle(call_id, state, text.as_deref());
+                }
+                Ok(result)
+            }
+            Err(mut error) => {
+                let mut structured = StructuredError::new("ToolError", error.message.clone());
+                redact_structured_error(&mut structured);
+                error.message.clone_from(&structured.message);
+                let mut meta_map = error.metadata.as_ref().and_then(Value::as_object).cloned();
+                redact_metadata(meta_map.as_mut());
+                error.metadata = meta_map.as_ref().map(|m| Value::Object(m.clone()));
+                if started_strip && let Some(engine) = self.observer().as_deref() {
+                    let outcome = ToolOutcome::Failed {
+                        index: 0,
+                        input: input_map.clone(),
+                        error: structured,
+                        content: None,
+                        metadata: meta_map,
+                        executed: true,
+                    };
+                    let (state, text) = crate::observer::strip_result(&outcome);
+                    engine.observe_settle(call_id, state, text.as_deref());
+                }
+                Err(error)
+            }
+        }
     }
 }

@@ -295,6 +295,12 @@ pub(super) fn split_shell_pipeline_segments(command: &str) -> Vec<ShellSegment> 
                     continue;
                 }
                 '&' => {
+                    let prev_redir = current.chars().next_back();
+                    let next_redir = chars.peek().is_some_and(|next| *next == '>');
+                    if matches!(prev_redir, Some('>' | '<')) || next_redir {
+                        current.push(ch);
+                        continue;
+                    }
                     if chars.peek() == Some(&'&') {
                         let _ = chars.next();
                     }
@@ -307,7 +313,8 @@ pub(super) fn split_shell_pipeline_segments(command: &str) -> Vec<ShellSegment> 
                 }
                 '|' => {
                     let is_or = chars.peek() == Some(&'|');
-                    if is_or {
+                    let is_pipe_amp = chars.peek() == Some(&'&');
+                    if is_or || is_pipe_amp {
                         let _ = chars.next();
                     }
                     segments.push(ShellSegment {
@@ -388,6 +395,204 @@ pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// Extracts nested shell scripts/commands hidden inside command substitutions
+/// (`$(...)`, `` `...` ``), process substitutions (`<(...)`, `>(...)`),
+/// `sh/bash/zsh/dash/ksh -c ...`, `eval ...`, or `xargs <cmd>` so permission
+/// checks inspect inner payloads instead of stopping at the outer command name.
+pub(super) fn nested_shell_commands(segment: &str) -> Vec<String> {
+    let mut nested = Vec::new();
+    extract_command_substitutions(segment, &mut nested);
+
+    let tokens = tokenize_shell(segment);
+    let idx = strip_command_wrappers(&tokens);
+    if idx < tokens.len() {
+        let raw_cmd = tokens[idx].to_ascii_lowercase();
+        let cmd = Path::new(&raw_cmd)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&raw_cmd);
+        let tail = &tokens[idx + 1..];
+        if matches!(cmd, "sh" | "bash" | "zsh" | "dash" | "ksh")
+            && let Some(script) = extract_shell_c_script(tail)
+        {
+            let trimmed = script.trim();
+            if !trimmed.is_empty() {
+                nested.push(trimmed.to_owned());
+            }
+        } else if cmd == "eval" {
+            let joined = tail.join(" ");
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                nested.push(trimmed.to_owned());
+            }
+        } else if cmd == "xargs"
+            && let Some(cmd_start) = xargs_command_start(tail)
+        {
+            let joined = tail[cmd_start..].join(" ");
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                nested.push(trimmed.to_owned());
+            }
+        }
+    }
+    nested
+}
+
+fn extract_command_substitutions(segment: &str, nested: &mut Vec<String>) {
+    let bytes = segment.as_bytes();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let Some(ch) = segment[i..].chars().next() else {
+            break;
+        };
+        let step = ch.len_utf8();
+        if escaped {
+            escaped = false;
+            i += step;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            i += step;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            i += step;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            i += step;
+            continue;
+        }
+        if !in_single {
+            let paren_prefix = if segment[i..].starts_with("$(")
+                || (!in_double
+                    && (segment[i..].starts_with("<(") || segment[i..].starts_with(">(")))
+            {
+                Some(2usize)
+            } else {
+                None
+            };
+            if let Some(plen) = paren_prefix {
+                i = scan_balanced_paren_sub(segment, i + plen, nested);
+                continue;
+            }
+            if ch == '`' {
+                i = scan_backtick_sub(segment, i + step, nested);
+                continue;
+            }
+        }
+        i += step;
+    }
+}
+
+fn scan_balanced_paren_sub(segment: &str, start: usize, nested: &mut Vec<String>) -> usize {
+    let mut depth = 1usize;
+    let mut sub_single = false;
+    let mut sub_double = false;
+    let mut sub_esc = false;
+    let mut j = start;
+    while j < segment.len() {
+        let Some(c) = segment[j..].chars().next() else {
+            break;
+        };
+        let clen = c.len_utf8();
+        if sub_esc {
+            sub_esc = false;
+        } else if c == '\\' && !sub_single {
+            sub_esc = true;
+        } else if c == '\'' && !sub_double {
+            sub_single = !sub_single;
+        } else if c == '"' && !sub_single {
+            sub_double = !sub_double;
+        } else if !sub_single && !sub_double {
+            if c == '(' {
+                depth += 1;
+            } else if c == ')' {
+                depth -= 1;
+                if depth == 0 {
+                    let inner = segment[start..j].trim();
+                    if !inner.is_empty() {
+                        nested.push(inner.to_owned());
+                    }
+                    return j + clen;
+                }
+            }
+        }
+        j += clen;
+    }
+    j
+}
+
+fn scan_backtick_sub(segment: &str, start: usize, nested: &mut Vec<String>) -> usize {
+    let mut sub_esc = false;
+    let mut j = start;
+    while j < segment.len() {
+        let Some(c) = segment[j..].chars().next() else {
+            break;
+        };
+        let clen = c.len_utf8();
+        if sub_esc {
+            sub_esc = false;
+        } else if c == '\\' {
+            sub_esc = true;
+        } else if c == '`' {
+            let inner = segment[start..j].trim();
+            if !inner.is_empty() {
+                nested.push(inner.to_owned());
+            }
+            return j + clen;
+        }
+        j += clen;
+    }
+    j
+}
+
+fn xargs_command_start(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            return (i + 1 < args.len()).then_some(i + 1);
+        }
+        if matches!(
+            arg,
+            "-a" | "--arg-file"
+                | "-d"
+                | "--delimiter"
+                | "-E"
+                | "-e"
+                | "--eof"
+                | "-I"
+                | "-i"
+                | "--replace"
+                | "-L"
+                | "--max-lines"
+                | "-n"
+                | "--max-args"
+                | "-P"
+                | "--max-procs"
+                | "-s"
+                | "--max-chars"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some(i);
+    }
+    None
+}
+
 pub(super) fn tokenize_shell(segment: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -432,6 +637,28 @@ pub(super) fn tokenize_shell(segment: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
+}
+
+/// Returns `true` when completed shell/job metadata indicates execution is still queued or pending
+/// rather than having finished and passed.
+#[must_use]
+pub(super) fn shell_verification_pending(metadata: Option<&Map<String, Value>>) -> bool {
+    let Some(obj) = metadata else {
+        return false;
+    };
+    if obj.get("queued").and_then(Value::as_bool) == Some(true)
+        || obj.get("pending").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
+    }
+    obj.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| {
+            matches!(
+                status,
+                "queued" | "held" | "scheduled" | "waiting_dep" | "running" | "pending_restart"
+            )
+        })
 }
 
 /// Returns a failure reason when completed `shell` metadata reports a timeout,
@@ -645,5 +872,58 @@ mod tests {
         assert!(nudge.contains("src/session.rs"));
         assert!(nudge.contains("trait SessionStore signature changed"));
         assert!(nudge.contains("complexity: `login`"));
+    }
+
+    #[test]
+    fn split_segments_preserves_fd_redirections_and_extracts_nested_substitutions() {
+        let segs1: Vec<String> =
+            split_shell_pipeline_segments("cargo test 2>&1 | tee log.txt && echo done &> /tmp/out")
+                .into_iter()
+                .map(|s| s.text.trim().to_owned())
+                .collect();
+        assert_eq!(
+            segs1,
+            vec!["cargo test 2>&1", "tee log.txt", "echo done &> /tmp/out"]
+        );
+        let segs2: Vec<String> = split_shell_pipeline_segments("cat <&0 |& grep ok")
+            .into_iter()
+            .map(|s| s.text.trim().to_owned())
+            .collect();
+        assert_eq!(segs2, vec!["cat <&0", "grep ok"]);
+
+        let nested = nested_shell_commands(
+            r"echo $(cat /etc/passwd) `id` <(curl https://x.invalid) && sh -c 'cargo test'",
+        );
+        assert!(nested.iter().any(|s| s == "cat /etc/passwd"), "{nested:?}");
+        assert!(nested.iter().any(|s| s == "id"), "{nested:?}");
+        assert!(
+            nested.iter().any(|s| s == "curl https://x.invalid"),
+            "{nested:?}"
+        );
+
+        let sh_nested = nested_shell_commands("env FOO=1 sh -c 'rm -rf /tmp/x'");
+        assert_eq!(sh_nested, vec!["rm -rf /tmp/x"]);
+
+        let eval_nested = nested_shell_commands(r#"eval "cat .env""#);
+        assert_eq!(eval_nested, vec!["cat .env"]);
+
+        let xargs_nested = nested_shell_commands("xargs -I {} -n 1 sh -c 'echo {}'");
+        assert_eq!(xargs_nested, vec!["sh -c echo {}"]);
+    }
+
+    #[test]
+    fn queued_background_shell_metadata_counts_as_pending_verification() {
+        assert!(shell_verification_pending(
+            serde_json::json!({ "status": "queued" }).as_object()
+        ));
+        assert!(shell_verification_pending(
+            serde_json::json!({ "status": "running" }).as_object()
+        ));
+        assert!(shell_verification_pending(
+            serde_json::json!({ "queued": true }).as_object()
+        ));
+        assert!(!shell_verification_pending(
+            serde_json::json!({ "exitCode": 0, "status": "succeeded" }).as_object()
+        ));
     }
 }

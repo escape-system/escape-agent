@@ -64,6 +64,10 @@ pub struct GoalPatch {
     pub last_progress: Option<i64>,
     /// Evidence ids (`tool_call_id` / `message_id`).
     pub evidence: Option<Vec<String>>,
+    /// Timestamp when the goal first entered observer wait state (`Some(None)` clears).
+    pub wait_started_ms: Option<Option<i64>>,
+    /// Timestamp until which the goal should wait before re-evaluation (`Some(None)` clears).
+    pub wait_until_ms: Option<Option<i64>>,
 }
 
 /// An unsettled tool-call strip.

@@ -1,6 +1,7 @@
 //! Conveyor status queries, filtering, subscriber detach, and waits.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::JobError;
@@ -199,6 +200,9 @@ impl super::JobService {
         };
         cancelled.1.cancel();
         self.inner.events.changed(&cancelled.0);
+        Arc::clone(&self.inner)
+            .resolve_dependents(&cancelled.0.id, false)
+            .await;
         Ok(false)
     }
 

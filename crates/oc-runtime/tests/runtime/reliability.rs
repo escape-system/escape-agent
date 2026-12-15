@@ -740,10 +740,35 @@ async fn subagent_retry_preserves_watcher_and_roster_until_completion() {
         .expect("join ok")
         .expect("roster wait_all ok");
     let final_meta = wait_res.metadata.expect("final meta");
-    assert_eq!(final_meta["counts"]["busy"], json!(0), "meta={final_meta:?}");
-    assert_eq!(final_meta["counts"]["interrupted"], json!(0), "meta={final_meta:?}");
-    assert_eq!(final_meta["counts"]["completed"], json!(1), "meta={final_meta:?}");
+    assert_eq!(
+        final_meta["counts"]["busy"],
+        json!(0),
+        "meta={final_meta:?}"
+    );
+    assert_eq!(
+        final_meta["counts"]["interrupted"],
+        json!(0),
+        "meta={final_meta:?}"
+    );
+    assert_eq!(
+        final_meta["counts"]["completed"],
+        json!(1),
+        "meta={final_meta:?}"
+    );
 
     wait_for_completed_subagent_wake(&harness, &child_id).await;
     let _ = runtime.wait_idle(&harness.session, IDLE_WAIT).await;
+}
+
+#[test]
+fn structured_llm_http_error_preserves_status_and_retry_after_with_provider_tag() {
+    let err = oc_runtime::RuntimeError::Llm(oc_llm::LlmError::Http {
+        status: 429,
+        message: "rate limited".to_owned(),
+        retry_after_ms: Some(3_500),
+    });
+    let structured = err.structured();
+    assert_eq!(structured.kind, "ProviderError");
+    assert_eq!(structured.status, Some(429));
+    assert_eq!(structured.retry_after_ms, Some(3_500));
 }

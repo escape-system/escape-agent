@@ -10,10 +10,11 @@ mod diff;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use super::client::confine_path_with_cwd;
 use super::protocol::ToolCallLocation;
 use diff::{DiffHunk, build_chunk_hunks, format_hunks, shift_placed_hunks};
 
@@ -53,6 +54,21 @@ pub fn read_pre_edit_file(path: &Path) -> Option<String> {
         return None;
     }
     std::fs::read_to_string(path).ok()
+}
+
+/// Reads a pre-edit UTF-8 file only if it resolves cleanly inside `roots` (blocking
+/// cross-workspace access and ancestor symlinks escaping `roots`).
+#[must_use]
+pub fn read_pre_edit_file_confined(
+    roots: &[PathBuf],
+    cwd: Option<&Path>,
+    path: &str,
+) -> Option<String> {
+    if roots.is_empty() {
+        return None;
+    }
+    let resolved = confine_path_with_cwd(roots, cwd, path).ok()?;
+    read_pre_edit_file(&resolved)
 }
 
 /// True when `patch` contains unplaced `snippet, line unknown` hunk markers.
@@ -122,6 +138,20 @@ pub fn antigravity_edit_patch(
 
     if !placed.is_empty() {
         placed.sort_by_key(|(line, _)| *line);
+        let overlaps = placed.windows(2).any(|pair| {
+            let (line_a, ref hunks_a) = pair[0];
+            let (line_b, ref hunks_b) = pair[1];
+            let end_excl_a = hunks_a
+                .iter()
+                .map(|h| line_a + h.old_start - 1 + h.old_len)
+                .max()
+                .unwrap_or(line_a);
+            let start_b = hunks_b.first().map_or(line_b, |h| line_b + h.old_start - 1);
+            end_excl_a > start_b
+        });
+        if overlaps {
+            return Some(EditDiffPreview::Omitted);
+        }
         let shifted = shift_placed_hunks(&placed);
         let text = format_hunks(path, &shifted, false);
         return if text.is_empty() {
@@ -234,7 +264,7 @@ fn unique_whole_line_start(
         if line > max_line {
             break;
         }
-        cursor = idx + 1;
+        cursor = idx + text[idx..].chars().next().map_or(1, char::len_utf8);
         if line < min_line {
             continue;
         }

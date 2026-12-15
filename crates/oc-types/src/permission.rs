@@ -52,7 +52,7 @@ pub struct PermissionSource {
 }
 
 /// `Permission.Request` as returned by the permission routes and `permission.asked`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRequest {
     pub id: PermissionRequestId,

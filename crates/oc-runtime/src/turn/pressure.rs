@@ -36,9 +36,72 @@ impl Runtime {
             return Ok(None);
         };
         let directory = info.location.directory.clone();
-        let Ok(turn) = self.resolve_turn_with_tools(&info, &directory, false) else {
+        let Ok(mut turn) = self.resolve_turn_with_tools(&info, &directory, true) else {
             return Ok(None);
         };
+        if let Ok(policy) = self
+            .resolve_session_policy_context(
+                session,
+                &info,
+                &turn.agent_id,
+                &turn.session_rules,
+                None,
+            )
+            .await
+        {
+            let was_heavy = turn.heavy_mode;
+            let root_restricted = policy.root_restricted;
+            turn.heavy_mode = turn.agent_id == "heavy"
+                || (policy.is_primary_session && policy.flags.heavy.primary && !root_restricted);
+            if !turn.tools_built || policy.flags != turn.flags || was_heavy != turn.heavy_mode {
+                turn.flags = policy.flags;
+                let (registry, tools, tool_names) = self.build_session_tools(
+                    &info,
+                    &turn.agent_id,
+                    &turn.session_rules,
+                    policy.flags,
+                );
+                turn.registry = registry;
+                turn.tools = tools;
+                turn.tool_names = tool_names;
+                turn.tools_built = true;
+            }
+            if root_restricted {
+                turn.tools.retain(|tool| {
+                    !super::session::is_root_restricted_tool_for(&tool.name, policy.flags)
+                });
+                turn.tool_names.retain(|name| {
+                    !super::session::is_root_restricted_tool_for(name, policy.flags)
+                });
+            }
+        }
+        let (has_project_boxes, instruction_initial) = if let Some(handle) = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .get(session)
+            .cloned()
+        {
+            let guard = handle.instructions.lock().expect("instruction set");
+            if let Some(set) = guard.as_ref() {
+                (
+                    set.source("oc/project-boxes").is_some(),
+                    set.initial().to_owned(),
+                )
+            } else {
+                (false, String::new())
+            }
+        } else {
+            (false, String::new())
+        };
+        turn.system = prompt::system_prefix(
+            turn.agent_system.as_deref(),
+            &turn.tool_names,
+            &turn.directory,
+            has_project_boxes,
+            &instruction_initial,
+        );
         if turn.context_window == 0 {
             return Ok(None);
         }

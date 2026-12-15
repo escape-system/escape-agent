@@ -21,6 +21,7 @@ impl Runtime {
                 .finalize_interrupted(&session, &directory, state)
                 .await
         });
+        let abort_handle = handle.abort_handle();
         match tokio::time::timeout(Duration::from_secs(5), handle).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(error))) => {
@@ -30,6 +31,7 @@ impl Runtime {
                 tracing::error!(error = %error, "interrupt finalizer task failed");
             }
             Err(_) => {
+                abort_handle.abort();
                 tracing::error!("interrupt finalizer exceeded its five second budget");
             }
         }
@@ -85,6 +87,8 @@ impl Runtime {
                 tool.state,
                 ToolState::Streaming { .. } | ToolState::Running { .. }
             ) {
+                let already_ran = matches!(&tool.state, ToolState::Running { .. })
+                    && (tool.executed == Some(true) || tool.time.ran.is_some());
                 let input = match &tool.state {
                     ToolState::Running { input, .. } => input.clone(),
                     _ => Map::new(),
@@ -95,9 +99,9 @@ impl Runtime {
                     content: None,
                     metadata: None,
                 };
-                tool.executed = Some(false);
+                tool.executed = Some(already_ran);
                 tool.time.completed = Some(now);
-                aborted.push(tool.id.clone());
+                aborted.push((tool.id.clone(), already_ran));
             }
         }
 
@@ -109,7 +113,7 @@ impl Runtime {
         state.finish = Some(FinishReason::Error);
         state.completed = Some(now);
         self.persist_assistant(session, &state).await?;
-        for id in aborted {
+        for (id, executed) in aborted {
             self.emit(
                 session,
                 directory,
@@ -120,7 +124,7 @@ impl Runtime {
                     error: tool_error.clone(),
                     content: None,
                     metadata: None,
-                    executed: false,
+                    executed,
                     native: None,
                 },
             )

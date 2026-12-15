@@ -68,9 +68,23 @@ impl AntigravityService {
             }
 
             let exists = mgr.accounts().iter().any(|a| {
-                a.refresh_token == parts.refresh_token || a.store_credential_id == cred_id
+                a.refresh_token == parts.refresh_token
+                    || (cred_id.is_some() && a.store_credential_id == cred_id)
             });
-            if !exists {
+            let row_updated = row
+                .pointer("/time/updated")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let email_match_newer_in_pool = email.as_deref().is_some_and(|em| {
+                mgr.accounts().iter().any(|a| {
+                    a.email
+                        .as_deref()
+                        .is_some_and(|ae| ae.eq_ignore_ascii_case(em))
+                        && !a.revoked
+                        && a.last_used > row_updated
+                })
+            });
+            if !exists && !email_match_newer_in_pool {
                 let acct = AccountMetadataV4 {
                     email,
                     label,

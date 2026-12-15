@@ -405,10 +405,44 @@ fn key_word(count: usize) -> &'static str {
     if count == 1 { "key" } else { "keys" }
 }
 
-/// `HH:MM UTC`, derived from epoch milliseconds without a date dependency.
+/// `YYYY-MM-DD HH:MM UTC` for cooldowns on another UTC day, or `HH:MM UTC` on the current day.
 fn clock(ms: i64) -> String {
+    let target_day = ms.div_euclid(86_400_000);
+    let today_day = now_ms().div_euclid(86_400_000);
     let minutes = ms.div_euclid(60_000).rem_euclid(1_440);
-    format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
+    if target_day == today_day {
+        format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
+    } else {
+        let (y, m, d) = civil_from_days(target_day);
+        format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+            minutes / 60,
+            minutes % 60
+        )
+    }
+}
+
+/// Howard Hinnant's civil-from-days conversion (days since 1970-01-01).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let shifted = z + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let doe = u64::try_from(shifted - era * 146_097).unwrap_or(0);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (
+        year,
+        u32::try_from(m).unwrap_or(1),
+        u32::try_from(d).unwrap_or(1),
+    )
 }
 
 fn now_ms() -> i64 {

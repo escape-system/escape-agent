@@ -305,7 +305,9 @@ pub(in super::super) fn truncate_budget(text: &str, max_chars: usize) -> String 
 }
 
 pub(in super::super) async fn detect_git_changed_csv(root: &Path) -> String {
-    let Ok(output) = Command::new("git")
+    let mut cmd = Command::new("git");
+    crate::code_map::files::harden_git_tokio_command(&mut cmd);
+    let Ok(output) = cmd
         .arg("-C")
         .arg(root)
         .args(["status", "--porcelain"])

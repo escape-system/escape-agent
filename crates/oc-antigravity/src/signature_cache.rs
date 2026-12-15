@@ -206,14 +206,9 @@ impl SignatureCache {
         Ok(pending)
     }
 
-    /// Persist a previously prepared cache snapshot to disk atomically.
+    /// Persist a previously prepared cache snapshot to disk atomically with private permissions.
     pub fn write_flush_payload(path: &Path, json: &str) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, path)?;
+        crate::storage::write_private_atomic(path, json.as_bytes())?;
         Ok(())
     }
 

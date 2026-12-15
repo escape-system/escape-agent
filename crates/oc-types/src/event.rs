@@ -7,7 +7,7 @@ use crate::id::EventId;
 use crate::location::EventLocation;
 
 /// Durable marker present only on persisted events.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Durable {
     #[serde(rename = "aggregateID")]
     pub aggregate_id: String,
@@ -16,7 +16,7 @@ pub struct Durable {
 }
 
 /// Wire envelope for `GET /api/event` and `GET /api/session/:id/log`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventEnvelope {
     pub id: EventId,
     /// Omitted on `server.connected` (upstream behavior).

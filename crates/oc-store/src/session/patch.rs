@@ -165,6 +165,7 @@ impl Store {
         tokens_cache_write: i64,
     ) -> Result<(), StoreError> {
         let id = id.to_owned();
+        let cost = oc_types::serde_helpers::finite_f64(cost);
         let updated = now_ms();
         self.write(move |connection| {
             let changed = connection.execute(

@@ -390,4 +390,75 @@ mod tests {
             )
         );
     }
+
+    #[tokio::test]
+    async fn native_replace_and_insert_before_preserve_docs_and_raw_strings() {
+        let dir = tempdir().expect("tempdir");
+        let src = dir.path().join("lib.rs");
+        fs::write(
+            &src,
+            "pub fn decoy() {\n    let s = r#\"pub fn fake() {} }\"#;\n    let _ = s;\n}\n\n/// Important doc\n#[inline]\npub fn target() -> i32 {\n    1\n}\n",
+        )
+        .expect("write");
+
+        let ctx = ToolContext {
+            session_id: "s1".to_owned(),
+            directory: dir.path().to_path_buf(),
+            cwd: dir.path().to_path_buf(),
+            cancel: None,
+            whole_read: false,
+        };
+
+        execute_native_symbol_edit(
+            &ctx,
+            dir.path(),
+            &src,
+            SymbolOp::Replace,
+            "target",
+            Some("lib.rs"),
+            Some("pub fn target() -> i32 {\n    42\n}"),
+        )
+        .await
+        .expect("body replace");
+        let after_body = fs::read_to_string(&src).expect("read");
+        assert_eq!(after_body.matches("/// Important doc").count(), 1);
+        assert_eq!(after_body.matches("#[inline]").count(), 1);
+        assert!(after_body.contains("42"));
+
+        execute_native_symbol_edit(
+            &ctx,
+            dir.path(),
+            &src,
+            SymbolOp::Replace,
+            "target",
+            Some("lib.rs"),
+            Some("/// Updated doc\n#[inline]\npub fn target() -> i32 {\n    43\n}"),
+        )
+        .await
+        .expect("doc+attr replace");
+        let after_full = fs::read_to_string(&src).expect("read");
+        assert!(!after_full.contains("Important doc"), "{after_full}");
+        assert_eq!(after_full.matches("/// Updated doc").count(), 1);
+        assert_eq!(after_full.matches("#[inline]").count(), 1);
+        assert!(after_full.contains("43"));
+
+        execute_native_symbol_edit(
+            &ctx,
+            dir.path(),
+            &src,
+            SymbolOp::InsertBefore,
+            "target",
+            Some("lib.rs"),
+            Some("const BEFORE: i32 = 1;"),
+        )
+        .await
+        .expect("insert_before");
+        let after_insert = fs::read_to_string(&src).expect("read");
+        let idx_const = after_insert.find("const BEFORE").expect("const");
+        let idx_doc = after_insert.find("/// Updated doc").expect("doc");
+        assert!(
+            idx_const < idx_doc,
+            "insert_before must land above docs/attrs:\n{after_insert}"
+        );
+    }
 }

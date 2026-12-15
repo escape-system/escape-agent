@@ -223,4 +223,44 @@ mod tests {
             Some("xhigh")
         );
     }
+
+    #[test]
+    fn live_only_keeps_gemini_cli_builtins_and_picks_max_tier_limits_regardless_of_order() {
+        let mut cache = DiscoveredModelCache {
+            updated_at: 1000,
+            models: std::collections::BTreeMap::new(),
+        };
+        for (id, ctx, out) in [
+            ("gemini-4-hydrogen-xhigh", Some(1_000_000), Some(200_000)),
+            ("gemini-4-hydrogen-low", Some(500_000), Some(16_384)),
+            ("claude-opus-5-5-high", Some(1_000_000), Some(128_000)),
+            ("claude-sonnet-5-5-high", Some(1_000_000), Some(128_000)),
+        ] {
+            cache.models.insert(
+                id.to_owned(),
+                DiscoveredModelInfo {
+                    id: id.to_owned(),
+                    display_name: None,
+                    max_tokens: ctx,
+                    max_output_tokens: out,
+                    supports_thinking: true,
+                    remaining_fraction: Some(1.0),
+                    reset_time_ms: None,
+                },
+            );
+        }
+
+        let merged = merged_antigravity_models(Some(&cache));
+        // Gemini CLI builtins must remain available even when `live_only` filters Hub models.
+        assert!(merged.contains_key("gemini-2.5-flash"));
+        assert!(merged.contains_key("gemini-3.1-pro-preview"));
+        assert!(builtin_antigravity_models().contains_key("antigravity-gemini-4-carbon"));
+
+        // BTreeMap processes `-low` BEFORE `-xhigh`, OR inverse for other names: maximum wins.
+        let h2 = merged
+            .get("antigravity-gemini-4-hydrogen")
+            .expect("hydrogen");
+        assert_eq!(h2.limit.context, 1_000_000);
+        assert_eq!(h2.limit.output, 200_000);
+    }
 }

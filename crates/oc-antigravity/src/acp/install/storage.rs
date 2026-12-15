@@ -132,7 +132,12 @@ pub(super) fn read_active_managed(managed_dir: &Path) -> Option<(PathBuf, String
     if record.release_id != active.release_id {
         return None;
     }
-    let exe_path = rel_dir.join(&record.executable_rel);
+    let exe_path = super::super::archive::safe_dest_path(&rel_dir, &record.executable_rel).ok()?;
+    let canon_root = fs::canonicalize(&rel_dir).ok()?;
+    let canon_exe = fs::canonicalize(&exe_path).ok()?;
+    if !canon_exe.starts_with(&canon_root) {
+        return None;
+    }
     let meta = fs::symlink_metadata(&exe_path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
@@ -142,18 +147,16 @@ pub(super) fn read_active_managed(managed_dir: &Path) -> Option<(PathBuf, String
 
 pub(super) fn write_install_record(dir: &Path, record: &InstalledReleaseRecord) -> Result<()> {
     let payload = serde_json::to_vec_pretty(record)?;
-    fs::write(dir.join(RECORD_FILE), payload)?;
+    crate::storage::write_private_atomic(&dir.join(RECORD_FILE), &payload)?;
     Ok(())
 }
 
 pub(super) fn write_active_record(managed_dir: &Path, release_id: &str) -> Result<()> {
-    let tmp = managed_dir.join(format!(".{ACTIVE_FILE}.tmp"));
     let target = managed_dir.join(ACTIVE_FILE);
     let payload = serde_json::to_vec_pretty(&ActiveReleaseRecord {
         release_id: release_id.to_owned(),
     })?;
-    fs::write(&tmp, payload)?;
-    fs::rename(tmp, target)?;
+    crate::storage::write_private_atomic(&target, &payload)?;
     Ok(())
 }
 

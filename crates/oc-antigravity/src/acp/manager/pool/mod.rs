@@ -58,6 +58,8 @@ impl AntigravityAcpManager {
         let active_id = pool.active_profile_id.clone();
         if let Some(rec) = pool.records.iter_mut().find(|r| r.id == active_id) {
             rec.auth_method = cfg.auth_method;
+            cfg.gcp_project.trim().clone_into(&mut rec.gcp_project);
+            cfg.gcp_location.trim().clone_into(&mut rec.gcp_location);
         }
         pool.api_key_ready.insert(active_id, api_key_ready);
         let _ = pool.save();
@@ -94,6 +96,7 @@ impl AntigravityAcpManager {
                     id: clean_id.clone(),
                     label: clean_label,
                     auth_method: auth_method.unwrap_or(AntigravityAuthMethod::OAuthPersonal),
+                    ..PersistedProfileRecord::default()
                 });
             }
             pool.save()?;
@@ -110,12 +113,12 @@ impl AntigravityAcpManager {
     async fn switch_profile_with_reason(&self, id: &str, reason: &str) -> Result<String> {
         let _switch_guard = self.switch_lock.lock().await;
         let clean_id = sanitize_profile_id(id)?;
-        let auth_method = {
+        let (auth_method, gcp_project, gcp_location) = {
             let pool = self.pool_read();
             pool.records
                 .iter()
                 .find(|r| r.id == clean_id)
-                .map(|r| r.auth_method)
+                .map(|r| (r.auth_method, r.gcp_project.clone(), r.gcp_location.clone()))
                 .ok_or_else(|| {
                     AcpError::InvalidParams(format!("unknown ACP profile '{clean_id}'"))
                 })?
@@ -130,6 +133,10 @@ impl AntigravityAcpManager {
                 .profile
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = next_profile;
+            self.discovered_models
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
             let mut pool = self.pool_write();
             pool.active_profile_id.clone_from(&clean_id);
             pool.save()?;
@@ -138,6 +145,8 @@ impl AntigravityAcpManager {
             let mut auth = self.auth_config.write().await;
             *auth = AntigravityAuthConfig {
                 auth_method,
+                gcp_project,
+                gcp_location,
                 ..AntigravityAuthConfig::default()
             };
         }
@@ -194,10 +203,11 @@ impl AntigravityAcpManager {
         Ok(self.list_profiles())
     }
 
-    /// Marks the active profile cooling down on quota/rate-limit/validation failure
-    /// and switches to the healthiest signed-in alternate profile when available.
+    /// Marks `turn_profile_id` cooling down on quota/rate-limit/validation failure
+    /// and switches away if `turn_profile_id` is still active and a healthier profile exists.
     pub(super) async fn handle_turn_failure_rotation(
         &self,
+        turn_profile_id: &str,
         kind: TurnFailureKind,
         reset_at: Option<&str>,
     ) -> Option<String> {
@@ -215,21 +225,24 @@ impl AntigravityAcpManager {
             .map_or(default_duration_ms, |delta| {
                 delta.clamp(60_000, 24 * 60 * 60 * 1_000)
             });
-        {
+        let still_active = {
             let mut pool = self.pool_write();
-            let active_id = pool.active_profile_id.clone();
             let failures = pool
                 .cooldowns
-                .get(&active_id)
+                .get(turn_profile_id)
                 .map_or(1, |c| c.failures.saturating_add(1));
             pool.cooldowns.insert(
-                active_id,
+                turn_profile_id.to_owned(),
                 ProfileCooldown {
                     until_ms: now.saturating_add(duration_ms),
                     reason: reason.to_owned(),
                     failures,
                 },
             );
+            pool.active_profile_id == turn_profile_id
+        };
+        if !still_active {
+            return None;
         }
         self.rotate_profile(reason).await.ok().flatten()
     }

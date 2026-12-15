@@ -5,10 +5,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::task::JoinHandle;
 use url::Url;
 
 use super::super::discovery::{AntigravityRuntime, REMOVED_ENVIRONMENT_KEYS};
 use super::super::error::{AcpError, Result};
+use super::super::process::{signal_tree, signal_tree_async};
 use super::super::session::AUTH_STDOUT_PREFIX;
 use super::{AntigravityAuthConfig, AntigravityProfile};
 
@@ -282,6 +284,10 @@ pub fn friendly_auth_error(method: &str, code: i64, message: &str, uses_browser:
 pub struct CodeLoginProcess {
     child: Child,
     stdin: Option<ChildStdin>,
+    pid: Option<u32>,
+    stdout_drain: Option<JoinHandle<()>>,
+    stderr_drain: Option<JoinHandle<()>>,
+    exited: bool,
     pub authorization: PendingOAuthAuthorization,
 }
 
@@ -295,7 +301,19 @@ impl CodeLoginProcess {
         cwd: &Path,
         timeout: Duration,
     ) -> Result<Self> {
-        profile.prepare(auth, None)?;
+        Self::start_with_home(runtime, profile, auth, None, cwd, timeout).await
+    }
+
+    /// Same as [`Self::start`], preserving an explicit isolated `user_home` directory.
+    pub async fn start_with_home(
+        runtime: &AntigravityRuntime,
+        profile: &AntigravityProfile,
+        auth: &AntigravityAuthConfig,
+        user_home: Option<&Path>,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> Result<Self> {
+        profile.prepare(auth, user_home)?;
         let mut args = profile.acp_args(None);
         args.push("--login".to_owned());
 
@@ -326,44 +344,62 @@ impl CodeLoginProcess {
             program: runtime.program.display().to_string(),
             message: e.to_string(),
         })?;
+        let pid = child.id();
         let stdin = child.stdin.take();
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| AcpError::Transport("--login stdout unavailable".to_owned()))?;
+        let stderr_drain = child.stderr.take().map(|mut stderr| {
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            })
+        });
         let mut lines = BufReader::new(stdout).lines();
+        let auth_url_res = await_login_url(&mut lines, timeout).await;
 
-        let deadline = tokio::time::Instant::now() + timeout;
-        let auth_url = loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(AcpError::Timeout(timeout));
-            }
-            match tokio::time::timeout(remaining, lines.next_line()).await {
-                Ok(Ok(Some(line))) => {
-                    let trimmed = line.trim();
-                    if let Some(url) = trimmed.strip_prefix(AUTH_STDOUT_PREFIX) {
-                        break url.trim().to_owned();
-                    }
-                    if trimmed.starts_with("https://accounts.google.com/") {
-                        break trimmed.to_owned();
-                    }
+        let auth_url = match auth_url_res {
+            Ok(url) => url,
+            Err(err) => {
+                drop(stdin);
+                if let Some(h) = stderr_drain {
+                    h.abort();
                 }
-                Ok(Ok(None)) => {
-                    return Err(AcpError::Transport(
-                        "Antigravity --login exited before printing a Google sign-in link."
-                            .to_owned(),
-                    ));
-                }
-                Ok(Err(err)) => return Err(AcpError::Io(err)),
-                Err(_) => return Err(AcpError::Timeout(timeout)),
+                signal_tree_async(pid, child.id(), false).await;
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(err);
             }
         };
 
-        let authorization = parse_authorization_url(&auth_url, LoginRedirectKind::Code)?;
+        // Keep stdout open and drained for the lifetime of the child so later writes never hit SIGPIPE.
+        let stdout_drain = Some(tokio::spawn(async move {
+            while let Ok(Some(_)) = lines.next_line().await {}
+        }));
+
+        let authorization = match parse_authorization_url(&auth_url, LoginRedirectKind::Code) {
+            Ok(auth) => auth,
+            Err(err) => {
+                drop(stdin);
+                if let Some(h) = stdout_drain {
+                    h.abort();
+                }
+                if let Some(h) = stderr_drain {
+                    h.abort();
+                }
+                signal_tree_async(pid, child.id(), false).await;
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(err);
+            }
+        };
         Ok(Self {
             child,
             stdin,
+            pid,
+            stdout_drain,
+            stderr_drain,
+            exited: false,
             authorization,
         })
     }
@@ -385,22 +421,99 @@ impl CodeLoginProcess {
         stdin.flush().await?;
         drop(stdin);
 
-        let status = tokio::time::timeout(timeout, self.child.wait())
-            .await
-            .map_err(|_| AcpError::Timeout(timeout))??;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(AcpError::Exited(format!(
-                "Antigravity --login exited with status {status}"
-            )))
-        }
+        self.wait_for_exit(timeout).await
+    }
+
+    /// Waits for `agy --login` to finish flushing its token exchange after loopback callback delivery.
+    pub async fn wait_loopback_complete(mut self, timeout: Duration) -> Result<()> {
+        let _ = self.stdin.take();
+        self.wait_for_exit(timeout).await
+    }
+
+    async fn wait_for_exit(&mut self, timeout: Duration) -> Result<()> {
+        let res = match tokio::time::timeout(timeout, self.child.wait()).await {
+            Ok(Ok(status)) => {
+                self.exited = true;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(AcpError::Exited(format!(
+                        "Antigravity --login exited with status {status}"
+                    )))
+                }
+            }
+            Ok(Err(err)) => {
+                self.exited = true;
+                Err(AcpError::Io(err))
+            }
+            Err(_) => {
+                signal_tree_async(self.pid, self.child.id(), false).await;
+                let _ = self.child.kill().await;
+                let _ = self.child.wait().await;
+                self.exited = true;
+                Err(AcpError::Timeout(timeout))
+            }
+        };
+        self.abort_drains();
+        res
     }
 
     /// Terminates an active headless `--login` child process cleanly on cancellation.
     pub async fn cancel(mut self) {
         self.stdin.take();
+        signal_tree_async(self.pid, self.child.id(), false).await;
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
+        self.exited = true;
+        self.abort_drains();
+    }
+
+    fn abort_drains(&mut self) {
+        if let Some(h) = self.stdout_drain.take() {
+            h.abort();
+        }
+        if let Some(h) = self.stderr_drain.take() {
+            h.abort();
+        }
+    }
+}
+
+impl Drop for CodeLoginProcess {
+    fn drop(&mut self) {
+        self.abort_drains();
+        if !self.exited && self.child.try_wait().ok().flatten().is_none() {
+            signal_tree(self.pid, self.child.id(), false);
+        }
+    }
+}
+
+async fn await_login_url(
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    timeout: Duration,
+) -> Result<String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(AcpError::Timeout(timeout));
+        }
+        match tokio::time::timeout(remaining, lines.next_line()).await {
+            Ok(Ok(Some(line))) => {
+                let trimmed = line.trim();
+                if let Some(url) = trimmed.strip_prefix(AUTH_STDOUT_PREFIX) {
+                    return Ok(url.trim().to_owned());
+                }
+                if trimmed.starts_with("https://accounts.google.com/") {
+                    return Ok(trimmed.to_owned());
+                }
+            }
+            Ok(Ok(None)) => {
+                return Err(AcpError::Transport(
+                    "Antigravity --login exited before printing a Google sign-in link.".to_owned(),
+                ));
+            }
+            Ok(Err(err)) => return Err(AcpError::Io(err)),
+            Err(_) => return Err(AcpError::Timeout(timeout)),
+        }
     }
 }

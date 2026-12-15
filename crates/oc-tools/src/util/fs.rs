@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -11,8 +11,42 @@ use super::path::{lexical_absolute, missing_path_message};
 use super::{COUNTER, unique};
 use crate::ToolError;
 
+/// Canonicalize `path` if it exists, or its deepest existing ancestor joined
+/// with the non-existent suffix so symlinked parents resolve consistently.
+pub fn canonicalize_with_ancestor(path: &Path) -> PathBuf {
+    let lexical = lexical_absolute(path);
+    if let Ok(real) = fs::canonicalize(&lexical) {
+        return real;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = lexical.as_path();
+    while let Some(name) = cur.file_name() {
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        if let Ok(real_parent) = fs::canonicalize(parent) {
+            let mut out = real_parent;
+            for part in suffix.into_iter().rev() {
+                match part.to_str() {
+                    Some(".") => {}
+                    Some("..") => {
+                        out.pop();
+                    }
+                    _ => out.push(part),
+                }
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    // Fall back gracefully if no ancestor existed (for example relative root).
+    let _ = Component::RootDir;
+    lexical
+}
+
 fn file_lock_key(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| lexical_absolute(path))
+    canonicalize_with_ancestor(path)
 }
 
 /// Acquire per-file async locks in deterministic sorted order so concurrent
@@ -20,7 +54,7 @@ fn file_lock_key(path: &Path) -> PathBuf {
 /// sessions) serialize mutations to the same file without deadlocking or
 /// silently overwriting earlier edits.
 pub async fn lock_files(paths: &[PathBuf]) -> Vec<OwnedMutexGuard<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut keys: Vec<PathBuf> = paths.iter().map(|path| file_lock_key(path)).collect();
     keys.sort();
@@ -29,13 +63,17 @@ pub async fn lock_files(paths: &[PathBuf]) -> Vec<OwnedMutexGuard<()>> {
         let mut guard = map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= 128 {
+            guard.retain(|_, weak| weak.strong_count() > 0);
+        }
         keys.into_iter()
             .map(|key| {
-                Arc::clone(
-                    guard
-                        .entry(key)
-                        .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-                )
+                if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+                    return existing;
+                }
+                let created = Arc::new(AsyncMutex::new(()));
+                guard.insert(key, Arc::downgrade(&created));
+                created
             })
             .collect()
     };
@@ -145,12 +183,44 @@ pub fn tool_output_dir() -> PathBuf {
 }
 
 pub fn output_file(extension: &str) -> PathBuf {
+    const MAX_SPILL_FILES: usize = 128;
     let dir = tool_output_dir();
     let _ = fs::create_dir_all(&dir);
+    prune_old_spill_files(&dir, MAX_SPILL_FILES);
     dir.join(format!(
         "tool_{:012x}{extension}",
         unique() & 0xffff_ffff_ffff
     ))
+}
+
+fn prune_old_spill_files(dir: &Path, max_keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("tool_") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, entry.path()))
+        })
+        .collect();
+    if files.len() < max_keep {
+        return;
+    }
+    files.sort_by_key(|(modified, _)| *modified);
+    let drop_count = files.len().saturating_sub(max_keep.saturating_sub(1));
+    for (_, path) in files.into_iter().take(drop_count) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 pub fn count_lines(path: &Path) -> io::Result<usize> {

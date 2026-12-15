@@ -173,7 +173,7 @@ fn linter_enforces_hermes_style_quality_standards() {
 
     // 1. Missing "When to use" section and banned shell tool
     let bad_text = "---\nname: Demo\ndescription: A demo skill\n---\nRun `grep -rn 'foo' .` to inspect code.\nThis cutting-edge tool is powerful.\nCheck .env file for secrets.\n";
-    let findings = super::lint::lint(&config, &path, Some("demo"), bad_text);
+    let findings = super::lint::lint(&config, root, &path, Some("demo"), bad_text);
 
     let codes: Vec<&str> = findings
         .iter()
@@ -187,7 +187,7 @@ fn linter_enforces_hermes_style_quality_standards() {
 
     // 2. Well-formed skill passes without these warnings
     let good_text = "---\nname: Good Skill\ndescription: A focused procedural skill\n---\n## Overview\nUse lanes for testing.\n\n## When to use\nUse when compiling Rust workspace tests.\n\n## Instructions\nCall the native test runner.\n";
-    let clean_findings = super::lint::lint(&config, &path, Some("good-skill"), good_text);
+    let clean_findings = super::lint::lint(&config, root, &path, Some("good-skill"), good_text);
     let clean_codes: Vec<&str> = clean_findings
         .iter()
         .filter_map(|f| f.get("code").and_then(|c| c.as_str()))
@@ -218,7 +218,7 @@ fn linter_flags_body_too_long() {
 
     let long_body = "## When to use\n".to_string() + &"line\n".repeat(205);
     let doc = format!("---\nname: Long\ndescription: Long skill\n---\n{long_body}");
-    let findings = super::lint::lint(&config, &path, Some("long"), &doc);
+    let findings = super::lint::lint(&config, root, &path, Some("long"), &doc);
     let codes: Vec<&str> = findings
         .iter()
         .filter_map(|f| f.get("code").and_then(|c| c.as_str()))

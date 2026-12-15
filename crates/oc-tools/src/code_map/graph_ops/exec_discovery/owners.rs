@@ -58,6 +58,7 @@ impl CodeMapTool {
             ".".to_string()
         };
         let mut cmd = Command::new("git");
+        crate::code_map::files::harden_git_tokio_command(&mut cmd);
         cmd.arg("-C").arg(&root).args([
             "shortlog",
             "-sne",

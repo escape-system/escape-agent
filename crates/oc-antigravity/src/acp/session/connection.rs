@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 
 use super::super::client::AcpClientHandler;
 use super::super::error::{AcpError, Result};
@@ -18,6 +18,7 @@ use super::super::protocol::{
 use super::{AUTH_BROWSER_MARKER, AUTH_STDOUT_PREFIX, SessionUpdateEvent};
 
 const EVENT_CAPACITY: usize = 2048;
+const MAX_CONCURRENT_DISPATCH: usize = 128;
 
 #[derive(Debug)]
 enum Outgoing {
@@ -36,6 +37,7 @@ struct Shared {
     close_notified: AtomicBool,
     stderr: Mutex<Vec<u8>>,
     auth_url_tx: Option<mpsc::UnboundedSender<String>>,
+    dispatch_permits: Arc<Semaphore>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -60,6 +62,16 @@ impl Shared {
         self.tx
             .send(Outgoing::Line(line))
             .await
+            .map_err(|_| AcpError::Closed)
+    }
+
+    fn try_send(&self, message: &Incoming) -> Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(AcpError::Closed);
+        }
+        let line = message.to_line()?;
+        self.tx
+            .try_send(Outgoing::Line(line))
             .map_err(|_| AcpError::Closed)
     }
 
@@ -121,8 +133,9 @@ impl AcpConnection {
             close_notified: AtomicBool::new(false),
             stderr: Mutex::new(Vec::new()),
             auth_url_tx,
+            dispatch_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DISPATCH)),
         });
-        tokio::spawn(writer_loop(stdin, rx));
+        tokio::spawn(writer_loop(stdin, rx, Arc::clone(&shared)));
         if let Some(stderr) = stderr {
             let shared = Arc::clone(&shared);
             tokio::spawn(async move {
@@ -145,6 +158,9 @@ impl AcpConnection {
                             pending.clear();
                         }
                     }
+                }
+                if shared.auth_url_tx.is_some() && !pending.trim().is_empty() {
+                    maybe_forward_auth_line(&shared, pending.trim_end_matches('\r'));
                 }
             });
         }
@@ -182,7 +198,7 @@ impl AcpConnection {
                     "$/cancel_request",
                     Some(json!({"requestId": id})),
                 ));
-                let _ = self.shared.send(&cancel).await;
+                let _ = self.shared.try_send(&cancel);
                 Err(AcpError::Timeout(timeout))
             }
         }
@@ -217,14 +233,16 @@ impl AcpConnection {
     }
 }
 
-async fn writer_loop(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Outgoing>) {
+async fn writer_loop(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Outgoing>, shared: Arc<Shared>) {
+    let mut write_failed = false;
     while let Some(item) = rx.recv().await {
         match item {
             Outgoing::Line(line) => {
-                if stdin.write_all(&line).await.is_err() {
-                    break;
-                }
-                if stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() {
+                if stdin.write_all(&line).await.is_err()
+                    || stdin.write_all(b"\n").await.is_err()
+                    || stdin.flush().await.is_err()
+                {
+                    write_failed = true;
                     break;
                 }
             }
@@ -232,6 +250,9 @@ async fn writer_loop(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Outgoing>) {
         }
     }
     drop(stdin);
+    if write_failed && !shared.closed.swap(true, Ordering::SeqCst) {
+        shared.fail_pending(|| AcpError::Transport("ACP stdin closed or write failed".to_owned()));
+    }
 }
 
 async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process::ChildStdout) {
@@ -317,6 +338,9 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
             }
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
+                let Ok(_permit) = Arc::clone(&shared.dispatch_permits).acquire_owned().await else {
+                    return;
+                };
                 let params = notification.params.unwrap_or(Value::Null);
                 shared
                     .handler
@@ -327,6 +351,9 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
         Incoming::Request(request) => {
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
+                let Ok(_permit) = Arc::clone(&shared.dispatch_permits).acquire_owned().await else {
+                    return;
+                };
                 let response = handle_agent_request(&shared, &request).await;
                 let _ = shared.send(&Incoming::Response(response)).await;
             });
@@ -348,10 +375,16 @@ async fn handle_agent_request(shared: &Arc<Shared>, request: &Request) -> Respon
             }
         }
         "fs/read_text_file" => {
-            let path = params
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let Some(path) = params.get("path").and_then(Value::as_str) else {
+                return Response::failure(
+                    request.id.clone(),
+                    RpcErrorObject {
+                        code: codes::INVALID_PARAMS,
+                        message: "missing or non-string 'path' in fs/read_text_file".to_owned(),
+                        data: None,
+                    },
+                );
+            };
             let line = params
                 .get("line")
                 .and_then(Value::as_u64)
@@ -366,23 +399,33 @@ async fn handle_agent_request(shared: &Arc<Shared>, request: &Request) -> Respon
                 .map(|content| json!({ "content": content }))
         }
         "fs/write_text_file" => {
-            let path = params
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let content = params
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let Some(path) = params.get("path").and_then(Value::as_str) else {
+                return Response::failure(
+                    request.id.clone(),
+                    RpcErrorObject {
+                        code: codes::INVALID_PARAMS,
+                        message: "missing or non-string 'path' in fs/write_text_file".to_owned(),
+                        data: None,
+                    },
+                );
+            };
+            let Some(content) = params.get("content").and_then(Value::as_str) else {
+                return Response::failure(
+                    request.id.clone(),
+                    RpcErrorObject {
+                        code: codes::INVALID_PARAMS,
+                        message: "missing or non-string 'content' in fs/write_text_file".to_owned(),
+                        data: None,
+                    },
+                );
+            };
             handler
                 .write_text_file(path, content)
                 .await
                 .map(|()| json!({}))
         }
         "elicitation/create" => handler.elicit(params).await,
-        other => Err(AcpError::Protocol(format!(
-            "unsupported client method: {other}"
-        ))),
+        other => Err(AcpError::MethodNotFound(other.to_owned())),
     };
     match result {
         Ok(value) => Response::success(request.id.clone(), value),
@@ -391,6 +434,7 @@ async fn handle_agent_request(shared: &Arc<Shared>, request: &Request) -> Respon
                 AcpError::Unsupported(_) | AcpError::InvalidParams(_) => {
                     (codes::INVALID_PARAMS, error.to_string())
                 }
+                AcpError::MethodNotFound(_) => (codes::METHOD_NOT_FOUND, error.to_string()),
                 _ => (codes::INTERNAL_ERROR, error.to_string()),
             };
             Response::failure(

@@ -68,8 +68,7 @@ fn add_window(target: &mut UsageWindowTotals, src: WindowSum) {
     target.cache_read_tokens += src.cache_read_tokens;
     target.cache_write_tokens += src.cache_write_tokens;
     target.total_tokens += src.input_tokens
-        + src.output_tokens
-        + src.reasoning_tokens
+        + src.output_tokens.max(src.reasoning_tokens)
         + src.cache_read_tokens
         + src.cache_write_tokens;
     if src.cost_usd.is_finite() {
@@ -97,8 +96,10 @@ async fn scan_local_usage(
         add_window(&mut entry.all_time, row.all_time);
         if !row.model_id.is_empty() && row.all_time.steps > 0 {
             let total_tokens = row.all_time.input_tokens
-                + row.all_time.output_tokens
-                + row.all_time.reasoning_tokens
+                + row
+                    .all_time
+                    .output_tokens
+                    .max(row.all_time.reasoning_tokens)
                 + row.all_time.cache_read_tokens
                 + row.all_time.cache_write_tokens;
             let model_entry = entry.models.entry(row.model_id).or_insert((0, 0, 0.0));

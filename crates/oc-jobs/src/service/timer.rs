@@ -6,13 +6,20 @@ use std::time::Duration;
 use crate::cron;
 use crate::types::{Job, JobKind, JobState, NewJob};
 
+struct RepeatCommand {
+    lane: String,
+    job: NewJob,
+    run_at_ms: i64,
+    run_count: u32,
+}
+
 #[derive(Default)]
 struct TickBatch {
     changed_events: Vec<Job>,
     wake_lanes: Vec<(String, bool)>,
     prompt_fires: Vec<(Job, u32, i64)>,
     restart_ids: Vec<String>,
-    repeat_commands: Vec<(String, NewJob)>,
+    repeat_commands: Vec<RepeatCommand>,
 }
 
 impl super::Inner {
@@ -50,15 +57,15 @@ impl super::Inner {
     }
 
     fn fire_one_due(
-        &self,
+        self: &Arc<Self>,
         state: &mut super::State,
         id: &str,
         due_ms: i64,
         now: i64,
         batch: &mut TickBatch,
-    ) {
+    ) -> bool {
         let Some(entry) = state.jobs.get(id) else {
-            return;
+            return false;
         };
         let (kind, lane, priority, seq, schedule, cur_runs) = (
             entry.job.kind,
@@ -93,35 +100,35 @@ impl super::Inner {
                 batch.prompt_fires.push((snap, next_runs, due_ms));
             }
             JobKind::Command => {
-                if let Some(next_ms) = next_slot
-                    && let Some(mut spec) = schedule
-                {
-                    spec.delay_ms = None;
-                    spec.at_ms = Some(next_ms);
-                    let src = &state.jobs.get(id).expect("checked").job;
-                    batch.repeat_commands.push((
-                        lane.clone(),
-                        NewJob {
-                            kind: JobKind::Command,
-                            command: src.command.clone(),
-                            cwd: src.cwd.clone(),
-                            priority,
-                            owner_session: src.owner_session.clone(),
-                            notify_session_id: src.notify_session_id.clone(),
-                            notify_on_finish: src.notify_on_finish,
-                            prompt: None,
-                            reason: src.reason.clone(),
-                            label: src.label.clone(),
-                            tree_rev: None,
-                            depends_on: Vec::new(),
-                            hold: false,
-                            schedule: Some(spec),
-                        },
-                    ));
-                }
                 if let Ok(start) =
                     self.queue_runnable_job(state, id.to_owned(), &lane, priority, seq)
                 {
+                    if let Some(next_ms) = next_slot
+                        && let Some(spec) = schedule
+                    {
+                        let src = &state.jobs.get(id).expect("checked").job;
+                        batch.repeat_commands.push(RepeatCommand {
+                            lane: lane.clone(),
+                            job: NewJob {
+                                kind: JobKind::Command,
+                                command: src.command.clone(),
+                                cwd: src.cwd.clone(),
+                                priority,
+                                owner_session: src.owner_session.clone(),
+                                notify_session_id: src.notify_session_id.clone(),
+                                notify_on_finish: src.notify_on_finish,
+                                prompt: None,
+                                reason: src.reason.clone(),
+                                label: src.label.clone(),
+                                tree_rev: None,
+                                depends_on: Vec::new(),
+                                hold: false,
+                                schedule: Some(spec),
+                            },
+                            run_at_ms: next_ms,
+                            run_count: next_runs,
+                        });
+                    }
                     let entry = state.jobs.get_mut(id).expect("checked");
                     entry.job.run_count = next_runs;
                     entry.job.state = JobState::Queued;
@@ -129,6 +136,17 @@ impl super::Inner {
                     entry.sender.send_replace(snap.clone());
                     batch.changed_events.push(snap);
                     batch.wake_lanes.push((lane, start));
+                } else {
+                    // Lane queue is temporarily full: back off 1s so `timer_loop` sleeps instead of spinning.
+                    let entry = state.jobs.get_mut(id).expect("checked");
+                    entry.job.state = JobState::Scheduled {
+                        run_at_ms: now.saturating_add(1_000),
+                    };
+                    let snap = entry.job.clone();
+                    entry.sender.send_replace(snap.clone());
+                    batch.changed_events.push(snap);
+                    self.ensure_timer_started(state);
+                    return false;
                 }
             }
             JobKind::Restart => {
@@ -141,6 +159,7 @@ impl super::Inner {
                 batch.restart_ids.push(id.to_owned());
             }
         }
+        true
     }
 }
 
@@ -169,18 +188,33 @@ impl super::JobService {
             due_ids.sort();
 
             for (due_ms, _seq, id) in due_ids {
-                fired_count += 1;
-                self.inner
-                    .fire_one_due(&mut state, &id, due_ms, now, &mut batch);
+                if self
+                    .inner
+                    .fire_one_due(&mut state, &id, due_ms, now, &mut batch)
+                {
+                    fired_count += 1;
+                }
             }
 
             let repeats = std::mem::take(&mut batch.repeat_commands);
-            for (lane, next_job) in repeats {
-                if let Ok((scheduled, _, _)) = self
-                    .inner
-                    .insert_job(&mut state, &lane, next_job, None, None, now)
+            for repeat in repeats {
+                if let Ok((scheduled, _, _)) =
+                    self.inner
+                        .insert_job(&mut state, &repeat.lane, repeat.job, None, None, now)
                 {
-                    batch.changed_events.push(scheduled);
+                    let snap = if let Some(entry) = state.jobs.get_mut(&scheduled.id) {
+                        entry.job.run_count = repeat.run_count;
+                        entry.job.state = JobState::Scheduled {
+                            run_at_ms: repeat.run_at_ms,
+                        };
+                        let updated = entry.job.clone();
+                        entry.sender.send_replace(updated.clone());
+                        updated
+                    } else {
+                        scheduled
+                    };
+                    self.inner.ensure_timer_started(&mut state);
+                    batch.changed_events.push(snap);
                 }
             }
         }

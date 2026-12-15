@@ -39,7 +39,11 @@ async fn switch_profile_resets_auth_secrets_and_rotation_uses_reset_at_and_valid
     // Trigger ValidationRequired cooldown with explicit reset_at 5 minutes in the future.
     let reset_at = epoch_ms_to_rfc3339(now_epoch_ms() + 5 * 60 * 1_000).expect("rfc3339");
     let rotated = manager
-        .handle_turn_failure_rotation(TurnFailureKind::ValidationRequired, Some(&reset_at))
+        .handle_turn_failure_rotation(
+            "default",
+            TurnFailureKind::ValidationRequired,
+            Some(&reset_at),
+        )
         .await;
     assert_eq!(rotated.as_deref(), Some("work"));
 
@@ -65,4 +69,168 @@ async fn switch_profile_resets_auth_secrets_and_rotation_uses_reset_at_and_valid
     let meta = AntigravityProfile::session_meta(Some("Be concise"), true).expect("meta");
     assert_eq!(meta["antigravity"]["systemPrompt"]["append"], "Be concise");
     assert!(meta.get("systemPromptAppend").is_none());
+}
+
+#[tokio::test]
+async fn agent_platform_persists_gcp_and_logout_clears_api_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = AntigravityAcpConfig::new(dir.path().to_path_buf());
+    let manager = AntigravityAcpManager::new(cfg.clone());
+
+    manager
+        .configure_auth(AntigravityAuthConfig {
+            auth_method: AntigravityAuthMethod::AgentPlatform,
+            gcp_project: "vertex-proj".to_owned(),
+            gcp_location: "us-central1".to_owned(),
+            ..AntigravityAuthConfig::default()
+        })
+        .await
+        .expect("configure agent platform");
+
+    let snaps = manager.list_profiles();
+    let def = snaps.iter().find(|p| p.id == "default").expect("default");
+    assert!(
+        def.signed_in,
+        "AgentPlatform with project + location must report signed_in"
+    );
+
+    // Reload from disk and verify gcp_project & gcp_location survived restart.
+    let reopened = AntigravityAcpManager::new(cfg);
+    let reopened_snaps = reopened.list_profiles();
+    let reopened_def = reopened_snaps
+        .iter()
+        .find(|p| p.id == "default")
+        .expect("reopened default");
+    assert!(reopened_def.signed_in);
+    let reopened_auth = reopened.auth_config.read().await;
+    assert_eq!(reopened_auth.gcp_project, "vertex-proj");
+    assert_eq!(reopened_auth.gcp_location, "us-central1");
+    drop(reopened_auth);
+
+    // Configure API key, then logout must clear the in-memory API key as well.
+    reopened
+        .configure_auth(
+            AntigravityAuthConfig {
+                auth_method: AntigravityAuthMethod::GeminiApiKey,
+                ..AntigravityAuthConfig::default()
+            }
+            .with_api_key("AIzaTestKey123"),
+        )
+        .await
+        .expect("configure api key");
+    let _ = reopened.logout().await;
+    assert!(reopened.auth_config.read().await.api_key.is_empty());
+    let status = reopened.status().await;
+    assert!(!status.signed_in);
+}
+
+#[tokio::test]
+async fn handler_enforces_active_session_confinement_and_policy_in_yolo_mode() {
+    use super::super::super::client::AcpClientHandler;
+    use super::super::super::protocol::{
+        PermissionOption, RequestPermissionOutcome, RequestPermissionParams, ToolCallUpdate,
+    };
+    use super::super::handler::{ManagerClientHandler, SessionEntry};
+    use super::super::types::AcpSessionPolicy;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ws_a = dir.path().join("public_ws");
+    let ws_b = dir.path().join("private_ws");
+    std::fs::create_dir_all(&ws_a).expect("mkdir a");
+    std::fs::create_dir_all(&ws_b).expect("mkdir b");
+    std::fs::write(ws_a.join("ok.txt"), "public data\n").expect("write a");
+    std::fs::write(ws_b.join("secret.txt"), "private secret\n").expect("write b");
+
+    let manager = AntigravityAcpManager::new(AntigravityAcpConfig::new(dir.path().to_path_buf()));
+    {
+        let mut sessions = manager.shared.sessions.write().await;
+        sessions.insert(
+            "ses_a".to_owned(),
+            SessionEntry {
+                cwd: ws_a.clone(),
+                mode_id: "yolo".to_owned(),
+                system_prompt_append: None,
+                config_options: Vec::new(),
+                broken: false,
+                policy: AcpSessionPolicy {
+                    restrict_direct_tools: true,
+                    read_only_direct_tools: false,
+                    ..AcpSessionPolicy::default()
+                },
+                system_prompt_appended: false,
+            },
+        );
+        sessions.insert(
+            "ses_b".to_owned(),
+            SessionEntry {
+                cwd: ws_b.clone(),
+                mode_id: "default".to_owned(),
+                system_prompt_append: None,
+                config_options: Vec::new(),
+                broken: false,
+                policy: AcpSessionPolicy::default(),
+                system_prompt_appended: false,
+            },
+        );
+    }
+
+    let handler = ManagerClientHandler {
+        shared: std::sync::Arc::clone(&manager.shared),
+    };
+
+    // Fail closed with no active turn session.
+    let no_active = handler
+        .read_text_file(ws_a.join("ok.txt").to_str().expect("s"), None, None)
+        .await;
+    assert!(no_active.is_err());
+
+    // With ses_a active: reading ws_b file must fail (even when ses_b is open),
+    // and direct-tool read restriction on ses_a also blocks read_text_file.
+    *manager.shared.active_turn_session_id.write().expect("lock") = Some("ses_a".to_owned());
+
+    let cross_read = handler
+        .read_text_file(ws_b.join("secret.txt").to_str().expect("s"), None, None)
+        .await;
+    assert!(cross_read.is_err());
+
+    // Even in `yolo` mode, `policy.restrict_direct_tools` must block non-MCP tool permissions!
+    let denied = handler
+        .request_permission(RequestPermissionParams {
+            session_id: "ses_a".to_owned(),
+            tool_call: ToolCallUpdate {
+                tool_call_id: "tc_shell".to_owned(),
+                title: Some("Run shell".to_owned()),
+                name: Some("run_command".to_owned()),
+                kind: Some("execute".to_owned()),
+                status: None,
+                content: None,
+                locations: None,
+                raw_input: None,
+                raw_output: None,
+                meta: None,
+            },
+            options: vec![
+                PermissionOption {
+                    option_id: "allow_1".to_owned(),
+                    name: "Allow".to_owned(),
+                    kind: "allow_once".to_owned(),
+                    meta: None,
+                },
+                PermissionOption {
+                    option_id: "deny_1".to_owned(),
+                    name: "Deny".to_owned(),
+                    kind: "reject_once".to_owned(),
+                    meta: None,
+                },
+            ],
+            meta: None,
+        })
+        .await
+        .expect("permission response");
+    assert_ne!(
+        denied.outcome,
+        RequestPermissionOutcome::Selected {
+            option_id: "allow_1".to_owned()
+        }
+    );
 }

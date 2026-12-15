@@ -73,6 +73,61 @@ pub use session::{
     SessionOutcome, SessionRevert, SessionStatus, SessionTimes, Tokens,
 };
 
+/// Helper serializers keeping JSON wire invariants (finite costs, required `{}`).
+pub mod serde_helpers {
+    use serde::{Serializer, ser::SerializeMap};
+    use serde_json::{Map, Value};
+
+    /// Clamp non-finite floats (`NaN` / `±Infinity`) to `0.0` so wire JSON never emits `null`.
+    #[must_use]
+    pub fn finite_f64(value: f64) -> f64 {
+        if value.is_finite() { value } else { 0.0 }
+    }
+
+    /// Predicate for `#[serde(skip_serializing_if)]` on `Option<f64>` cost fields.
+    #[must_use]
+    #[allow(clippy::ref_option)]
+    pub fn is_none_or_non_finite(value: &Option<f64>) -> bool {
+        !value.is_some_and(f64::is_finite)
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn serialize_finite_f64<S>(value: &f64, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_f64(finite_f64(*value))
+    }
+
+    #[allow(clippy::ref_option)]
+    pub fn serialize_finite_opt_f64<S>(
+        value: &Option<f64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value.filter(|v| v.is_finite()) {
+            Some(v) => serializer.serialize_some(&v),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    #[allow(clippy::ref_option)]
+    pub fn serialize_running_metadata<S>(
+        value: &Option<Map<String, Value>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(map) => serializer.serialize_some(map),
+            None => serializer.serialize_map(Some(0))?.end(),
+        }
+    }
+}
+
 /// Current Unix time in milliseconds.
 #[must_use]
 pub fn now_millis() -> i64 {

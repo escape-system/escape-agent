@@ -6,21 +6,39 @@
 
 use std::fmt;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
 
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+static LAST_STAMP: Mutex<(u64, u16)> = Mutex::new((0, 0));
+
+fn advance_stamp(state: &mut (u64, u16), wall_ms: u64) -> (u64, u16) {
+    let (last_ms, counter) = *state;
+    let next = if wall_ms > last_ms {
+        (wall_ms, 0)
+    } else if counter < 0x0fff {
+        (last_ms, counter + 1)
+    } else {
+        (last_ms.saturating_add(1), 0)
+    };
+    *state = next;
+    next
+}
+
+fn next_stamp(wall_ms: u64) -> (u64, u16) {
+    let mut guard = LAST_STAMP.lock().unwrap_or_else(PoisonError::into_inner);
+    advance_stamp(&mut guard, wall_ms)
+}
 
 fn raw(descending: bool) -> String {
-    let millis = SystemTime::now()
+    let wall_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed) & 0x0fff;
-    let value = millis.wrapping_mul(0x1000).wrapping_add(counter);
+    let (millis, counter) = next_stamp(wall_ms);
+    let value = millis.wrapping_mul(0x1000).wrapping_add(u64::from(counter));
     let value = if descending { !value } else { value };
 
     let mut out = String::with_capacity(26);
@@ -43,7 +61,7 @@ macro_rules! id_type {
         impl $name {
             /// Generate a new identifier with this type's prefix.
             #[must_use]
-            pub fn new() -> Self {
+            pub fn $constructor() -> Self {
                 Self(format!("{}{}", $prefix, raw($descending)))
             }
 
@@ -111,6 +129,7 @@ pub fn message_id_from_event(event: &EventId) -> MessageId {
     let raw = event
         .as_str()
         .strip_prefix("evt_")
+        .or_else(|| event.as_str().split_once('_').map(|(_, rest)| rest))
         .unwrap_or(event.as_str());
     MessageId::from_wire(format!("msg_{raw}"))
 }
@@ -185,5 +204,46 @@ mod tests {
             project_id_from_directory("C:/work"),
             project_id_from_directory("C:/other")
         );
+    }
+
+    #[test]
+    fn ids_stay_monotonic_across_counter_rollover_and_clock_skew() {
+        let mut state = (1_700_000_000_000_u64, 4094_u16);
+        let mut stamps = Vec::with_capacity(11);
+        for _ in 0..10 {
+            stamps.push(advance_stamp(&mut state, 1_700_000_000_000));
+        }
+        // Backward wall clock jump must still advance monotonically.
+        stamps.push(advance_stamp(&mut state, 1_699_999_999_000));
+        for pair in stamps.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "stamps must stay strictly monotonic: {:?} -> {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert_eq!(stamps[0], (1_700_000_000_000, 4095));
+        assert_eq!(stamps[1], (1_700_000_000_001, 0));
+    }
+
+    #[test]
+    fn message_id_from_event_handles_missing_evt_prefix() {
+        let foreign = EventId::from_wire("ses_0123456789abABCDEFGHIJKLMN");
+        assert_eq!(
+            message_id_from_event(&foreign).as_str(),
+            "msg_0123456789abABCDEFGHIJKLMN"
+        );
+    }
+
+    #[test]
+    fn all_id_prefixes_match_expected_shapes() {
+        assert!(PermissionRequestId::new().as_str().starts_with("per_"));
+        assert!(SavedPermissionId::new().as_str().starts_with("psv_"));
+        assert!(ProjectId::new().as_str().starts_with("prj_"));
+        assert!(ObservationId::new().as_str().starts_with("obs_"));
+        assert!(GoalId::new().as_str().starts_with("gol_"));
+        assert!(MemoryId::new().as_str().starts_with("mem_"));
+        assert!(LaneId::new().as_str().starts_with("lan_"));
     }
 }

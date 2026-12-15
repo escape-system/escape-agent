@@ -133,6 +133,56 @@ async fn credentials_crud_activation_and_ordering() {
         1
     );
 
+    // Ordering must follow insertion order even when a later ID sorts earlier
+    // (simulating the 48-bit timestamp wrap-around).
+    store
+        .create_credential(NewCredential {
+            id: Some("cred_0001_wrapped".to_owned()),
+            integration_id: "int_wrap".to_owned(),
+            label: None,
+            value: credential_key("old-wrap-ignore"),
+            active: Some(false),
+        })
+        .await
+        .expect("create wrapped id");
+    // First insert with higher hex id, second insert with lower wrapped id (both inactive).
+    store
+        .create_credential(NewCredential {
+            id: Some("cred_fff0_before_wrap".to_owned()),
+            integration_id: "int_wrap2".to_owned(),
+            label: None,
+            value: credential_key("first"),
+            active: Some(false),
+        })
+        .await
+        .expect("before wrap");
+    let after_wrap = store
+        .create_credential(NewCredential {
+            id: Some("cred_0002_after_wrap".to_owned()),
+            integration_id: "int_wrap2".to_owned(),
+            label: None,
+            value: credential_key("second"),
+            active: Some(false),
+        })
+        .await
+        .expect("after wrap");
+    assert_eq!(after_wrap["id"], json!("cred_0002_after_wrap"));
+    let listed_wrap2: Vec<String> = store
+        .list_credentials()
+        .await
+        .expect("list wrap")
+        .into_iter()
+        .filter(|e| e["integrationID"] == json!("int_wrap2"))
+        .filter_map(|e| e["id"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        listed_wrap2,
+        vec![
+            "cred_fff0_before_wrap".to_owned(),
+            "cred_0002_after_wrap".to_owned()
+        ]
+    );
+
     assert_eq!(
         store
             .update_credential("cred_missing", CredentialPatch::default())

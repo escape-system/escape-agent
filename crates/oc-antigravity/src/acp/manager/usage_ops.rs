@@ -30,14 +30,17 @@ pub(super) fn save_usage_cache(state_dir: &Path, usages: &HashMap<String, Antigr
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(encoded) = serde_json::to_string_pretty(usages) {
-        let _ = std::fs::write(path, format!("{encoded}\n"));
+        let _ = crate::storage::write_private_atomic(&path, format!("{encoded}\n").as_bytes());
     }
 }
 
 impl AntigravityAcpManager {
     pub(super) fn record_profile_usage(&self, profile_id: &str, report: &AntigravityUsageReport) {
         let snapshot = {
-            let mut pool = self.pool.write().expect("acp pool lock");
+            let mut pool = self
+                .pool
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.usages.insert(profile_id.to_owned(), report.clone());
             pool.usages.clone()
         };
@@ -46,7 +49,10 @@ impl AntigravityAcpManager {
 
     pub(super) fn clear_active_profile_usage(&self) {
         let snapshot = {
-            let mut pool = self.pool.write().expect("acp pool lock");
+            let mut pool = self
+                .pool
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let active_id = pool.active_profile_id.clone();
             pool.usages.remove(&active_id);
             pool.api_key_ready.insert(active_id, false);
@@ -61,7 +67,10 @@ impl AntigravityAcpManager {
         let active_auth = self.auth_config.read().await.clone();
         let active_id = self.active_profile_id();
         let targets: Vec<(String, super::super::profile::AntigravityAuthMethod)> = {
-            let pool = self.pool.read().expect("acp pool lock");
+            let pool = self
+                .pool
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.records
                 .iter()
                 .filter_map(|rec| {

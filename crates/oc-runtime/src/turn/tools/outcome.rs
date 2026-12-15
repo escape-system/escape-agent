@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use oc_types::message::{AssistantPart, ToolContent, ToolState};
+use oc_types::message::{AssistantPart, StructuredError, ToolContent, ToolState};
 use oc_types::payload::{SessionToolFailed, SessionToolProgress, SessionToolSuccess};
 use serde_json::{Map, Value};
 
@@ -114,11 +114,13 @@ impl Runtime {
             ToolOutcome::Failed {
                 index,
                 input,
-                error,
+                mut error,
                 content,
-                metadata,
+                mut metadata,
                 executed,
             } => {
+                redact_structured_error(&mut error);
+                redact_metadata(metadata.as_mut());
                 if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
                     tool.state = ToolState::Error {
                         input,
@@ -232,7 +234,7 @@ pub(super) fn tool_content(
     tool_content_with_limit(result, directory, call_id, None)
 }
 
-pub(super) fn tool_content_with_limit(
+pub(in crate::turn) fn tool_content_with_limit(
     result: &oc_tools::ToolResult,
     directory: &str,
     call_id: &str,
@@ -265,6 +267,7 @@ pub(super) fn tool_content_with_limit(
         content.push(ToolContent::Text { text });
     }
     let mut metadata = metadata_map(result.metadata.as_ref());
+    redact_metadata(metadata.as_mut());
     for (part_index, part) in content.iter_mut().enumerate() {
         let ToolContent::Text { text } = part else {
             continue;
@@ -310,6 +313,41 @@ pub(super) fn tool_content_with_limit(
         }
     }
     (content, metadata)
+}
+
+pub(in crate::turn) fn redact_metadata(metadata: Option<&mut Map<String, Value>>) {
+    if let Some(map) = metadata {
+        for value in map.values_mut() {
+            redact_json_value(value);
+        }
+    }
+}
+
+pub(in crate::turn) fn redact_structured_error(error: &mut StructuredError) {
+    if let Some(redacted) = oc_tools::sandbox::redact_sensitive_output(&error.message) {
+        error.message = redacted;
+    }
+}
+
+fn redact_json_value(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some(redacted) = oc_tools::sandbox::redact_sensitive_output(text) {
+                *text = redacted;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values_mut() {
+                redact_json_value(entry);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 pub(super) fn metadata_map(value: Option<&Value>) -> Option<Map<String, Value>> {

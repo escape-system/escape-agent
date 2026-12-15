@@ -162,7 +162,7 @@ pub(super) fn resolve_file_line_anchor(
     let abs = [base.join(file_raw), ctx.directory.join(file_raw)]
         .into_iter()
         .find(|p| p.is_file())?;
-    Some((abs, line_1.saturating_sub(1), 0))
+    Some((abs, line_1.max(1), 1))
 }
 
 pub(super) fn extract_lsp_locations(base: &Path, val: &Value, cap: usize) -> Vec<String> {
@@ -263,5 +263,33 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolve_file_line_anchor_returns_one_based_line_and_col() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("sample.rs");
+        std::fs::write(&file, "fn one() {}\nfn two() {}\n").expect("write");
+        let ctx = ToolContext {
+            session_id: "ses_test".to_owned(),
+            directory: dir.path().to_path_buf(),
+            cwd: dir.path().to_path_buf(),
+            cancel: None,
+            whole_read: false,
+        };
+        let (abs, line, col) =
+            resolve_file_line_anchor(&ctx, dir.path(), "@sample.rs:2").expect("anchor");
+        assert_eq!(abs, file);
+        assert_eq!((line, col), (2, 1));
+
+        let (_, clamped_line, clamped_col) =
+            resolve_file_line_anchor(&ctx, &file, "sample.rs:0").expect("clamped");
+        assert_eq!((clamped_line, clamped_col), (1, 1));
     }
 }

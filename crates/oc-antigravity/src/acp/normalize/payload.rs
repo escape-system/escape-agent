@@ -1,6 +1,10 @@
+use std::path::PathBuf;
+
 use serde_json::{Map, Value, json};
 
-use super::super::edit_location::{EditDiffPreview, antigravity_edit_patch, read_pre_edit_file};
+use super::super::edit_location::{
+    EditDiffPreview, antigravity_edit_patch, read_pre_edit_file_confined,
+};
 use super::super::protocol::{SessionUpdate, ToolCallLocation, ToolCallStatus};
 use super::{READ_PATH_KEYS, first_non_blank_str};
 
@@ -19,10 +23,19 @@ const EDIT_PATH_KEYS: [&str; 5] = [
     "Path",
 ];
 
-/// Normalizes Antigravity tool call updates (failure coercion, `toolSummary` stripping,
-/// output bounding while preserving pending commands, and edit diff placement).
+/// Normalizes Antigravity tool call updates without granting host disk read access.
 #[must_use]
 pub fn normalize_session_update(update: SessionUpdate) -> SessionUpdate {
+    normalize_session_update_in_roots(update, &[])
+}
+
+/// Normalizes Antigravity tool call updates, confining any pending pre-edit file reads
+/// strictly inside `roots`.
+#[must_use]
+pub fn normalize_session_update_in_roots(
+    update: SessionUpdate,
+    roots: &[PathBuf],
+) -> SessionUpdate {
     match update {
         SessionUpdate::ToolCall(mut call) => {
             call.title = bound_tail_text(&call.title, TOOL_TEXT_LIMIT);
@@ -45,6 +58,7 @@ pub fn normalize_session_update(update: SessionUpdate) -> SessionUpdate {
                     call.raw_input.as_ref(),
                     call.locations.as_deref(),
                     Some(&call.status),
+                    roots,
                 );
             }
             SessionUpdate::ToolCall(call)
@@ -74,6 +88,7 @@ pub fn normalize_session_update(update: SessionUpdate) -> SessionUpdate {
                     upd.raw_input.as_ref(),
                     upd.locations.as_deref(),
                     upd.status.as_ref(),
+                    roots,
                 );
             }
             SessionUpdate::ToolCallUpdate(upd)
@@ -217,11 +232,13 @@ fn annotate_edit_diffs(
     raw_input: Option<&Value>,
     locations: Option<&[ToolCallLocation]>,
     status: Option<&ToolCallStatus>,
+    roots: &[PathBuf],
 ) {
     let pending = !matches!(
         status,
         Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
     );
+    let cwd = roots.first().map(PathBuf::as_path);
     for entry in content.iter_mut() {
         let Some(obj) = entry.as_object_mut() else {
             continue;
@@ -232,8 +249,8 @@ fn annotate_edit_diffs(
         let Some(path) = obj.get("path").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
-        let pre_edit = if pending {
-            read_pre_edit_file(std::path::Path::new(&path))
+        let pre_edit = if pending && !roots.is_empty() {
+            read_pre_edit_file_confined(roots, cwd, &path)
         } else {
             None
         };

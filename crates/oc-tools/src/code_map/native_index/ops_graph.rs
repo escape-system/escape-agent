@@ -52,8 +52,9 @@ pub(in crate::code_map) fn native_impact(
             })
             .collect();
         let mut out = format!(
-            "<impact target=\"{query}\" seeds=\"{}\" dependents=\"{}\">\n",
-            seed_desc.join(", "),
+            "<impact target=\"{}\" seeds=\"{}\" dependents=\"{}\">\n",
+            crate::code_map::files::xml_attr(query),
+            crate::code_map::files::xml_attr(&seed_desc.join(", ")),
             impacted.len()
         );
         for (depth, sym) in &impacted {
@@ -135,8 +136,11 @@ pub(in crate::code_map) fn native_connect(
         path.reverse();
 
         let hops = path.len().saturating_sub(1);
-        let mut out =
-            format!("<connect from=\"{from_query}\" to=\"{to_query}\" hops=\"{hops}\">\n");
+        let mut out = format!(
+            "<connect from=\"{}\" to=\"{}\" hops=\"{hops}\">\n",
+            crate::code_map::files::xml_attr(from_query),
+            crate::code_map::files::xml_attr(to_query),
+        );
         for (idx, &node_id) in path.iter().enumerate() {
             let s = &ws.all_symbols[node_id];
             let _ = writeln!(
@@ -162,7 +166,9 @@ pub(in crate::code_map) fn native_cochange(
 ) -> (String, usize) {
     let root = tree_root_for(ctx, target_path);
     let target_rel = relative_to(&root, target_path);
-    let hashes_out = Command::new("git")
+    let mut git_log = Command::new("git");
+    crate::code_map::files::harden_git_std_command(&mut git_log);
+    let hashes_out = git_log
         .arg("-C")
         .arg(&root)
         .args(["log", "-n", "60", "--format=%H", "--", &target_rel])
@@ -184,22 +190,24 @@ pub(in crate::code_map) fn native_cochange(
     }
 
     let mut partner_counts: HashMap<String, usize> = HashMap::new();
-    if let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args([
-            "diff-tree",
-            "--stdin",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "--root",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    if let Ok(mut child) = {
+        let mut cmd = Command::new("git");
+        crate::code_map::files::harden_git_std_command(&mut cmd);
+        cmd.arg("-C")
+            .arg(&root)
+            .args([
+                "diff-tree",
+                "--stdin",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "--root",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    } {
         if let Some(mut stdin) = child.stdin.take() {
             let mut payload = hashes.join("\n");
             payload.push('\n');

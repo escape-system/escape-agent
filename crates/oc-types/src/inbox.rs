@@ -32,7 +32,7 @@ pub enum InboxKind {
 /// `payload` stays a raw JSON value; its shape is selected by [`Self::kind`]
 /// (`Session.Inbox.UserPayload`, `SyntheticPayload`, `CompactionPayload`,
 /// `MovePayload`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxItem {
     pub id: MessageId,

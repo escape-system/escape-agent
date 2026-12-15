@@ -346,6 +346,7 @@ pub(crate) async fn attach_extensions(
     }
 
     let runner = Arc::new(oc_runtime::ProcessJobRunner::unbound());
+    runner.bind_context(Arc::clone(&services.config), Arc::clone(&services.store));
     let job_events = BusJobEvents::new(
         state.bus().clone(),
         directory.to_string_lossy().into_owned(),
@@ -433,23 +434,48 @@ pub(crate) fn attach_acp_mcp_bridge(
 }
 
 fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        Ok(())
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mcp-bridge"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let write_res: std::io::Result<()> = {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp_path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp_path, bytes)
+        }
+    };
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, bytes)
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
     }
+    Ok(())
 }
 
 /// Spawn the ctrl-c watcher, the managed-service registration watcher and the

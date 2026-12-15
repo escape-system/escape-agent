@@ -207,3 +207,138 @@ pub(super) fn resolve_pro(svc: &AntigravityService) -> oc_llm::ResolvedModel {
         .resolve("google/antigravity-gemini-3.1-pro#low")
         .expect("resolve")
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_401_propagates_secondary_429_and_midstream_quota_cools_account() {
+    let stream_calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "access_token": "ya29.refreshed",
+                        "expires_in": 3600
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/v1internal:streamGenerateContent",
+            post({
+                let stream_calls = stream_calls.clone();
+                move || {
+                    let stream_calls = stream_calls.clone();
+                    async move {
+                        match stream_calls.fetch_add(1, Ordering::SeqCst) {
+                            0 => Response::builder()
+                                .status(StatusCode::UNAUTHORIZED)
+                                .body(axum::body::Body::from("invalid token"))
+                                .expect("401"),
+                            1 => Response::builder()
+                                .status(StatusCode::TOO_MANY_REQUESTS)
+                                .body(axum::body::Body::from(
+                                    r#"{"error":{"message":"QUOTA_EXHAUSTED","details":[{"retryDelay":"45s"}]}}"#,
+                                ))
+                                .expect("429"),
+                            _ => {
+                                let sse = concat!(
+                                    "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Failover OK\"}]},\"finishReason\":\"STOP\"}]}}\n\n",
+                                    "data: [DONE]\n\n"
+                                );
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "text/event-stream")
+                                    .body(axum::body::Body::from(sse))
+                                    .expect("sse")
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+
+    let endpoints = mock_endpoints(app).await;
+    let svc = AntigravityService::in_memory_for_test(None, AntigravityConfig::default(), endpoints)
+        .await
+        .expect("svc");
+    add_two_accounts(&svc).await;
+    let resolved = resolve_pro(&svc);
+
+    // 401 -> token refresh -> 429 on account 0 must cool account 0 (not mask as 401) and fail over to account 1.
+    let client = LlmClient::new().expect("client");
+    client.set_hook(Some(Arc::new(svc.clone())));
+    let mut req = LlmRequest::new(resolved);
+    req.messages = vec![LlmMessage::user("hi")];
+    let mut stream = client.stream(req).await.expect("stream");
+    let mut text = String::new();
+    while let Some(ev) = stream.next().await {
+        if let LlmEvent::TextDelta { delta } = ev {
+            text.push_str(&delta);
+        }
+    }
+    assert_eq!(text, "Failover OK");
+    let statuses = svc.list_accounts_status().expect("list status");
+    assert!(
+        statuses.iter().any(|a| !a.rate_limits.is_empty()),
+        "401 retry receiving 429 must record rate limit cooldown on the retried account: {statuses:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn midstream_quota_exhausted_cools_serving_account() {
+    let midstream_app = Router::new().route(
+        "/v1internal:streamGenerateContent",
+        post(|| async {
+            let chunk_stream = futures_util::stream::unfold(0_u8, |step| async move {
+                match step {
+                    0 => Some((
+                        Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(
+                            b"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial \"}]}}]}}\n\n",
+                        )),
+                        1,
+                    )),
+                    1 => {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        Some((
+                            Ok(bytes::Bytes::from_static(
+                                b"data: {\"response\":{\"error\":{\"message\":\"RESOURCE_EXHAUSTED: Quota exceeded\"}}}\n\n",
+                            )),
+                            2,
+                        ))
+                    }
+                    _ => None,
+                }
+            });
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(chunk_stream))
+                .expect("sse")
+        }),
+    );
+    let mid_endpoints = mock_endpoints(midstream_app).await;
+    let svc2 =
+        AntigravityService::in_memory_for_test(None, AntigravityConfig::default(), mid_endpoints)
+            .await
+            .expect("svc2");
+    add_two_accounts(&svc2).await;
+    let client2 = LlmClient::new().expect("client2");
+    client2.set_hook(Some(Arc::new(svc2.clone())));
+    let mut req2 = LlmRequest::new(resolve_pro(&svc2));
+    req2.messages = vec![LlmMessage::user("hi")];
+    let mut stream2 = client2.stream(req2).await.expect("stream2");
+    let mut saw_midstream_err = false;
+    while let Some(ev) = stream2.next().await {
+        if let LlmEvent::ProviderError { .. } = ev {
+            saw_midstream_err = true;
+        }
+    }
+    assert!(saw_midstream_err);
+    let statuses2 = svc2.list_accounts_status().expect("list status 2");
+    assert!(
+        statuses2.iter().any(|a| !a.rate_limits.is_empty()),
+        "mid-stream QuotaExhausted must cool down the serving account: {statuses2:?}"
+    );
+}

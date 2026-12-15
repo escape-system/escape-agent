@@ -10,8 +10,9 @@ use super::graph_ops::{McpAttempt, add_fallback_metadata, run_mcp_mode, timeout_
 use super::native_index::{native_map, relative_scope, tree_root_for};
 use super::precision::{PrecisionMode, append_lsp_precision, scip_for_mode};
 use super::ripwire::{
-    RipwireFailure, compact_ripwire_cli_output, find_ripwire_binary, run_ripwire,
-    run_ripwire_rank_by_cli, trim_analyze_xml_to_budget, trimmed_stderr,
+    RipwireFailure, compact_ripwire_cli_output, find_ripwire_binary,
+    run_ripwire_rank_by_cli_with_cancel, run_ripwire_with_cancel, trim_analyze_xml_to_budget,
+    trimmed_stderr,
 };
 use crate::{ToolContext, ToolError, ToolResult};
 
@@ -50,7 +51,7 @@ impl CodeMapTool {
             {
                 let (cli_mode, _) = ripwire_rank_mode(mode);
                 let scip = scip_for_mode(&root, precision);
-                match run_ripwire_rank_by_cli(
+                match run_ripwire_rank_by_cli_with_cancel(
                     ripwire_path,
                     &root,
                     cli_mode,
@@ -58,6 +59,7 @@ impl CodeMapTool {
                     max_tokens,
                     limit,
                     scip.as_deref(),
+                    ctx.cancel.as_ref(),
                 )
                 .await
                 {
@@ -284,13 +286,14 @@ impl CodeMapTool {
                         ripwire_stderr = trimmed_stderr(&stderr);
                         let scip = scip_for_mode(&root, precision);
                         // Mock scripts and CLI-only ripwire builds route through the CLI invocation.
-                        match run_ripwire(
+                        match run_ripwire_with_cancel(
                             ripwire_path,
                             target_path,
                             query,
                             max_tokens,
                             limit,
                             scip.as_deref(),
+                            ctx.cancel.as_ref(),
                         )
                         .await
                         {

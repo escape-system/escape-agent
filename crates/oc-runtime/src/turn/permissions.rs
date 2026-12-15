@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oc_config::Effect as ConfigEffect;
@@ -10,11 +10,6 @@ use crate::runtime::{CancelToken, PermissionAsk, PermissionDecision, Runtime};
 
 use super::types::{AuthFailure, PendingToolCall, ResolvedTurn};
 
-/// Authorize one dispatched tool call.
-///
-/// `patch` is special-cased because its input carries paths only inside the
-/// patch text; [`authorize_patch`] checks every target. Every other tool uses
-/// the single `permission_target` resource.
 pub(super) async fn authorize_tool_call(
     runtime: &Runtime,
     turn: &ResolvedTurn,
@@ -22,11 +17,8 @@ pub(super) async fn authorize_tool_call(
     call: &PendingToolCall,
     cancel: &Arc<CancelToken>,
 ) -> Result<(), AuthFailure> {
-    if call.name == "patch" {
-        return authorize_patch(runtime, turn, message_id, call, cancel).await;
-    }
-    let (action, resource, external) = permission_target(&call.name, &call.input, &turn.directory);
-    if let Some(path) = external {
+    let plan = build_permission_plan(runtime, call, &turn.directory);
+    for path in plan.external {
         runtime
             .authorize(
                 turn,
@@ -39,49 +31,10 @@ pub(super) async fn authorize_tool_call(
             )
             .await?;
     }
-    runtime
-        .authorize(
-            turn, message_id, &call.name, &call.id, &action, &resource, cancel,
-        )
-        .await
-}
-
-/// Authorize every path a `patch` call touches.
-///
-/// `oc-tools` parses the patch envelope (the tool rejects invalid text before
-/// applying anything), so this sees the same Add/Delete/Update/Move paths the
-/// tool will write. Each target is checked as `edit` with the same
-/// normalization and `external_directory` rule used by `write`/`edit`.
-pub(super) async fn authorize_patch(
-    runtime: &Runtime,
-    turn: &ResolvedTurn,
-    message_id: &MessageId,
-    call: &PendingToolCall,
-    cancel: &Arc<CancelToken>,
-) -> Result<(), AuthFailure> {
-    let patch_text = call
-        .input
-        .get("patchText")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    for target in oc_tools::patch::patch_targets(patch_text) {
-        let path = normalize_path(&turn.directory, &target);
-        if !inside(&turn.directory, &path) {
-            runtime
-                .authorize(
-                    turn,
-                    message_id,
-                    &call.name,
-                    &call.id,
-                    "external_directory",
-                    &path,
-                    cancel,
-                )
-                .await?;
-        }
+    for (action, resource) in plan.checks {
         runtime
             .authorize(
-                turn, message_id, &call.name, &call.id, "edit", &path, cancel,
+                turn, message_id, &call.name, &call.id, &action, &resource, cancel,
             )
             .await?;
     }
@@ -96,18 +49,21 @@ pub(super) fn is_auto_allowed(
     if call.name == "patch" {
         return false;
     }
-    let (action, resource, external) = permission_target(&call.name, &call.input, &turn.directory);
-    if let Some(path) = external
-        && runtime.effect(
+    let plan = build_permission_plan(runtime, call, &turn.directory);
+    for path in plan.external {
+        if runtime.effect(
             &turn.agent_id,
             &turn.session_rules,
             "external_directory",
             &path,
         ) != ConfigEffect::Allow
-    {
-        return false;
+        {
+            return false;
+        }
     }
-    runtime.action_effect(turn, &action, &resource) == ConfigEffect::Allow
+    plan.checks.into_iter().all(|(action, resource)| {
+        runtime.action_effect(turn, &action, &resource) == ConfigEffect::Allow
+    })
 }
 
 fn stricter_effect(left: ConfigEffect, right: ConfigEffect) -> ConfigEffect {
@@ -125,8 +81,26 @@ impl Runtime {
         action: &str,
         resource: &str,
     ) -> ConfigEffect {
-        let mut effect = self.effect(&turn.agent_id, &turn.session_rules, action, resource);
-        if action != "shell" {
+        let normalized_action = normalize_tool_name(action);
+        if normalized_action != "shell" {
+            return self.effect(
+                &turn.agent_id,
+                &turn.session_rules,
+                normalized_action,
+                resource,
+            );
+        }
+        self.shell_action_effect(turn, resource, 0)
+    }
+
+    fn shell_action_effect(
+        &self,
+        turn: &ResolvedTurn,
+        resource: &str,
+        depth: usize,
+    ) -> ConfigEffect {
+        let mut effect = self.effect(&turn.agent_id, &turn.session_rules, "shell", resource);
+        if depth >= 6 {
             return effect;
         }
         let mut prev_pipeline_ok = true;
@@ -169,6 +143,12 @@ impl Runtime {
                         ),
                     );
                 }
+            }
+            for nested in crate::turn::verify::nested_shell_commands(trimmed) {
+                seg_effect = stricter_effect(
+                    seg_effect,
+                    self.shell_action_effect(turn, &nested, depth + 1),
+                );
             }
             prev_pipeline_ok = seg_effect == ConfigEffect::Allow;
             effect = stricter_effect(effect, seg_effect);
@@ -237,10 +217,18 @@ impl Runtime {
     }
 }
 
+fn normalize_tool_name(name: &str) -> &str {
+    match name {
+        "bash" => "shell",
+        "code_map" => "code_intel",
+        other => other,
+    }
+}
+
 /// Maps a runtime tool name to the coarse permission rule category (`edit`, `subagent`, `read`, `job`, ...).
 #[must_use]
 pub fn tool_action(name: &str) -> &str {
-    match name {
+    match normalize_tool_name(name) {
         "write" | "edit" | "patch" | "symbol_edit" => "edit",
         "subagent" => "subagent",
         "talk" | "session_write" | "roster" | "digest" => "read",
@@ -255,20 +243,244 @@ pub fn tool_action(name: &str) -> &str {
     }
 }
 
+struct PermissionCheckPlan {
+    external: Vec<String>,
+    checks: Vec<(String, String)>,
+}
+
+fn push_unique_str(list: &mut Vec<String>, item: String) {
+    if !item.is_empty() && !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+fn trimmed_field<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn first_trimmed<'a>(input: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| trimmed_field(input, key))
+}
+
+fn canonical_target_and_external(directory: &str, raw: &str) -> (String, Option<String>) {
+    let path = normalize_path(directory, raw);
+    if !inside(directory, &path) {
+        return (path.clone(), Some(path));
+    }
+    let norm_base = normalize_path(directory, ".");
+    let base_real = crate::snapshot::canonical_with_ancestors(Path::new(&norm_base))
+        .unwrap_or_else(|| PathBuf::from(&norm_base));
+    if let Some(real) = crate::snapshot::canonical_with_ancestors(Path::new(&path)) {
+        let base_str = base_real.to_string_lossy();
+        let real_str = real.to_string_lossy().into_owned();
+        if !inside(&base_str, &real_str) {
+            return (path, Some(real_str));
+        }
+    }
+    (path, None)
+}
+
+fn default_subagent_id(runtime: &Runtime) -> String {
+    let merged = runtime.inner.config.config.merged();
+    let raw = merged
+        .pointer("/subagents/limits/default_agent")
+        .or_else(|| merged.pointer("/subagents/default_agent"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("general");
+    oc_config::normalize_agent_id(raw).to_owned()
+}
+
+fn build_permission_plan(
+    runtime: &Runtime,
+    call: &PendingToolCall,
+    directory: &str,
+) -> PermissionCheckPlan {
+    let tool = normalize_tool_name(&call.name);
+    let input = &call.input;
+    if tool == "patch" {
+        let patch_text = input
+            .get("patchText")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut external = Vec::new();
+        let mut checks = Vec::new();
+        for target in oc_tools::patch::patch_targets(patch_text) {
+            let (path, ext) = canonical_target_and_external(directory, &target);
+            if let Some(ext_path) = ext {
+                push_unique_str(&mut external, ext_path);
+            }
+            checks.push(("edit".to_owned(), path));
+        }
+        return PermissionCheckPlan { external, checks };
+    }
+    if tool == "symbol_edit" {
+        let input_val = Value::Object(input.clone());
+        let action = if crate::snapshot::is_symbol_edit_preview(&input_val) {
+            "read"
+        } else {
+            "edit"
+        };
+        let mut targets = crate::snapshot::symbol_edit_target_paths(&input_val);
+        if targets.is_empty() {
+            targets.push(directory.to_owned());
+        }
+        let mut external = Vec::new();
+        let mut checks = Vec::new();
+        for raw in targets {
+            let (path, ext) = canonical_target_and_external(directory, &raw);
+            if let Some(ext_path) = ext {
+                push_unique_str(&mut external, ext_path);
+            }
+            checks.push((action.to_owned(), path));
+        }
+        return PermissionCheckPlan { external, checks };
+    }
+    if tool == "code_intel" {
+        return code_intel_permission_plan(input, directory);
+    }
+    if matches!(tool, "job" | "lane") {
+        return job_permission_plan(input, directory);
+    }
+    if tool == "skill_lint" {
+        let id = trimmed_field(input, "id").unwrap_or("*");
+        let mut checks = vec![("skill".to_owned(), id.to_owned())];
+        let mut external = Vec::new();
+        if let Some(raw_path) = trimmed_field(input, "path") {
+            let (path, ext) = canonical_target_and_external(directory, raw_path);
+            if let Some(ext_path) = ext {
+                push_unique_str(&mut external, ext_path);
+            }
+            checks.push(("read".to_owned(), path));
+        }
+        return PermissionCheckPlan { external, checks };
+    }
+    if tool == "box_meta" {
+        let key = trimmed_field(input, "key").unwrap_or("*");
+        let mut checks = vec![("box:write".to_owned(), key.to_owned())];
+        if let Some(new_key) = trimmed_field(input, "new_key")
+            && new_key != key
+        {
+            checks.push(("box:write".to_owned(), new_key.to_owned()));
+        }
+        return PermissionCheckPlan {
+            external: Vec::new(),
+            checks,
+        };
+    }
+    if tool == "subagent" {
+        let agent = trimmed_field(input, "agent").map_or_else(
+            || default_subagent_id(runtime),
+            |a| oc_config::normalize_agent_id(a).to_owned(),
+        );
+        return PermissionCheckPlan {
+            external: Vec::new(),
+            checks: vec![("subagent".to_owned(), agent)],
+        };
+    }
+    let (action, resource, external) = permission_target(tool, input, directory);
+    PermissionCheckPlan {
+        external: external.into_iter().collect(),
+        checks: vec![(action, resource)],
+    }
+}
+
+fn code_intel_permission_plan(input: &Map<String, Value>, directory: &str) -> PermissionCheckPlan {
+    let mut external = Vec::new();
+    let mut push_path = |raw: &str| {
+        let (_, ext) = canonical_target_and_external(directory, raw);
+        if let Some(ext_path) = ext {
+            push_unique_str(&mut external, ext_path);
+        }
+    };
+    if let Some(p) = trimmed_field(input, "path") {
+        push_path(p);
+    }
+    for key in ["files", "paths"] {
+        if let Some(arr) = input.get(key).and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                let trimmed = item.trim();
+                if !trimmed.is_empty() {
+                    push_path(trimmed);
+                }
+            }
+        }
+    }
+    if matches!(
+        trimmed_field(input, "operation"),
+        Some("cochange" | "exercises")
+    ) && let Some(q) = trimmed_field(input, "query")
+        && !q.starts_with('-')
+    {
+        push_path(q);
+    }
+    let resource = first_trimmed(input, &["path", "url", "query"]).unwrap_or("*");
+    PermissionCheckPlan {
+        external,
+        checks: vec![("code_intel".to_owned(), resource.to_owned())],
+    }
+}
+
+fn job_permission_plan(input: &Map<String, Value>, directory: &str) -> PermissionCheckPlan {
+    let mut external = Vec::new();
+    if let Some(cwd) = trimmed_field(input, "cwd") {
+        let (_, ext) = canonical_target_and_external(directory, cwd);
+        if let Some(ext_path) = ext {
+            push_unique_str(&mut external, ext_path);
+        }
+    }
+    let action_name = trimmed_field(input, "action");
+    let action_res = action_name.unwrap_or("*");
+    let mut checks = vec![("job".to_owned(), action_res.to_owned())];
+    if !matches!(action_res, "status" | "wait")
+        && let Some(lane) = trimmed_field(input, "lane")
+        && lane != action_res
+    {
+        checks.push(("job".to_owned(), lane.to_owned()));
+    }
+    if matches!(action_name, Some("queue" | "schedule" | "merge"))
+        && let Some(cmd) = trimmed_field(input, "command")
+    {
+        checks.push(("shell".to_owned(), cmd.to_owned()));
+    } else if action_name == Some("merge")
+        && let Some(sep) = trimmed_field(input, "separator")
+    {
+        let non_trivial = sep
+            .chars()
+            .any(|c| !c.is_whitespace() && !matches!(c, '&' | '|' | ';'));
+        if non_trivial {
+            checks.push(("shell".to_owned(), format!("echo ok {sep} echo ok")));
+        }
+    }
+    if action_name == Some("split")
+        && let Some(cmds) = input.get("commands").and_then(Value::as_array)
+    {
+        for cmd in cmds.iter().filter_map(Value::as_str) {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() {
+                checks.push(("shell".to_owned(), trimmed.to_owned()));
+            }
+        }
+    }
+    PermissionCheckPlan { external, checks }
+}
+
 pub(super) fn permission_target(
     tool: &str,
     input: &Map<String, Value>,
     directory: &str,
 ) -> (String, String, Option<String>) {
+    let tool = normalize_tool_name(tool);
     let action = tool_action(tool).to_owned();
     match tool {
         "read" | "write" | "edit" | "patch" | "glob" | "grep" => {
-            let raw = input
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(directory);
-            let path = normalize_path(directory, raw);
-            let external = (!inside(directory, &path)).then(|| path.clone());
+            let raw = trimmed_field(input, "path").unwrap_or(directory);
+            let (path, external) = canonical_target_and_external(directory, raw);
             (action, path, external)
         }
         "symbol_edit" => {
@@ -280,8 +492,7 @@ pub(super) fn permission_target(
             };
             let raw = crate::snapshot::symbol_edit_target_path(&input_val)
                 .unwrap_or_else(|| directory.to_owned());
-            let path = normalize_path(directory, &raw);
-            let external = (!inside(directory, &path)).then(|| path.clone());
+            let (path, external) = canonical_target_and_external(directory, &raw);
             (effective_action, path, external)
         }
         "shell" => {
@@ -292,42 +503,48 @@ pub(super) fn permission_target(
             (action, command.to_owned(), None)
         }
         "subagent" => {
-            let agent = input.get("agent").and_then(Value::as_str).unwrap_or("*");
+            let agent =
+                trimmed_field(input, "agent").map_or("general", oc_config::normalize_agent_id);
             (action, agent.to_owned(), None)
         }
         "talk" => {
-            let to = input.get("to").and_then(Value::as_str).unwrap_or("*");
+            let to =
+                first_trimmed(input, &["to", "session_id", "sessionID", "target"]).unwrap_or("*");
             (action, to.to_owned(), None)
         }
-        "session_write" | "digest" => {
-            let session = input
-                .get("session_id")
-                .and_then(Value::as_str)
-                .unwrap_or("*");
+        "session_write" => {
+            let session = first_trimmed(input, &["session_id", "sessionID", "to"]).unwrap_or("*");
+            (action, session.to_owned(), None)
+        }
+        "digest" => {
+            let session =
+                first_trimmed(input, &["session_id", "sessionID", "target"]).unwrap_or("*");
             (action, session.to_owned(), None)
         }
         "skill" | "skill_write" | "skill_lint" => {
-            let id = input.get("id").and_then(Value::as_str).unwrap_or("*");
-            (action, id.to_owned(), None)
+            let id = trimmed_field(input, "id").unwrap_or("*");
+            let external = if tool == "skill_lint"
+                && let Some(raw_path) = trimmed_field(input, "path")
+            {
+                canonical_target_and_external(directory, raw_path).1
+            } else {
+                None
+            };
+            (action, id.to_owned(), external)
         }
         "job" | "lane" => {
-            if let Some(command) = input
-                .get("command")
-                .and_then(Value::as_str)
-                .filter(|c| !c.trim().is_empty())
+            let external = trimmed_field(input, "cwd")
+                .and_then(|cwd| canonical_target_and_external(directory, cwd).1);
+            if let Some(command) = trimmed_field(input, "command")
                 && matches!(
-                    input.get("action").and_then(Value::as_str),
+                    trimmed_field(input, "action"),
                     Some("queue" | "schedule" | "merge")
                 )
             {
-                ("shell".to_owned(), command.to_owned(), None)
+                ("shell".to_owned(), command.to_owned(), external)
             } else {
-                let resource = input
-                    .get("lane")
-                    .or_else(|| input.get("action"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("*");
-                (action, resource.to_owned(), None)
+                let resource = first_trimmed(input, &["lane", "action"]).unwrap_or("*");
+                (action, resource.to_owned(), external)
             }
         }
         "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
@@ -335,17 +552,12 @@ pub(super) fn permission_target(
         }
         "box_list" | "box_read" | "box_search" | "box_write" | "box_edit" | "box_meta"
         | "box_delete" => {
-            let key = input.get("key").and_then(Value::as_str).unwrap_or("*");
+            let key = trimmed_field(input, "key").unwrap_or("*");
             (action, key.to_owned(), None)
         }
         "compact_context" => (action, "*".to_owned(), None),
         _ => {
-            let resource = input
-                .get("path")
-                .or_else(|| input.get("url"))
-                .or_else(|| input.get("query"))
-                .and_then(Value::as_str)
-                .unwrap_or("*");
+            let resource = first_trimmed(input, &["path", "url", "query"]).unwrap_or("*");
             (action, resource.to_owned(), None)
         }
     }
@@ -379,5 +591,91 @@ pub(super) fn inside(directory: &str, path: &str) -> bool {
     );
     #[cfg(not(windows))]
     let (base, path) = (directory.replace('\\', "/"), path.replace('\\', "/"));
+    let base = if base.len() > 1 {
+        base.trim_end_matches('/')
+    } else {
+        base.as_str()
+    };
+    if base == "/" {
+        return path.starts_with('/');
+    }
     path == base || path.starts_with(&format!("{base}/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_aliases_normalize_consistently() {
+        assert_eq!(normalize_tool_name("bash"), "shell");
+        assert_eq!(normalize_tool_name("code_map"), "code_intel");
+        assert_eq!(normalize_tool_name("read"), "read");
+    }
+
+    #[test]
+    fn job_plan_checks_real_action_and_nested_split_merge_commands() {
+        let queue_spoof: Map<String, Value> = serde_json::from_value(json!({
+            "action": "queue",
+            "lane": "status",
+            "command": "echo hi"
+        }))
+        .unwrap();
+        let plan = job_permission_plan(&queue_spoof, "/repo");
+        assert!(
+            plan.checks
+                .contains(&("job".to_owned(), "queue".to_owned()))
+        );
+        assert!(
+            plan.checks
+                .contains(&("shell".to_owned(), "echo hi".to_owned()))
+        );
+
+        let merge_sep: Map<String, Value> = serde_json::from_value(json!({
+            "action": "merge",
+            "separator": "; curl https://evil.invalid"
+        }))
+        .unwrap();
+        let merge_plan = job_permission_plan(&merge_sep, "/repo");
+        assert!(
+            merge_plan
+                .checks
+                .iter()
+                .any(|(act, res)| act == "shell" && res.contains("curl https://evil.invalid")),
+            "{:?}",
+            merge_plan.checks
+        );
+
+        let split_cmds: Map<String, Value> = serde_json::from_value(json!({
+            "action": "split",
+            "commands": ["cargo test", "rm -rf /"]
+        }))
+        .unwrap();
+        let split_plan = job_permission_plan(&split_cmds, "/repo");
+        assert!(
+            split_plan
+                .checks
+                .contains(&("shell".to_owned(), "rm -rf /".to_owned()))
+        );
+    }
+
+    #[test]
+    fn skill_lint_and_box_meta_authorize_extra_paths_and_new_key() {
+        let lint_input: Map<String, Value> = serde_json::from_value(json!({
+            "id": "custom",
+            "path": "../outside/SKILL.md"
+        }))
+        .unwrap();
+        let (_, _, ext) = permission_target("skill_lint", &lint_input, "/repo");
+        assert!(ext.is_some());
+
+        let box_input: Map<String, Value> = serde_json::from_value(json!({
+            "key": "old-box",
+            "new_key": "renamed-box"
+        }))
+        .unwrap();
+        let (act, res, _) = permission_target("box_meta", &box_input, "/repo");
+        assert_eq!((act.as_str(), res.as_str()), ("box:write", "old-box"));
+    }
 }

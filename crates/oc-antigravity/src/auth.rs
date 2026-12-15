@@ -3,7 +3,7 @@
 use crate::constants::ANTIGRAVITY_PROVIDER_ID;
 use serde::{Deserialize, Serialize};
 
-/// Safety buffer (seconds) before expiry at which a token is treated as expired.
+/// Safety buffer (milliseconds) before expiry at which a token is treated as expired.
 pub const ACCESS_TOKEN_EXPIRY_BUFFER_MS: i64 = 60_000;
 
 /// Packed parts parsed from an Antigravity `refresh` string.
@@ -21,7 +21,7 @@ pub struct RefreshParts {
 #[must_use]
 pub fn parse_refresh_parts(refresh: &str) -> RefreshParts {
     let mut iter = refresh.splitn(3, '|');
-    let refresh_token = iter.next().unwrap_or_default().to_owned();
+    let refresh_token = iter.next().unwrap_or_default().trim().to_owned();
     let project_id = iter
         .next()
         .map(str::trim)

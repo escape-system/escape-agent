@@ -38,6 +38,7 @@ async fn goals_lifecycle_and_active_conflict() {
                 stalls: Some(1),
                 last_progress: Some(1_400),
                 evidence: Some(vec!["call_1".to_owned()]),
+                ..GoalPatch::default()
             },
         )
         .await
@@ -148,4 +149,54 @@ async fn accepted_goal_reports_derived_done_and_total() {
     let goals = store.list_goals("ses_root").await.expect("list accepted");
     assert_eq!(goals[0]["done"], json!(2));
     assert_eq!(goals[0]["total"], json!(2));
+}
+
+#[tokio::test]
+async fn goal_wait_clocks_persist_across_reopen_and_clear_on_null() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("goals_wait.db");
+    let store = Store::open(&path).await.expect("open");
+    store
+        .set_goal(goal("gol_wait", 1_000))
+        .await
+        .expect("set goal");
+    let patched = store
+        .update_goal(
+            "gol_wait",
+            GoalPatch {
+                wait_started_ms: Some(Some(10_000)),
+                wait_until_ms: Some(Some(45_000)),
+                ..GoalPatch::default()
+            },
+        )
+        .await
+        .expect("update wait")
+        .expect("goal exists");
+    assert_eq!(patched["waitStartedMs"], json!(10_000));
+    assert_eq!(patched["waitUntilMs"], json!(45_000));
+    drop(store);
+
+    let reopened = Store::open(&path).await.expect("reopen");
+    let reloaded = reopened
+        .get_goal("ses_root")
+        .await
+        .expect("get_goal")
+        .expect("goal after reopen");
+    assert_eq!(reloaded["waitStartedMs"], json!(10_000));
+    assert_eq!(reloaded["waitUntilMs"], json!(45_000));
+
+    let cleared = reopened
+        .update_goal(
+            "gol_wait",
+            GoalPatch {
+                wait_started_ms: Some(None),
+                wait_until_ms: Some(None),
+                ..GoalPatch::default()
+            },
+        )
+        .await
+        .expect("clear wait")
+        .expect("goal exists");
+    assert!(cleared.get("waitStartedMs").is_none());
+    assert!(cleared.get("waitUntilMs").is_none());
 }

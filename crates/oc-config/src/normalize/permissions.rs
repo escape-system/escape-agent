@@ -15,7 +15,11 @@ pub(super) fn normalize_permissions(
 ) {
     let mut rules = Vec::new();
     if let Some(value) = input.get("tools") {
-        rules.extend(migrate_tools(value, ctx, "$.tools"));
+        let (tool_rules, tool_cfg) = normalize_root_tools(value, ctx);
+        rules.extend(tool_rules);
+        if !tool_cfg.is_empty() {
+            out.insert("tools".to_owned(), Value::Object(tool_cfg));
+        }
     }
     if let Some(value) = input.get("permission") {
         rules.extend(migrate_permission_v1(value, ctx, "$.permission"));
@@ -26,6 +30,54 @@ pub(super) fn normalize_permissions(
     if !rules.is_empty() || input.get("permissions").is_some_and(Value::is_array) {
         out.insert("permissions".to_owned(), Value::Array(rules));
     }
+}
+
+fn normalize_root_tools(value: &Value, ctx: &mut Ctx) -> (Vec<Value>, Map<String, Value>) {
+    let Some(entries) = value.as_object() else {
+        ctx.invalid("$.tools");
+        return (Vec::new(), Map::new());
+    };
+    let mut rules = Vec::new();
+    let mut settings = Map::new();
+    for (key, val) in entries {
+        let path = jp("$.tools", key);
+        match key.as_str() {
+            "sandbox" => match val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(mode) => {
+                    settings.insert("sandbox".to_owned(), Value::String(mode.to_owned()));
+                }
+                None => ctx.invalid(&path),
+            },
+            "writable_paths" => match val.as_array() {
+                Some(items) => {
+                    let mut paths = Vec::new();
+                    for (idx, item) in items.iter().enumerate() {
+                        match item.as_str() {
+                            Some(p) => paths.push(Value::String(p.to_owned())),
+                            None => ctx.invalid(&jp(&path, &idx.to_string())),
+                        }
+                    }
+                    settings.insert("writable_paths".to_owned(), Value::Array(paths));
+                }
+                None => ctx.invalid(&path),
+            },
+            "scrub_secrets" => match val.as_bool() {
+                Some(flag) => {
+                    settings.insert("scrub_secrets".to_owned(), Value::Bool(flag));
+                }
+                None => ctx.invalid(&path),
+            },
+            _ => match val.as_bool() {
+                Some(enabled) => rules.push(rule(
+                    &normalize_action(key),
+                    "*",
+                    if enabled { "allow" } else { "deny" },
+                )),
+                None => ctx.invalid(&path),
+            },
+        }
+    }
+    (rules, settings)
 }
 
 pub(super) fn migrate_tools(value: &Value, ctx: &mut Ctx, base: &str) -> Vec<Value> {

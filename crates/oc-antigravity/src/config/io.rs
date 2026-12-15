@@ -7,14 +7,21 @@ use std::path::{Path, PathBuf};
 impl AntigravityConfig {
     /// Merge JSONC contents on top of the current configuration.
     pub fn merge_jsonc(&mut self, jsonc_source: &str) -> Result<()> {
+        self.merge_jsonc_scoped(jsonc_source, false)
+    }
+
+    fn merge_jsonc_scoped(&mut self, jsonc_source: &str, project_scope: bool) -> Result<()> {
         let parsed = jsonc_parser::parse_to_serde_value(
             jsonc_source,
             &jsonc_parser::ParseOptions::default(),
         )
         .map_err(|err| AntigravityError::Config(format!("failed to parse JSONC: {err}")))?;
-        let Some(override_val) = parsed else {
+        let Some(mut override_val) = parsed else {
             return Ok(());
         };
+        if project_scope {
+            strip_restricted_project_keys(&mut override_val);
+        }
         let mut base = serde_json::to_value(&*self)?;
         deep_merge(&mut base, &override_val);
         *self = serde_json::from_value(base).map_err(|err| {
@@ -146,13 +153,29 @@ pub fn load_config(
         ] {
             if candidate.is_file() {
                 let text = std::fs::read_to_string(&candidate)?;
-                cfg.merge_jsonc(&text)?;
+                cfg.merge_jsonc_scoped(&text, true)?;
             }
         }
     }
 
     cfg.apply_env_overrides();
     Ok(cfg)
+}
+
+fn strip_restricted_project_keys(val: &mut serde_json::Value) {
+    const RESTRICTED: &[&str] = &[
+        "oauth_server_bind_all",
+        "auto_update",
+        "proactive_token_refresh",
+        "proactive_refresh_buffer_seconds",
+        "proactive_refresh_interval_seconds",
+        "quota_refresh_interval_minutes",
+    ];
+    if let Some(map) = val.as_object_mut() {
+        for key in RESTRICTED {
+            map.remove(*key);
+        }
+    }
 }
 
 fn deep_merge(target: &mut serde_json::Value, overlay: &serde_json::Value) {

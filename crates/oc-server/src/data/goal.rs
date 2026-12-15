@@ -156,6 +156,7 @@ pub async fn patch(
                 stalls: body.stalls,
                 last_progress: body.last_progress,
                 evidence: body.evidence,
+                ..GoalPatch::default()
             },
         )
         .await?;

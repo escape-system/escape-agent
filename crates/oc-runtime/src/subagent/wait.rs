@@ -140,6 +140,60 @@ async fn coordinator_holds_on_busy_children(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_child_step(
+    runtime: &Runtime,
+    store: &oc_store::Store,
+    child: &str,
+    prompt_id: &str,
+    settled_idle: bool,
+    durable: Option<&str>,
+    started_observed: &mut bool,
+    observed_activity: &mut bool,
+    unstarted_since: &mut Option<tokio::time::Instant>,
+    yield_state: &mut (Option<usize>, Option<tokio::time::Instant>),
+) -> Result<Option<(String, String)>, ToolError> {
+    let messages = runtime
+        .list_all_messages(child)
+        .await
+        .map_err(|error| runtime_error(&error))?;
+    let (started, tail) = after_prompt(&messages, prompt_id);
+    if started {
+        *started_observed = true;
+        if !settled_idle {
+            *observed_activity = true;
+        }
+        *unstarted_since = None;
+    } else if messages.is_empty() && settled_idle {
+        let start = *unstarted_since.get_or_insert_with(tokio::time::Instant::now);
+        if start.elapsed() >= CHILD_START_GRACE {
+            return Ok(Some((
+                "failed".to_owned(),
+                "child never started".to_owned(),
+            )));
+        }
+    } else {
+        *unstarted_since = None;
+    }
+    if settled_idle
+        && started
+        && let Some(outcome) = evaluate_idle_child(durable, tail, *observed_activity)
+        && !coordinator_holds_on_busy_children(
+            runtime,
+            store,
+            child,
+            tail,
+            &outcome.0,
+            &mut yield_state.0,
+            &mut yield_state.1,
+        )
+        .await
+    {
+        return Ok(Some(outcome));
+    }
+    Ok(None)
+}
+
 async fn wait_child(
     runtime: &Runtime,
     child: &str,
@@ -189,52 +243,37 @@ async fn wait_child(
                 .await
                 .map_err(|error| runtime_error(&error))?
         };
-        // A child waiting out a scheduled transient auto-retry timer has not
-        // settled: keep watching until the retry runs or is cancelled.
+        // A child waiting out a scheduled transient auto-retry timer or an atomic
+        // observer restart handoff has not settled: keep watching until it finishes.
         let retrying = idle && runtime.has_pending_retry(child).await;
-        let settled_idle = idle && !retrying;
-        // Once the child's prompt has been observed and the child is still busy,
-        // skipping `list_all_messages` avoids repeated full-transcript loads on
-        // intermediate wakes until the child settles or goes idle.
-        if started_observed && !settled_idle {
+        let restarting = runtime
+            .inner
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .restarting
+            .contains(child);
+        let settled_idle = idle && !retrying && !restarting;
+        let idle_eval = if started_observed && !settled_idle {
             unstarted_since = None;
+            None
         } else {
-            let messages = runtime
-                .list_all_messages(child)
-                .await
-                .map_err(|error| runtime_error(&error))?;
-            let (started, tail) = after_prompt(&messages, prompt_id);
-            if started {
-                started_observed = true;
-                if !settled_idle {
-                    observed_activity = true;
-                }
-                unstarted_since = None;
-            } else if messages.is_empty() && settled_idle {
-                let start = *unstarted_since.get_or_insert_with(tokio::time::Instant::now);
-                if start.elapsed() >= CHILD_START_GRACE {
-                    return Ok(("failed".to_owned(), "child never started".to_owned()));
-                }
-            } else {
-                unstarted_since = None;
-            }
-            if settled_idle
-                && started
-                && let Some(outcome) =
-                    evaluate_idle_child(durable.as_deref(), tail, observed_activity)
-                && !coordinator_holds_on_busy_children(
-                    runtime,
-                    store,
-                    child,
-                    tail,
-                    &outcome.0,
-                    &mut yield_state.0,
-                    &mut yield_state.1,
-                )
-                .await
-            {
-                return Ok(outcome);
-            }
+            evaluate_child_step(
+                runtime,
+                store,
+                child,
+                prompt_id,
+                settled_idle,
+                durable.as_deref(),
+                &mut started_observed,
+                &mut observed_activity,
+                &mut unstarted_since,
+                &mut yield_state,
+            )
+            .await?
+        };
+        if let Some(outcome) = idle_eval {
+            return Ok(outcome);
         }
         if let Some(next_wake) = wait_timeout_step(deadline, unstarted_since) {
             tokio::select! {
@@ -574,7 +613,10 @@ fn spawn_cancel_guard(
 /// Cancels a child that exhausted its timeout so its actor settles and any
 /// pending permission ask is dropped, then waits a bounded settle grace.
 async fn interrupt_timed_out(runtime: &Runtime, child: &str, prompt_id: &str) {
-    match runtime.interrupt(child).await {
+    match runtime
+        .interrupt_with_reason(child, oc_types::InterruptReason::Inactivity)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => {
             tracing::warn!(child = %child, "timed-out subagent had no running execution to interrupt");
@@ -843,7 +885,10 @@ pub(super) async fn finish_foreground(
         // The child consumed its full budget: cancel it now so it settles and
         // any pending permission ask is dropped, then report the timeout with
         // a short settle window instead of waiting another full timeout.
-        match runtime.interrupt(child).await {
+        match runtime
+            .interrupt_with_reason(child, oc_types::InterruptReason::Inactivity)
+            .await
+        {
             Ok(true) => {}
             Ok(false) => {
                 tracing::warn!(child = %child, "timed-out subagent had no running execution to interrupt");

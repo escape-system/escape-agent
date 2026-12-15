@@ -50,7 +50,11 @@ fn dedup_decision<'a>(accumulated: &str, incoming: &'a str) -> DedupDecision<'a>
             break;
         }
         if let Some(rest) = incoming.strip_prefix(suffix) {
-            return DedupDecision::Emit(rest);
+            // If `incoming` equals a proper tail suffix of `accumulated` (`rest.is_empty()`),
+            // this can be a repeated incremental line/delta rather than a cumulative snapshot.
+            if !rest.is_empty() {
+                return DedupDecision::Emit(rest);
+            }
         }
     }
     // No >=12-char overlap in the tail. If the snapshot still resembles previously emitted
@@ -72,30 +76,47 @@ fn dedup_decision<'a>(accumulated: &str, incoming: &'a str) -> DedupDecision<'a>
 /// suffix (frame reordered/prefix trimmed). Both mean the text was already substantially
 /// emitted and re-sending the entire snapshot would duplicate it.
 fn snapshot_revises_emitted(accumulated: &str, incoming: &str) -> bool {
-    let common_prefix = accumulated
-        .bytes()
-        .zip(incoming.bytes())
+    let acc_chars = accumulated.chars().count();
+    let inc_chars = incoming.chars().count();
+    let common_prefix_chars = accumulated
+        .chars()
+        .zip(incoming.chars())
         .take_while(|(a, b)| a == b)
         .count();
-    let common_suffix = accumulated
-        .as_bytes()
-        .iter()
+    let common_suffix_chars = accumulated
+        .chars()
         .rev()
-        .zip(incoming.as_bytes().iter().rev())
+        .zip(incoming.chars().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    // Require a strong signal (at least 2/3 of the shorter frame AND >=12 bytes) so a
-    // short shared boilerplate prefix cannot swallow a genuinely new segment.
-    let shorter = accumulated.len().min(incoming.len());
-    let threshold = (shorter * 2 / 3).max(DEDUP_MIN_OVERLAP_CHARS);
-    if common_prefix >= threshold || common_suffix >= threshold {
+
+    // A repeated trailing delta equal to the end of `accumulated` (`accumulated.ends_with(incoming)`)
+    // when `accumulated` is strictly longer is an incremental delta repeat, not a snapshot revision.
+    if common_prefix_chars == 0 && acc_chars > inc_chars && accumulated.ends_with(incoming) {
+        return false;
+    }
+
+    let shorter = acc_chars.min(inc_chars);
+    // Require a strong char-based signal (>=4/5 of the shorter frame AND >=24 chars for prefix,
+    // >=32 chars for pure suffix) so consecutive templated lines or repeated short deltas are not
+    // misclassified as revisions.
+    let prefix_threshold = (shorter * 4 / 5).max(24);
+    let suffix_threshold = (shorter * 4 / 5).max(if common_prefix_chars == 0 { 32 } else { 24 });
+    if shorter >= 24
+        && (common_prefix_chars >= prefix_threshold || common_suffix_chars >= suffix_threshold)
+    {
         return true;
     }
-    // A middle-edited or trimmed cumulative snapshot keeps both a >=12-byte prefix AND
-    // a >=12-byte suffix that together cover at least 2/3 of the shorter frame.
-    common_prefix >= DEDUP_MIN_OVERLAP_CHARS
-        && common_suffix >= DEDUP_MIN_OVERLAP_CHARS
-        && common_prefix.saturating_add(common_suffix).min(shorter) >= threshold
+
+    // A middle-edited or trimmed cumulative snapshot keeps both a >=12-char prefix AND
+    // a >=12-char suffix that together cover >=90% of the shorter frame (min 24 chars).
+    let combined_threshold = (shorter * 9 / 10).max(24);
+    common_prefix_chars >= DEDUP_MIN_OVERLAP_CHARS
+        && common_suffix_chars >= DEDUP_MIN_OVERLAP_CHARS
+        && common_prefix_chars
+            .saturating_add(common_suffix_chars)
+            .min(shorter)
+            >= combined_threshold
 }
 
 fn snapshot_hash(text: &str) -> String {

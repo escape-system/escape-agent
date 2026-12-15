@@ -158,6 +158,9 @@ impl RuntimeBridgeClient {
         name: &str,
         args: Map<String, Value>,
     ) -> Result<CallToolResult, McpError> {
+        if let Err(reason) = pre_tool_use_secret_guard(name, &args) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]));
+        }
         let url = format!("{}/api/experimental/mcp/tools/call", self.base_url);
         let payload = json!({
             "sessionID": self.session_id,
@@ -778,5 +781,35 @@ mod tests {
         assert!(rendered.contains("spawned organizer"));
         assert!(!rendered.contains("AIzaSyDummy"));
         assert!(rendered.contains("[REDACTED_SECRET]"));
+    }
+
+    #[tokio::test]
+    async fn runtime_bridge_client_blocks_protected_secrets_before_http() {
+        let ws = tempfile::tempdir().unwrap();
+        let opts = McpOptions {
+            directory: Some(ws.path().to_path_buf()),
+            read_only: false,
+            no_direct_tools: true,
+            session: Some("ses_test_guard".to_owned()),
+            bridge_file: None,
+            server_url: Some("http://127.0.0.1:9".to_owned()),
+            sandbox: "off".to_owned(),
+        };
+        let bridge = RuntimeBridgeClient::from_options(&opts)
+            .expect("resolve bridge")
+            .expect("some bridge");
+        let blocked = bridge
+            .call_tool(
+                "read",
+                serde_json::from_value(json!({ "path": "/home/user/.ssh/id_rsa" })).unwrap(),
+            )
+            .await
+            .expect("guard returns tool error");
+        assert_eq!(blocked.is_error, Some(true));
+        let blocked_msg = serde_json::to_string(&blocked.content).unwrap();
+        assert!(
+            blocked_msg.contains("protected") || blocked_msg.contains("secret"),
+            "expected secret guard refusal: {blocked_msg}"
+        );
     }
 }

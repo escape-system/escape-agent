@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::Client;
-use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, LOCATION};
+use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::util;
-use crate::webfetch::html_to_text;
+use crate::webfetch::guard::{validate_target, verify_remote};
+use crate::webfetch::{BodyBuffer, MAX_REDIRECTS, html_to_text};
 use crate::{Tool, ToolContext, ToolError, ToolResult};
 
 /// Default number of search results returned.
@@ -110,6 +112,8 @@ impl Tool for WebsearchTool {
 
         let client = Client::builder()
             .timeout(timeout)
+            .redirect(Policy::none())
+            .no_proxy()
             .user_agent(USER_AGENT)
             .build()
             .map_err(|error| ToolError::new(format!("Unable to create HTTP client: {error}")))?;
@@ -117,16 +121,16 @@ impl Tool for WebsearchTool {
         let (hits, provider) = if let Ok(searxng) = std::env::var("OC_SEARXNG_URL")
             && !searxng.trim().is_empty()
         {
-            match search_searxng(&client, searxng.trim(), trimmed, num_results).await {
+            match search_searxng(&client, searxng.trim(), trimmed, num_results, timeout).await {
                 Ok(hits) if !hits.is_empty() => (hits, "searxng"),
                 _ => (
-                    search_ddg(&client, trimmed, num_results).await?,
+                    search_ddg(trimmed, num_results, timeout).await?,
                     "duckduckgo",
                 ),
             }
         } else {
             (
-                search_ddg(&client, trimmed, num_results).await?,
+                search_ddg(trimmed, num_results, timeout).await?,
                 "duckduckgo",
             )
         };
@@ -141,14 +145,38 @@ impl Tool for WebsearchTool {
     }
 }
 
+async fn read_bounded_text(
+    mut response: reqwest::Response,
+    label: &str,
+) -> Result<String, ToolError> {
+    let mut buffer = BodyBuffer::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ToolError::new(format!("Failed to read {label} response: {error}")))?
+    {
+        buffer.push(&chunk);
+        if buffer.truncated() {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(buffer.bytes()).into_owned())
+}
+
 async fn search_searxng(
     client: &Client,
     base_url: &str,
     query: &str,
     limit: usize,
+    timeout: Duration,
 ) -> Result<Vec<SearchHit>, ToolError> {
     let mut url = Url::parse(base_url)
         .map_err(|error| ToolError::new(format!("Invalid OC_SEARXNG_URL `{base_url}`: {error}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ToolError::new(format!(
+            "Invalid OC_SEARXNG_URL `{base_url}`: expected http:// or https://"
+        )));
+    }
     if !url.path().ends_with("/search") {
         let trimmed = url.path().trim_end_matches('/').to_owned();
         url.set_path(&format!("{trimmed}/search"));
@@ -157,54 +185,103 @@ async fn search_searxng(
         .append_pair("q", query)
         .append_pair("format", "json");
 
-    let response = client
-        .get(url)
-        .header(ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| ToolError::new(format!("SearXNG request failed: {error}")))?;
+    let initial_host = url.host_str().map(str::to_owned);
+    let initial_port = url.port_or_known_default();
+    let mut current_url = url;
+    let mut redirects = 0_usize;
+    let response = loop {
+        let resp = if current_url.host_str() == initial_host.as_deref()
+            && current_url.port_or_known_default() == initial_port
+        {
+            client
+                .get(current_url.clone())
+                .header(ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|error| ToolError::new(format!("SearXNG request failed: {error}")))?
+        } else {
+            let target = validate_target(&current_url, current_url.as_str()).await?;
+            let vetted = crate::webfetch::fetch::build_client(timeout, &target)?;
+            let resp = vetted
+                .get(target.url.clone())
+                .header(ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|error| ToolError::new(format!("SearXNG request failed: {error}")))?;
+            verify_remote(&target, &resp)?;
+            resp
+        };
+        if matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+        {
+            if redirects >= MAX_REDIRECTS {
+                return Err(ToolError::new("Too many SearXNG redirects"));
+            }
+            current_url = current_url
+                .join(loc)
+                .map_err(|e| ToolError::new(format!("Invalid SearXNG redirect: {e}")))?;
+            redirects += 1;
+            continue;
+        }
+        break resp;
+    };
     if !response.status().is_success() {
         return Err(ToolError::new(format!(
             "SearXNG returned HTTP {}",
             response.status()
         )));
     }
-    let body = response
-        .text()
-        .await
-        .map_err(|error| ToolError::new(format!("Failed to read SearXNG response: {error}")))?;
+    let body = read_bounded_text(response, "SearXNG").await?;
     parse_searxng_json(&body, limit)
 }
 
 async fn search_ddg(
-    client: &Client,
     query: &str,
     limit: usize,
+    timeout: Duration,
 ) -> Result<Vec<SearchHit>, ToolError> {
     let mut url =
         Url::parse("https://html.duckduckgo.com/html/").expect("static DuckDuckGo URL is valid");
     url.query_pairs_mut().append_pair("q", query);
 
-    let response = client
-        .get(url)
-        .header(
-            ACCEPT,
-            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        )
-        .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9")
-        .send()
-        .await
-        .map_err(|error| ToolError::new(format!("Web search request failed: {error}")))?;
+    let mut target = validate_target(&url, url.as_str()).await?;
+    let mut redirects = 0_usize;
+    let response = loop {
+        let client = crate::webfetch::fetch::build_client(timeout, &target)?;
+        let resp = client
+            .get(target.url.clone())
+            .header(
+                ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .send()
+            .await
+            .map_err(|error| ToolError::new(format!("Web search request failed: {error}")))?;
+        verify_remote(&target, &resp)?;
+        if matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+        {
+            if redirects >= MAX_REDIRECTS {
+                return Err(ToolError::new("Too many web search redirects"));
+            }
+            let next_url = target
+                .url
+                .join(loc)
+                .map_err(|e| ToolError::new(format!("Invalid redirect target: {e}")))?;
+            target = validate_target(&next_url, next_url.as_str()).await?;
+            redirects += 1;
+            continue;
+        }
+        break resp;
+    };
     if !response.status().is_success() {
         return Err(ToolError::new(format!(
             "Web search returned HTTP {}",
             response.status()
         )));
     }
-    let html = response
-        .text()
-        .await
-        .map_err(|error| ToolError::new(format!("Failed to read web search response: {error}")))?;
+    let html = read_bounded_text(response, "web search").await?;
     Ok(parse_ddg_html(&html, limit))
 }
 
@@ -434,5 +511,69 @@ mod tests {
         assert_eq!(hits[0].title, "Rust Docs");
         assert_eq!(hits[0].url, "https://doc.rust-lang.org");
         assert_eq!(hits[0].snippet, "Official Rust documentation.");
+    }
+
+    #[tokio::test]
+    async fn search_searxng_rejects_cross_origin_redirect_and_read_bounded_caps_size() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            for idx in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    if idx == 0 {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await;
+                    } else {
+                        let payload = vec![b'a'; crate::webfetch::MAX_BODY_BYTES + 4096];
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                            payload.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&payload).await;
+                    }
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .expect("client");
+        let err = search_searxng(
+            &client,
+            &format!("http://{addr}"),
+            "rust",
+            5,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect_err("SSRF redirect target must fail");
+        assert!(
+            err.message.contains("blocked") || err.message.contains("redirected"),
+            "{}",
+            err.message
+        );
+
+        let resp = client
+            .get(format!("http://{addr}/big"))
+            .send()
+            .await
+            .expect("send");
+        let text = read_bounded_text(resp, "test").await.expect("bounded");
+        assert_eq!(text.len(), crate::webfetch::MAX_BODY_BYTES);
+        let _ = server.await;
     }
 }

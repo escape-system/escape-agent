@@ -37,8 +37,8 @@ use crate::util;
 use crate::{Tool, ToolContext, ToolError, ToolResult};
 
 mod extract;
-mod fetch;
-mod guard;
+pub(crate) mod fetch;
+pub(crate) mod guard;
 
 pub use extract::{html_to_markdown, html_to_text};
 pub use guard::is_blocked_ip;
@@ -174,23 +174,17 @@ impl Tool for WebfetchTool {
 
         let parsed = url::Url::parse(&raw_url)
             .map_err(|error| ToolError::new(format!("Invalid URL `{raw_url}`: {error}")))?;
-        let target = tokio::time::timeout(timeout, guard::validate_target(&parsed, &raw_url))
-            .await
-            .map_err(|_| {
-                ToolError::new(format!(
-                    "Request timed out after {}s: {raw_url}",
-                    timeout.as_secs()
-                ))
-            })??;
-
-        let fetched = tokio::time::timeout(timeout, fetch::fetch(timeout, target, format))
-            .await
-            .map_err(|_| {
-                ToolError::new(format!(
-                    "Request timed out after {}s: {raw_url}",
-                    timeout.as_secs()
-                ))
-            })??;
+        let fetched = tokio::time::timeout(timeout, async {
+            let target = guard::validate_target(&parsed, &raw_url).await?;
+            fetch::fetch(timeout, target, format).await
+        })
+        .await
+        .map_err(|_| {
+            ToolError::new(format!(
+                "Request timed out after {}s: {raw_url}",
+                timeout.as_secs()
+            ))
+        })??;
 
         let decoded = String::from_utf8_lossy(fetched.body.bytes()).into_owned();
         let is_html = fetched.content_type.to_ascii_lowercase().contains("html");

@@ -46,23 +46,47 @@ impl Runtime {
         }
     }
 
-    /// Grant extra steps to an active turn (consumed at the next step boundary).
-    pub(crate) fn grant_step_budget(&self, session: &str, steps: u32) -> bool {
-        if steps == 0 {
-            return false;
-        }
+    pub(crate) fn set_budget_headroom(&self, session: &str, headroom: u32) {
         let handle = {
             let actors = self.inner.actors.lock().expect("actor map");
             actors.get(session).cloned()
         };
-        let Some(handle) = handle else {
-            return false;
-        };
-        if !handle.running.load(Ordering::SeqCst) {
-            return false;
+        if let Some(handle) = handle {
+            handle.budget_headroom.store(headroom, Ordering::SeqCst);
         }
-        handle.extra_steps.fetch_add(steps, Ordering::SeqCst);
-        true
+    }
+
+    /// Grant extra steps to an active turn (consumed at the next step boundary),
+    /// clamped to remaining policy headroom. Returns `Some(granted)` or `None` if refused.
+    pub(crate) fn grant_step_budget(&self, session: &str, steps: u32) -> Option<u32> {
+        if steps == 0 {
+            return None;
+        }
+        let handle = {
+            let actors = self.inner.actors.lock().expect("actor map");
+            actors.get(session).cloned()
+        }?;
+        if !handle.running.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut avail = handle.budget_headroom.load(Ordering::SeqCst);
+        let granted = loop {
+            if avail == 0 {
+                return None;
+            }
+            let grant = steps.min(avail);
+            match handle.budget_headroom.compare_exchange_weak(
+                avail,
+                avail - grant,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break grant,
+                Err(actual) => avail = actual,
+            }
+        };
+        handle.extra_steps.fetch_add(granted, Ordering::SeqCst);
+        Some(granted)
     }
 
     /// Drain any step grant accumulated while the previous step ran.
@@ -78,6 +102,7 @@ impl Runtime {
     pub(crate) fn reset_step_budget(&self, session: &str) {
         self.set_step(session, 0);
         self.set_step_budget(session, 0);
+        self.set_budget_headroom(session, 0);
         let _ = self.take_granted_steps(session);
     }
 

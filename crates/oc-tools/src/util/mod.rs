@@ -6,8 +6,8 @@ mod path;
 mod text;
 
 pub use fs::{
-    atomic_write, count_lines, io_message, lock_file, lock_files, output_file, read_file,
-    read_file_in, tool_output_dir,
+    atomic_write, canonicalize_with_ancestor, count_lines, io_message, lock_file, lock_files,
+    output_file, read_file, read_file_in, tool_output_dir,
 };
 pub use path::{PathGlob, missing_path_message, relative_display, resolve, resolve_from, slash};
 pub use text::{

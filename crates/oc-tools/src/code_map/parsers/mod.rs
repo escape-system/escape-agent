@@ -180,4 +180,50 @@ async def serve_forever():
         assert_eq!(rs_syms[1].name, "LocalState");
         assert_eq!(rs_syms[1].visibility, Visibility::Public);
     }
+
+    #[test]
+    fn parses_raw_strings_extern_impl_docs_and_class_methods() {
+        let rs = r##"/// Doc preserved across attribute.
+#[inline]
+pub extern "C" fn abi_entry() {
+    let fake = r#"pub fn not_a_symbol() {} }"#;
+    let _ = fake;
+}
+impl<T: Clone> Boxed<T> {
+    pub fn make() {}
+}
+"##;
+        let rs_syms = parse_rust_symbols(rs);
+        let rs_names: Vec<&str> = rs_syms.iter().map(|s| s.name.as_str()).collect();
+        assert!(rs_names.contains(&"abi_entry"), "got {rs_names:?}");
+        assert!(
+            !rs_names.contains(&"not_a_symbol"),
+            "raw string leaked symbol: {rs_names:?}"
+        );
+        assert!(rs_names.contains(&"make"), "got {rs_names:?}");
+        let abi = rs_syms
+            .iter()
+            .find(|s| s.name == "abi_entry")
+            .expect("abi_entry");
+        assert!(
+            abi.doc
+                .as_deref()
+                .is_some_and(|d| d.contains("Doc preserved")),
+            "expected doc on abi_entry, got {:?}",
+            abi.doc
+        );
+
+        let ts = "export class Widget {\n  constructor() {}\n  async renderRow(id: string) {\n    const s = `fake } class Ignored {}`;\n    return `${id}${s}`;\n  }\n}\nfunction afterWidget() {}\n";
+        let ts_syms = parse_ts_js_symbols(ts);
+        let ts_names: Vec<&str> = ts_syms.iter().map(|s| s.name.as_str()).collect();
+        assert!(ts_names.contains(&"Widget"), "got {ts_names:?}");
+        assert!(ts_names.contains(&"renderRow"), "got {ts_names:?}");
+        assert!(ts_names.contains(&"afterWidget"), "got {ts_names:?}");
+        assert!(!ts_names.contains(&"Ignored"), "got {ts_names:?}");
+
+        let py = "class Runner:\n    def execute(self):\n        if True:\n            return 1\ndef top_level():\n    return 2\n";
+        let py_syms = parse_python_symbols(py);
+        let py_names: Vec<&str> = py_syms.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(py_names, vec!["Runner", "execute", "top_level"]);
+    }
 }

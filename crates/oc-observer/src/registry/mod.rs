@@ -342,4 +342,30 @@ mod tests {
         fixture.settled_ms = Some(6_000);
         assert_eq!(fixture.elapsed_mono_ms(9_000_000), 5_000);
     }
+
+    #[test]
+    fn snapshot_at_keeps_overdue_and_most_urgent_strips() {
+        let clock = Arc::new(FakeClock::default());
+        clock.set(10_000);
+        let registry = ExpectationRegistry::new(clock);
+        registry.open(strip("overdue", "ses_root", "ses_root", 1_000, 5));
+        registry.open(strip("urgent", "ses_root", "ses_root", 9_000, 10));
+        registry.open(strip("middle", "ses_root", "ses_root", 9_000, 30));
+        registry.open(strip("slow", "ses_root", "ses_root", 9_000, 90));
+
+        let snap = registry.snapshot_at(
+            "ses_root",
+            2,
+            EngineNow {
+                wall_ms: 10_000,
+                mono_ms: 10_000,
+            },
+        );
+        let ids: Vec<&str> = snap
+            .active
+            .iter()
+            .map(|s| s.tool_call_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["overdue", "urgent"]);
+    }
 }

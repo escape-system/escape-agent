@@ -59,14 +59,28 @@ impl Runtime {
                 .await?;
             }
             HarnessStreamEvent::TextEnd(text) => {
-                self.mark_streamed(session, turn, state).await?;
-                let (ordinal, _) = state.ensure_text();
-                if let Some(AssistantPart::Text(part)) = state.content.get_mut(ordinal)
-                    && !text.is_empty()
-                {
-                    part.text = text;
+                if state.open_text.is_some() || !text.is_empty() {
+                    self.mark_streamed(session, turn, state).await?;
+                    let (ordinal, created_part) = state.ensure_text();
+                    if created_part {
+                        self.emit(
+                            session,
+                            &turn.directory,
+                            SessionTextStarted {
+                                session_id: Runtime::session_id(session),
+                                assistant_message_id: id.clone(),
+                                ordinal: ordinal_u32(ordinal),
+                            },
+                        )
+                        .await?;
+                    }
+                    if let Some(AssistantPart::Text(part)) = state.content.get_mut(ordinal)
+                        && !text.is_empty()
+                    {
+                        part.text = text;
+                    }
+                    self.close_text(session, turn, state).await?;
                 }
-                self.close_text(session, turn, state).await?;
             }
             HarnessStreamEvent::ReasoningDelta(delta) => {
                 if delta.is_empty() {
@@ -185,6 +199,7 @@ impl Runtime {
                 cost,
             } => {
                 *usage_recorded = true;
+                let cost = oc_types::serde_helpers::finite_f64(cost);
                 let tokens = Tokens {
                     input,
                     output,
@@ -194,21 +209,54 @@ impl Runtime {
                         write: 0,
                     },
                 };
+                let prev_cost = state.cost.unwrap_or(0.0);
+                let delta_cost = oc_types::serde_helpers::finite_f64((cost - prev_cost).max(0.0));
+                let prev_tokens = state.tokens.as_ref();
+                let delta_input = tokens
+                    .input
+                    .saturating_sub(prev_tokens.map_or(0, |t| t.input))
+                    .max(0);
+                let delta_output = tokens
+                    .output
+                    .saturating_sub(prev_tokens.map_or(0, |t| t.output))
+                    .max(0);
+                let delta_reasoning = tokens
+                    .reasoning
+                    .saturating_sub(prev_tokens.map_or(0, |t| t.reasoning))
+                    .max(0);
+                let delta_cache_read = tokens
+                    .cache
+                    .read
+                    .saturating_sub(prev_tokens.map_or(0, |t| t.cache.read))
+                    .max(0);
+                let delta_cache_write = tokens
+                    .cache
+                    .write
+                    .saturating_sub(prev_tokens.map_or(0, |t| t.cache.write))
+                    .max(0);
                 state.tokens = Some(tokens.clone());
                 state.cost = Some(cost);
-                self.inner
-                    .config
-                    .store
-                    .add_session_usage(
-                        session,
-                        cost,
-                        tokens.input,
-                        tokens.output,
-                        tokens.reasoning,
-                        tokens.cache.read,
-                        tokens.cache.write,
-                    )
-                    .await?;
+                if delta_cost > 0.0
+                    || delta_input > 0
+                    || delta_output > 0
+                    || delta_reasoning > 0
+                    || delta_cache_read > 0
+                    || delta_cache_write > 0
+                {
+                    self.inner
+                        .config
+                        .store
+                        .add_session_usage(
+                            session,
+                            delta_cost,
+                            delta_input,
+                            delta_output,
+                            delta_reasoning,
+                            delta_cache_read,
+                            delta_cache_write,
+                        )
+                        .await?;
+                }
                 self.persist_assistant(session, state).await?;
                 self.emit(
                     session,
@@ -239,9 +287,18 @@ impl Runtime {
         error: Option<String>,
         metadata: Option<Value>,
     ) -> Result<(), RuntimeError> {
-        let index = state.ensure_tool(call_id, name.as_deref().unwrap_or("tool"));
+        let created_tool = state.tool_index(call_id).is_none();
+        let tool_name = name.clone().unwrap_or_else(|| "tool".to_owned());
+        let index = state.ensure_tool(call_id, &tool_name);
         let meta_native = metadata.map(value_to_map);
-        let new_input = input.map(value_to_map);
+        let mut new_input = input.map(value_to_map);
+        if created_tool {
+            let init_input = new_input.take().unwrap_or_default();
+            self.initialize_harness_tool_call(
+                session, turn, state, index, call_id, tool_name, init_input,
+            )
+            .await?;
+        }
         match status {
             HarnessToolStatus::Pending | HarnessToolStatus::InProgress => {
                 self.update_harness_tool_progress(
@@ -287,6 +344,68 @@ impl Runtime {
     }
 
     #[allow(clippy::too_many_arguments)]
+    async fn initialize_harness_tool_call(
+        &self,
+        session: &str,
+        turn: &ResolvedTurn,
+        state: &mut AssistantState,
+        index: usize,
+        call_id: &str,
+        tool_name: String,
+        init_input: Map<String, Value>,
+    ) -> Result<(), RuntimeError> {
+        self.close_reasoning(session, turn, state).await?;
+        self.close_text(session, turn, state).await?;
+        self.mark_streamed(session, turn, state).await?;
+        let id = state.id.clone();
+        let input_text = serde_json::to_string(&init_input).unwrap_or_else(|_| "{}".to_owned());
+        self.emit(
+            session,
+            &turn.directory,
+            SessionToolInputStarted {
+                session_id: Runtime::session_id(session),
+                assistant_message_id: id.clone(),
+                id: call_id.to_owned(),
+                name: tool_name.clone(),
+            },
+        )
+        .await?;
+        self.emit(
+            session,
+            &turn.directory,
+            SessionToolInputEnded {
+                session_id: Runtime::session_id(session),
+                assistant_message_id: id.clone(),
+                id: call_id.to_owned(),
+                text: input_text,
+            },
+        )
+        .await?;
+        if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
+            tool.name = tool_name;
+            tool.state = ToolState::Running {
+                input: init_input.clone(),
+                metadata: None,
+            };
+            tool.executed = Some(false);
+        }
+        self.persist_assistant(session, state).await?;
+        self.emit(
+            session,
+            &turn.directory,
+            SessionToolCalled {
+                session_id: Runtime::session_id(session),
+                assistant_message_id: id,
+                id: call_id.to_owned(),
+                input: init_input,
+                executed: false,
+                native: None,
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn update_harness_tool_progress(
         &self,
         session: &str,
@@ -296,8 +415,9 @@ impl Runtime {
         call_id: &str,
         name: Option<String>,
         new_input: Option<Map<String, Value>>,
-        meta_native: Option<Native>,
+        mut meta_native: Option<Native>,
     ) -> Result<(), RuntimeError> {
+        crate::turn::tools::redact_metadata(meta_native.as_mut());
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
             if let Some(n) = name {
                 tool.name = n;
@@ -343,12 +463,15 @@ impl Runtime {
         call_id: &str,
         new_input: Option<Map<String, Value>>,
         output: Option<String>,
-        meta_native: Option<Native>,
+        mut meta_native: Option<Native>,
     ) -> Result<(), RuntimeError> {
         let now = oc_types::now_millis();
-        let text = output
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "ok".to_owned());
+        let id = state.id.clone();
+        crate::turn::tools::redact_metadata(meta_native.as_mut());
+        let text = output.filter(|s| !s.is_empty()).map_or_else(
+            || "ok".to_owned(),
+            |t| oc_tools::sandbox::redact_sensitive_output(&t).unwrap_or(t),
+        );
         let content = vec![ToolContent::Text { text }];
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
             let existing_input = current_tool_input(&tool.state);
@@ -361,7 +484,6 @@ impl Runtime {
             tool.time.ran.get_or_insert(now);
             tool.time.completed = Some(now);
         }
-        let id = state.id.clone();
         self.persist_assistant(session, state).await?;
         self.emit(
             session,
@@ -390,14 +512,17 @@ impl Runtime {
         new_input: Option<Map<String, Value>>,
         output: Option<String>,
         error: Option<String>,
-        meta_native: Option<Native>,
+        mut meta_native: Option<Native>,
     ) -> Result<(), RuntimeError> {
         let now = oc_types::now_millis();
+        crate::turn::tools::redact_metadata(meta_native.as_mut());
         let msg = error.unwrap_or_else(|| "tool execution failed".to_owned());
-        let structured = StructuredError::new("ToolError", msg);
-        let content = output
-            .filter(|s| !s.is_empty())
-            .map(|text| vec![ToolContent::Text { text }]);
+        let mut structured = StructuredError::new("ToolError", msg);
+        crate::turn::tools::redact_structured_error(&mut structured);
+        let content = output.filter(|s| !s.is_empty()).map(|text| {
+            let text = oc_tools::sandbox::redact_sensitive_output(&text).unwrap_or(text);
+            vec![ToolContent::Text { text }]
+        });
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
             let existing_input = current_tool_input(&tool.state);
             tool.state = ToolState::Error {

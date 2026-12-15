@@ -187,6 +187,7 @@ fn configure_claude_thinking_and_tokens(
 /// Guarantee that every `functionCall` in Claude history is matched by a `functionResponse`
 /// with matching ID before any unrelated user message intervenes.
 fn repair_claude_tool_pairing(contents: &mut Vec<Value>) {
+    let mut used_ids = collect_existing_tool_ids(contents);
     let mut seq = 0usize;
     let mut i = 0;
 
@@ -196,7 +197,7 @@ fn repair_claude_tool_pairing(contents: &mut Vec<Value>) {
             continue;
         }
 
-        let call_pairs = extract_and_tag_model_calls(&mut contents[i], &mut seq);
+        let call_pairs = extract_and_tag_model_calls(&mut contents[i], &mut seq, &mut used_ids);
         if call_pairs.is_empty() {
             i += 1;
             continue;
@@ -209,7 +210,7 @@ fn repair_claude_tool_pairing(contents: &mut Vec<Value>) {
             == Some("user");
 
         if next_is_user {
-            repair_user_turn_responses(&mut contents[i + 1], call_pairs, &mut seq);
+            repair_user_turn_responses(&mut contents[i + 1], call_pairs, &mut seq, &mut used_ids);
         } else {
             contents.insert(i + 1, build_synthetic_error_turn(&call_pairs));
         }
@@ -217,7 +218,44 @@ fn repair_claude_tool_pairing(contents: &mut Vec<Value>) {
     }
 }
 
-fn extract_and_tag_model_calls(turn: &mut Value, seq: &mut usize) -> Vec<(String, String)> {
+fn collect_existing_tool_ids(contents: &[Value]) -> HashSet<String> {
+    let mut used = HashSet::new();
+    for msg in contents {
+        let Some(parts) = msg.get("parts").and_then(Value::as_array) else {
+            continue;
+        };
+        for part in parts {
+            for key in ["functionCall", "functionResponse"] {
+                if let Some(id) = part
+                    .get(key)
+                    .and_then(|v| v.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    used.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    used
+}
+
+fn next_fresh_tool_id(seq: &mut usize, used_ids: &mut HashSet<String>) -> String {
+    loop {
+        *seq += 1;
+        let candidate = format!("toolu_ag_{seq}");
+        if used_ids.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+}
+
+fn extract_and_tag_model_calls(
+    turn: &mut Value,
+    seq: &mut usize,
+    used_ids: &mut HashSet<String>,
+) -> Vec<(String, String)> {
     let mut call_pairs = Vec::new();
     let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) else {
         return call_pairs;
@@ -238,10 +276,10 @@ fn extract_and_tag_model_calls(turn: &mut Value, seq: &mut usize) -> Vec<(String
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let id = if let Some(existing) = existing_id {
+            used_ids.insert(existing.clone());
             existing
         } else {
-            *seq += 1;
-            let gen_id = format!("toolu_ag_{seq}");
+            let gen_id = next_fresh_tool_id(seq, used_ids);
             fc.insert("id".to_owned(), json!(gen_id));
             gen_id
         };
@@ -273,6 +311,7 @@ fn repair_user_turn_responses(
     turn: &mut Value,
     call_pairs: Vec<(String, String)>,
     seq: &mut usize,
+    used_ids: &mut HashSet<String>,
 ) {
     let mut resp_ids = HashSet::new();
     let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
@@ -280,7 +319,13 @@ fn repair_user_turn_responses(
         by_name.entry(name.clone()).or_default().push(id.clone());
     }
 
-    let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) else {
+    let Some(turn_obj) = turn.as_object_mut() else {
+        return;
+    };
+    if !turn_obj.get("parts").is_some_and(Value::is_array) {
+        turn_obj.insert("parts".to_owned(), Value::Array(Vec::new()));
+    }
+    let Some(parts) = turn_obj.get_mut("parts").and_then(Value::as_array_mut) else {
         return;
     };
 
@@ -303,31 +348,39 @@ fn repair_user_turn_responses(
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let final_id = if let Some(id) = existing {
+            used_ids.insert(id.clone());
             id
         } else {
             let assigned = by_name
                 .get_mut(&name)
                 .and_then(|q| (!q.is_empty()).then(|| q.remove(0)))
-                .unwrap_or_else(|| {
-                    *seq += 1;
-                    format!("toolu_ag_{seq}")
-                });
+                .unwrap_or_else(|| next_fresh_tool_id(seq, used_ids));
             fr.insert("id".to_owned(), json!(assigned));
             assigned
         };
         resp_ids.insert(final_id);
     }
 
-    for (id, name) in call_pairs {
-        if !resp_ids.contains(&id) {
-            parts.push(json!({
+    let missing_responses: Vec<Value> = call_pairs
+        .into_iter()
+        .filter(|(id, _)| !resp_ids.contains(id))
+        .map(|(id, name)| {
+            json!({
                 "functionResponse": {
                     "id": id,
                     "name": name,
                     "response": { "error": "Tool call interrupted before returning a result." }
                 }
-            }));
-        }
+            })
+        })
+        .collect();
+    if !missing_responses.is_empty() {
+        // Claude requires all `tool_result` blocks in a user turn before any trailing user text.
+        let insert_pos = parts
+            .iter()
+            .position(|p| p.get("functionResponse").is_none())
+            .unwrap_or(parts.len());
+        parts.splice(insert_pos..insert_pos, missing_responses);
     }
 }
 
@@ -376,5 +429,41 @@ mod tests {
         assert_eq!(contents.len(), 3);
         assert_eq!(contents[1]["role"], "user");
         assert!(contents[1]["parts"][0]["functionResponse"].is_object());
+    }
+
+    #[test]
+    fn user_turn_puts_missing_responses_before_text_and_avoids_id_collision() {
+        let mut req = json!({
+            "contents": [
+                {
+                    "role": "model",
+                    "parts": [
+                        { "functionCall": { "name": "first", "args": {} } },
+                        { "functionCall": { "id": "toolu_ag_1", "name": "second", "args": {} } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "parts": [
+                        { "functionResponse": { "id": "toolu_ag_1", "name": "second", "response": { "ok": true } } },
+                        { "text": "Continue please" }
+                    ]
+                }
+            ]
+        });
+        let obj = req.as_object_mut().expect("obj");
+        transform_claude_request(obj, &ThinkingMode::Disabled, false, true);
+
+        let contents = obj["contents"].as_array().expect("contents");
+        let call0_id = contents[0]["parts"][0]["functionCall"]["id"]
+            .as_str()
+            .expect("generated id");
+        assert_ne!(call0_id, "toolu_ag_1", "must not collide with existing ID");
+
+        let user_parts = contents[1]["parts"].as_array().expect("user parts");
+        assert_eq!(user_parts.len(), 3);
+        assert!(user_parts[0]["functionResponse"].is_object());
+        assert!(user_parts[1]["functionResponse"].is_object());
+        assert_eq!(user_parts[2]["text"], "Continue please");
     }
 }

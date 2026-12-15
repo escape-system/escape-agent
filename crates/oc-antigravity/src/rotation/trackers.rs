@@ -91,6 +91,15 @@ impl HealthScoreTracker {
     pub fn is_usable(&mut self, key: &str, now_ms: i64) -> bool {
         self.score(key, now_ms) >= f64::from(self.cfg.min_usable)
     }
+
+    /// Migrate health score state when an account's refresh token (and `token_hash`) rotates.
+    pub fn rename_key(&mut self, old_key: &str, new_key: &str) {
+        if old_key != new_key
+            && let Some(entry) = self.scores.remove(old_key)
+        {
+            self.scores.entry(new_key.to_owned()).or_insert(entry);
+        }
+    }
 }
 
 /// Per-account client-side Token Bucket throttling tracker.
@@ -150,6 +159,15 @@ impl TokenBucketTracker {
         let max_tokens = f64::from(self.cfg.max_tokens);
         if let Some(entry) = self.buckets.get_mut(key) {
             entry.tokens = (avail + 1.0).min(max_tokens);
+        }
+    }
+
+    /// Migrate bucket tokens when an account's refresh token (and `token_hash`) rotates.
+    pub fn rename_key(&mut self, old_key: &str, new_key: &str) {
+        if old_key != new_key
+            && let Some(entry) = self.buckets.remove(old_key)
+        {
+            self.buckets.entry(new_key.to_owned()).or_insert(entry);
         }
     }
 }

@@ -60,7 +60,12 @@ impl super::super::JobService {
                 entry.job = target.clone();
                 entry.sender.send_replace(target.clone());
             }
-            let updated = mark_sources_merged(&mut state, &source_ids, &target.id, now);
+            let mut updated = mark_sources_merged(&mut state, &source_ids, &target.id, now);
+            updated.extend(retarget_waiting_dependents(
+                &mut state,
+                &source_ids,
+                std::slice::from_ref(&target.id),
+            ));
             (target, updated, start_disp)
         };
 
@@ -91,7 +96,7 @@ impl super::super::JobService {
         }
 
         let now = self.inner.clock.now_ms();
-        let (parent_snap, children, wake_lanes) = {
+        let (parent_snap, children, wake_lanes, retargeted) = {
             let mut state = self.inner.state.lock().await;
             if state.shutdown {
                 return Err(JobError::Shutdown);
@@ -155,22 +160,17 @@ impl super::super::JobService {
             }
 
             let child_ids: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
-            let p_entry = state.jobs.get_mut(&parent.id).expect("parent exists");
-            p_entry.job.state = JobState::Cancelled;
-            p_entry.job.notify_on_finish = false;
-            p_entry.job.finished_ms = Some(now);
-            p_entry.job.reason = req
-                .reason
-                .or_else(|| Some(format!("Split into {} child jobs", child_ids.len())));
-            p_entry.job.metadata = Some(json!({ "splitInto": child_ids }));
-            let p_snap = p_entry.job.clone();
-            p_entry.sender.send_replace(p_snap.clone());
-            (p_snap, children, wake_lanes)
+            let (p_snap, retargeted) =
+                finalize_split_parent(&mut state, &parent.id, &child_ids, req.reason, now);
+            (p_snap, children, wake_lanes, retargeted)
         };
 
         self.inner.events.changed(&parent_snap);
         for child in &children {
             self.inner.events.changed(child);
+        }
+        for dep in &retargeted {
+            self.inner.events.changed(dep);
         }
         for (lane, start_disp) in wake_lanes {
             self.inner.launch_or_wake_lane(&lane, start_disp).await;
@@ -364,6 +364,69 @@ fn build_merge_plan(
         depends_on,
         subscribers,
     })
+}
+
+fn finalize_split_parent(
+    state: &mut State,
+    parent_id: &str,
+    child_ids: &[String],
+    reason: Option<String>,
+    now: i64,
+) -> (Job, Vec<Job>) {
+    let p_entry = state.jobs.get_mut(parent_id).expect("parent exists");
+    p_entry.job.state = JobState::Cancelled;
+    p_entry.job.notify_on_finish = false;
+    p_entry.job.finished_ms = Some(now);
+    p_entry.job.reason =
+        reason.or_else(|| Some(format!("Split into {} child jobs", child_ids.len())));
+    p_entry.job.metadata = Some(json!({ "splitInto": child_ids }));
+    let p_snap = p_entry.job.clone();
+    p_entry.sender.send_replace(p_snap.clone());
+    let retargeted = retarget_waiting_dependents(
+        state,
+        std::slice::from_ref(&parent_id.to_owned()),
+        child_ids,
+    );
+    (p_snap, retargeted)
+}
+
+fn retarget_waiting_dependents(
+    state: &mut State,
+    old_ids: &[String],
+    replacements: &[String],
+) -> Vec<Job> {
+    let mut updated = Vec::new();
+    for entry in state.jobs.values_mut() {
+        let touches_dep = matches!(
+            &entry.job.state,
+            JobState::WaitingDep { depends_on }
+                if depends_on.iter().any(|d| old_ids.contains(d))
+        ) || (matches!(entry.job.state, JobState::WaitingDep { .. })
+            && entry.job.depends_on.iter().any(|d| old_ids.contains(d)));
+        if !touches_dep || replacements.iter().any(|rep| rep == &entry.job.id) {
+            continue;
+        }
+        if let JobState::WaitingDep { depends_on } = &mut entry.job.state {
+            *depends_on = replace_dep_ids(depends_on, old_ids, replacements);
+        }
+        entry.job.depends_on = replace_dep_ids(&entry.job.depends_on, old_ids, replacements);
+        let snap = entry.job.clone();
+        entry.sender.send_replace(snap.clone());
+        updated.push(snap);
+    }
+    updated
+}
+
+fn replace_dep_ids(list: &[String], old_ids: &[String], replacements: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in list {
+        if old_ids.iter().any(|old| old == id) {
+            out.extend(replacements.iter().cloned());
+        } else {
+            out.push(id.clone());
+        }
+    }
+    dedupe_ids(&out)
 }
 
 fn mark_sources_merged(

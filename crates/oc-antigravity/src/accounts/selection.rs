@@ -100,13 +100,10 @@ impl AccountManager {
         if self.storage.accounts.is_empty() {
             return 0;
         }
-        let base = self
-            .storage
-            .active_index_by_family
-            .get(family.as_str())
-            .copied()
-            .unwrap_or(self.storage.active_index);
-        (base + self.cursor_offset) % self.storage.accounts.len()
+        if let Some(&explicit) = self.storage.active_index_by_family.get(family.as_str()) {
+            return explicit % self.storage.accounts.len();
+        }
+        (self.storage.active_index + self.cursor_offset) % self.storage.accounts.len()
     }
 
     #[allow(clippy::too_many_arguments)]

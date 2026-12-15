@@ -16,7 +16,7 @@ pub fn merged_antigravity_models(
     let live_only = cache.is_some_and(|c| c.updated_at > 0 && c.models.len() >= 4);
     let mut map = Map::new();
     for spec in BUILTIN_SPECS {
-        if live_only {
+        if live_only && spec.base_url == ANTIGRAVITY_ENDPOINT_DAILY {
             let matches_discovered = cache.is_some_and(|c| {
                 c.models.keys().any(|raw_id| {
                     if is_skipped_discovered_id(raw_id) {

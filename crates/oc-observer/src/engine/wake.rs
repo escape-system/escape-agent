@@ -22,10 +22,10 @@ pub(super) fn is_strip_overdue(strip: &FlightStrip, tree: &[TreeRow], now: Engin
     // session is busy, the call is blocked on the child regardless of which
     // tool is waiting (`subagent`, `roster` with `wait_seconds`, `lane wait`).
     // Any other strip shape keeps the monotonic deadline untouched.
-    if tree
-        .iter()
-        .any(|row| row.parent.as_deref() == Some(strip.session_id.as_str()) && row.state == "busy")
-    {
+    if tree.iter().any(|row| {
+        row.parent.as_deref() == Some(strip.session_id.as_str())
+            && matches!(row.state.as_str(), "busy" | "waiting_permission")
+    }) {
         return false;
     }
     true

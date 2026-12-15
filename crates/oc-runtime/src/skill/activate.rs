@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use oc_config::{ConfigService, Effect, SkillInfo};
+use oc_config::{ConfigService, SkillInfo};
 use oc_store::NewMessage;
 use oc_tools::{Tool, ToolContext, ToolError, ToolResult};
 use oc_types::{EventPayload, MessageId, now_millis};
@@ -59,8 +59,8 @@ impl Tool for SkillTool {
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let id = required_str(&input, "id")?;
         let config = &self.runtime.inner.config.config;
-        let agent = session_agent(&self.runtime, &ctx.session_id).await?;
-        if config.evaluate(Some(&agent), "skill", &id) == Effect::Deny {
+        let session = load_session_info(&self.runtime, &ctx.session_id).await?;
+        if self.runtime.stored_session_effect(&session, "skill", &id) == oc_config::Effect::Deny {
             return Err(ToolError::new(format!(
                 "permission denied for skill `{id}`"
             )));
@@ -195,18 +195,17 @@ pub(super) fn find_skill(config: &ConfigService, directory: &Path, id: &str) -> 
         .cloned()
 }
 
-async fn session_agent(runtime: &Runtime, session: &str) -> Result<String, ToolError> {
+async fn load_session_info(
+    runtime: &Runtime,
+    session: &str,
+) -> Result<oc_types::SessionInfo, ToolError> {
     let value = runtime
         .inner
         .config
         .store
         .get_session(session)
         .await
-        .map_err(|error| store_error(&error))?;
-    let agent = value
-        .as_ref()
-        .and_then(|value| value.get("agent"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Ok(agent.unwrap_or_else(|| runtime.inner.config.config.default_agent().to_owned()))
+        .map_err(|error| store_error(&error))?
+        .ok_or_else(|| ToolError::new(format!("unknown session `{session}`")))?;
+    Runtime::parse_session(&value).map_err(|error| ToolError::new(error.to_string()))
 }

@@ -239,16 +239,12 @@ impl ExpectationRegistry {
             (overdue, strip.remaining_ms(now.mono_ms), strip.started_ms)
         });
         if active.len() > max_active {
-            let mut kept = Vec::with_capacity(max_active.max(1));
-            let mut overflow = active.len() - max_active;
-            for strip in active {
-                if overflow > 0 && !strip.is_overdue(now.mono_ms) {
-                    overflow -= 1;
-                    continue;
-                }
-                kept.push(strip);
-            }
-            active = kept;
+            let overdue_count = active
+                .iter()
+                .take_while(|strip| strip.is_overdue(now.mono_ms))
+                .count();
+            // Overdue strips are never dropped; otherwise trim the least-urgent tail.
+            active.truncate(max_active.max(overdue_count));
         }
         RegistrySnapshot {
             active,

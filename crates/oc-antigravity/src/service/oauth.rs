@@ -33,6 +33,7 @@ pub(super) struct OAuthAttemptEntry {
     created: i64,
     expires: i64,
     state: AttemptState,
+    completed_summary: Option<AccountStatusSummary>,
     abort_tx: Option<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -80,6 +81,7 @@ impl AntigravityService {
                     created: now,
                     expires,
                     state: AttemptState::Pending,
+                    completed_summary: None,
                     abort_tx: Some(abort_tx),
                 },
             );
@@ -113,36 +115,15 @@ impl AntigravityService {
         }
 
         let bind_all = self.config().oauth_server_bind_all;
-        let preliminary = authorize_antigravity(project_id, &self.inner.endpoints, None)?;
-        let Ok(bound) =
-            LoopbackOAuthListener::bind(loopback_port, bind_all, Some(preliminary.state.clone()))
-                .await
-        else {
-            return Ok((preliminary, None));
+        let Ok(bound) = LoopbackOAuthListener::bind(loopback_port, bind_all, None).await else {
+            let fallback = authorize_antigravity(project_id, &self.inner.endpoints, None)?;
+            return Ok((fallback, None));
         };
 
         let redir = bound.redirect_uri();
-        if loopback_port.is_none()
-            || loopback_port == Some(crate::constants::ANTIGRAVITY_OAUTH_PORT)
-        {
-            return Ok((preliminary, Some(bound)));
-        }
-
-        drop(bound);
-        let rebuild_preview =
-            authorize_antigravity(project_id, &self.inner.endpoints, Some(&redir))?;
-        let Ok(rebound) = LoopbackOAuthListener::bind(
-            loopback_port,
-            bind_all,
-            Some(rebuild_preview.state.clone()),
-        )
-        .await
-        else {
-            return Ok((preliminary, None));
-        };
-        let r2 = rebound.redirect_uri();
-        let rebuilt = authorize_antigravity(project_id, &self.inner.endpoints, Some(&r2))?;
-        Ok((rebuilt, Some(rebound)))
+        let auth = authorize_antigravity(project_id, &self.inner.endpoints, Some(&redir))?;
+        bound.set_expected_state(auth.state.clone());
+        Ok((auth, Some(bound)))
     }
 
     fn spawn_loopback_waiter(
@@ -158,36 +139,43 @@ impl AntigravityService {
             tokio::select! {
                 _ = abort_rx.changed() => {}
                 cap = wait_fut => {
+                    let mut completed_summary = None;
                     let state = match cap {
                         Ok(capture) => {
-                            let state_str = capture.state.unwrap_or_else(|| auth.state.clone());
-                            match exchange_antigravity(
-                                &svc.inner.http,
-                                &capture.code,
-                                &state_str,
-                                Some(&auth.redirect_uri),
-                                &svc.inner.endpoints,
-                                &svc.inner.version,
-                                now_ms(),
-                            )
-                            .await
+                            if let Some(ref got_state) = capture.state
+                                && got_state != &auth.state
                             {
-                                Ok(ex) => {
-                                    let label = svc.get_attempt_label(&attempt_id).await;
-                                    match svc.upsert_exchange_result(ex, label).await {
-                                        Ok(_) => {
-                                            let _ = svc.refresh_quotas_and_models().await;
-                                            AttemptState::Complete
+                                AttemptState::Failed("OAuth state mismatch (possible CSRF)".to_owned())
+                            } else {
+                                match exchange_antigravity(
+                                    &svc.inner.http,
+                                    &capture.code,
+                                    &auth.state,
+                                    Some(&auth.redirect_uri),
+                                    &svc.inner.endpoints,
+                                    &svc.inner.version,
+                                    now_ms(),
+                                )
+                                .await
+                                {
+                                    Ok(ex) => {
+                                        let label = svc.get_attempt_label(&attempt_id).await;
+                                        match svc.upsert_exchange_result(ex, label).await {
+                                            Ok(summary) => {
+                                                completed_summary = Some(summary);
+                                                let _ = svc.refresh_quotas_and_models().await;
+                                                AttemptState::Complete
+                                            }
+                                            Err(e) => AttemptState::Failed(e.to_string()),
                                         }
-                                        Err(e) => AttemptState::Failed(e.to_string()),
                                     }
+                                    Err(err) => AttemptState::Failed(err.to_string()),
                                 }
-                                Err(err) => AttemptState::Failed(err.to_string()),
                             }
                         }
                         Err(err) => AttemptState::Failed(err.to_string()),
                     };
-                    svc.set_attempt_state(&attempt_id, state).await;
+                    svc.finish_attempt(&attempt_id, state, completed_summary).await;
                 }
             }
         });
@@ -234,16 +222,24 @@ impl AntigravityService {
         attempt_id: &str,
         raw_input: Option<&str>,
     ) -> Result<AccountStatusSummary> {
-        let (auth, label, existing_complete) = {
+        let (auth, label, existing_complete, completed_summary) = {
             let attempts = self.inner.oauth_attempts.lock().await;
             let entry = attempts.get(attempt_id).ok_or_else(|| {
                 AntigravityError::OAuth(format!("OAuth attempt `{attempt_id}` not found"))
             })?;
             let is_complete = matches!(entry.state, AttemptState::Complete);
-            (entry.auth.clone(), entry.label.clone(), is_complete)
+            (
+                entry.auth.clone(),
+                entry.label.clone(),
+                is_complete,
+                entry.completed_summary.clone(),
+            )
         };
 
         if existing_complete && raw_input.is_none_or(|s| s.trim().is_empty()) {
+            if let Some(summary) = completed_summary {
+                return Ok(summary);
+            }
             let accounts = self.list_accounts_status()?;
             return accounts.into_iter().next().ok_or_else(|| {
                 AntigravityError::OAuth("OAuth completed but no account was stored".to_owned())
@@ -260,12 +256,19 @@ impl AntigravityService {
             })?;
 
         let parsed = parse_oauth_callback_input(code_input)?;
-        let effective_state = parsed.state.as_deref().unwrap_or(&auth.state);
+        if let Some(ref got_state) = parsed.state
+            && got_state != &auth.state
+        {
+            let err = AntigravityError::OAuth("OAuth state mismatch (possible CSRF)".to_owned());
+            self.finish_attempt(attempt_id, AttemptState::Failed(err.to_string()), None)
+                .await;
+            return Err(err);
+        }
 
         let exchange = match exchange_antigravity(
             &self.inner.http,
             &parsed.code,
-            effective_state,
+            &auth.state,
             Some(&auth.redirect_uri),
             &self.inner.endpoints,
             &self.inner.version,
@@ -275,7 +278,7 @@ impl AntigravityService {
         {
             Ok(ex) => ex,
             Err(err) => {
-                self.set_attempt_state(attempt_id, AttemptState::Failed(err.to_string()))
+                self.finish_attempt(attempt_id, AttemptState::Failed(err.to_string()), None)
                     .await;
                 return Err(err);
             }
@@ -283,7 +286,7 @@ impl AntigravityService {
 
         let summary = self.upsert_exchange_result(exchange, label).await?;
         let _ = self.refresh_quotas_and_models().await;
-        self.set_attempt_state(attempt_id, AttemptState::Complete)
+        self.finish_attempt(attempt_id, AttemptState::Complete, Some(summary.clone()))
             .await;
         Ok(summary)
     }
@@ -351,10 +354,18 @@ impl AntigravityService {
         attempts.get(attempt_id).and_then(|e| e.label.clone())
     }
 
-    async fn set_attempt_state(&self, attempt_id: &str, state: AttemptState) {
+    async fn finish_attempt(
+        &self,
+        attempt_id: &str,
+        state: AttemptState,
+        completed_summary: Option<AccountStatusSummary>,
+    ) {
         let mut attempts = self.inner.oauth_attempts.lock().await;
         if let Some(entry) = attempts.get_mut(attempt_id) {
             entry.state = state;
+            if completed_summary.is_some() {
+                entry.completed_summary = completed_summary;
+            }
             if let Some(tx) = entry.abort_tx.take() {
                 let _ = tx.send(true);
             }

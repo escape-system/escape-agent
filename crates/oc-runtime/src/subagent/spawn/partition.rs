@@ -36,7 +36,7 @@ pub(super) async fn execute_partitioned(
     let count = slices.len();
     let count_u32 = u32::try_from(count).unwrap_or(u32::MAX);
 
-    reserve_spawn_slots(
+    let slot_guard = reserve_spawn_slots(
         &ctx_spawn.runtime,
         ctx_spawn.budget_owner(),
         &ctx_spawn.limits,
@@ -62,6 +62,7 @@ pub(super) async fn execute_partitioned(
             create_and_notify_child(ctx_spawn, &slice_desc, &slice_prompt, Some(&pmeta)).await?;
         children.push((spawned, slice_desc));
     }
+    slot_guard.release();
 
     if background {
         let mut sessions_meta = Vec::with_capacity(children.len());

@@ -10,14 +10,14 @@ use serde_json::{Value, json};
 
 use super::SymbolOp;
 use super::file::{FileSnapshot, format_with_bom_eol, read_snapshot};
-use super::native::splice_symbol_span;
+use super::native::{effective_start_line, splice_symbol_span};
 use super::resolve::{
     pick_single_location, resolve_native_target, resolve_unique_candidate_abs,
     split_symbol_and_file,
 };
 use crate::code_map::{
-    PrecisionMode, TempScratchFile, compact_ripwire_cli_output, find_ripwire_binary, relative_to,
-    run_ripwire_args, scip_for_mode, trimmed_stderr,
+    RipwireFailure, TempScratchFile, compact_ripwire_cli_output, find_ripwire_binary, relative_to,
+    run_ripwire_args, trimmed_stderr,
 };
 use crate::{ToolContext, ToolError, ToolResult, diff, util};
 
@@ -96,13 +96,38 @@ pub(super) async fn execute_symbol_edit_plan(
         ));
     }
 
+    let mut lock_paths = Vec::with_capacity(edits.len() + 1);
+    lock_paths.push(scope_path.to_path_buf());
+    for edit in edits {
+        let (_, sym_file) = split_symbol_and_file(&edit.symbol, edit.path.as_deref());
+        let file_hint = edit.path.as_deref().or(sym_file.as_deref());
+        if let Some(p) = file_hint {
+            let abs = util::resolve(ctx, p);
+            if crate::sandbox::is_protected_secret_path(&abs) {
+                return Err(ToolError::new(format!(
+                    "Access denied: tool `symbol_edit` may not modify protected credential artifact `{p}`."
+                )));
+            }
+            lock_paths.push(abs);
+        }
+    }
+    let _file_guards = util::lock_files(&lock_paths).await;
+
     if let Some(res) =
         try_ripwire_edit_plan(ctx, root, scope_path, edits, dry_run, post_check).await?
     {
         return Ok(res);
     }
 
-    execute_native_edit_plan(ctx, root, scope_path, edits, dry_run)
+    let ctx_owned = ctx.clone();
+    let root_owned = root.to_path_buf();
+    let scope_owned = scope_path.to_path_buf();
+    let edits_owned = edits.to_vec();
+    tokio::task::spawn_blocking(move || {
+        execute_native_edit_plan(&ctx_owned, &root_owned, &scope_owned, &edits_owned, dry_run)
+    })
+    .await
+    .map_err(|e| ToolError::new(format!("Symbol edit plan task failed: {e}")))?
 }
 
 async fn try_ripwire_edit_plan(
@@ -163,9 +188,6 @@ async fn try_ripwire_edit_plan(
     if !post_check {
         args.push(OsString::from("--no-post-check"));
     }
-    if let Some(scip_path) = scip_for_mode(root, PrecisionMode::Fast) {
-        args.push(OsString::from(format!("--scip={}", scip_path.display())));
-    }
 
     let cancel = ctx.cancel.clone().unwrap_or_default();
     let res = tokio::select! {
@@ -182,7 +204,27 @@ async fn try_ripwire_edit_plan(
             &run.stdout,
             &run.stderr,
         ))),
-        Err(_) => Ok(None),
+        Err(RipwireFailure::Timeout { timeout }) => Err(ToolError::new(format!(
+            "ripwire edit-plan timed out after {} ms",
+            timeout.as_millis()
+        ))),
+        Err(RipwireFailure::Spawn { .. }) => Ok(None),
+        Err(RipwireFailure::Exit { code, stderr }) => {
+            let err_text = String::from_utf8_lossy(&stderr);
+            let lower = err_text.to_ascii_lowercase();
+            let unsupported_flag = lower.contains("unrecognized")
+                || lower.contains("unknown option")
+                || lower.contains("unexpected argument");
+            if unsupported_flag {
+                Ok(None)
+            } else {
+                Err(ToolError::new(format!(
+                    "ripwire edit-plan failed (status {}): {}",
+                    code.map_or_else(|| "signal".to_owned(), |c| c.to_string()),
+                    err_text.trim()
+                )))
+            }
+        }
     }
 }
 
@@ -244,6 +286,10 @@ struct ResolvedPlanStep {
     content_lf: String,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive atomic stage-and-rollback edit plan."
+)]
 pub(super) fn execute_native_edit_plan(
     ctx: &ToolContext,
     root: &Path,
@@ -260,15 +306,17 @@ pub(super) fn execute_native_edit_plan(
         let locs =
             resolve_native_target(ctx, root, &local_scope, &edit.symbol, edit.path.as_deref())?;
         let target = pick_single_location(ctx, &locs, &edit.symbol)?;
+        let content_lf = edit.content.replace("\r\n", "\n");
+        let start_line = effective_start_line(target, edit.op, &content_lf);
         grouped
             .entry(target.abs_path.clone())
             .or_default()
             .push(ResolvedPlanStep {
                 op: edit.op,
                 symbol: target.name.clone(),
-                start_line: target.start_line,
+                start_line,
                 end_line: target.end_line,
-                content_lf: edit.content.replace("\r\n", "\n"),
+                content_lf,
             });
     }
 
@@ -317,15 +365,24 @@ pub(super) fn execute_native_edit_plan(
 
     let mut diffs = Vec::new();
     let mut touched = BTreeSet::new();
+    let mut written_backups: Vec<(&PathBuf, String)> = Vec::new();
     for (abs_path, snap, after_lf, _) in &staged {
         if *after_lf == snap.clean_lf {
             continue;
         }
         if !dry_run {
+            let orig_encoded = format_with_bom_eol(&snap.clean_lf, snap.bom, snap.crlf);
             let encoded = format_with_bom_eol(after_lf, snap.bom, snap.crlf);
-            util::atomic_write(abs_path, encoded.as_bytes()).map_err(|e| {
-                ToolError::new(format!("Failed to write {}: {e}", snap.display_rel))
-            })?;
+            if let Err(err) = util::atomic_write(abs_path, encoded.as_bytes()) {
+                for (prev_path, prev_bytes) in written_backups.into_iter().rev() {
+                    let _ = util::atomic_write(prev_path, prev_bytes.as_bytes());
+                }
+                return Err(ToolError::new(format!(
+                    "Failed to write {}: {err}",
+                    snap.display_rel
+                )));
+            }
+            written_backups.push((abs_path, orig_encoded));
         }
         touched.insert(relative_to(root, abs_path));
         diffs.push(diff::file_diff(

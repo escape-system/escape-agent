@@ -19,7 +19,7 @@ impl AntigravityAcpManager {
                 profile.token_path.is_file()
             }
             AntigravityAuthMethod::GeminiApiKey | AntigravityAuthMethod::AgentPlatform => {
-                !cfg.api_key.trim().is_empty()
+                cfg.config_issue().is_none()
             }
         }
     }
@@ -50,7 +50,8 @@ impl AntigravityAcpManager {
         if let Some(msg) = config.config_issue() {
             return Err(AcpError::InvalidParams(msg));
         }
-        self.sync_active_profile_auth(&config, !config.api_key.trim().is_empty());
+        let cred_ready = !config.auth_method.uses_browser() && config.config_issue().is_none();
+        self.sync_active_profile_auth(&config, cred_ready);
         *self.auth_config.write().await = config;
         self.shutdown().await;
         Ok(())
@@ -92,10 +93,11 @@ impl AntigravityAcpManager {
         *self.auth_config.write().await = cfg.clone();
         self.sync_active_profile_auth(&cfg, false);
 
-        let proc = CodeLoginProcess::start(
+        let proc = CodeLoginProcess::start_with_home(
             &runtime,
             &profile,
             &cfg,
+            self.config.user_home.as_deref(),
             &self.config.state_dir,
             CONNECT_TIMEOUT,
         )
@@ -192,16 +194,64 @@ impl AntigravityAcpManager {
             AcpError::InvalidParams("no pending OAuth authorization URL to validate".to_owned())
         })?;
         let validated = validate_callback_url(&pending, raw_url)?;
-        super::super::profile::forward_loopback_callback(&validated).await?;
+        let oauth_error = validated
+            .query_pairs()
+            .find(|(k, _)| k == "error")
+            .map(|(_, v)| v.into_owned());
+        let forward_res = super::super::profile::forward_loopback_callback(&validated).await;
+
         let proc = {
             let mut st = self.auth_state.lock().await;
             st.pending = None;
             st.login_proc.take()
         };
-        if let Some(proc) = proc {
-            proc.cancel().await;
-        }
         let method = self.auth_config.read().await.auth_method;
+
+        if let Some(err_code) = oauth_error {
+            if let Some(proc) = proc {
+                proc.cancel().await;
+            }
+            let message = format!("Google sign-in failed: {err_code}");
+            let flow = AuthFlowSnapshot {
+                status: AuthProgressStatus::Failed,
+                method,
+                auth_url: None,
+                redirect_kind: None,
+                error: Some(message.clone()),
+            };
+            self.auth_state.lock().await.flow = flow;
+            return Err(AcpError::AuthRequired { message });
+        }
+
+        if let Err(err) = forward_res {
+            if let Some(proc) = proc {
+                proc.cancel().await;
+            }
+            let flow = AuthFlowSnapshot {
+                status: AuthProgressStatus::Failed,
+                method,
+                auth_url: None,
+                redirect_kind: None,
+                error: Some(err.to_string()),
+            };
+            self.auth_state.lock().await.flow = flow;
+            return Err(err);
+        }
+
+        if let Some(proc) = proc
+            && let Err(err) = proc.wait_loopback_complete(CONNECT_TIMEOUT).await
+        {
+            let flow = AuthFlowSnapshot {
+                status: AuthProgressStatus::Failed,
+                method,
+                auth_url: None,
+                redirect_kind: None,
+                error: Some(err.to_string()),
+            };
+            self.auth_state.lock().await.flow = flow;
+            return Err(err);
+        }
+
         let flow = AuthFlowSnapshot {
             status: AuthProgressStatus::Authenticated,
             method,
@@ -244,9 +294,15 @@ impl AntigravityAcpManager {
             let _ = std::fs::remove_file(&profile.token_path);
         }
         profile.clear_usage_token();
+        let cfg_after = {
+            let mut cfg = self.auth_config.write().await;
+            cfg.api_key.clear();
+            cfg.clone()
+        };
+        self.sync_active_profile_auth(&cfg_after, false);
         self.clear_active_profile_usage();
         *self.latest_usage.write().await = None;
-        let method = self.auth_config.read().await.auth_method;
+        let method = cfg_after.auth_method;
         self.auth_state.lock().await.flow = AuthFlowSnapshot {
             status: AuthProgressStatus::Idle,
             method,

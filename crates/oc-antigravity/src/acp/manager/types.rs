@@ -14,7 +14,7 @@ use super::super::usage::AntigravityUsageReport;
 
 /// Bridge endpoint metadata connecting spawned `opencode mcp` stdio processes
 /// back to the running `opencode` server's runtime orchestration tools.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct AcpMcpBridgeTarget {
     /// Private (`0o600`) bridge descriptor file containing `{ "url", "token" }`.
     pub bridge_file: Option<PathBuf>,
@@ -22,6 +22,19 @@ pub struct AcpMcpBridgeTarget {
     pub server_url: Option<String>,
     /// Optional bearer token for the MCP bridge endpoints.
     pub bearer_token: Option<String>,
+}
+
+impl std::fmt::Debug for AcpMcpBridgeTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpMcpBridgeTarget")
+            .field("bridge_file", &self.bridge_file)
+            .field("server_url", &self.server_url)
+            .field(
+                "bearer_token",
+                &self.bearer_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Per-session runtime policy metadata bound to an ACP session.

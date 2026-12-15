@@ -57,21 +57,22 @@ pub(crate) async fn run_auth(args: AuthArgs) -> anyhow::Result<()> {
             api_key,
             allow_consumer_oauth,
         } => {
+            let legacy_oauth_allowed = allow_consumer_oauth || legacy_oauth_env_enabled();
             if is_antigravity_alias(&provider) {
-                if !allow_consumer_oauth {
+                if !legacy_oauth_allowed {
                     anyhow::bail!(
                         "Consumer Antigravity OAuth is disabled by default due to Google ToS 403 ban risk.\n\
                          Use official API routes instead:\n  \
                          - Paid Gemini Developer API: `opencode auth login --provider google --api-key <GEMINI_API_KEY>`\n  \
                          - Vertex AI ADC: set `GOOGLE_VERTEX_PROJECT` + `GOOGLE_APPLICATION_CREDENTIALS`\n  \
                          - Inverted Antigravity integration: `opencode mcp` in an interactive IDE/app session\n\
-                         Pass `--allow-consumer-oauth` only if you explicitly choose legacy consumer OAuth."
+                         Pass `--allow-consumer-oauth` or set `OC_ALLOW_ANTIGRAVITY_OAUTH=1` only if you explicitly choose legacy consumer OAuth."
                     );
                 }
                 let svc = open_antigravity(&store, &dir).await?;
                 cmd_login_antigravity(&svc, project, label, no_browser, code, json_mode).await
             } else if provider.trim().eq_ignore_ascii_case("google")
-                && allow_consumer_oauth
+                && legacy_oauth_allowed
                 && api_key.is_none()
             {
                 let svc = open_antigravity(&store, &dir).await?;
@@ -118,6 +119,15 @@ pub(crate) async fn run_auth(args: AuthArgs) -> anyhow::Result<()> {
         }
         AuthCommand::Acp { command } => run_acp_auth(&dir, command, json_mode).await,
     }
+}
+
+fn legacy_oauth_env_enabled() -> bool {
+    std::env::var("OC_ALLOW_ANTIGRAVITY_OAUTH").is_ok_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
 }
 
 /// Dispatch `/antigravity` or `/ag` inside `opencode chat`.

@@ -8,7 +8,7 @@ use crate::error::StoreError;
 use super::types::{GoalPatch, NewGoal};
 
 const GOAL_COLUMNS: &str = "id, root_id, objective, criteria, status, rounds, stalls, \
-last_progress, evidence, model, time_created, time_updated";
+last_progress, evidence, model, time_created, time_updated, wait_started_ms, wait_until_ms";
 
 impl Store {
     /// Inserts a new active goal. An active goal already registered for the
@@ -132,6 +132,20 @@ impl Store {
                     assignments.push("evidence = ?");
                     values.push(SqlValue::Text(encode_list(evidence)?));
                 }
+                if let Some(wait_started) = patch.wait_started_ms {
+                    assignments.push("wait_started_ms = ?");
+                    values.push(match wait_started {
+                        Some(ms) => SqlValue::Integer(ms),
+                        None => SqlValue::Null,
+                    });
+                }
+                if let Some(wait_until) = patch.wait_until_ms {
+                    assignments.push("wait_until_ms = ?");
+                    values.push(match wait_until {
+                        Some(ms) => SqlValue::Integer(ms),
+                        None => SqlValue::Null,
+                    });
+                }
                 assignments.push("time_updated = ?");
                 values.push(SqlValue::Integer(time));
                 values.push(SqlValue::Text(id.clone()));
@@ -185,6 +199,8 @@ fn goal_value(row: &Row<'_>) -> Result<Value, StoreError> {
     let model: Option<String> = row.get(9)?;
     let time_created: Option<i64> = row.get(10)?;
     let time_updated: Option<i64> = row.get(11)?;
+    let wait_started_ms: Option<i64> = row.get(12)?;
+    let wait_until_ms: Option<i64> = row.get(13)?;
 
     // `done`/`total` are derived from `criteria` and `status`, never stored:
     // evidence ids are opaque handles with no per-criterion attribution, so a
@@ -213,6 +229,12 @@ fn goal_value(row: &Row<'_>) -> Result<Value, StoreError> {
     );
     if let Some(model) = model {
         map.insert("model".to_owned(), Value::String(model));
+    }
+    if let Some(wait_started_ms) = wait_started_ms {
+        map.insert("waitStartedMs".to_owned(), json!(wait_started_ms));
+    }
+    if let Some(wait_until_ms) = wait_until_ms {
+        map.insert("waitUntilMs".to_owned(), json!(wait_until_ms));
     }
     map.insert(
         "time".to_owned(),

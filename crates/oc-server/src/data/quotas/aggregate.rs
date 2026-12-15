@@ -93,6 +93,7 @@ pub(super) async fn build_unified_quotas(
             catalog,
             config,
             credentials: &credentials,
+            antigravity_enabled: state.antigravity().is_some(),
             ag_refresh: ag_refresh.as_ref(),
             probe,
             rate_limit,

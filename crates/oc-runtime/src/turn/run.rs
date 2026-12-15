@@ -146,7 +146,17 @@ impl Runtime {
             .or_else(|| merged_cfg.pointer("/models/cost_budget_usd"))
             .and_then(Value::as_f64)
             .filter(|usd| usd.is_finite() && *usd > 0.0)
-            .map(oc_subagents::CostBudget::from_usd);
+            .map(|usd| {
+                let total_uc = oc_subagents::usd_to_uc(usd);
+                let prior_cost = if turn.info.cost.is_finite() && turn.info.cost > 0.0 {
+                    turn.info.cost
+                } else {
+                    0.0
+                };
+                oc_subagents::CostBudget::new(
+                    total_uc.saturating_sub(oc_subagents::usd_to_uc(prior_cost)),
+                )
+            });
 
         loop {
             // Recompute context ceiling/trigger from `turn.context_window` on every
@@ -199,6 +209,12 @@ impl Runtime {
             self.set_step(session, u32::try_from(step_number).unwrap_or(u32::MAX));
             let published_cap = u32::try_from(cap).unwrap_or(u32::MAX);
             self.set_step_budget(session, published_cap);
+            let headroom = if cap >= policy.min_cap {
+                budget::remaining_ceiling_with_policy(&grants, turn.max_steps, &policy)
+            } else {
+                0
+            };
+            self.set_budget_headroom(session, u32::try_from(headroom).unwrap_or(u32::MAX));
             if cancel.is_cancelled() {
                 return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
             }
@@ -528,11 +544,27 @@ impl Runtime {
                         }
                     }
                     Err(RuntimeError::Cancelled) => {
-                        refund_reservation(&mut cost_budget, &mut step_reservation);
+                        if let (Some(budget), Some(res)) =
+                            (cost_budget.as_mut(), step_reservation.take())
+                        {
+                            let actual_uc =
+                                oc_subagents::usd_to_uc(oc_types::serde_helpers::finite_f64(
+                                    step.state.cost.unwrap_or(step.cost),
+                                ));
+                            let _ = budget.settle(res, actual_uc);
+                        }
                         return Ok(ExecutionOutcome::Interrupted(cancel.reason()));
                     }
                     Err(error) => {
-                        refund_reservation(&mut cost_budget, &mut step_reservation);
+                        if let (Some(budget), Some(res)) =
+                            (cost_budget.as_mut(), step_reservation.take())
+                        {
+                            let actual_uc =
+                                oc_subagents::usd_to_uc(oc_types::serde_helpers::finite_f64(
+                                    step.state.cost.unwrap_or(step.cost),
+                                ));
+                            let _ = budget.settle(res, actual_uc);
+                        }
                         return Err(error);
                     }
                 }
@@ -643,6 +675,7 @@ impl Runtime {
                 }
                 return Ok(ExecutionOutcome::Succeeded);
             }
+            self.note_step_progress_clear_retry(session);
             step_number += 1;
             context = self.load_context(session).await?;
         }

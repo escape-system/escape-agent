@@ -28,9 +28,18 @@ impl AntigravityAcpManager {
             None
         };
 
-        self.shared.read_repair.lock().await.reset();
         let (effective_id, recovered_from_broken) =
             self.prepare_session_for_turn(session_id).await?;
+        self.shared
+            .read_repair
+            .lock()
+            .await
+            .reset_session(&effective_id);
+        self.shared
+            .plan_normalizer
+            .lock()
+            .await
+            .reset_session(&effective_id);
         let client = self
             .live
             .lock()
@@ -38,16 +47,27 @@ impl AntigravityAcpManager {
             .as_ref()
             .map(|l| Arc::clone(&l.client))
             .ok_or(AcpError::Closed)?;
+        let turn_profile_id = self.active_profile_id();
         let blocks = prepare_prompt_blocks(client.capabilities(), text, attachments)?;
-        let baseline = PromptOutcomeBaseline::capture(&self.profile().gemini_home, &effective_id);
-        *self
+        let baseline =
+            PromptOutcomeBaseline::capture_async(self.profile().gemini_home, effective_id.clone())
+                .await;
+        let prev_active_turn = self
             .shared
             .active_turn_session_id
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(effective_id.clone());
-        let _active_turn_guard = ActiveTurnGuard(&self.shared.active_turn_session_id);
-        let resp: PromptResponse = match client.prompt(&effective_id, blocks, PROMPT_TIMEOUT).await
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(effective_id.clone());
+        let _active_turn_guard = ActiveTurnGuard {
+            slot: &self.shared.active_turn_session_id,
+            session_id: effective_id.clone(),
+            prev: prev_active_turn,
+        };
+        let prompt_result = client.prompt(&effective_id, blocks, PROMPT_TIMEOUT).await;
+        // Drain all buffered session/update notifications (including spawn_blocking
+        // diff normalization) before emitting TurnCompleted/TurnFailed or returning.
+        self.flush_update_pump().await;
+        let resp: PromptResponse = match prompt_result {
             Ok(resp) => resp,
             Err(err) => {
                 if let Some(fail) = classify_prompt_rpc_error(&err) {
@@ -56,7 +76,11 @@ impl AntigravityAcpManager {
                         failure: fail.clone(),
                     });
                     let rotated_to_profile = self
-                        .handle_turn_failure_rotation(fail.kind, fail.reset_at.as_deref())
+                        .handle_turn_failure_rotation(
+                            &turn_profile_id,
+                            fail.kind,
+                            fail.reset_at.as_deref(),
+                        )
                         .await;
                     return Ok(AcpPromptOutcome {
                         session_id: effective_id,
@@ -70,7 +94,7 @@ impl AntigravityAcpManager {
             }
         };
 
-        let failure = baseline.classify(&resp.stop_reason, None);
+        let failure = baseline.classify_async(&resp.stop_reason, None).await;
         let mut rotated_to_profile = None;
         if let Some(ref fail) = failure {
             if fail.disposition == SessionDisposition::Broken
@@ -83,7 +107,7 @@ impl AntigravityAcpManager {
                 failure: fail.clone(),
             });
             rotated_to_profile = self
-                .handle_turn_failure_rotation(fail.kind, fail.reset_at.as_deref())
+                .handle_turn_failure_rotation(&turn_profile_id, fail.kind, fail.reset_at.as_deref())
                 .await;
         } else {
             self.shared.emit(AcpManagerEvent::TurnCompleted {
@@ -137,6 +161,21 @@ impl AntigravityAcpManager {
                 entry.policy,
             )
             .await?;
+        for opt in &entry.config_options {
+            if let (Some(id), Some(val)) = (
+                opt.get("id").and_then(serde_json::Value::as_str),
+                opt.get("currentValue").and_then(serde_json::Value::as_str),
+            ) {
+                let fresh_current = fresh.config_options.iter().find_map(|o| {
+                    (o.get("id").and_then(serde_json::Value::as_str) == Some(id))
+                        .then(|| o.get("currentValue").and_then(serde_json::Value::as_str))
+                        .flatten()
+                });
+                if fresh_current != Some(val) {
+                    let _ = self.set_session_config(&fresh.session_id, id, val).await;
+                }
+            }
+        }
         let _ = self.close_session(session_id).await;
         Ok((fresh.session_id, true))
     }
@@ -154,14 +193,21 @@ impl AntigravityAcpManager {
     }
 }
 
-struct ActiveTurnGuard<'a>(&'a std::sync::RwLock<Option<String>>);
+struct ActiveTurnGuard<'a> {
+    slot: &'a std::sync::RwLock<Option<String>>,
+    session_id: String,
+    prev: Option<String>,
+}
 
 impl Drop for ActiveTurnGuard<'_> {
     fn drop(&mut self) {
-        *self
-            .0
+        let mut guard = self
+            .slot
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_deref() == Some(self.session_id.as_str()) {
+            *guard = self.prev.take();
+        }
     }
 }
 

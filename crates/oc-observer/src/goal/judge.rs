@@ -225,7 +225,7 @@ fn apply_done(next: &mut GoalSnapshot, goal: &GoalSnapshot, verdict: &GoalVerdic
             .evidence
             .iter()
             .all(|id| goal.known_ids.iter().any(|known| known == id)))
-        || (!goal.evidence.is_empty() && goal.done == goal.total);
+        || (goal.total > 0 && !goal.evidence.is_empty() && goal.done == goal.total);
     next.rounds = next.rounds.saturating_add(1);
     if valid {
         for id in &verdict.evidence {

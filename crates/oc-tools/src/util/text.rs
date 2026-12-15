@@ -107,7 +107,8 @@ pub fn with_region_endings(region: &str, replacement: &str, fallback: &str) -> S
         .collect();
     let endings = line_endings(region);
     let after: Vec<&str> = replacement.split('\n').collect();
-    let source = align_lines(&before, &after);
+    let after_keys: Vec<String> = after.iter().map(|line| alignment_key(line)).collect();
+    let source = align_lines(&before, &after_keys);
     let mut out = String::new();
     for (index, line) in after.iter().enumerate() {
         out.push_str(line);
@@ -124,14 +125,28 @@ pub fn with_region_endings(region: &str, replacement: &str, fallback: &str) -> S
     out
 }
 
+/// Hard cap on the LCS matrix cells (matching `crate::diff::MAX_DIFF_CELLS`) to
+/// avoid quadratic memory blowup on massive files.
+const MAX_ALIGN_CELLS: usize = 4_000_000;
+
 /// Longest-common-subsequence alignment. For each `after` line returns the
 /// `before` line it keeps or, between kept lines, the line it replaces.
-fn align_lines(before: &[String], after: &[&str]) -> Vec<Option<usize>> {
+fn align_lines(before: &[String], after: &[String]) -> Vec<Option<usize>> {
     let width = after.len() + 1;
-    let mut table = vec![0u32; (before.len() + 1) * width];
+    let Some(cells) = before.len().saturating_add(1).checked_mul(width) else {
+        return (0..after.len())
+            .map(|j| (j < before.len()).then_some(j))
+            .collect();
+    };
+    if cells > MAX_ALIGN_CELLS {
+        return (0..after.len())
+            .map(|j| (j < before.len()).then_some(j))
+            .collect();
+    }
+    let mut table = vec![0u32; cells];
     for i in (0..before.len()).rev() {
         for j in (0..after.len()).rev() {
-            table[i * width + j] = if before[i] == alignment_key(after[j]) {
+            table[i * width + j] = if before[i] == after[j] {
                 table[(i + 1) * width + j + 1] + 1
             } else {
                 table[(i + 1) * width + j].max(table[i * width + j + 1])
@@ -152,7 +167,7 @@ fn align_lines(before: &[String], after: &[&str]) -> Vec<Option<usize>> {
     };
     let (mut i, mut j) = (0usize, 0usize);
     while i < before.len() && j < after.len() {
-        if before[i] == alignment_key(after[j]) {
+        if before[i] == after[j] {
             flush(&mut result, &mut gap_before, &mut gap_after);
             result[j] = Some(i);
             i += 1;

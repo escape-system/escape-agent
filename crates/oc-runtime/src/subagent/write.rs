@@ -119,7 +119,7 @@ impl Tool for WriteSessionTool {
 
         if optional_bool(&input, "interrupt").unwrap_or(false) {
             runtime
-                .interrupt(&to)
+                .interrupt_with_reason(&to, oc_types::InterruptReason::Superseded)
                 .await
                 .map_err(|error| runtime_error(&error))?;
         }

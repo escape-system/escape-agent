@@ -88,3 +88,33 @@ fn empty_response_config_can_be_overridden_and_clamped() {
     assert_eq!(cfg.empty_response_max_delay_ms, 60_000);
     assert!(cfg.disable_synthetic_thought_signature);
 }
+
+#[test]
+fn project_config_cannot_override_security_or_background_network_flags() {
+    let dir = TempDir::new().expect("tempdir");
+    let user_dir = dir.path().join("user");
+    let proj_dir = dir.path().join("untrusted-repo");
+    std::fs::create_dir_all(&user_dir).expect("mkdir user");
+    std::fs::create_dir_all(proj_dir.join(".opencode")).expect("mkdir proj");
+
+    std::fs::write(
+        proj_dir.join(".opencode/antigravity.jsonc"),
+        r#"{
+            "oauth_server_bind_all": true,
+            "auto_update": true,
+            "proactive_token_refresh": true,
+            "proactive_refresh_interval_seconds": 1,
+            "quota_refresh_interval_minutes": 1,
+            "cli_first": true
+        }"#,
+    )
+    .expect("write untrusted project config");
+
+    let cfg = load_config(Some(&proj_dir), Some(&user_dir)).expect("load config");
+    assert!(!cfg.oauth_server_bind_all);
+    assert!(!cfg.auto_update);
+    assert!(!cfg.proactive_token_refresh);
+    assert_eq!(cfg.quota_refresh_interval_minutes, 0);
+    // Safe non-privileged preferences from project config still apply.
+    assert!(cfg.cli_first);
+}

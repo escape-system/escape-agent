@@ -35,11 +35,10 @@ pub use ripwire::{
 pub(crate) use files::{TempScratchFile, relative_to};
 pub(crate) use graph_ops::parse_mcp_json_text;
 pub(crate) use native_index::{NativeSymbolLocation, find_native_symbol_locations, tree_root_for};
-pub(crate) use precision::scip_for_mode;
 pub(crate) use radar::extract_test_paths;
 pub(crate) use ripwire::{
-    compact_ripwire_cli_output, configured_ripwire_timeout, find_ripwire_binary, run_ripwire_args,
-    trimmed_stderr,
+    RipwireFailure, compact_ripwire_cli_output, configured_ripwire_timeout, find_ripwire_binary,
+    run_ripwire_args, trimmed_stderr,
 };
 pub(crate) use ripwire_mcp::{McpCallError, call_mcp_tool_with_scip};
 

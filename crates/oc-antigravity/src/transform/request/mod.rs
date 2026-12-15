@@ -11,7 +11,7 @@ use crate::config::AntigravityConfig;
 use crate::constants::{ANTIGRAVITY_SYSTEM_INSTRUCTION, HeaderStyle};
 use crate::signature_cache::SignatureCache;
 use crate::thinking::{
-    close_tool_loop_for_thinking, needs_thinking_recovery, repair_contents_thinking,
+    close_tool_loop_for_thinking, needs_thinking_recovery, repair_contents_thinking_with_options,
 };
 use crate::transform::claude::transform_claude_request;
 use crate::transform::cross_model::sanitize_cross_model_contents;
@@ -81,12 +81,14 @@ pub fn build_cloud_code_request(
         resolved.thinking.clone()
     };
 
+    let allow_synthetic = !cfg.disable_synthetic_thought_signature;
     if cfg.session_recovery && needs_thinking_recovery(&contents, resolved.family) {
-        repair_contents_thinking(
+        repair_contents_thinking_with_options(
             &mut contents,
             resolved.family,
             thinking_enabled,
             cfg.keep_thinking && !force_strip_thinking,
+            allow_synthetic,
             session_key,
             signature_cache,
             now_ms,
@@ -97,11 +99,12 @@ pub fn build_cloud_code_request(
             close_tool_loop_for_thinking(&mut contents);
         }
     } else {
-        repair_contents_thinking(
+        repair_contents_thinking_with_options(
             &mut contents,
             resolved.family,
             thinking_enabled,
             cfg.keep_thinking && !force_strip_thinking,
+            allow_synthetic,
             session_key,
             signature_cache,
             now_ms,

@@ -73,6 +73,11 @@ impl CodeMapRequest {
             PrecisionMode::parse(util::optional_string(input, "precision")?.as_deref())?;
 
         validate_request_options(
+            limit,
+            max_tokens,
+            start_line,
+            end_line,
+            context_lines,
             partitions,
             depth,
             flow.as_deref(),
@@ -107,13 +112,46 @@ impl CodeMapRequest {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Validates all parsed numeric/enum request options together."
+)]
 fn validate_request_options(
+    limit: usize,
+    max_tokens: usize,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    context_lines: Option<usize>,
     partitions: Option<usize>,
     depth: Option<usize>,
     flow: Option<&str>,
     grep_in: Option<&str>,
     rank_by: Option<&str>,
 ) -> Result<(), ToolError> {
+    if limit < 1 {
+        return Err(ToolError::new(
+            "Invalid `limit` '0'. Expected an integer >= 1.",
+        ));
+    }
+    if max_tokens < 100 {
+        return Err(ToolError::new(format!(
+            "Invalid `max_tokens` '{max_tokens}'. Expected an integer >= 100."
+        )));
+    }
+    if let (Some(s), Some(e)) = (start_line, end_line)
+        && s > e
+    {
+        return Err(ToolError::new(format!(
+            "Invalid line range: start_line ({s}) must be <= end_line ({e})."
+        )));
+    }
+    if let Some(c) = context_lines
+        && c > 10
+    {
+        return Err(ToolError::new(format!(
+            "Invalid `context_lines` '{c}'. Expected an integer between 0 and 10."
+        )));
+    }
     if let Some(p) = partitions
         && !(2..=16).contains(&p)
     {

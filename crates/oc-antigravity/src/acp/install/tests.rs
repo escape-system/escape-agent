@@ -179,3 +179,47 @@ async fn offline_manifest_fetch_and_digest_rejection_work() {
 
     server.abort();
 }
+
+#[test]
+fn registry_url_ignores_query_df_handles_spaces_and_active_record_rejects_traversal() {
+    let reg = json!({
+        "agents": [{
+            "id": "antigravity",
+            "version": "1.5.22",
+            "distribution": {
+                "binary": {
+                    "linux_amd64": {
+                        "archive": "https://cdn.example.invalid/agy.tar.gz?token=abc&sig=123",
+                        "cmd": "./antigravity",
+                        "sha256": "c".repeat(64)
+                    }
+                }
+            }
+        }]
+    });
+    let asset = parse_acp_registry_asset(&reg, "linux_amd64").expect("parsed with query");
+    assert_eq!(asset.format, ArchiveFormat::TarGz);
+
+    let df_out = "Filesystem 1024-blocks Used Available Capacity Mounted on\n//nas/My Share 100000 40000 60000 40% /Volumes/My Disk\n";
+    assert_eq!(
+        channel::parse_df_pk_available_bytes(df_out),
+        Some(60_000 * 1024)
+    );
+
+    let managed = tempdir().expect("tempdir");
+    let release_id = "d".repeat(64);
+    let rel_dir = managed.path().join("releases").join(&release_id);
+    fs::create_dir_all(&rel_dir).expect("mkdir");
+    fs::write(managed.path().join("outside-bin"), b"evil").expect("outside");
+    write_active_record(managed.path(), &release_id).expect("write active");
+    write_install_record(
+        &rel_dir,
+        &InstalledReleaseRecord {
+            release_id: release_id.clone(),
+            version: "1.5.22".to_owned(),
+            executable_rel: "../../outside-bin".to_owned(),
+        },
+    )
+    .expect("write record");
+    assert!(read_active_managed(managed.path()).is_none());
+}

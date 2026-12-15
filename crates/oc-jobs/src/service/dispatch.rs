@@ -245,16 +245,7 @@ impl super::Inner {
         }
         match kind {
             JobKind::Command => {
-                if let Ok(start) =
-                    self.queue_runnable_job(state, wid.to_owned(), &lane, priority, seq)
-                {
-                    let entry = state.jobs.get_mut(wid).expect("checked");
-                    entry.job.state = JobState::Queued;
-                    let snap = entry.job.clone();
-                    entry.sender.send_replace(snap.clone());
-                    effects.changed.push(snap);
-                    effects.wake_lanes.push((lane, start));
-                }
+                self.promote_ready_command(state, wid, lane, priority, seq, now, effects);
             }
             JobKind::Prompt => {
                 let entry = state.jobs.get_mut(wid).expect("checked");
@@ -276,6 +267,39 @@ impl super::Inner {
                 effects.restart_ids.push(wid.to_owned());
             }
         }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal dependent promotion helper."
+    )]
+    fn promote_ready_command(
+        self: &Arc<Self>,
+        state: &mut super::State,
+        wid: &str,
+        lane: String,
+        priority: i32,
+        seq: u64,
+        now: i64,
+        effects: &mut DepEffects,
+    ) {
+        let next_state = if let Ok(start) =
+            self.queue_runnable_job(state, wid.to_owned(), &lane, priority, seq)
+        {
+            effects.wake_lanes.push((lane, start));
+            JobState::Queued
+        } else {
+            // Queue temporarily full: schedule a 1s retry instead of stranding in WaitingDep.
+            self.ensure_timer_started(state);
+            JobState::Scheduled {
+                run_at_ms: now.saturating_add(1_000),
+            }
+        };
+        let entry = state.jobs.get_mut(wid).expect("checked");
+        entry.job.state = next_state;
+        let snap = entry.job.clone();
+        entry.sender.send_replace(snap.clone());
+        effects.changed.push(snap);
     }
 }
 

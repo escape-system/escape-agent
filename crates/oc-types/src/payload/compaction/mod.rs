@@ -100,7 +100,11 @@ pub struct SessionCompactionEnded {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<Native>,
     pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::serde_helpers::is_none_or_non_finite",
+        serialize_with = "crate::serde_helpers::serialize_finite_opt_f64"
+    )]
     pub cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Tokens>,
@@ -130,7 +134,11 @@ pub struct SessionCompactionFailed {
     pub error: StructuredError,
     #[serde(rename = "inputID", skip_serializing_if = "Option::is_none")]
     pub input_id: Option<MessageId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::serde_helpers::is_none_or_non_finite",
+        serialize_with = "crate::serde_helpers::serialize_finite_opt_f64"
+    )]
     pub cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Tokens>,
@@ -175,7 +183,7 @@ impl_event_payload!(
 );
 
 /// `session.inbox.enqueued`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInboxEnqueued {
     #[serde(rename = "sessionID")]

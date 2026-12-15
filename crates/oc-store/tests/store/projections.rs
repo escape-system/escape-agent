@@ -267,6 +267,11 @@ async fn session_transitions_report_a_missing_session() {
         .add_session_usage(&session, 0.5, 1, 2, 3, 4, 5)
         .await
         .expect("usage on a live session");
+    // Non-finite cost must be sanitized to 0.0 instead of poisoning SQLite cost to NULL.
+    store
+        .add_session_usage(&session, f64::NAN, 1, 0, 0, 0, 0)
+        .await
+        .expect("non-finite cost is sanitized");
     let info = store
         .get_session(&session)
         .await
@@ -274,7 +279,7 @@ async fn session_transitions_report_a_missing_session() {
         .expect("live session");
     assert_eq!(info["outcome"], "succeeded");
     assert_eq!(info["cost"], 0.5);
-    assert_eq!(info["tokens"]["input"], 1);
+    assert_eq!(info["tokens"]["input"], 2);
     assert_eq!(info["tokens"]["cache"]["read"], 4);
 }
 

@@ -56,6 +56,12 @@ fn build_acp_system_append(
     {
         parts.push(base.to_owned());
     }
+    for sys in &turn.system {
+        let trimmed = sys.trim();
+        if !trimmed.is_empty() && !parts.iter().any(|existing| existing == trimmed) {
+            parts.push(trimmed.to_owned());
+        }
+    }
     for mode_block in
         crate::subagent::flags::mode_instructions(crate::subagent::flags::ModePromptContext {
             flags: policy.flags,
@@ -159,10 +165,14 @@ fn acp_policy_signature(turn: &ResolvedTurn, policy: &SessionPolicyContext) -> S
         .node
         .as_ref()
         .map_or("primary", |row| row.role.as_str());
+    let variant = turn.model_ref.variant.as_deref().unwrap_or_default();
     format!(
-        "agent={}|role={}|complex={}:{}|heavy={}:{}|restrict={}",
+        "agent={}|role={}|model={}/{}#{}|complex={}:{}|heavy={}:{}|restrict={}",
         turn.agent_id,
         role_str,
+        turn.model_ref.provider_id,
+        turn.model_ref.id,
+        variant,
         policy.flags.complex.enabled,
         policy.flags.complex.level,
         policy.flags.heavy.enabled,
@@ -261,7 +271,7 @@ impl Runtime {
 
         let permission_auto_allow = self.effect(&turn.agent_id, &turn.session_rules, "edit", "*")
             == oc_config::Effect::Allow
-            && self.effect(&turn.agent_id, &turn.session_rules, "bash", "*")
+            && self.effect(&turn.agent_id, &turn.session_rules, "shell", "*")
                 == oc_config::Effect::Allow;
         let orchestration_auto_allow =
             self.effect(&turn.agent_id, &turn.session_rules, "subagent", "*")
@@ -335,7 +345,13 @@ impl Runtime {
                     .apply_harness_event(session, turn, &mut state, event, &mut usage_recorded)
                     .await;
             }
-            let _ = tokio::time::timeout(CANCEL_WAIT, &mut handle).await;
+            let abort_handle = handle.abort_handle();
+            if tokio::time::timeout(CANCEL_WAIT, &mut handle)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+            }
             self.close_reasoning(session, turn, &mut state).await?;
             self.close_text(session, turn, &mut state).await?;
             self.schedule_finalizer(session.to_owned(), turn.directory.clone(), state)
@@ -390,7 +406,10 @@ impl Runtime {
                     )
                     .await;
             }
-        } else if raw_acp_session_id.is_some() || stored_acp_policy_sig.is_some() {
+        } else if outcome.error.is_none()
+            && !outcome.interrupted
+            && (raw_acp_session_id.is_some() || stored_acp_policy_sig.is_some())
+        {
             let mut meta = info.metadata.clone().unwrap_or_default();
             let removed_id = meta.remove("acpSessionID").is_some();
             let removed_sig = meta.remove("acpPolicySignature").is_some();
@@ -435,6 +454,7 @@ impl Runtime {
                 write: 0,
             },
         };
+        let outcome_cost = oc_types::serde_helpers::finite_f64(outcome.cost);
         if let Some(error) = outcome.error {
             self.fail_step(
                 session,
@@ -442,7 +462,7 @@ impl Runtime {
                 state,
                 error.clone(),
                 (!usage_recorded).then_some(tokens),
-                outcome.cost,
+                outcome_cost,
             )
             .await?;
             return Ok(ExecutionOutcome::Failed(error));
@@ -456,16 +476,16 @@ impl Runtime {
                 || tokens.output > 0
                 || tokens.reasoning > 0
                 || tokens.cache.read > 0
-                || outcome.cost > 0.0)
+                || outcome_cost > 0.0)
         {
             state.tokens = Some(tokens.clone());
-            state.cost = Some(outcome.cost);
+            state.cost = Some(outcome_cost);
             self.inner
                 .config
                 .store
                 .add_session_usage(
                     session,
-                    outcome.cost,
+                    outcome_cost,
                     tokens.input,
                     tokens.output,
                     tokens.reasoning,
@@ -478,14 +498,14 @@ impl Runtime {
                 &turn.directory,
                 SessionUsageUpdated {
                     session_id: Runtime::session_id(session),
-                    cost: outcome.cost,
+                    cost: outcome_cost,
                     tokens: tokens.clone(),
                 },
             )
             .await?;
         }
         let final_tokens = state.tokens.clone().unwrap_or(tokens);
-        let final_cost = state.cost.unwrap_or(outcome.cost);
+        let final_cost = oc_types::serde_helpers::finite_f64(state.cost.unwrap_or(outcome_cost));
         self.persist_assistant(session, &state).await?;
         self.emit(
             session,

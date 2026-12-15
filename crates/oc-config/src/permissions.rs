@@ -102,6 +102,7 @@ fn expand_resource(resource: &str, home: &str) -> String {
 fn normalize_tool_action(action: &str) -> &str {
     match action {
         "code_map" => "code_intel",
+        "bash" => "shell",
         other => other,
     }
 }

@@ -60,11 +60,32 @@ enum Render {
 }
 
 fn render_html(html: &str, mode: Render) -> String {
-    let html = strip_comments(html);
     let mut output = String::new();
     let mut skip_depth = 0_usize;
-    let mut rest = html.as_str();
+    let mut skip_tag_name: Option<String> = None;
+    let mut rest = html;
     while !rest.is_empty() {
+        if let Some(ref raw_tag) = skip_tag_name {
+            let end_pat = format!("</{raw_tag}");
+            let lower = rest.to_ascii_lowercase();
+            let Some(close_rel) = lower.find(&end_pat) else {
+                break;
+            };
+            let after_name = &rest[close_rel + end_pat.len()..];
+            if let Some(gt) = after_name.find('>')
+                && after_name[..gt].trim().is_empty()
+            {
+                rest = &after_name[gt + 1..];
+                skip_depth = skip_depth.saturating_sub(1);
+                if skip_depth == 0 {
+                    skip_tag_name = None;
+                    push_break(&mut output);
+                }
+            } else {
+                rest = &rest[close_rel + 1..];
+            }
+            continue;
+        }
         if !rest.starts_with('<') {
             let Some(character) = rest.chars().next() else {
                 break;
@@ -84,13 +105,22 @@ fn render_html(html: &str, mode: Render) -> String {
             rest = &rest[character.len_utf8()..];
             continue;
         }
+        if rest.starts_with("<!--") {
+            let after = &rest[4..];
+            if let Some(end) = after.find("-->") {
+                rest = &after[end + 3..];
+                continue;
+            }
+            rest = &rest[4..];
+            continue;
+        }
 
-        let Some(end) = rest.find('>') else {
+        let Some(end) = find_tag_end(rest) else {
             break;
         };
         let inner = &rest[1..end];
         rest = &rest[end + 1..];
-        if inner.starts_with('!') || inner.starts_with('?') || inner.starts_with("!--") {
+        if inner.starts_with('!') || inner.starts_with('?') {
             continue;
         }
         let (closing, name, self_closing) = parse_tag(inner);
@@ -98,23 +128,9 @@ fn render_html(html: &str, mode: Render) -> String {
             continue;
         }
         let skip_tag = SKIP_TAGS.contains(&name.as_str());
-        if skip_depth > 0 {
-            if skip_tag {
-                if closing {
-                    skip_depth -= 1;
-                } else if !self_closing {
-                    skip_depth += 1;
-                }
-            }
-            if skip_depth == 0 {
-                push_break(&mut output);
-            }
-            continue;
-        }
-        if skip_tag {
-            if !closing && !self_closing {
-                skip_depth = 1;
-            }
+        if skip_tag && !closing && !self_closing {
+            skip_depth = 1;
+            skip_tag_name = Some(name);
             continue;
         }
         if !BLOCK_TAGS.contains(&name.as_str()) {
@@ -139,19 +155,20 @@ fn render_html(html: &str, mode: Render) -> String {
     finalize_text(&output)
 }
 
-fn strip_comments(html: &str) -> String {
-    let mut result = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find("<!--") {
-        result.push_str(&rest[..start]);
-        let after = &rest[start + 4..];
-        match after.find("-->") {
-            Some(end) => rest = &after[end + 3..],
-            None => return result,
+fn find_tag_end(text: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in text.bytes().enumerate().skip(1) {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(idx);
         }
     }
-    result.push_str(rest);
-    result
+    None
 }
 
 /// Split `<tag ...>` inner text into `(closing, lowercase name, self-closing)`.
@@ -227,7 +244,7 @@ fn decode_entity(text: &str) -> Option<(char, usize)> {
 }
 
 fn named_entity(name: &str) -> Option<char> {
-    let decoded = match name {
+    let decoded = match name.to_ascii_lowercase().as_str() {
         "amp" => '&',
         "lt" => '<',
         "gt" => '>',

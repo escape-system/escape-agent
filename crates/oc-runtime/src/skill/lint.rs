@@ -67,6 +67,12 @@ impl Tool for SkillLintTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
+        if let Some(input_map) = input.as_object()
+            && let Err(reason) =
+                oc_tools::sandbox::pre_tool_use_secret_guard("skill_lint", input_map)
+        {
+            return Err(ToolError::new(reason));
+        }
         let raw_path = optional_str(&input, "path");
         let id_hint = optional_str(&input, "id");
         let config = &self.runtime.inner.config.config;
@@ -77,6 +83,11 @@ impl Tool for SkillLintTool {
             } else {
                 ctx.directory.join(path)
             };
+            if oc_tools::sandbox::is_protected_secret_path(&path) {
+                return Err(ToolError::new(
+                    "Blocked by policy: skill_lint may not read protected credential artifacts.",
+                ));
+            }
             if path.is_dir() {
                 path.join("SKILL.md")
             } else {
@@ -93,7 +104,7 @@ impl Tool for SkillLintTool {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| ToolError::new(format!("cannot read {}: {error}", path.display())))?;
         let id = skill_id_from_path(&path);
-        let findings = lint(config, &path, id.as_deref(), &text);
+        let findings = lint(config, &ctx.directory, &path, id.as_deref(), &text);
         let ok = !findings
             .iter()
             .any(|finding| finding.get("severity").and_then(Value::as_str) == Some("error"));
@@ -111,6 +122,7 @@ impl Tool for SkillLintTool {
 
 pub(super) fn lint(
     config: &ConfigService,
+    directory: &Path,
     path: &Path,
     id: Option<&str>,
     text: &str,
@@ -185,7 +197,7 @@ pub(super) fn lint(
                 findings.push(finding("error", "invalid_id", error));
             }
             if config
-                .rescan_skills()
+                .skills_for(directory)
                 .iter()
                 .any(|skill| skill.id == id && skill.path.as_path() != path)
             {

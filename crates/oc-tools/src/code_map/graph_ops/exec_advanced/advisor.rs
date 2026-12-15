@@ -101,6 +101,7 @@ impl CodeMapTool {
         let parsed = parse_git_query(query.unwrap_or("status"), limit, scope.as_deref())?;
 
         let mut cmd = Command::new("git");
+        crate::code_map::files::harden_git_tokio_command(&mut cmd);
         cmd.arg("--no-pager")
             .arg("-C")
             .arg(&root)
@@ -431,7 +432,9 @@ fn looks_empty_or_miss(text: &str) -> bool {
         || t.contains("No pattern matches")
         || t.contains("No matching Markdown")
         || t.contains("No symbols found")
-        || t.contains("0 matches")
+        || t.contains("0 matches found")
+        || t.contains("Found 0 matches")
+        || t.starts_with("0 matches")
 }
 
 struct ParsedGit {

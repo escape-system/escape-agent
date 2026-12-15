@@ -1,25 +1,35 @@
 //! Process runner executing command jobs under `<temp>/opencode-jobs`.
 
+use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use oc_config::ConfigService;
 use oc_jobs::{BoxFuture, CancellationTokens, Job, JobRunner, JobService, RunnerResult};
+use oc_store::Store;
+use oc_tools::sandbox::{ShellSandboxMode, build_sandboxed_shell_command};
 use oc_tools::util;
+use serde_json::Value;
 use tokio::process::Command;
 
 use super::JOB_DIR;
 
-type TokenSlot = std::sync::Arc<std::sync::Mutex<Option<CancellationTokens>>>;
+type TokenSlot = Arc<Mutex<Option<CancellationTokens>>>;
+type ConfigSlot = Arc<Mutex<Option<Arc<ConfigService>>>>;
+type StoreSlot = Arc<Mutex<Option<Arc<Store>>>>;
 
 /// [`JobRunner`] that executes command jobs in `job.cwd` with captured output logs.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessJobRunner {
     tokens: TokenSlot,
+    config: ConfigSlot,
+    store: StoreSlot,
 }
 
 /// Compat alias.
@@ -30,7 +40,9 @@ impl ProcessJobRunner {
     #[must_use]
     pub fn new(tokens: CancellationTokens) -> Self {
         Self {
-            tokens: std::sync::Arc::new(std::sync::Mutex::new(Some(tokens))),
+            tokens: Arc::new(Mutex::new(Some(tokens))),
+            config: Arc::default(),
+            store: Arc::default(),
         }
     }
 
@@ -48,18 +60,85 @@ impl ProcessJobRunner {
 
     /// Attaches the cancellation table of `service`.
     pub fn bind(&self, service: &JobService) {
-        *self
-            .tokens
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(service.tokens());
+        *self.tokens.lock().unwrap_or_else(PoisonError::into_inner) = Some(service.tokens());
+    }
+
+    /// Attaches configuration and store handles so command jobs inherit
+    /// `tools.sandbox`, `tools.writable_paths`, `tools.scrub_secrets`, and
+    /// `session.metadata.environment`.
+    pub fn bind_context(&self, config: Arc<ConfigService>, store: Arc<Store>) {
+        *self.config.lock().unwrap_or_else(PoisonError::into_inner) = Some(config);
+        *self.store.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
     }
 
     fn token_table(&self) -> CancellationTokens {
         self.tokens
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or_default()
+    }
+
+    async fn resolve_execution_policy(
+        &self,
+        owner_session: Option<&str>,
+    ) -> (
+        ShellSandboxMode,
+        Vec<PathBuf>,
+        bool,
+        BTreeMap<String, String>,
+    ) {
+        let cfg = self
+            .config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let (sandbox, writable_paths, scrub_secrets) = if let Some(cfg) = cfg {
+            let merged = cfg.merged();
+            let sandbox = merged
+                .pointer("/tools/sandbox")
+                .and_then(Value::as_str)
+                .and_then(ShellSandboxMode::from_config_str)
+                .unwrap_or(ShellSandboxMode::Off);
+            let writable = merged
+                .pointer("/tools/writable_paths")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(PathBuf::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let scrub = merged
+                .pointer("/tools/scrub_secrets")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            (sandbox, writable, scrub)
+        } else {
+            (ShellSandboxMode::Off, Vec::new(), true)
+        };
+
+        let mut env_vars = BTreeMap::new();
+        let store = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let (Some(store), Some(session_id)) = (store, owner_session)
+            && let Ok(Some(session)) = store.get_session(session_id).await
+            && let Some(env_obj) = session
+                .pointer("/metadata/environment")
+                .and_then(Value::as_object)
+        {
+            for (k, v) in env_obj {
+                if let Some(val) = v.as_str() {
+                    env_vars.insert(k.clone(), val.to_owned());
+                }
+            }
+        }
+        (sandbox, writable_paths, scrub_secrets, env_vars)
     }
 }
 
@@ -109,13 +188,36 @@ impl JobRunner for ProcessJobRunner {
             drop(file);
 
             let (shell, kind) = select_shell();
-            let mut command = Command::new(&shell);
-            kind.apply(&mut command, &shell, &job.command);
+            let (sandbox_mode, writable_paths, scrub_secrets, session_env) = self
+                .resolve_execution_policy(job.owner_session.as_deref())
+                .await;
+            let shell_args = kind.args(&shell);
+            let (mut command, _sandboxed) = match build_sandboxed_shell_command(
+                &shell,
+                shell_args,
+                &job.command,
+                &job.cwd,
+                sandbox_mode,
+                &writable_paths,
+                scrub_secrets,
+            ) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    return RunnerResult {
+                        exit: 127,
+                        message: Some(error),
+                        output_path: Some(output_path),
+                    };
+                }
+            };
             command
-                .current_dir(&job.cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(stdout))
-                .stderr(Stdio::from(stderr))
+                .stderr(Stdio::from(stderr));
+            for (k, v) in session_env {
+                command.env(k, v);
+            }
+            command
                 .env("TERM", "xterm-256color")
                 .env("OPENCODE", "1")
                 .env("AGENT", "1")
@@ -293,23 +395,17 @@ enum ShellKind {
 }
 
 impl ShellKind {
-    fn apply(self, command: &mut Command, shell: &Path, source: &str) {
+    fn args(self, shell: &Path) -> &'static [&'static str] {
         match self {
             #[cfg(windows)]
-            Self::Cmd => {
-                command.arg("/c").arg(source);
-            }
+            Self::Cmd => &["/c"],
             #[cfg(windows)]
-            Self::PowerShell => {
-                command
-                    .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-                    .arg(source);
-            }
+            Self::PowerShell => &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
             Self::Posix => {
                 if util::shell_supports_pipefail(shell) {
-                    command.args(["-o", "pipefail", "-c"]).arg(source);
+                    &["-o", "pipefail", "-c"]
                 } else {
-                    command.arg("-c").arg(source);
+                    &["-c"]
                 }
             }
         }
@@ -434,5 +530,50 @@ mod tests {
         let runner = ProcessJobRunner::unbound();
         let result = runner.run(&test_job("true | true")).await;
         assert_eq!(result.exit, 0, "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn bound_context_resolves_sandbox_policy_and_session_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("opencode.json"),
+            r#"{"tools": {"sandbox": "no-net", "writable_paths": ["/tmp/extra"], "scrub_secrets": true}}"#,
+        )
+        .unwrap();
+        let cfg = ConfigService::load(oc_config::LoadOptions::new(dir.path())).unwrap();
+        let store = Arc::new(oc_store::Store::open_memory().await.unwrap());
+        let now = oc_types::now_millis();
+        store
+            .create_session(oc_store::NewSession {
+                id: "ses_job_env".to_owned(),
+                project_id: "proj_job".to_owned(),
+                parent_id: None,
+                directory: dir.path().to_string_lossy().into_owned(),
+                title: None,
+                agent: Some("engineer".to_owned()),
+                model: None,
+                metadata: Some(serde_json::json!({
+                    "environment": { "CUSTOM_BUILD_FLAG": "strict" }
+                })),
+                permissions: None,
+                time_created: now,
+            })
+            .await
+            .unwrap();
+
+        let runner = ProcessJobRunner::unbound();
+        runner.bind_context(cfg.into(), store);
+        let (sandbox, writable, scrub, env) =
+            runner.resolve_execution_policy(Some("ses_job_env")).await;
+        assert_eq!(
+            sandbox,
+            ShellSandboxMode::from_config_str("no-net").expect("no-net mode")
+        );
+        assert_eq!(writable, vec![PathBuf::from("/tmp/extra")]);
+        assert!(scrub);
+        assert_eq!(
+            env.get("CUSTOM_BUILD_FLAG").map(String::as_str),
+            Some("strict")
+        );
     }
 }

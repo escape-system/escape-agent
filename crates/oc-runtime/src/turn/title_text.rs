@@ -36,7 +36,10 @@ pub(in crate::turn) fn is_untitled(title: Option<&str>) -> bool {
 }
 
 pub(super) fn assistant_row_text(row: &Value) -> Option<String> {
-    let parts = row.get("parts").and_then(Value::as_array)?;
+    let parts = row
+        .get("content")
+        .or_else(|| row.get("parts"))
+        .and_then(Value::as_array)?;
     let mut combined = String::new();
     for part in parts {
         if part.get("type").and_then(Value::as_str) == Some("text")

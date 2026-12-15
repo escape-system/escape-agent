@@ -66,4 +66,15 @@ fn save_and_load_creates_gitignore_and_atomic_json() {
     assert_eq!(loaded.accounts[0].token_hash, account_token_hash("1//bob"));
     let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).expect("gitignore");
     assert!(gitignore.contains("antigravity-accounts.json"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "accounts file must be 0600 on Unix");
+    }
 }

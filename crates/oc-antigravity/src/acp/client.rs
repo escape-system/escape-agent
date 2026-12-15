@@ -135,7 +135,14 @@ pub async fn read_confined_text_file(
     line: Option<u32>,
     limit: Option<u32>,
 ) -> Result<String> {
-    let resolved = confine_path_with_cwd(roots, cwd, path)?;
+    let roots_owned = roots.to_vec();
+    let cwd_owned = cwd.map(Path::to_path_buf);
+    let path_owned = path.to_owned();
+    let resolved = tokio::task::spawn_blocking(move || {
+        confine_path_with_cwd(&roots_owned, cwd_owned.as_deref(), &path_owned)
+    })
+    .await
+    .map_err(|error| AcpError::Transport(format!("path confinement task failed: {error}")))??;
     let meta = tokio::fs::metadata(&resolved).await?;
     if !meta.is_file() || meta.len() > CLIENT_FILE_MAX_BYTES {
         return Err(AcpError::InvalidParams(format!(

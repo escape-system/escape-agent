@@ -76,9 +76,11 @@ pub(super) async fn send_stream_once(
             &transformed.envelope,
             transformed.resolved.family,
             &session_key,
+            &request.model.model.id,
             creds,
             style,
             &header_set,
+            &request.tools,
         )
         .await;
         match attempt {
@@ -96,14 +98,25 @@ pub(super) async fn send_stream_once(
     })
 }
 
+pub(super) struct StreamAccountCtx {
+    pub(super) svc: AntigravityService,
+    pub(super) account_hash: String,
+    pub(super) family: ModelFamily,
+    pub(super) style: HeaderStyle,
+    pub(super) model_id: String,
+}
+
 pub(super) async fn prime_decoder_stream(
     resp: reqwest::Response,
-    family: ModelFamily,
+    acct_ctx: StreamAccountCtx,
     session_key: String,
     sig_cache: Arc<StdMutex<SignatureCache>>,
+    tools: &[oc_llm::ToolDef],
 ) -> SingleAttempt {
+    let family = acct_ctx.family;
     let mut decoder =
-        CloudCodeSseDecoder::new(family, session_key, Some(Arc::clone(&sig_cache)), now_ms());
+        CloudCodeSseDecoder::new(family, session_key, Some(Arc::clone(&sig_cache)), now_ms())
+            .with_tool_schemas(tools);
     let mut byte_stream: ByteStream = Box::pin(resp.bytes_stream());
     let mut initial_events: Vec<LlmEvent> = Vec::new();
     let mut eof = false;
@@ -156,6 +169,7 @@ pub(super) async fn prime_decoder_stream(
         byte_stream,
         decoder,
         sig_cache,
+        acct_ctx,
     ))
 }
 
@@ -200,6 +214,7 @@ struct TailState {
     bytes: ByteStream,
     decoder: CloudCodeSseDecoder,
     sig_cache: Arc<StdMutex<SignatureCache>>,
+    acct_ctx: StreamAccountCtx,
     finished: bool,
 }
 
@@ -207,6 +222,22 @@ impl Drop for TailState {
     fn drop(&mut self) {
         spawn_flush_signature_cache_handle(&self.sig_cache, false);
     }
+}
+
+fn record_mid_stream_cooldown(ctx: &StreamAccountCtx, failure: &StreamDecodeFailure) {
+    let reason = match failure {
+        StreamDecodeFailure::QuotaExhausted(_) => RateLimitReason::QuotaExhausted,
+        StreamDecodeFailure::RateLimited(_) => RateLimitReason::RateLimitExceeded,
+        _ => return,
+    };
+    let _ = ctx.svc.mark_rate_limited_by_hash(
+        &ctx.account_hash,
+        ctx.family,
+        ctx.style,
+        Some(&ctx.model_id),
+        reason,
+        None,
+    );
 }
 
 /// Provider-facing text for a decoder failure observed *after* the first event was emitted.
@@ -239,6 +270,7 @@ fn build_llm_stream(
     byte_stream: ByteStream,
     decoder: CloudCodeSseDecoder,
     sig_cache: Arc<StdMutex<SignatureCache>>,
+    acct_ctx: StreamAccountCtx,
 ) -> LlmStream {
     let head = stream::iter(initial_events);
     if already_finished {
@@ -250,6 +282,7 @@ fn build_llm_stream(
             bytes: byte_stream,
             decoder,
             sig_cache,
+            acct_ctx,
             finished: false,
         },
         |mut st| async move {
@@ -263,6 +296,7 @@ fn build_llm_stream(
                         Ok(evts) => return Some((stream::iter(evts), st)),
                         Err(err) => {
                             st.finished = true;
+                            record_mid_stream_cooldown(&st.acct_ctx, &err);
                             flush_signature_cache_handle_async(&st.sig_cache, false).await;
                             let msg = mid_stream_error_message(err);
                             return Some((
@@ -289,6 +323,7 @@ fn build_llm_stream(
                         let final_evts = match st.decoder.finish() {
                             Ok(evts) => evts,
                             Err(err) => {
+                                record_mid_stream_cooldown(&st.acct_ctx, &err);
                                 vec![LlmEvent::ProviderError {
                                     message: mid_stream_error_message(err),
                                 }]

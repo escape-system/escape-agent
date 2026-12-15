@@ -4,6 +4,8 @@ mod code_map;
 mod common;
 #[path = "tools/file_tools.rs"]
 mod file_tools;
+#[path = "tools/regressions.rs"]
+mod regressions;
 #[path = "tools/search_and_shell.rs"]
 mod search_and_shell;
 

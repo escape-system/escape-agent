@@ -17,10 +17,10 @@ pub(super) struct ValidationRequiredInfo {
 
 /// Parses either `Error NNN, Message: ..., Status: SSS` or `STATUS (code NNN): message`.
 pub(super) fn parse_api_error(text: &str) -> Option<ParsedApiError> {
-    if let Some(pos) = text.find("Error ")
-        && let Some(parsed) = parse_go_api_error(&text[pos..])
-    {
-        return Some(parsed);
+    for (pos, _) in text.match_indices("Error ") {
+        if let Some(parsed) = parse_go_api_error(&text[pos..]) {
+            return Some(parsed);
+        }
     }
     parse_status_code_error(text)
 }
@@ -80,14 +80,13 @@ fn parse_status_code_error(text: &str) -> Option<ParsedApiError> {
 }
 
 pub(super) fn contains_quota_exhausted(text: &str) -> bool {
-    if let Some(idx) = text.find("QUOTA_EXHAUSTED") {
+    text.match_indices("QUOTA_EXHAUSTED").any(|(idx, _)| {
         let prefix = &text[..idx];
-        return prefix.ends_with("reason:")
+        prefix.ends_with("reason:")
             || prefix.ends_with("reason: ")
             || prefix.ends_with("reason\":\"")
-            || prefix.ends_with("reason\": \"");
-    }
-    false
+            || prefix.ends_with("reason\": \"")
+    })
 }
 
 pub(super) fn is_invalid_thinking_signature(text: &str) -> bool {
@@ -187,63 +186,38 @@ pub(super) fn extract_reset_at(text: &str, now_epoch_ms: Option<i64>) -> Option<
 }
 
 fn find_field_token(text: &str, key: &str) -> Option<String> {
-    let idx = text.find(key)?;
-    let after = &text[idx + key.len()..];
-    let after = after.trim_start_matches(['"', ' ', ':']);
-    let end = after
-        .find(|c: char| c.is_whitespace() || matches!(c, ']' | '"' | ',' | '}'))
-        .unwrap_or(after.len());
-    let token = &after[..end];
-    (!token.is_empty()).then(|| token.to_owned())
+    for (idx, _) in text.match_indices(key) {
+        let after = &text[idx + key.len()..];
+        let after = after.trim_start_matches(['"', ' ', ':']);
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ']' | '"' | ',' | '}'))
+            .unwrap_or(after.len());
+        let token = &after[..end];
+        if !token.is_empty() {
+            return Some(token.to_owned());
+        }
+    }
+    None
 }
 
 fn find_resets_in_duration(text: &str) -> Option<String> {
-    let idx = text.find("Resets in ")?;
-    let after = &text[idx + "Resets in ".len()..];
-    let end = after
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != 'µ' && c != 'μ')
-        .unwrap_or(after.len());
-    let raw = after[..end].trim_end_matches('.');
-    (!raw.is_empty()).then(|| raw.to_owned())
+    for (idx, _) in text.match_indices("Resets in ") {
+        let after = &text[idx + "Resets in ".len()..];
+        let end = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != 'µ' && c != 'μ')
+            .unwrap_or(after.len());
+        let raw = after[..end].trim_end_matches('.');
+        if !raw.is_empty() {
+            return Some(raw.to_owned());
+        }
+    }
+    None
 }
 
 /// Parses a composite Go duration (`1h2m3.5s`, `4m42s`, `500ms`, `250µs`) to milliseconds.
 #[must_use]
 pub fn parse_go_duration_ms(input: &str) -> Option<i64> {
-    let mut total_ms = 0.0_f64;
-    let mut matched = false;
-    let mut rest = input;
-    while !rest.is_empty() {
-        let num_end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(rest.len());
-        if num_end == 0 {
-            return None;
-        }
-        let val: f64 = rest[..num_end].parse().ok()?;
-        rest = &rest[num_end..];
-        let unit_len = rest
-            .find(|c: char| c.is_ascii_digit() || c == '.')
-            .unwrap_or(rest.len());
-        let unit = &rest[..unit_len];
-        let mult = match unit {
-            "ns" => 1e-6,
-            "us" | "µs" | "μs" => 1e-3,
-            "ms" => 1.0,
-            "s" => 1_000.0,
-            "m" => 60_000.0,
-            "h" => 3_600_000.0,
-            _ => return None,
-        };
-        total_ms += val * mult;
-        matched = true;
-        rest = &rest[unit_len..];
-    }
-    if !matched || !total_ms.is_finite() {
-        return None;
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    Some(total_ms.round() as i64)
+    crate::rotation::parse_duration_ms(input)
 }
 
 pub(super) fn current_epoch_ms() -> Option<i64> {
@@ -254,53 +228,7 @@ pub(super) fn current_epoch_ms() -> Option<i64> {
 /// Parses an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff][Z|+00:00]`) to UTC epoch milliseconds.
 #[must_use]
 pub fn parse_rfc3339_utc_ms(s: &str) -> Option<i64> {
-    let (date_part, time_part) = s.trim().split_once('T')?;
-    let mut d = date_part.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: u32 = d.next()?.parse().ok()?;
-    let day: u32 = d.next()?.parse().ok()?;
-    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let (time_body, offset_ms) = if let Some(stripped) = time_part.strip_suffix('Z') {
-        (stripped, 0_i64)
-    } else {
-        let pos = time_part.rfind(['+', '-'])?;
-        let sign = if &time_part[pos..=pos] == "+" {
-            1_i64
-        } else {
-            -1_i64
-        };
-        let (hh, mm) = time_part[pos + 1..].split_once(':')?;
-        let off_h: i64 = hh.parse().ok()?;
-        let off_m: i64 = mm.parse().ok()?;
-        (
-            &time_part[..pos],
-            sign * (off_h * 3_600_000 + off_m * 60_000),
-        )
-    };
-    let (hms, frac_ms) = match time_body.split_once('.') {
-        Some((hms, frac)) => {
-            let digits: String = frac.chars().take(3).collect();
-            let padded = format!("{digits:0<3}");
-            (hms, padded.parse::<i64>().ok()?)
-        }
-        None => (time_body, 0),
-    };
-    let mut t = hms.split(':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let min: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next()?.parse().ok()?;
-    if t.next().is_some()
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&min)
-        || !(0..=60).contains(&sec)
-    {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    let utc_ms = days * 86_400_000 + (hour * 3600 + min * 60 + sec) * 1000 + frac_ms - offset_ms;
-    Some(utc_ms)
+    crate::quota::parse_rfc3339_ms(s)
 }
 
 /// Formats UTC epoch milliseconds as ISO-8601 `YYYY-MM-DDTHH:MM:SSZ`.
@@ -323,16 +251,6 @@ pub fn epoch_ms_to_rfc3339(epoch_ms: i64) -> Option<String> {
             "{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{rem_ms:03}Z"
         ))
     }
-}
-
-const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = year - if month <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = month as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 const fn civil_from_days(z: i64) -> (i64, u32, u32) {

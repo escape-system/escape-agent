@@ -1,8 +1,8 @@
 use std::fs;
 use std::io::Write;
 
-use flate2::Compression;
 use flate2::write::{DeflateEncoder, GzEncoder};
+use flate2::{Compression, Crc};
 use tempfile::tempdir;
 
 use super::*;
@@ -49,12 +49,16 @@ fn build_single_entry_zip(name: &str, payload: &[u8], deflate: bool) -> Vec<u8> 
     } else {
         (0_u16, payload.to_vec())
     };
+    let mut crc = Crc::new();
+    crc.update(payload);
+    let crc_bytes = crc.sum().to_le_bytes();
     let mut zip = Vec::new();
     zip.extend_from_slice(b"PK\x03\x04");
     zip.extend_from_slice(&20_u16.to_le_bytes());
     zip.extend_from_slice(&0_u16.to_le_bytes());
     zip.extend_from_slice(&method.to_le_bytes());
-    zip.extend_from_slice(&[0_u8; 8]);
+    zip.extend_from_slice(&0_u32.to_le_bytes());
+    zip.extend_from_slice(&crc_bytes);
     let comp_u32 = u32::try_from(compressed.len()).expect("u32");
     let pay_u32 = u32::try_from(payload.len()).expect("u32");
     let name_u16 = u16::try_from(name.len()).expect("u16");
@@ -71,7 +75,8 @@ fn build_single_entry_zip(name: &str, payload: &[u8], deflate: bool) -> Vec<u8> 
     zip.extend_from_slice(&20_u16.to_le_bytes());
     zip.extend_from_slice(&0_u16.to_le_bytes());
     zip.extend_from_slice(&method.to_le_bytes());
-    zip.extend_from_slice(&[0_u8; 8]);
+    zip.extend_from_slice(&0_u32.to_le_bytes());
+    zip.extend_from_slice(&crc_bytes);
     zip.extend_from_slice(&comp_u32.to_le_bytes());
     zip.extend_from_slice(&pay_u32.to_le_bytes());
     zip.extend_from_slice(&name_u16.to_le_bytes());

@@ -329,3 +329,11 @@ async fn include_models_surfaces_models_and_agent_defaults_only_when_requested()
     assert_eq!(with["chains"]["explore"], json!(["opencode-go/fast-2"]));
     assert_eq!(with["favorites"], json!(["opencode-go/fast-1"]));
 }
+
+#[test]
+fn multi_day_cooldown_formats_calendar_date() {
+    // 2030-05-15 14:30:00 UTC in epoch milliseconds.
+    let ms = 1_905_085_800_000_i64;
+    let formatted = super::clock(ms);
+    assert_eq!(formatted, "2030-05-15 14:30 UTC");
+}

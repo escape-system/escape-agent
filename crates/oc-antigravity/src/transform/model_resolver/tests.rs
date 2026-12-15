@@ -64,4 +64,12 @@ fn resolves_gemini_and_claude_variants_and_pools() {
     assert_eq!(oss.actual_model, "gpt-oss-120b-medium");
     assert_eq!(oss.header_style, HeaderStyle::Antigravity);
     assert_eq!(oss.thinking, ThinkingMode::Disabled);
+
+    let neon = resolve_antigravity_model("antigravity-gemini-4-neon", Some("xhigh"), false);
+    assert_eq!(neon.actual_model, "gemini-4-neon-xhigh");
+    assert_eq!(neon.thinking, ThinkingMode::GeminiLevel("xhigh".to_owned()));
+
+    let carbon = resolve_antigravity_model("antigravity-gemini-4-carbon", Some("low"), false);
+    assert_eq!(carbon.actual_model, "gemini-4-carbon-low");
+    assert_eq!(carbon.thinking, ThinkingMode::GeminiLevel("low".to_owned()));
 }

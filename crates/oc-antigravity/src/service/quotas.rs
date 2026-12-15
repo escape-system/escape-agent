@@ -12,17 +12,16 @@ impl AntigravityService {
     /// Refresh live quota and upstream model discovery across enabled accounts.
     pub async fn refresh_quotas_and_models(&self) -> Result<QuotaRefreshReport> {
         let now = now_ms();
-        let indices: Vec<usize> = {
+        let hashes: Vec<String> = {
             let mgr = lock_accounts(&self.inner.accounts)?;
-            (0..mgr.len())
-                .filter(|&i| {
-                    let a = &mgr.accounts()[i];
-                    a.enabled && !a.revoked && !a.verification_required
-                })
+            mgr.accounts()
+                .iter()
+                .filter(|a| a.enabled && !a.revoked && !a.verification_required)
+                .map(|a| a.token_hash.clone())
                 .collect()
         };
 
-        if indices.is_empty() {
+        if hashes.is_empty() {
             return Err(AntigravityError::NoAccounts(
                 "no enabled Antigravity accounts available to inspect".to_owned(),
             ));
@@ -31,11 +30,11 @@ impl AntigravityService {
         let mut merged_discovered: HashMap<String, DiscoveredModelInfo> = HashMap::new();
         let mut warnings = Vec::new();
 
-        for idx in indices {
-            let creds = match self.credentials_for_account(idx, false).await {
+        for hash in hashes {
+            let creds = match self.credentials_for_account_by_hash(&hash, false).await {
                 Ok(c) => c,
                 Err(err) => {
-                    warnings.push(format!("account #{idx}: {err}"));
+                    warnings.push(format!("account `{hash}`: {err}"));
                     continue;
                 }
             };
@@ -63,14 +62,16 @@ impl AntigravityService {
                     for m in fetched.discovered_models {
                         merged_discovered.entry(m.id.clone()).or_insert(m);
                     }
-                    if let Ok(mut mgr) = lock_accounts(&self.inner.accounts) {
+                    if let Ok(mut mgr) = lock_accounts(&self.inner.accounts)
+                        && let Some(idx) = mgr.find_index_by_hash(&creds.account_hash)
+                    {
                         // Tier comes from `loadCodeAssist` (cached by `resolve_project_for_account`);
                         // `fetchAccountQuota` does not report it.
                         let tier = mgr.accounts().get(idx).and_then(|a| a.cached_tier.clone());
                         let _ = mgr.update_quota_snapshot(idx, fetched.cached_quota, tier);
                     }
                 }
-                Err(err) => warnings.push(format!("account #{idx}: {err}")),
+                Err(err) => warnings.push(format!("account `{}`: {err}", creds.account_hash)),
             }
         }
 

@@ -36,8 +36,18 @@ pub(super) fn resolve_gemini_model(
     // Tiered Gemini 4 / 3.8 Antigravity Hub models (`<base>-{low,medium,high[,xhigh]}`).
     let tiered_spec = if canonical_base == "gemini-4-hydrogen" {
         Some(("gemini-4-hydrogen", true, "high"))
-    } else if canonical_base == "gemini-4-argon" {
-        Some(("gemini-4-argon", false, "medium"))
+    } else if canonical_base == "gemini-4-neon" {
+        Some(("gemini-4-neon", true, "high"))
+    } else if canonical_base == "gemini-4-argon" || canonical_base == "gemini-4-carbon" {
+        Some((
+            if canonical_base == "gemini-4-carbon" {
+                "gemini-4-carbon"
+            } else {
+                "gemini-4-argon"
+            },
+            false,
+            "medium",
+        ))
     } else if canonical_base == "gemini-3.8-flash" || canonical_base == "gemini-3.8-flash-tiered" {
         Some(("gemini-3.8-flash", false, "medium"))
     } else {

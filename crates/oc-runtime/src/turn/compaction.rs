@@ -7,7 +7,7 @@ use oc_store::{NewMessage, SessionPatch};
 use oc_types::message::StructuredError;
 use oc_types::payload::{
     CompactionTrigger, SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
-    SessionInboxDelivered, SessionStatusUpdated,
+    SessionInboxDelivered, SessionStatusUpdated, SessionUsageUpdated,
 };
 use oc_types::{CompactionLevel, MessageId, ModelRef, SessionStatus};
 use serde_json::{Value, json};
@@ -282,7 +282,12 @@ impl Runtime {
                 );
             }
         }
-        self.end_compaction_activity(session, &directory, owns_status)
+        let end_reason = match &outcome {
+            Ok(()) => "succeeded",
+            Err(RuntimeError::Cancelled | RuntimeError::Shutdown) => "interrupted",
+            Err(_) => "failed",
+        };
+        self.end_compaction_activity(session, &directory, owns_status, end_reason)
             .await;
         outcome
     }
@@ -296,6 +301,35 @@ impl Runtime {
         let info = Runtime::parse_session(info_value)?;
         let directory = info.location.directory.clone();
         let mut turn = self.resolve_turn(&info, &directory)?;
+        let policy = self
+            .resolve_session_policy_context(
+                session,
+                &info,
+                &turn.agent_id,
+                &turn.session_rules,
+                None,
+            )
+            .await?;
+        let was_heavy = turn.heavy_mode;
+        let root_restricted = policy.root_restricted;
+        turn.heavy_mode = turn.agent_id == "heavy"
+            || (policy.is_primary_session && policy.flags.heavy.primary && !root_restricted);
+        if !turn.tools_built || policy.flags != turn.flags || was_heavy != turn.heavy_mode {
+            turn.flags = policy.flags;
+            let (registry, tools, tool_names) =
+                self.build_session_tools(&info, &turn.agent_id, &turn.session_rules, policy.flags);
+            turn.registry = registry;
+            turn.tools = tools;
+            turn.tool_names = tool_names;
+            turn.tools_built = true;
+        }
+        if root_restricted {
+            turn.tools.retain(|tool| {
+                !super::session::is_root_restricted_tool_for(&tool.name, policy.flags)
+            });
+            turn.tool_names
+                .retain(|name| !super::session::is_root_restricted_tool_for(name, policy.flags));
+        }
         if let Some(handle) = self
             .inner
             .actors
@@ -404,13 +438,19 @@ impl Runtime {
     }
 
     /// Clears the busy state a manual/observer compaction owned.
-    async fn end_compaction_activity(&self, session: &str, directory: &str, owns: bool) {
+    async fn end_compaction_activity(
+        &self,
+        session: &str,
+        directory: &str,
+        owns: bool,
+        outcome: &str,
+    ) {
         if !owns {
             return;
         }
         let store = &self.inner.config.store;
         if let Err(error) = store
-            .mark_session_idle(session, oc_types::now_millis(), "succeeded")
+            .mark_session_idle(session, oc_types::now_millis(), outcome)
             .await
         {
             tracing::warn!(session = %session, error = %error, "could not clear the compaction busy state");
@@ -493,7 +533,15 @@ impl Runtime {
             .session_node(session)
             .await?
             .map_or_else(|| session.to_owned(), |node| node.root_id);
-        let keep_tokens = level.keep_tokens(self.compaction_keep_tokens());
+        let window_cap = trigger_tokens
+            .filter(|t| *t > 0)
+            .or_else(|| {
+                (turn.context_window > 0).then(|| {
+                    tokens::ceiling(turn.context_window, self.compaction_config().ceiling_tokens)
+                })
+            })
+            .unwrap_or(u64::MAX);
+        let keep_tokens = level.keep_tokens_for_window(self.compaction_keep_tokens(), window_cap);
         let keep_id = self.compaction_keep_id(session, keep_tokens).await?;
         let created = oc_types::now_millis();
         let id = MessageId::new();
@@ -844,6 +892,43 @@ impl Runtime {
             );
         }
         let tokens = usage.as_ref().map(super::types::tokens_from_usage);
+        let cost = usage
+            .as_ref()
+            .and_then(|u| u.cost.map(oc_types::serde_helpers::finite_f64));
+        if let Some(ref usage_tokens) = tokens {
+            let cost_val = cost.unwrap_or(0.0);
+            if cost_val > 0.0
+                || usage_tokens.input > 0
+                || usage_tokens.output > 0
+                || usage_tokens.reasoning > 0
+                || usage_tokens.cache.read > 0
+                || usage_tokens.cache.write > 0
+            {
+                self.inner
+                    .config
+                    .store
+                    .add_session_usage(
+                        session,
+                        cost_val,
+                        usage_tokens.input,
+                        usage_tokens.output,
+                        usage_tokens.reasoning,
+                        usage_tokens.cache.read,
+                        usage_tokens.cache.write,
+                    )
+                    .await?;
+                self.emit(
+                    session,
+                    &turn.directory,
+                    SessionUsageUpdated {
+                        session_id: Runtime::session_id(session),
+                        cost: cost_val,
+                        tokens: usage_tokens.clone(),
+                    },
+                )
+                .await?;
+            }
+        }
         self.emit(
             session,
             &turn.directory,
@@ -853,7 +938,7 @@ impl Runtime {
                 model: Some(model_ref.clone()),
                 native: None,
                 text: summary,
-                cost: usage.as_ref().and_then(|usage| usage.cost),
+                cost,
                 tokens,
                 inbox_id: inbox_id.map(|id| MessageId::from_wire(id.to_owned())),
                 trigger: Some(trigger),
@@ -1091,43 +1176,62 @@ impl Runtime {
         let preferred_key = (turn.model_ref.provider_id == model.provider.id)
             .then_some(turn.model_ref.credential_id.as_deref())
             .flatten();
-        let pool = match self
-            .credential_pool_status_for(&model.provider.id, preferred_key, oc_types::now_millis())
-            .await
-        {
-            super::session::CredentialPoolStatus::Ready(keys) => keys,
-            super::session::CredentialPoolStatus::Empty => Vec::new(),
-            super::session::CredentialPoolStatus::AllCooling {
-                kind,
-                retry_after_ms,
-            } => {
-                let error =
-                    super::Runtime::all_cooling_llm_error(&model.provider.id, kind, retry_after_ms);
-                return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
-                    error,
-                    None,
-                    RecordPolicy::KeyOnly,
-                ))));
-            }
-        };
-        let credential = pool.into_iter().next();
-        let api_key = credential.as_ref().map(|entry| entry.secret().to_owned());
-        let request = LlmRequest {
+        let mut request = LlmRequest {
             model: model.clone(),
             system: system.to_vec(),
             messages: messages.to_vec(),
             tools: turn.tools.clone(),
             options: LlmOptions {
-                api_key: api_key.clone(),
-                credential_id: credential
-                    .as_ref()
-                    .and_then(|entry| entry.credential_id.clone())
-                    .or_else(|| preferred_key.map(ToOwned::to_owned)),
+                api_key: None,
+                credential_id: preferred_key.map(ToOwned::to_owned),
                 tool_choice: Some("none".to_owned()),
                 cache_key: Some(session.to_owned()),
                 ..LlmOptions::default()
             },
         };
+        let hook_owns_pool = self
+            .inner
+            .config
+            .client
+            .hook()
+            .is_some_and(|hook| hook.handles(&request));
+        let pool = if hook_owns_pool {
+            Vec::new()
+        } else {
+            match self
+                .credential_pool_status_for(
+                    &model.provider.id,
+                    preferred_key,
+                    oc_types::now_millis(),
+                )
+                .await
+            {
+                super::session::CredentialPoolStatus::Ready(keys) => keys,
+                super::session::CredentialPoolStatus::Empty => Vec::new(),
+                super::session::CredentialPoolStatus::AllCooling {
+                    kind,
+                    retry_after_ms,
+                } => {
+                    let error = super::Runtime::all_cooling_llm_error(
+                        &model.provider.id,
+                        kind,
+                        retry_after_ms,
+                    );
+                    return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                        error,
+                        None,
+                        RecordPolicy::KeyOnly,
+                    ))));
+                }
+            }
+        };
+        let credential = pool.into_iter().next();
+        let api_key = credential.as_ref().map(|entry| entry.secret().to_owned());
+        request.options.api_key = api_key.clone();
+        request.options.credential_id = credential
+            .as_ref()
+            .and_then(|entry| entry.credential_id.clone())
+            .or_else(|| preferred_key.map(ToOwned::to_owned));
         let stream_result = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
@@ -1182,6 +1286,9 @@ impl Runtime {
         };
         let mut shortened = shorten_messages_for_compaction_to_limit(context, max_input_tokens);
         shortened.push(instr);
+        let preferred_key = (turn.model_ref.provider_id == model.provider.id)
+            .then(|| turn.model_ref.credential_id.clone())
+            .flatten();
         let retry = LlmRequest {
             model: model.clone(),
             system: system.to_vec(),
@@ -1189,6 +1296,10 @@ impl Runtime {
             tools: turn.tools.clone(),
             options: LlmOptions {
                 api_key,
+                credential_id: credential
+                    .as_ref()
+                    .and_then(|entry| entry.credential_id.clone())
+                    .or(preferred_key),
                 tool_choice: Some("none".to_owned()),
                 cache_key: Some(session.to_owned()),
                 ..LlmOptions::default()
@@ -2161,23 +2272,37 @@ pub(super) fn shorten_messages_for_compaction_to_limit(
         .collect();
 
     if max_input_tokens > 0 && shortened.len() > 3 {
-        let mut omitted_turns = 0_usize;
-        while shortened.len() > 3 && oc_llm::estimate_messages_tokens(&shortened) > max_input_tokens
-        {
-            let dropped = remove_logical_exchange_at(&mut shortened, 1);
-            omitted_turns = omitted_turns.saturating_add(dropped);
-        }
-        if omitted_turns > 0 {
-            shortened.insert(
-                1,
-                LlmMessage::user(format!(
-                    "[{omitted_turns} earlier conversation message(s) omitted to fit the \
-                     compaction context limit]"
-                )),
-            );
-        }
+        prune_excess_compaction_turns(&mut shortened, max_input_tokens);
     }
     shortened
+}
+
+fn prune_excess_compaction_turns(shortened: &mut Vec<LlmMessage>, max_input_tokens: u64) {
+    // Never unlink `shortened[0]` (e.g. an Assistant ToolCall) from its immediately
+    // following `Role::Tool` results: start evicting after any leading tool replies.
+    let mut drop_at = 1_usize;
+    while drop_at < shortened.len() && shortened[drop_at].role == oc_llm::Role::Tool {
+        drop_at += 1;
+    }
+    let mut omitted_turns = 0_usize;
+    while shortened.len().saturating_sub(drop_at) >= 3
+        && oc_llm::estimate_messages_tokens(shortened) > max_input_tokens
+    {
+        let dropped = remove_logical_exchange_at(shortened, drop_at);
+        if dropped == 0 {
+            break;
+        }
+        omitted_turns = omitted_turns.saturating_add(dropped);
+    }
+    if omitted_turns > 0 {
+        shortened.insert(
+            drop_at,
+            LlmMessage::user(format!(
+                "[{omitted_turns} earlier conversation message(s) omitted to fit the \
+                 compaction context limit]"
+            )),
+        );
+    }
 }
 
 /// Remove one logical conversation exchange starting at `index`, keeping
@@ -2187,7 +2312,6 @@ fn remove_logical_exchange_at(messages: &mut Vec<LlmMessage>, index: usize) -> u
     if index >= messages.len() {
         return 0;
     }
-    let keep_tail = 1usize;
     let first = messages.remove(index);
     let mut removed = 1usize;
     let had_tool_call = first.role == oc_llm::Role::Assistant
@@ -2196,7 +2320,7 @@ fn remove_logical_exchange_at(messages: &mut Vec<LlmMessage>, index: usize) -> u
             .iter()
             .any(|part| matches!(part, oc_llm::ContentPart::ToolCall { .. }));
     if had_tool_call {
-        while index + keep_tail < messages.len() && messages[index].role == oc_llm::Role::Tool {
+        while index < messages.len() && messages[index].role == oc_llm::Role::Tool {
             messages.remove(index);
             removed = removed.saturating_add(1);
         }

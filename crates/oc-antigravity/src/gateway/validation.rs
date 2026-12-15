@@ -11,7 +11,7 @@ use oc_llm::LlmError;
 use serde_json::Value;
 
 use super::SingleAttempt;
-use super::stream::prime_decoder_stream;
+use super::stream::{StreamAccountCtx, prime_decoder_stream};
 
 use std::error::Error as _;
 
@@ -36,9 +36,11 @@ pub(super) async fn try_single_endpoint(
     envelope: &Value,
     family: ModelFamily,
     session_key: &str,
+    model_id: &str,
     creds: &ActiveCredentials,
     style: HeaderStyle,
     header_set: &crate::constants::HeaderSet,
+    tools: &[oc_llm::ToolDef],
 ) -> SingleAttempt {
     let url = format!("{base}/v1internal:streamGenerateContent?alt=sse");
     let mut req_builder = svc
@@ -84,7 +86,20 @@ pub(super) async fn try_single_endpoint(
         };
     }
 
-    prime_decoder_stream(resp, family, session_key.to_owned(), svc.signature_cache()).await
+    prime_decoder_stream(
+        resp,
+        StreamAccountCtx {
+            svc: svc.clone(),
+            account_hash: creds.account_hash.clone(),
+            family,
+            style,
+            model_id: model_id.to_owned(),
+        },
+        session_key.to_owned(),
+        svc.signature_cache(),
+        tools,
+    )
+    .await
 }
 
 enum ResponseCheck {
@@ -199,6 +214,10 @@ fn is_account_suspended_or_tos_body(body: &str) -> bool {
         || lower.contains("account_disabled")
 }
 
+fn is_safe_https_url(raw: &str) -> bool {
+    raw.trim().starts_with("https://")
+}
+
 fn extract_validation_url(body: &str) -> Option<String> {
     if let Ok(json) = serde_json::from_str::<Value>(body)
         && let Some(details) = json.pointer("/error/details").and_then(Value::as_array)
@@ -208,12 +227,17 @@ fn extract_validation_url(body: &str) -> Option<String> {
                 .get("metadata")
                 .and_then(|m| m.get("validation_url"))
                 .and_then(Value::as_str)
+                .filter(|u| is_safe_https_url(u))
             {
                 return Some(url.to_owned());
             }
             if let Some(links) = detail.get("links").and_then(Value::as_array) {
                 for link in links {
-                    if let Some(url) = link.get("url").and_then(Value::as_str) {
+                    if let Some(url) = link
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|u| is_safe_https_url(u))
+                    {
                         return Some(url.to_owned());
                     }
                 }

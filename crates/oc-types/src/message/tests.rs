@@ -170,3 +170,47 @@ fn location_switched_uses_camel_case_ids() {
     });
     round_trip::<Message>(fixture);
 }
+
+#[test]
+fn running_tool_state_always_serializes_metadata_object_and_tolerates_absent() {
+    let state = ToolState::Running {
+        input: Map::new(),
+        metadata: None,
+    };
+    let val = serde_json::to_value(&state).unwrap();
+    assert_eq!(val["metadata"], serde_json::json!({}));
+
+    let parsed: ToolState =
+        serde_json::from_value(serde_json::json!({"status": "running", "input": {}})).unwrap();
+    assert_eq!(parsed, state);
+}
+
+#[test]
+fn assistant_non_finite_cost_is_omitted_not_null() {
+    let msg = AssistantMessage {
+        id: crate::id::MessageId::from_wire("msg_0123456789abABCDEFGHIJKLMN"),
+        metadata: None,
+        time: AssistantTime {
+            created: 1,
+            streamed: None,
+            completed: None,
+        },
+        agent: "engineer".to_owned(),
+        model: crate::session::ModelRef::new("anthropic", "claude-sonnet-4"),
+        content: Vec::new(),
+        snapshot: None,
+        finish: None,
+        raw_finish: None,
+        native: None,
+        cost: Some(f64::NAN),
+        tokens: None,
+        error: None,
+        retry: None,
+    };
+    let text = serde_json::to_string(&msg).unwrap();
+    assert!(!text.contains("null"), "unexpected null in {text}");
+    assert!(
+        !text.contains("cost"),
+        "non-finite cost must be omitted: {text}"
+    );
+}

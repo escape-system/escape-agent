@@ -12,8 +12,8 @@ use self::core::{
     MEMORY_FTS, PROJECT_ARCHIVED, SCHEDULE, SNAPSHOT,
 };
 use self::extensions::{
-    CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, JOB,
-    MESSAGE_ASSISTANT_TIME_IDX, SESSION_IDLE_REASON,
+    CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, GOAL_WAIT_STARTED,
+    GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, SESSION_IDLE_REASON,
 };
 use self::wire::WIRE;
 
@@ -105,5 +105,15 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         id: "0016_job",
         sql: JOB,
         column_guard: None,
+    },
+    Migration {
+        id: "0017_goal_wait_started",
+        sql: GOAL_WAIT_STARTED,
+        column_guard: Some(("goal", "wait_started_ms")),
+    },
+    Migration {
+        id: "0018_goal_wait_until",
+        sql: GOAL_WAIT_UNTIL,
+        column_guard: Some(("goal", "wait_until_ms")),
     },
 ];

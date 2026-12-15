@@ -114,8 +114,14 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
             .to_owned(),
     );
     organizer.system = Some(PROMPT_ORGANIZER.to_owned());
-    for action in ["question", "edit", "write", "patch", "shell", "bash"] {
+    for action in [
+        "question", "edit", "write", "patch", "shell", "bash", "job", "lane",
+    ] {
         organizer.permissions.push(deny(action, "*"));
+    }
+    for action in ["status", "wait"] {
+        organizer.permissions.push(allow("job", action));
+        organizer.permissions.push(allow("lane", action));
     }
 
     let mut foreman = AgentState::new("foreman", "Foreman", "subagent");

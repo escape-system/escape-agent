@@ -179,7 +179,7 @@ pub enum SessionOutcome {
 }
 
 /// `Session.Revert`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRevert {
     #[serde(rename = "messageID")]
@@ -228,6 +228,7 @@ pub struct SessionInfo {
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    #[serde(serialize_with = "crate::serde_helpers::serialize_finite_f64")]
     pub cost: f64,
     pub tokens: Tokens,
     #[serde(

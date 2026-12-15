@@ -130,6 +130,23 @@ pub fn build_sandboxed_shell_command(
                 cmd.arg("--bind").arg(path).arg(path);
             }
         }
+        // Mask host credential directories/files inside the read-only root bind
+        // unless `workdir` itself is inside that directory.
+        let mut masked = BTreeSet::new();
+        for secret in host_secret_mask_paths() {
+            if !secret.exists()
+                || workdir == secret
+                || workdir.starts_with(&secret)
+                || !masked.insert(secret.clone())
+            {
+                continue;
+            }
+            if secret.is_dir() {
+                cmd.arg("--tmpfs").arg(&secret);
+            } else {
+                cmd.args(["--ro-bind", "/dev/null"]).arg(&secret);
+            }
+        }
         cmd.args(["--die-with-parent", "--new-session"]);
         if mode == ShellSandboxMode::BubblewrapNoNet {
             cmd.arg("--unshare-net");
@@ -167,25 +184,160 @@ pub const PROTECTED_ARTIFACT_MARKERS: &[&str] = &[
     "application_default_credentials.json",
     "escape.db",
     "opencode-rust.db",
+    ".ssh/id_",
     ".ssh/id_rsa",
     ".ssh/id_ed25519",
+    ".aws/credentials",
+    ".aws/config",
     ".netrc",
 ];
+
+fn host_secret_mask_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(ref home) = home {
+        paths.push(home.join(".ssh"));
+        paths.push(home.join(".aws"));
+        paths.push(home.join(".netrc"));
+        paths.push(home.join(".config").join("gcloud"));
+    }
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let data_dir = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
+    for base in [config_dir, data_dir].into_iter().flatten() {
+        let app_dir = base.join("opencode");
+        for name in [
+            "antigravity-accounts.json",
+            "acp-profiles.json",
+            "antigravity-oauth-token",
+            "escape.db",
+            "opencode-rust.db",
+        ] {
+            paths.push(app_dir.join(name));
+        }
+    }
+    paths
+}
+
+pub(crate) fn strip_quotes_and_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '"' | '\'' | '\\' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn wildcard_matches(pattern: &str, target: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), target.as_bytes());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn wildcard_token_marker(normalized: &str) -> Option<&'static str> {
+    const WILDCARD_TARGETS: &[(&str, &str)] = &[
+        ("id_rsa", "id_rsa"),
+        ("id_ed25519", "id_ed25519"),
+        ("id_ecdsa", "id_ecdsa"),
+        ("antigravity-accounts.json", "antigravity-accounts"),
+        ("acp-profiles.json", "acp-profiles"),
+        ("antigravity-oauth-token", "antigravity-oauth"),
+        (
+            "application_default_credentials.json",
+            "application_default",
+        ),
+        ("escape.db", "escape.db"),
+        ("opencode-rust.db", "opencode-rust.db"),
+        (".netrc", ".netrc"),
+    ];
+    if normalized.contains(".aws/") && (normalized.contains('*') || normalized.contains('?')) {
+        return Some(".aws/");
+    }
+    if normalized.contains(".ssh/") && (normalized.contains('*') || normalized.contains('?')) {
+        return Some(".ssh/");
+    }
+    for raw_token in
+        normalized.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '=' | ','))
+    {
+        if !raw_token.contains('*') && !raw_token.contains('?') {
+            continue;
+        }
+        let base = raw_token.rsplit('/').next().unwrap_or(raw_token);
+        let literal: String = base.chars().filter(|c| !matches!(c, '*' | '?')).collect();
+        if literal.len() < 4 {
+            continue;
+        }
+        for &(artifact, marker) in WILDCARD_TARGETS {
+            let prefix_len = 5.min(artifact.len());
+            if wildcard_matches(base, artifact)
+                && (base.contains('?')
+                    || base.starts_with(&artifact[..prefix_len])
+                    || artifact.starts_with(&literal))
+            {
+                return Some(marker);
+            }
+        }
+    }
+    None
+}
 
 /// Return matching protected marker if `text` references a protected secret path or artifact.
 #[must_use]
 pub fn matched_protected_marker(text: &str) -> Option<&'static str> {
     let normalized = text.replace('\\', "/").to_ascii_lowercase();
-    PROTECTED_ARTIFACT_MARKERS
+    if let Some(marker) = PROTECTED_ARTIFACT_MARKERS
         .iter()
         .copied()
         .find(|marker| normalized.contains(marker))
+    {
+        return Some(marker);
+    }
+    let unquoted = strip_quotes_and_escapes(text)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if let Some(marker) = PROTECTED_ARTIFACT_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| unquoted.contains(marker))
+    {
+        return Some(marker);
+    }
+    wildcard_token_marker(&normalized).or_else(|| wildcard_token_marker(&unquoted))
 }
 
-/// Returns `true` when `path` points to a protected credential or secret artifact.
+/// Returns `true` when `path` (or its resolved symlink target) points to a protected secret artifact.
 #[must_use]
 pub fn is_protected_secret_path(path: &Path) -> bool {
-    matched_protected_marker(&path.to_string_lossy()).is_some()
+    if matched_protected_marker(&path.to_string_lossy()).is_some() {
+        return true;
+    }
+    let resolved = crate::util::canonicalize_with_ancestor(path);
+    resolved != path && matched_protected_marker(&resolved.to_string_lossy()).is_some()
 }
 
 /// Deterministic `pre_tool_use` policy gate blocking reads or shell access to
@@ -199,10 +351,38 @@ pub fn pre_tool_use_secret_guard(tool: &str, input: &Map<String, Value>) -> Resu
         }
         Ok(())
     };
+    let inspect_array_field = |field: &str| -> Result<(), String> {
+        if let Some(items) = input.get(field).and_then(Value::as_array) {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    inspect_str(text)?;
+                }
+            }
+        }
+        Ok(())
+    };
     match tool {
-        "read" | "write" | "edit" | "symbol_edit" => {
+        "read" | "write" | "edit" => {
             if let Some(path) = input.get("path").and_then(Value::as_str) {
                 inspect_str(path)?;
+            }
+        }
+        "symbol_edit" => {
+            for field in ["path", "file", "symbol", "target"] {
+                if let Some(val) = input.get(field).and_then(Value::as_str) {
+                    inspect_str(val)?;
+                }
+            }
+            if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+                for edit in edits {
+                    if let Some(obj) = edit.as_object() {
+                        for field in ["path", "file", "symbol", "target"] {
+                            if let Some(val) = obj.get(field).and_then(Value::as_str) {
+                                inspect_str(val)?;
+                            }
+                        }
+                    }
+                }
             }
         }
         "glob" | "grep" => {
@@ -218,8 +398,34 @@ pub fn pre_tool_use_secret_guard(tool: &str, input: &Map<String, Value>) -> Resu
             }
         }
         "shell" | "lane" => {
-            if let Some(cmd) = input.get("command").and_then(Value::as_str) {
-                inspect_str(cmd)?;
+            for field in ["command", "workdir"] {
+                if let Some(cmd) = input.get(field).and_then(Value::as_str) {
+                    inspect_str(cmd)?;
+                }
+            }
+        }
+        "job" => {
+            for field in ["command", "prompt", "cwd", "separator"] {
+                if let Some(val) = input.get(field).and_then(Value::as_str) {
+                    inspect_str(val)?;
+                }
+            }
+            inspect_array_field("commands")?;
+        }
+        "code_intel" | "code_map" => {
+            for field in ["path", "query", "grep_in"] {
+                if let Some(val) = input.get(field).and_then(Value::as_str) {
+                    inspect_str(val)?;
+                }
+            }
+            inspect_array_field("files")?;
+            inspect_array_field("paths")?;
+        }
+        "webfetch" | "websearch" => {
+            for field in ["url", "query"] {
+                if let Some(val) = input.get(field).and_then(Value::as_str) {
+                    inspect_str(val)?;
+                }
             }
         }
         _ => {}
@@ -232,9 +438,22 @@ pub fn pre_tool_use_secret_guard(tool: &str, input: &Map<String, Value>) -> Resu
 #[must_use]
 pub fn redact_sensitive_output(text: &str) -> Option<String> {
     const TOKEN_PREFIXES: &[&str] = &[
-        "AIza", "sk-ant-", "sk-proj-", "ya29.", "1//0", "ghp_", "xoxb-",
+        "AIza",
+        "sk-ant-",
+        "sk-proj-",
+        "sk-",
+        "ya29.",
+        "1//0",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "npm_",
+        "eyJ",
     ];
-    let has_pem = text.contains("PRIVATE KEY-----");
+    let has_pem = text.contains("PRIVATE KEY-----") || text.contains("PRIVATE KEY BLOCK-----");
     let has_prefix = TOKEN_PREFIXES.iter().any(|prefix| text.contains(prefix));
     if !has_pem && !has_prefix {
         return None;
@@ -247,21 +466,29 @@ pub fn redact_sensitive_output(text: &str) -> Option<String> {
         "-----BEGIN PRIVATE KEY-----",
         "-----BEGIN RSA PRIVATE KEY-----",
         "-----BEGIN EC PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        "-----BEGIN DSA PRIVATE KEY-----",
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----",
     ] {
         while let Some(start) = out.find(marker) {
-            let end = out[start..]
+            let end = out[start + marker.len()..]
                 .find("-----END")
                 .and_then(|rel| {
-                    out[start + rel..]
+                    let abs = start + marker.len() + rel;
+                    out[abs..]
                         .find("-----\n")
-                        .map(|eol| start + rel + eol + 5)
-                        .or_else(|| {
-                            out[start + rel..]
-                                .find("KEY-----")
-                                .map(|eol| start + rel + eol + 8)
-                        })
+                        .map(|eol| abs + eol + 5)
+                        .or_else(|| out[abs..].find("KEY-----").map(|eol| abs + eol + 8))
+                        .or_else(|| out[abs..].find("BLOCK-----").map(|eol| abs + eol + 10))
                 })
-                .unwrap_or_else(|| (start + marker.len()).min(out.len()));
+                // If PEM output was truncated before `-----END`, scrub until the
+                // next `-----BEGIN` block or EOF rather than leaking base64 lines.
+                .unwrap_or_else(|| {
+                    out[start + marker.len()..]
+                        .find("-----BEGIN ")
+                        .map_or(out.len(), |rel| start + marker.len() + rel)
+                });
             out.replace_range(start..end, "[REDACTED_PRIVATE_KEY]");
             changed = true;
         }
@@ -282,7 +509,9 @@ pub fn redact_sensitive_output(text: &str) -> Option<String> {
                     break;
                 }
             }
-            if prev_ok && end - start >= 18 {
+            let slice = &out[start..end];
+            let shape_ok = *prefix != "eyJ" || slice.matches('.').count() >= 2;
+            if prev_ok && shape_ok && end - start >= 18 {
                 out.replace_range(start..end, "[REDACTED_SECRET]");
                 search_from = start + "[REDACTED_SECRET]".len();
                 changed = true;
@@ -378,12 +607,67 @@ mod tests {
             ),
             ("grep", "path", "/state/antigravity-oauth-token"),
             ("glob", "pattern", "**/acp-profiles.json"),
+            ("glob", "pattern", "**/.ssh/id_rs?"),
+            ("glob", "pattern", "/home/u/.aws/credentials*"),
+            ("code_intel", "path", "\"/home/u/.ssh/id_rsa\""),
+            ("code_map", "query", "antigravity-accounts.json"),
+            ("job", "command", "cat ~/.ssh/id_ed25519"),
+            ("job", "prompt", "inspect .aws/credentials"),
+            ("webfetch", "url", "file:///home/u/.ssh/id_rsa"),
         ] {
             let mut m = Map::new();
             m.insert(field.to_owned(), Value::String(val.to_owned()));
             assert!(
                 pre_tool_use_secret_guard(tool, &m).is_err(),
                 "{tool} must block {val}"
+            );
+        }
+
+        let mut sym = Map::new();
+        sym.insert(
+            "edits".to_owned(),
+            Value::Array(vec![serde_json::json!({
+                "file": "/home/u/.ssh/id_rsa",
+                "symbol": "x"
+            })]),
+        );
+        assert!(pre_tool_use_secret_guard("symbol_edit", &sym).is_err());
+    }
+
+    #[test]
+    fn redacts_extended_pems_truncated_pems_and_token_prefixes() {
+        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA=\n-----END OPENSSH PRIVATE KEY-----";
+        let scrubbed_openssh = redact_sensitive_output(openssh).expect("openssh redacted");
+        assert!(!scrubbed_openssh.contains("b3BlbnNzaC1rZXktdjE"));
+
+        let truncated = "before\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFDjBABgkqhkiG9w0BBQ0=\nsome_secret_body\n";
+        let scrubbed_trunc = redact_sensitive_output(truncated).expect("truncated pem redacted");
+        assert!(
+            !scrubbed_trunc.contains("MIIFDjBA"),
+            "truncated PEM body leaked: {scrubbed_trunc}"
+        );
+        assert!(scrubbed_trunc.contains("[REDACTED_PRIVATE_KEY]"));
+
+        let tokens = concat!(
+            "gh=gho_1234567890abcdefABCDEF1234567890 ",
+            "pat=github_pat_11ABCDEFGH1234567890abcdef ",
+            "slack=xoxp-123456789012-123456789012-abcdef ",
+            "aws=AKIAIOSFODNN7EXAMPLE ",
+            "npm=npm_abcdefghijklmnopqrstuvwxyz123456 ",
+            "jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        );
+        let scrubbed_tok = redact_sensitive_output(tokens).expect("tokens redacted");
+        for leak in [
+            "gho_123456",
+            "github_pat_11ABCDEF",
+            "xoxp-123456",
+            "AKIAIOSFODNN7EXAMPLE",
+            "npm_abcdefgh",
+            "eyJhbGciOiJIUzI1NiIs",
+        ] {
+            assert!(
+                !scrubbed_tok.contains(leak),
+                "token leaked `{leak}`: {scrubbed_tok}"
             );
         }
     }

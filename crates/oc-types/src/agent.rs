@@ -18,7 +18,7 @@ pub enum AgentMode {
 }
 
 /// `Provider.Request`: per-agent provider overrides.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProviderRequest {
     #[serde(default)]
     pub settings: Map<String, Value>,
@@ -29,7 +29,7 @@ pub struct ProviderRequest {
 }
 
 /// Exact wire `Agent.Info`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentInfo {
     pub id: String,

@@ -174,4 +174,26 @@ fn compaction_level_parses_unified_slash_commands_and_grades() {
     assert_eq!(note_only.level, CompactionLevel::Standard);
     assert!(!note_only.explicit_level);
     assert_eq!(note_only.note.as_deref(), Some("focus on failing test"));
+
+    // English words like `clean`, `reset`, `high` followed by a note must stay notes.
+    for phrase in [
+        "/compact clean up old tool errors",
+        "/compact reset focus to auth bug",
+        "/compact high priority items only",
+    ] {
+        let parsed = CompactionLevel::parse_slash_invocation(phrase).expect("phrase match");
+        assert_eq!(parsed.level, CompactionLevel::Standard, "{phrase}");
+        assert!(!parsed.explicit_level, "{phrase}");
+        assert!(parsed.note.is_some(), "{phrase}");
+    }
+    // Standalone alias without trailing words still activates the grade.
+    let solo_clean = CompactionLevel::parse_slash_invocation("/compact clean").expect("solo clean");
+    assert_eq!(solo_clean.level, CompactionLevel::Full);
+    assert!(solo_clean.explicit_level);
+    assert_eq!(solo_clean.note, None);
+
+    assert_eq!(
+        CompactionLevel::Light.keep_tokens_for_window(15_000, 8_000),
+        8_000
+    );
 }

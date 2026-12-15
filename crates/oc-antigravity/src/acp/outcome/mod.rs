@@ -96,6 +96,16 @@ struct LastStep {
 }
 
 impl PromptOutcomeBaseline {
+    /// Async wrapper for [`Self::capture`] executing SQLite/fs work off the Tokio runtime.
+    pub async fn capture_async(profile_dir: PathBuf, session_id: String) -> Self {
+        tokio::task::spawn_blocking(move || Self::capture(&profile_dir, &session_id))
+            .await
+            .unwrap_or(Self {
+                db_path: None,
+                before_idx: -1,
+            })
+    }
+
     /// Captures current `max(idx)` for `session_id` without following symlinks.
     #[must_use]
     pub fn capture(profile_dir: &Path, session_id: &str) -> Self {
@@ -108,6 +118,23 @@ impl PromptOutcomeBaseline {
             db_path,
             before_idx,
         }
+    }
+
+    /// Async wrapper for [`Self::classify`] executing SQLite reads off the Tokio runtime.
+    pub async fn classify_async(
+        &self,
+        stop_reason: &str,
+        now_epoch_ms: Option<i64>,
+    ) -> Option<TurnOutcomeClassification> {
+        let cloned = Self {
+            db_path: self.db_path.clone(),
+            before_idx: self.before_idx,
+        };
+        let reason = stop_reason.to_owned();
+        tokio::task::spawn_blocking(move || cloned.classify(&reason, now_epoch_ms))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Evaluates turn outcome after `session/prompt` returns `stop_reason`.

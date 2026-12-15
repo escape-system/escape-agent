@@ -43,11 +43,6 @@ impl ObserverEngine {
                 snapshot.known_ids.push(id.clone());
             }
         }
-        for ev in &snapshot.evidence {
-            if !snapshot.known_ids.contains(ev) {
-                snapshot.known_ids.push(ev.clone());
-            }
-        }
         for strip in self.registry.recent(root_id, 32) {
             if !snapshot.known_ids.contains(&strip.tool_call_id) {
                 snapshot.known_ids.push(strip.tool_call_id);
@@ -120,11 +115,6 @@ impl ObserverEngine {
         }
         let mut snapshot = goal.clone();
         let mut known = snapshot.known_ids.clone();
-        for ev in &snapshot.evidence {
-            if !known.contains(ev) {
-                known.push(ev.clone());
-            }
-        }
         for strip in self.registry.recent(root_id, 32) {
             if !known.contains(&strip.tool_call_id) {
                 known.push(strip.tool_call_id);

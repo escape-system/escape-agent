@@ -73,6 +73,15 @@ fn sync_link(link: &Path, target: &Path, is_dir: bool) {
             if std::fs::remove_dir(link).is_err() {
                 return;
             }
+        } else if cfg!(windows) && !is_dir && meta.is_file() {
+            let unchanged = std::fs::read(target)
+                .ok()
+                .zip(std::fs::read(link).ok())
+                .is_some_and(|(a, b)| a == b);
+            if unchanged {
+                return;
+            }
+            let _ = std::fs::remove_file(link);
         } else {
             return;
         }
@@ -210,52 +219,52 @@ pub async fn wait_for_profile_mcp_servers(profile_dir: &Path, log_file: &Path, t
     if names.is_empty() {
         return;
     }
-    let Some(port) = parse_language_server_port(log_file) else {
-        return;
-    };
     let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(2))
         .build()
     else {
         return;
     };
-    let url = format!(
-        "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates"
-    );
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if let Ok(resp) = client
-            .post(&url)
-            .header("Connect-Protocol-Version", "1")
-            .header("Content-Type", "application/json")
-            .body("{}")
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(body) = resp.json::<Value>().await
-        {
-            let ready_set: BTreeSet<String> = body
-                .get("states")
-                .and_then(Value::as_array)
-                .map(|states| {
-                    states
-                        .iter()
-                        .filter_map(|entry| {
-                            let status = entry.get("status").and_then(Value::as_str)?;
-                            if !MCP_SERVER_READY_STATUSES.contains(&status) {
-                                return None;
-                            }
-                            entry
-                                .pointer("/spec/serverName")
-                                .and_then(Value::as_str)
-                                .map(ToOwned::to_owned)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if names.iter().all(|name| ready_set.contains(name)) {
-                return;
+        if let Some(port) = parse_language_server_port(log_file) {
+            let url = format!(
+                "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates"
+            );
+            if let Ok(resp) = client
+                .post(&url)
+                .header("Connect-Protocol-Version", "1")
+                .header("Content-Type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(body) = resp.json::<Value>().await
+            {
+                let ready_set: BTreeSet<String> = body
+                    .get("states")
+                    .and_then(Value::as_array)
+                    .map(|states| {
+                        states
+                            .iter()
+                            .filter_map(|entry| {
+                                let status = entry.get("status").and_then(Value::as_str)?;
+                                if !MCP_SERVER_READY_STATUSES.contains(&status) {
+                                    return None;
+                                }
+                                entry
+                                    .pointer("/spec/serverName")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if names.iter().all(|name| ready_set.contains(name)) {
+                    return;
+                }
             }
         }
         if tokio::time::Instant::now() >= deadline {

@@ -27,7 +27,7 @@ use crate::{ToolContext, ToolError, ToolResult};
 use ops::{native_markdown_recall, native_pattern_search};
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn run_cli_op(
+pub(super) async fn try_cli_op(
     ctx: &ToolContext,
     root: &Path,
     binary: &Path,
@@ -36,7 +36,7 @@ pub(super) async fn run_cli_op(
     max_tokens: usize,
     precision: PrecisionMode,
     mut metadata: Value,
-) -> Result<ToolResult, ToolError> {
+) -> Result<Result<ToolResult, (String, Option<String>)>, ToolError> {
     let scip = scip_for_mode(root, precision);
     let mut full_args = args;
     if let Some(scip_path) = scip.as_ref() {
@@ -55,15 +55,37 @@ pub(super) async fn run_cli_op(
             if let Some(err) = trimmed_stderr(&run.stderr) {
                 metadata["ripwire_stderr"] = json!(err);
             }
-            Ok(ToolResult::text(out).with_metadata(metadata))
+            Ok(Ok(ToolResult::text(out).with_metadata(metadata)))
         }
         Err(RipwireFailure::Timeout { timeout }) => Err(timeout_error(op, timeout)),
-        Err(RipwireFailure::Spawn { message }) => Err(ToolError::new(message)),
-        Err(RipwireFailure::Exit { code, stderr }) => Err(ToolError::new(format!(
-            "ripwire {op} failed ({}): {}",
-            code.map_or_else(|| "signal".to_string(), |c| c.to_string()),
-            trimmed_stderr(&stderr).unwrap_or_default()
+        Err(RipwireFailure::Spawn { message }) => Ok(Err((message, None))),
+        Err(RipwireFailure::Exit { code, stderr }) => Ok(Err((
+            format!(
+                "ripwire {op} failed ({})",
+                code.map_or_else(|| "signal".to_string(), |c| c.to_string())
+            ),
+            trimmed_stderr(&stderr),
         ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_cli_op(
+    ctx: &ToolContext,
+    root: &Path,
+    binary: &Path,
+    op: &str,
+    args: Vec<OsString>,
+    max_tokens: usize,
+    precision: PrecisionMode,
+    metadata: Value,
+) -> Result<ToolResult, ToolError> {
+    match try_cli_op(ctx, root, binary, op, args, max_tokens, precision, metadata).await? {
+        Ok(res) => Ok(res),
+        Err((msg, stderr)) => Err(ToolError::new(match stderr {
+            Some(err) => format!("{msg}: {err}"),
+            None => msg,
+        })),
     }
 }
 
@@ -92,6 +114,7 @@ impl CodeMapTool {
             return Ok(ToolResult::text(text).with_metadata(meta));
         }
 
+        let (mut failure, mut stderr) = attempt_failure_info(attempt.as_ref());
         if let Some(binary) = find_ripwire_binary() {
             let args = vec![
                 OsString::from(root.as_os_str()),
@@ -104,7 +127,7 @@ impl CodeMapTool {
                 "transport": "cli",
                 "query": query,
             });
-            if let Ok(res) = run_cli_op(
+            match try_cli_op(
                 ctx,
                 &root,
                 &binary,
@@ -114,14 +137,24 @@ impl CodeMapTool {
                 PrecisionMode::Fast,
                 meta,
             )
-            .await
+            .await?
             {
-                return Ok(res);
+                Ok(res) => return Ok(res),
+                Err((f, e)) => {
+                    failure = Some(f);
+                    stderr = e.or(stderr);
+                }
             }
         }
 
-        let (failure, stderr) = attempt_failure_info(attempt.as_ref());
-        let (mut text, hits) = native_markdown_recall(ctx, target_path, query, max_tokens, limit);
+        let ctx_owned = ctx.clone();
+        let target_owned = target_path.to_path_buf();
+        let query_owned = query.to_owned();
+        let (mut text, hits) = tokio::task::spawn_blocking(move || {
+            native_markdown_recall(&ctx_owned, &target_owned, &query_owned, max_tokens, limit)
+        })
+        .await
+        .map_err(|e| ToolError::new(format!("Recall task failed: {e}")))??;
         let mut metadata = json!({ "operation": "recall", "engine": "native", "hits": hits });
         add_fallback_metadata(
             &mut text,
@@ -133,7 +166,7 @@ impl CodeMapTool {
         Ok(ToolResult::text(text).with_metadata(metadata))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(in crate::code_map) async fn execute_pattern(
         ctx: &ToolContext,
         target_path: &Path,
@@ -149,6 +182,8 @@ impl CodeMapTool {
         let rel_scope = relative_scope(&root, target_path);
         let trimmed = query.trim();
 
+        let mut cli_failure: Option<String> = None;
+        let mut cli_stderr: Option<String> = None;
         if let Some(binary) = find_ripwire_binary() {
             // `ripwire` only accepts `--in=DIR` alongside `--rank-by=churn-decay`;
             // pattern/grep/regex/match scope directly via the positional target path.
@@ -199,7 +234,7 @@ impl CodeMapTool {
                 "transport": "cli",
                 "query": trimmed,
             });
-            return run_cli_op(
+            match try_cli_op(
                 ctx,
                 &root,
                 &binary,
@@ -209,18 +244,54 @@ impl CodeMapTool {
                 PrecisionMode::Fast,
                 meta,
             )
-            .await;
+            .await?
+            {
+                Ok(res) => return Ok(res),
+                Err((f, e)) => {
+                    cli_failure = Some(f);
+                    cli_stderr = e;
+                }
+            }
         }
 
         let needle = trimmed
             .strip_prefix("regex:")
             .or_else(|| trimmed.strip_prefix("grep:"))
-            .unwrap_or(trimmed);
+            .or_else(|| trimmed.strip_prefix("match:"))
+            .unwrap_or(trimmed)
+            .trim()
+            .to_owned();
         let is_regex = trimmed.starts_with("regex:");
-        let (mut text, hits) =
-            native_pattern_search(ctx, target_path, needle, and_lit, not_lit, is_regex, limit)?;
+        let is_sexp = trimmed.starts_with("match:");
+        let ctx_owned = ctx.clone();
+        let target_owned = target_path.to_path_buf();
+        let and_owned = and_lit.map(str::to_owned);
+        let not_owned = not_lit.map(str::to_owned);
+        let grep_in_owned = grep_in.map(str::to_owned);
+        let (mut text, hits) = tokio::task::spawn_blocking(move || {
+            native_pattern_search(
+                &ctx_owned,
+                &target_owned,
+                &needle,
+                and_owned.as_deref(),
+                not_owned.as_deref(),
+                grep_in_owned.as_deref(),
+                context_lines.unwrap_or(0),
+                is_regex,
+                is_sexp,
+                limit,
+            )
+        })
+        .await
+        .map_err(|e| ToolError::new(format!("Pattern search task failed: {e}")))??;
         let mut metadata = json!({ "operation": "pattern", "engine": "native", "hits": hits });
-        add_fallback_metadata(&mut text, &mut metadata, true, None, None);
+        add_fallback_metadata(
+            &mut text,
+            &mut metadata,
+            find_ripwire_binary().is_none(),
+            cli_failure,
+            cli_stderr,
+        );
         Ok(ToolResult::text(text).with_metadata(metadata))
     }
 
@@ -232,6 +303,8 @@ impl CodeMapTool {
         precision: PrecisionMode,
     ) -> Result<ToolResult, ToolError> {
         let root = tree_root_for(ctx, target_path);
+        let mut cli_failure: Option<String> = None;
+        let mut cli_stderr: Option<String> = None;
         if let Some(binary) = find_ripwire_binary() {
             let args = vec![
                 OsString::from(root.as_os_str()),
@@ -244,7 +317,7 @@ impl CodeMapTool {
                 "transport": "cli",
                 "symbol": symbol,
             });
-            return run_cli_op(
+            match try_cli_op(
                 ctx,
                 &root,
                 &binary,
@@ -254,22 +327,37 @@ impl CodeMapTool {
                 precision,
                 meta,
             )
-            .await;
+            .await?
+            {
+                Ok(res) => return Ok(res),
+                Err((f, e)) => {
+                    cli_failure = Some(f);
+                    cli_stderr = e;
+                }
+            }
         }
         let refs =
             CodeMapTool::execute_references(ctx, target_path, symbol, limit, precision).await?;
         let impact =
             CodeMapTool::execute_impact(ctx, target_path, symbol, limit, precision).await?;
-        let text = format!(
+        let mut text = format!(
             "Safe-delete check for `{symbol}` (native fallback):\n{}\n\n{}",
             refs.output.unwrap_or_default(),
             impact.output.unwrap_or_default()
         );
-        Ok(ToolResult::text(text).with_metadata(json!({
+        let mut metadata = json!({
             "operation": "safe_delete",
             "engine": "native",
             "symbol": symbol,
-        })))
+        });
+        add_fallback_metadata(
+            &mut text,
+            &mut metadata,
+            find_ripwire_binary().is_none(),
+            cli_failure,
+            cli_stderr,
+        );
+        Ok(ToolResult::text(text).with_metadata(metadata))
     }
 
     pub(in crate::code_map) async fn execute_pr_context(
@@ -281,6 +369,8 @@ impl CodeMapTool {
         precision: PrecisionMode,
     ) -> Result<ToolResult, ToolError> {
         let root = tree_root_for(ctx, target_path);
+        let mut cli_failure: Option<String> = None;
+        let mut cli_stderr: Option<String> = None;
         if let Some(binary) = find_ripwire_binary() {
             let flag = match base_ref.map(str::trim).filter(|s| !s.is_empty()) {
                 Some(r) => format!("--pr-context={r}"),
@@ -294,7 +384,7 @@ impl CodeMapTool {
             ];
             let meta =
                 json!({ "operation": "pr_context", "engine": "ripwire", "transport": "cli" });
-            return run_cli_op(
+            match try_cli_op(
                 ctx,
                 &root,
                 &binary,
@@ -304,22 +394,40 @@ impl CodeMapTool {
                 precision,
                 meta,
             )
-            .await;
+            .await?
+            {
+                Ok(res) => return Ok(res),
+                Err((f, e)) => {
+                    cli_failure = Some(f);
+                    cli_stderr = e;
+                }
+            }
         }
         let csv = detect_git_changed_csv(&root).await;
-        let (text, count) = if csv.trim().is_empty() {
+        let (raw_text, count) = if csv.trim().is_empty() {
             ("No git working-tree changes found.".to_owned(), 0)
         } else {
-            native_affected(ctx, target_path, &csv, limit)?
+            let ctx_owned = ctx.clone();
+            let target_owned = target_path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                native_affected(&ctx_owned, &target_owned, &csv, limit)
+            })
+            .await
+            .map_err(|e| ToolError::new(format!("PR context task failed: {e}")))??
         };
-        Ok(
-            ToolResult::text(format!("PR context (native fallback):\n{text}")).with_metadata(
-                json!({
-                    "operation": "pr_context",
-                    "engine": "native",
-                    "affected_tests": count,
-                }),
-            ),
-        )
+        let mut text = format!("PR context (native fallback):\n{raw_text}");
+        let mut metadata = json!({
+            "operation": "pr_context",
+            "engine": "native",
+            "affected_tests": count,
+        });
+        add_fallback_metadata(
+            &mut text,
+            &mut metadata,
+            find_ripwire_binary().is_none(),
+            cli_failure,
+            cli_stderr,
+        );
+        Ok(ToolResult::text(text).with_metadata(metadata))
     }
 }

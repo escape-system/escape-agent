@@ -172,6 +172,17 @@ pub async fn credential_create(
         .write()
         .await
         .invalidate(&integration_id);
+    if integration_id == "google"
+        && let Some(svc) = state.antigravity()
+    {
+        let _ = svc.sync_from_store().await;
+        if (body.activate == Some(true)
+            || entry.get("active").and_then(Value::as_bool) == Some(true))
+            && let Some(cred_id) = entry.get("id").and_then(Value::as_str)
+        {
+            svc.select_by_credential_id(cred_id);
+        }
+    }
     Ok(Json(DataEnvelope::new(entry)))
 }
 
@@ -198,6 +209,11 @@ pub async fn credential_update(
         .and_then(Value::as_str)
     {
         state.quota_cache().write().await.invalidate(pid);
+        if pid == "google"
+            && let Some(svc) = state.antigravity()
+        {
+            let _ = svc.sync_from_store().await;
+        }
     }
     Ok(no_content())
 }

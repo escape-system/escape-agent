@@ -25,7 +25,7 @@ pub use types::{
 };
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -35,7 +35,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use super::discovery::{AntigravityRuntime, RuntimeDiscovery, RuntimeVersion};
 use super::error::{AcpError, Result};
 use super::install::{AntigravityInstaller, InstallerConfig};
-use super::normalize::{ReadRepair, UpdateStepsPlanNormalizer, normalize_session_update};
+use super::normalize::{ReadRepair, UpdateStepsPlanNormalizer, normalize_session_update_in_roots};
 use super::process::RuntimeProcess;
 use super::profile::{
     AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, CodeLoginProcess,
@@ -97,11 +97,20 @@ impl AntigravityAcpManager {
         let pool_state = pool::AcpPoolState::load(&config.state_dir, &config.profile_id);
         let profile =
             AntigravityProfile::for_instance(&config.state_dir, &pool_state.active_profile_id);
-        let initial_method = pool_state
+        let (initial_method, initial_gcp_project, initial_gcp_location) = pool_state
             .records
             .iter()
             .find(|r| r.id == pool_state.active_profile_id)
-            .map_or(AntigravityAuthMethod::OAuthPersonal, |r| r.auth_method);
+            .map_or_else(
+                || {
+                    (
+                        AntigravityAuthMethod::OAuthPersonal,
+                        String::new(),
+                        String::new(),
+                    )
+                },
+                |r| (r.auth_method, r.gcp_project.clone(), r.gcp_location.clone()),
+            );
         let initial_usage = pool_state
             .usages
             .get(&pool_state.active_profile_id)
@@ -137,6 +146,8 @@ impl AntigravityAcpManager {
             installer,
             auth_config: RwLock::new(AntigravityAuthConfig {
                 auth_method: initial_method,
+                gcp_project: initial_gcp_project,
+                gcp_location: initial_gcp_location,
                 ..AntigravityAuthConfig::default()
             }),
             live: Mutex::new(None),
@@ -170,19 +181,28 @@ impl AntigravityAcpManager {
 
     /// Configures the local server bridge target passed to spawned `opencode mcp` stdio helpers.
     pub fn set_mcp_bridge(&self, target: AcpMcpBridgeTarget) {
-        *self.mcp_bridge.write().expect("acp mcp bridge lock") = Some(target);
+        *self
+            .mcp_bridge
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target);
     }
 
     /// Current MCP bridge target, if configured by a host server.
     #[must_use]
     pub fn mcp_bridge(&self) -> Option<AcpMcpBridgeTarget> {
-        self.mcp_bridge.read().expect("acp mcp bridge lock").clone()
+        self.mcp_bridge
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Active isolated profile descriptor.
     #[must_use]
     pub fn profile(&self) -> AntigravityProfile {
-        self.profile.read().expect("acp profile lock").clone()
+        self.profile
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Reads a managed path inside this manager's active isolated profile without following symlinks.
@@ -305,6 +325,8 @@ impl AntigravityAcpManager {
         let profile = self.profile();
         profile.prepare(&auth, self.config.user_home.as_deref())?;
         let log_path = profile.acp_dir.join("acp.log");
+        // Truncate prior run log so MCP settle detection never reads a stale port.
+        let _ = std::fs::remove_file(&log_path);
         let args = profile.acp_args(Some(&log_path));
         let mut env = profile.child_env(&auth, true);
         env.extend(self.config.extra_env.iter().cloned());
@@ -422,7 +444,24 @@ async fn process_session_update(shared: &Arc<SharedRouterState>, event: SessionU
         return;
     };
     let repaired = shared.read_repair.lock().await.repair(&session_id, next);
-    let normalized = normalize_session_update(repaired);
+    let roots: Vec<PathBuf> = shared
+        .sessions
+        .read()
+        .await
+        .get(&session_id)
+        .map(|entry| vec![entry.cwd.clone()])
+        .unwrap_or_default();
+    let normalized = match tokio::task::spawn_blocking(move || {
+        normalize_session_update_in_roots(repaired, &roots)
+    })
+    .await
+    {
+        Ok(normalized) => normalized,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "blocking ACP update normalization failed");
+            return;
+        }
+    };
     if let Some(val) = serialize_session_update(&normalized) {
         shared.emit(AcpManagerEvent::SessionUpdate {
             session_id,

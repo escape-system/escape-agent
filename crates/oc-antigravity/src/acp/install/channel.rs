@@ -60,13 +60,39 @@ pub fn cli_target(os: &str, arch: &str, musl: bool) -> Option<String> {
     Some(format!("{norm_os}_{norm_arch}{suffix}"))
 }
 
-/// Detects whether this Linux process links against musl libc cleanly via `ldd --version` or `/lib`.
+/// Detects whether this Linux process links against musl libc cleanly via `ldd --version`
+/// and glibc loader presence checks before falling back to `/lib/ld-musl-*`.
 #[must_use]
 pub fn host_is_musl() -> bool {
     #[cfg(target_os = "linux")]
     {
         if cfg!(target_env = "musl") {
             return true;
+        }
+        if let Ok(out) = std::process::Command::new("ldd").arg("--version").output() {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .to_ascii_lowercase();
+            if combined.contains("musl") {
+                return true;
+            }
+            if combined.contains("glibc") || combined.contains("gnu libc") {
+                return false;
+            }
+        }
+        let has_glibc_loader = [
+            "/lib/x86_64-linux-gnu/libc.so.6",
+            "/lib/aarch64-linux-gnu/libc.so.6",
+            "/lib64/ld-linux-x86-64.so.2",
+            "/lib/ld-linux-aarch64.so.1",
+        ]
+        .iter()
+        .any(|p| Path::new(p).exists());
+        if has_glibc_loader {
+            return false;
         }
         std::fs::read_dir("/lib")
             .ok()
@@ -180,23 +206,34 @@ pub fn parse_acp_registry_asset(value: &serde_json::Value, target: &str) -> Opti
     if !url.starts_with("https://") {
         return None;
     }
-    let cmd = bin_entry
+    let cmd_raw = bin_entry
         .get("cmd")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("antigravity")
         .trim_start_matches("./");
+    if cmd_raw.is_empty()
+        || cmd_raw.contains("..")
+        || cmd_raw.starts_with('/')
+        || cmd_raw.starts_with('\\')
+    {
+        return None;
+    }
     let sha256 = bin_entry
         .get("sha256")
         .and_then(serde_json::Value::as_str)
         .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
         .map(str::to_ascii_lowercase);
-    let format = if Path::new(url)
+    let url_path = url::Url::parse(url).map_or_else(
+        |_| url.split(['?', '#']).next().unwrap_or(url).to_owned(),
+        |u| u.path().to_owned(),
+    );
+    let format = if Path::new(&url_path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     {
         ArchiveFormat::Zip
-    } else if url.to_ascii_lowercase().ends_with(".tar.gz")
-        || Path::new(url)
+    } else if url_path.to_ascii_lowercase().ends_with(".tar.gz")
+        || Path::new(&url_path)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("tgz"))
     {
@@ -209,7 +246,7 @@ pub fn parse_acp_registry_asset(value: &serde_json::Value, target: &str) -> Opti
         url: url.to_owned(),
         sha512: None,
         sha256,
-        executable_name: Path::new(cmd)
+        executable_name: Path::new(cmd_raw)
             .file_name()
             .and_then(|f| f.to_str())
             .unwrap_or("antigravity")
@@ -268,13 +305,32 @@ pub async fn available_disk_bytes(dir: &Path) -> Option<u64> {
             return None;
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let data_line = stdout.lines().nth(1)?;
-        let kb = data_line.split_whitespace().nth(3)?.parse::<u64>().ok()?;
-        kb.checked_mul(1024)
+        parse_df_pk_available_bytes(&stdout)
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
         None
     }
+}
+
+pub(super) fn parse_df_pk_available_bytes(stdout: &str) -> Option<u64> {
+    let data_line = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?;
+    let tokens: Vec<&str> = data_line.split_whitespace().collect();
+    // POSIX `df -Pk`: `<fs> <1024-blocks> <used> <available> <capacity%> <mount>` where `<fs>` or
+    // `<mount>` may contain spaces, while `<capacity%>` is preceded by the three u64 counts.
+    for idx in 4..tokens.len() {
+        let cap = tokens[idx];
+        if let Some(pct) = cap.strip_suffix('%')
+            && !pct.is_empty()
+            && pct.chars().all(|c| c.is_ascii_digit())
+            && tokens[idx - 3].parse::<u64>().is_ok()
+            && tokens[idx - 2].parse::<u64>().is_ok()
+            && let Ok(kb) = tokens[idx - 1].parse::<u64>()
+        {
+            return kb.checked_mul(1024);
+        }
+    }
+    let kb = tokens.get(3)?.parse::<u64>().ok()?;
+    kb.checked_mul(1024)
 }

@@ -219,17 +219,19 @@ impl AntigravityInstaller {
             "{}/{target}.json",
             self.config.manifest_base_url.trim_end_matches('/')
         );
-        let val: serde_json::Value = self
+        let resp = self
             .http
             .get(&url)
             .send()
             .await
-            .map_err(|e| AcpError::Transport(format!("failed to fetch manifest {url}: {e}")))?
-            .error_for_status()
-            .map_err(|e| AcpError::Transport(format!("manifest HTTP error for {url}: {e}")))?
-            .json()
-            .await
-            .map_err(|e| AcpError::Protocol(format!("invalid JSON manifest from {url}: {e}")))?;
+            .map_err(|e| AcpError::Transport(format!("failed to fetch manifest {url}: {e}")))?;
+        let val: serde_json::Value =
+            ensure_non_redirect_success(resp, &url, "manifest HTTP error")?
+                .json()
+                .await
+                .map_err(|e| {
+                    AcpError::Protocol(format!("invalid JSON manifest from {url}: {e}"))
+                })?;
 
         let asset = if self.config.skip_official_url_check {
             parse_test_manifest(&val)
@@ -288,23 +290,38 @@ impl AntigravityInstaller {
 
         let archive_path = staging_dir.join("download.artifact");
         self.download_to_file(&asset.url, &archive_path).await?;
-        verify_asset_digest(&archive_path, asset)?;
+        let verify_path = archive_path.clone();
+        let verify_asset = asset.clone();
+        tokio::task::spawn_blocking(move || verify_asset_digest(&verify_path, &verify_asset))
+            .await
+            .map_err(|e| AcpError::Protocol(format!("digest task failed: {e}")))??;
 
         self.update_phase(InstallPhase::Extracting, None, None)
             .await;
         let extract_dir = staging_dir.join("unpacked");
-        let extracted = extract_archive(
-            &archive_path,
-            &extract_dir,
-            asset.format,
-            &asset.executable_name,
-        )?;
-        let _ = fs::remove_file(&archive_path);
-        let exe_abs = find_executable(&extracted, &asset.executable_name)?;
-        let exe_rel = exe_abs
-            .strip_prefix(&extract_dir)
-            .map_err(|e| AcpError::Protocol(e.to_string()))?
-            .to_path_buf();
+        let extract_archive_path = archive_path.clone();
+        let extract_dir_clone = extract_dir.clone();
+        let extract_format = asset.format;
+        let extract_exe_name = asset.executable_name.clone();
+        let (exe_abs, exe_rel) =
+            tokio::task::spawn_blocking(move || -> Result<(PathBuf, PathBuf)> {
+                let extracted = extract_archive(
+                    &extract_archive_path,
+                    &extract_dir_clone,
+                    extract_format,
+                    &extract_exe_name,
+                )?;
+                let _ = fs::remove_file(&extract_archive_path);
+                let exe_abs = find_executable(&extracted, &extract_exe_name)?;
+                super::archive::set_executable_mode(&exe_abs, true)?;
+                let exe_rel = exe_abs
+                    .strip_prefix(&extract_dir_clone)
+                    .map_err(|e| AcpError::Protocol(e.to_string()))?
+                    .to_path_buf();
+                Ok((exe_abs, exe_rel))
+            })
+            .await
+            .map_err(|e| AcpError::Protocol(format!("extract task failed: {e}")))??;
 
         self.update_phase(InstallPhase::Validating, None, None)
             .await;
@@ -316,26 +333,33 @@ impl AntigravityInstaller {
         )
         .await?;
 
-        write_install_record(
-            &extract_dir,
-            &InstalledReleaseRecord {
-                release_id: release_id.clone(),
-                version: asset.version.clone(),
-                executable_rel: exe_rel.to_string_lossy().into_owned(),
-            },
-        )?;
+        let managed_dir = self.config.managed_dir.clone();
+        let version = asset.version.clone();
+        let active_exe = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+            write_install_record(
+                &extract_dir,
+                &InstalledReleaseRecord {
+                    release_id: release_id.clone(),
+                    version,
+                    executable_rel: exe_rel.to_string_lossy().into_owned(),
+                },
+            )?;
 
-        unlock_tree_if_exists(&target_dir);
-        let _ = fs::remove_dir_all(&target_dir);
-        // Move before locking `0o555`: on Linux `rename(2)` across parent directories updates
-        // `<dir>/..` and fails with EACCES for non-root users if the directory is read-only.
-        fs::rename(&extract_dir, &target_dir)?;
-        let _ = fs::remove_dir_all(&staging_dir);
-        lock_tree_readonly(&target_dir)?;
+            unlock_tree_if_exists(&target_dir);
+            let _ = fs::remove_dir_all(&target_dir);
+            // Move before locking `0o555`: on Linux `rename(2)` across parent directories updates
+            // `<dir>/..` and fails with EACCES for non-root users if the directory is read-only.
+            fs::rename(&extract_dir, &target_dir)?;
+            let _ = fs::remove_dir_all(&staging_dir);
+            lock_tree_readonly(&target_dir)?;
 
-        let active_exe = target_dir.join(&exe_rel);
-        write_active_record(&self.config.managed_dir, &release_id)?;
-        cleanup_old_releases(&releases_dir, &release_id);
+            let active_exe = target_dir.join(&exe_rel);
+            write_active_record(&managed_dir, &release_id)?;
+            cleanup_old_releases(&releases_dir, &release_id);
+            Ok(active_exe)
+        })
+        .await
+        .map_err(|e| AcpError::Protocol(format!("install commit task failed: {e}")))??;
 
         let mut st = self.state.write().await;
         st.phase = InstallPhase::Installed;
@@ -381,14 +405,13 @@ impl AntigravityInstaller {
     }
 
     async fn download_to_file(&self, url: &str, dest: &Path) -> Result<()> {
-        let mut resp = self
+        let resp = self
             .http
             .get(url)
             .send()
             .await
-            .map_err(|e| AcpError::Transport(format!("failed to download {url}: {e}")))?
-            .error_for_status()
-            .map_err(|e| AcpError::Transport(format!("download HTTP error for {url}: {e}")))?;
+            .map_err(|e| AcpError::Transport(format!("failed to download {url}: {e}")))?;
+        let mut resp = ensure_non_redirect_success(resp, url, "download HTTP error")?;
 
         let total = resp.content_length();
         if let Some(len) = total
@@ -422,4 +445,19 @@ impl AntigravityInstaller {
         file.flush().await?;
         Ok(())
     }
+}
+
+fn ensure_non_redirect_success(
+    resp: reqwest::Response,
+    url: &str,
+    context: &str,
+) -> Result<reqwest::Response> {
+    if resp.status().is_redirection() {
+        return Err(AcpError::Transport(format!(
+            "{context} for {url}: unexpected HTTP redirect ({})",
+            resp.status()
+        )));
+    }
+    resp.error_for_status()
+        .map_err(|e| AcpError::Transport(format!("{context} for {url}: {e}")))
 }

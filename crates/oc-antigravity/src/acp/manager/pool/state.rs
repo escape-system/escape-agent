@@ -13,7 +13,7 @@ use super::super::types::AcpProfileSnapshot;
 
 const REGISTRY_FILE: &str = "acp-profiles.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in super::super) struct PersistedProfileRecord {
     pub(in super::super) id: String,
@@ -21,6 +21,10 @@ pub(in super::super) struct PersistedProfileRecord {
     pub(in super::super) label: Option<String>,
     #[serde(default)]
     pub(in super::super) auth_method: AntigravityAuthMethod,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(in super::super) gcp_project: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(in super::super) gcp_location: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +107,7 @@ impl AcpPoolState {
             id: fallback_id.clone(),
             label: (fallback_id == "default").then(|| "Default".to_owned()),
             auth_method: AntigravityAuthMethod::OAuthPersonal,
+            ..PersistedProfileRecord::default()
         }];
         Self {
             registry_path,
@@ -123,7 +128,10 @@ impl AcpPoolState {
             profiles: self.records.clone(),
         };
         let encoded = serde_json::to_string_pretty(&payload)?;
-        std::fs::write(&self.registry_path, format!("{encoded}\n"))?;
+        crate::storage::write_private_atomic(
+            &self.registry_path,
+            format!("{encoded}\n").as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -138,6 +146,9 @@ impl AcpPoolState {
             profile.token_path.is_file()
         } else {
             self.api_key_ready.get(&rec.id).copied().unwrap_or(false)
+                || (rec.auth_method == AntigravityAuthMethod::AgentPlatform
+                    && !rec.gcp_project.trim().is_empty()
+                    && !rec.gcp_location.trim().is_empty())
         };
         let active_cooldown = self.cooldowns.get(&rec.id).filter(|cd| cd.until_ms > now);
         AcpProfileSnapshot {

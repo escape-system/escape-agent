@@ -14,6 +14,8 @@ struct ContextContentSink<'a> {
     display: &'a str,
     offset: usize,
     limit: usize,
+    after: usize,
+    last_kept_line: Option<u64>,
     total_seen: &'a mut usize,
     kept_matches: &'a mut usize,
     truncated: &'a mut bool,
@@ -27,8 +29,24 @@ impl Sink for ContextContentSink<'_> {
 
     fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
         let idx = *self.total_seen;
+        let line_no = mat.line_number().unwrap_or(0);
         if idx >= self.offset && *self.kept_matches >= self.limit {
             *self.truncated = true;
+            if let Some(last) = self.last_kept_line
+                && self.after > 0
+                && line_no <= last.saturating_add(self.after as u64)
+            {
+                let text =
+                    clamp_line(String::from_utf8_lossy(mat.bytes()).trim_end_matches(['\n', '\r']));
+                self.hits.push(Hit {
+                    path: self.display.to_string(),
+                    line: line_no,
+                    text,
+                    is_context: true,
+                    break_before: false,
+                });
+                return Ok(line_no < last.saturating_add(self.after as u64));
+            }
             return Ok(false);
         }
         *self.total_seen += 1;
@@ -37,7 +55,7 @@ impl Sink for ContextContentSink<'_> {
             return Ok(true);
         }
         *self.kept_matches += 1;
-        let line_no = mat.line_number().unwrap_or(0);
+        self.last_kept_line = Some(line_no);
         let text = clamp_line(String::from_utf8_lossy(mat.bytes()).trim_end_matches(['\n', '\r']));
         let mut break_flag = self.need_break && !self.hits.is_empty();
         self.need_break = false;
@@ -69,9 +87,17 @@ impl Sink for ContextContentSink<'_> {
         let text = clamp_line(String::from_utf8_lossy(ctx.bytes()).trim_end_matches(['\n', '\r']));
         match ctx.kind() {
             grep_searcher::SinkContextKind::Before => {
-                self.pending_before.push((line_no, text));
+                if !*self.truncated {
+                    self.pending_before.push((line_no, text));
+                }
             }
             grep_searcher::SinkContextKind::After => {
+                if *self.truncated
+                    && let Some(last) = self.last_kept_line
+                    && line_no > last.saturating_add(self.after as u64)
+                {
+                    return Ok(false);
+                }
                 if *self.total_seen > self.offset && *self.kept_matches > 0 {
                     let break_flag = self.need_break && !self.hits.is_empty();
                     self.need_break = false;
@@ -258,6 +284,8 @@ fn search_content_mode(
             display: &display,
             offset: options.offset,
             limit: options.limit,
+            after: options.after,
+            last_kept_line: None,
             total_seen: &mut total_seen,
             kept_matches: &mut kept_matches,
             truncated: &mut truncated,

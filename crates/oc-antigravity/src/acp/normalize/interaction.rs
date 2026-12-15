@@ -118,30 +118,34 @@ pub fn extract_user_input_question(req: &RequestPermissionParams) -> Option<Norm
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Choose an option.");
+    let options: Vec<QuestionChoice> = req
+        .options
+        .iter()
+        .filter(|o| o.kind != "reject_always")
+        .map(|o| {
+            let raw_label = o.name.trim();
+            let lbl = if raw_label.is_empty() {
+                bound_question_text(&o.option_id, QUESTION_LABEL_LIMIT)
+            } else {
+                bound_question_text(raw_label, QUESTION_LABEL_LIMIT)
+            };
+            QuestionChoice {
+                value: o.option_id.clone(),
+                label: lbl.clone(),
+                description: lbl,
+            }
+        })
+        .collect();
+    if options.is_empty() {
+        return None;
+    }
     Some(NormalizedQuestion {
         id: req.tool_call.tool_call_id.clone(),
         header: "Question".to_owned(),
         question: bound_question_text(title, TOOL_TEXT_LIMIT),
         multi_select: false,
         allow_custom_answer: false,
-        options: req
-            .options
-            .iter()
-            .filter(|o| o.kind != "reject_always")
-            .map(|o| {
-                let raw_label = o.name.trim();
-                let lbl = if raw_label.is_empty() {
-                    bound_question_text(&o.option_id, QUESTION_LABEL_LIMIT)
-                } else {
-                    bound_question_text(raw_label, QUESTION_LABEL_LIMIT)
-                };
-                QuestionChoice {
-                    value: o.option_id.clone(),
-                    label: lbl.clone(),
-                    description: lbl,
-                }
-            })
-            .collect(),
+        options,
     })
 }
 
@@ -152,7 +156,12 @@ pub fn resolve_user_input_answer(
     answer: &str,
 ) -> Option<RequestPermissionOutcome> {
     extract_user_input_question(req)?;
-    if let Some(exact) = req.options.iter().find(|o| o.option_id == answer) {
+    if let Some(exact) = req
+        .options
+        .iter()
+        .filter(|o| o.kind != "reject_always")
+        .find(|o| o.option_id == answer)
+    {
         return Some(RequestPermissionOutcome::Selected {
             option_id: exact.option_id.clone(),
         });
@@ -160,6 +169,7 @@ pub fn resolve_user_input_answer(
     let matching: Vec<&str> = req
         .options
         .iter()
+        .filter(|o| o.kind != "reject_always")
         .filter(|o| {
             let lbl = o.name.trim();
             let shown = if lbl.is_empty() {
@@ -316,12 +326,10 @@ pub fn resolve_elicitation_answers(
                 payload.insert(other_key.clone(), Value::String(extra.join("\n")));
             }
         } else if let Some(first) = vals.first() {
-            if valid_choices.contains(first.as_str()) {
+            if valid_choices.is_empty() || valid_choices.contains(first.as_str()) {
                 payload.insert(q.id.clone(), Value::String(first.clone()));
             } else if let Some(other_key) = form.folded_other_fields.get(&q.id) {
                 payload.insert(other_key.clone(), Value::String(vals.join("\n")));
-            } else {
-                payload.insert(q.id.clone(), Value::String(first.clone()));
             }
         }
     }

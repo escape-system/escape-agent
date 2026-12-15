@@ -282,3 +282,93 @@ async fn cancel_tool_accepts_session_id_of_running_strip() {
         "got {run:?}"
     );
 }
+
+#[tokio::test]
+async fn child_user_interrupt_does_not_stop_root_observer() {
+    let h = harness(ObserverConfig::default(), vec![Ok(nudge())]);
+    h.engine.observe_start(strip("tc_root", 0, 10));
+    h.clock.set(10_000);
+
+    let tree_with_stopped_child = vec![
+        TreeRow {
+            sid: "ses_root".to_owned(),
+            parent: None,
+            agent: "engineer".to_owned(),
+            state: "busy".to_owned(),
+            depth: 0,
+            idle_reason: None,
+        },
+        TreeRow {
+            sid: "ses_child".to_owned(),
+            parent: Some("ses_root".to_owned()),
+            agent: "general".to_owned(),
+            state: "interrupted".to_owned(),
+            depth: 1,
+            idle_reason: Some("user".to_owned()),
+        },
+    ];
+    let run = h
+        .engine
+        .tick("ses_root", tree_with_stopped_child, None)
+        .await;
+    assert!(
+        matches!(run, Some(ObserverRun::Verdict { .. })),
+        "stopped child must not disable root observer, got {run:?}"
+    );
+}
+
+#[tokio::test]
+async fn child_waiting_permission_protects_parent_strip_and_wall_jumps_ignore_cooldowns() {
+    let cfg = ObserverConfig {
+        min_interval_ms: 5_000,
+        ..ObserverConfig::default()
+    };
+    let h = harness(cfg, vec![Ok(nudge()), Ok(nudge())]);
+    let mut subagent_strip = strip("tc_sub", 0, 10);
+    subagent_strip.tool = "subagent".to_owned();
+    h.engine.observe_start(subagent_strip);
+
+    h.clock.set(30_000);
+    let waiting_tree = vec![
+        TreeRow {
+            sid: "ses_root".to_owned(),
+            parent: None,
+            agent: "engineer".to_owned(),
+            state: "waiting_permission".to_owned(),
+            depth: 0,
+            idle_reason: None,
+        },
+        TreeRow {
+            sid: "ses_child".to_owned(),
+            parent: Some("ses_root".to_owned()),
+            agent: "general".to_owned(),
+            state: "waiting_permission".to_owned(),
+            depth: 1,
+            idle_reason: None,
+        },
+    ];
+    assert!(
+        h.engine
+            .tick("ses_root", waiting_tree.clone(), None)
+            .await
+            .is_none(),
+        "parent strip must not be overdue while child is waiting_permission"
+    );
+
+    // Forced check runs once, then forward wall jump without mono advance still coalesces.
+    assert!(matches!(
+        h.engine
+            .check_now("ses_root", waiting_tree.clone(), None)
+            .await,
+        Some(ObserverRun::Verdict { .. })
+    ));
+    h.clock.set_wall(30_000 + 60_000);
+    h.engine
+        .note_host_event("ses_root", HostFlag::ExecutionFailed);
+    assert!(matches!(
+        h.engine.tick("ses_root", waiting_tree, None).await,
+        Some(ObserverRun::Skipped {
+            reason: oc_observer::SkipReason::Coalesced
+        })
+    ));
+}

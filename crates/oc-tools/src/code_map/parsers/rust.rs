@@ -22,7 +22,14 @@ fn strip_rust_qualifiers(mut s: &str) -> (&str, Visibility) {
         } else if let Some(rest) = s.strip_prefix("unsafe ") {
             s = rest;
         } else if let Some(rest) = s.strip_prefix("extern ") {
-            s = rest;
+            let rest = rest.trim_start();
+            if let Some(after_abi) = rest.strip_prefix('"')
+                && let Some(end_quote) = after_abi.find('"')
+            {
+                s = &after_abi[end_quote + 1..];
+            } else {
+                s = rest;
+            }
         } else {
             break;
         }
@@ -51,6 +58,8 @@ pub(super) fn parse_rust_symbols(content: &str) -> Vec<Symbol> {
             || trimmed.starts_with("//")
             || trimmed.starts_with("/*")
             || trimmed.starts_with('*')
+            || trimmed.starts_with("#[")
+            || trimmed.starts_with("#![")
         {
             continue;
         }
@@ -117,7 +126,10 @@ pub(super) fn parse_rust_symbols(content: &str) -> Vec<Symbol> {
                 doc: doc_acc.take(),
                 visibility: vis,
             });
-        } else if let Some(after) = rest.strip_prefix("impl ") {
+        } else if let Some(after) = rest
+            .strip_prefix("impl ")
+            .or_else(|| rest.strip_prefix("impl").filter(|r| r.starts_with('<')))
+        {
             let name_str = clean_signature(after);
             symbols.push(Symbol {
                 name: name_str,

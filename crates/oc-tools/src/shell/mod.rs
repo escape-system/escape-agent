@@ -110,47 +110,59 @@ impl Tool for ShellTool {
             return Err(ToolError::new(reason));
         }
 
+        if ctx
+            .cancel
+            .as_ref()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+        {
+            return Err(ToolError::new("Tool execution cancelled"));
+        }
+
         let workdir = match workdir_input {
             Some(value) => util::resolve_from(&ctx.cwd, &value),
             None => ctx.cwd.clone(),
         };
-        match fs::metadata(&workdir) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => {
-                return Err(ToolError::new(format!(
-                    "Working directory is not a directory: {}",
-                    workdir.display()
-                )));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(ToolError::new(format!(
-                    "Working directory does not exist: {}",
-                    workdir.display()
-                )));
-            }
-            Err(error) => {
-                return Err(ToolError::new(format!(
-                    "Unable to access working directory {}: {error}",
-                    workdir.display()
-                )));
-            }
-        }
+        let workdir_check = workdir.clone();
+        tokio::task::spawn_blocking(move || match fs::metadata(&workdir_check) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(ToolError::new(format!(
+                "Working directory is not a directory: {}",
+                workdir_check.display()
+            ))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(ToolError::new(format!(
+                "Working directory does not exist: {}",
+                workdir_check.display()
+            ))),
+            Err(error) => Err(ToolError::new(format!(
+                "Unable to access working directory {}: {error}",
+                workdir_check.display()
+            ))),
+        })
+        .await
+        .map_err(|e| ToolError::new(format!("Workdir check failed: {e}")))??;
 
         let (shell, kind) = select_shell();
         let shell_id = format!("sh_{:012x}", util::unique() & 0xffff_ffff_ffff);
         let output_path = util::output_file("");
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&output_path)
-            .map_err(|error| ToolError::new(format!("Unable to capture shell output: {error}")))?;
-        let stdout = file
-            .try_clone()
-            .map_err(|error| ToolError::new(format!("Unable to capture shell output: {error}")))?;
-        let stderr = file
-            .try_clone()
-            .map_err(|error| ToolError::new(format!("Unable to capture shell output: {error}")))?;
-        drop(file);
+        let out_for_open = output_path.clone();
+        let (stdout, stderr) = tokio::task::spawn_blocking(move || {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&out_for_open)
+                .map_err(|error| {
+                    ToolError::new(format!("Unable to capture shell output: {error}"))
+                })?;
+            let stdout = file.try_clone().map_err(|error| {
+                ToolError::new(format!("Unable to capture shell output: {error}"))
+            })?;
+            let stderr = file.try_clone().map_err(|error| {
+                ToolError::new(format!("Unable to capture shell output: {error}"))
+            })?;
+            Ok::<_, ToolError>((stdout, stderr))
+        })
+        .await
+        .map_err(|e| ToolError::new(format!("Unable to open spill file: {e}")))??;
 
         let shell_args: &[&str] = match kind {
             #[cfg(windows)]
@@ -172,7 +184,7 @@ impl Tool for ShellTool {
             }
         };
         let run_cfg = current_shell_config();
-        let (mut process, _sandboxed) = build_sandboxed_shell_command(
+        let (mut process, sandboxed) = build_sandboxed_shell_command(
             &shell,
             shell_args,
             &command,
@@ -182,6 +194,7 @@ impl Tool for ShellTool {
             run_cfg.scrub_secrets,
         )
         .map_err(ToolError::new)?;
+        let sandbox_fallback = run_cfg.sandbox == ShellSandboxMode::Auto && !sandboxed;
         process
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
@@ -202,36 +215,63 @@ impl Tool for ShellTool {
         #[cfg(unix)]
         process.process_group(0);
 
-        let mut child = process.spawn().map_err(|error| {
-            ToolError::new(format!("Unable to execute command: {command}: {error}"))
-        })?;
+        let mut child = match process.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = fs::remove_file(&output_path);
+                return Err(ToolError::new(format!(
+                    "Unable to execute command: {command}: {error}"
+                )));
+            }
+        };
         let pid = child.id().unwrap_or(0);
         #[cfg(unix)]
-        let pg_guard = ProcessGroupGuard { pid };
+        let mut pg_guard = ProcessGroupGuard { pid };
 
+        let cancel = ctx.cancel.clone().unwrap_or_default();
         let mut timed_out = false;
         let status = if timeout_ms == 0 {
-            child.wait().await.map_err(|error| {
-                ToolError::new(format!("Unable to execute command: {command}: {error}"))
-            })?
-        } else {
-            match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await {
-                Ok(Ok(status)) => status,
-                Ok(Err(error)) => {
-                    return Err(ToolError::new(format!(
-                        "Unable to execute command: {command}: {error}"
-                    )));
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = kill_tree(&mut child, pid).await;
+                    #[cfg(unix)]
+                    pg_guard.defuse();
+                    let _ = fs::remove_file(&output_path);
+                    return Err(ToolError::new("Tool execution cancelled"));
                 }
-                Err(_) => {
-                    timed_out = true;
-                    kill_tree(&mut child, pid).await.map_err(|error| {
-                        ToolError::new(format!("Unable to terminate timed out command: {error}"))
-                    })?
+                res = child.wait() => res.map_err(|error| {
+                    ToolError::new(format!("Unable to execute command: {command}: {error}"))
+                })?,
+            }
+        } else {
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = kill_tree(&mut child, pid).await;
+                    #[cfg(unix)]
+                    pg_guard.defuse();
+                    let _ = fs::remove_file(&output_path);
+                    return Err(ToolError::new("Tool execution cancelled"));
+                }
+                res = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
+                    match res {
+                        Ok(Ok(status)) => status,
+                        Ok(Err(error)) => {
+                            return Err(ToolError::new(format!(
+                                "Unable to execute command: {command}: {error}"
+                            )));
+                        }
+                        Err(_) => {
+                            timed_out = true;
+                            kill_tree(&mut child, pid).await.map_err(|error| {
+                                ToolError::new(format!("Unable to terminate timed out command: {error}"))
+                            })?
+                        }
+                    }
                 }
             }
         };
         #[cfg(unix)]
-        drop(pg_guard);
+        pg_guard.reap_async().await;
 
         let max_lines = run_cfg.max_lines.filter(|v| *v > 0).unwrap_or(MAX_LINES);
         let max_bytes = run_cfg.max_bytes.filter(|v| *v > 0).unwrap_or(MAX_BYTES);
@@ -283,10 +323,14 @@ impl Tool for ShellTool {
         let mut metadata = json!({
             "status": "completed",
             "truncated": truncated,
+            "sandboxed": sandboxed,
             "shellID": shell_id,
             "outputPath": output_path.display().to_string(),
         });
         if let Some(object) = metadata.as_object_mut() {
+            if sandbox_fallback {
+                object.insert("sandboxFallback".to_string(), json!(true));
+            }
             if !timed_out {
                 if let Some(code) = exit {
                     object.insert("exit".to_string(), json!(code));

@@ -39,7 +39,7 @@ pub use types::{
 pub struct AcpClient {
     connection: AcpConnection,
     initialize: InitializeResponse,
-    process: Option<RuntimeProcess>,
+    process: std::sync::Mutex<Option<RuntimeProcess>>,
 }
 
 impl AcpClient {
@@ -92,7 +92,7 @@ impl AcpClient {
         Ok(Self {
             connection,
             initialize,
-            process: Some(process),
+            process: std::sync::Mutex::new(Some(process)),
         })
     }
 
@@ -393,25 +393,32 @@ impl AcpClient {
         self.connection.is_closed()
     }
 
-    /// Closes the connection; the runtime process should then be shut down.
+    /// Closes the connection and shuts down the runtime process tree if still owned.
     pub async fn close(&self) {
         self.connection.close().await;
+        let process = self
+            .process
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(process) = process {
+            process.shutdown().await;
+        }
     }
 
     /// Gracefully stops the runtime after closing the connection.
-    pub async fn shutdown(mut self) {
-        self.connection.close().await;
-        if let Some(process) = self.process.take() {
-            process.shutdown().await;
-        }
+    pub async fn shutdown(self) {
+        self.close().await;
     }
 }
 
 impl Drop for AcpClient {
     fn drop(&mut self) {
-        // `kill_on_drop` on the child plus the process group from spawn make
-        // the OS clean up the tree when the handle is released.
-        self.process.take();
+        // `RuntimeProcess::drop` signals the process group if still running.
+        self.process
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 }
 

@@ -69,6 +69,21 @@ pub(super) async fn continue_child(
     )
     .await?;
 
+    let effective_model = model_override
+        .as_ref()
+        .and_then(|val| serde_json::from_value::<oc_types::ModelRef>(val.clone()).ok())
+        .or_else(|| target_info.model.clone());
+    let caller_in_harness = runtime.is_harness_session_active(caller);
+    let child_in_harness = effective_model
+        .as_ref()
+        .is_some_and(|model| runtime.model_uses_harness(model));
+    super::guard_sync_harness_deadlock(
+        background,
+        caller_in_harness,
+        child_in_harness,
+        &effective_agent,
+    )?;
+
     if let Some(requested_role) = optional_str(input, "role") {
         let (store_role, parsed_role) = match requested_role.trim() {
             "worker" | "subagent" => ("subagent", oc_subagents::Role::Subagent),

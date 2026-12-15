@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) use output::{compact_ripwire_cli_output, trimmed_stderr};
 pub(super) use output::{strip_comments_and_blank_runs, trim_analyze_xml_to_budget};
@@ -102,29 +103,48 @@ pub(crate) fn configured_ripwire_timeout() -> Duration {
     Duration::from_millis(ripwire_timeout_ms(raw.as_deref()))
 }
 
-/// Run ripwire with a hard deadline.
+pub(in crate::code_map) const ALLOWED_RIPWIRE_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "NO_COLOR",
+];
+
+/// Run ripwire with a hard deadline and optional cancellation token.
+/// Run ripwire with a hard deadline and optional cancellation token.
 ///
 /// Both pipes are drained on dedicated blocking tasks so a child that fills a
 /// pipe buffer cannot deadlock the wait loop, and `kill_on_drop` guarantees the
 /// process dies when the future is dropped (caller cancelled, timeout fired).
-pub(super) async fn run_ripwire(
+pub(super) async fn run_ripwire_with_cancel(
     binary: &Path,
     target: &Path,
     query: &str,
     max_tokens: usize,
     limit: usize,
     scip_path: Option<&Path>,
+    cancel: Option<&CancellationToken>,
 ) -> Result<RipwireOutput, RipwireFailure> {
     let invocation = RipwireInvocation::new(target, query, max_tokens, limit);
     let mut args = invocation.args;
     if let Some(scip) = scip_path {
         args.push(format!("--scip={}", scip.display()));
     }
-    run_ripwire_args(binary, &args).await
+    run_ripwire_args_with_allowed_exit_cancellable(binary, &args, &[], cancel).await
 }
 
 /// Run `ripwire` CLI map with explicit `--rank-by`, optional `--in=REL`, and optional `--scip`.
-pub(super) async fn run_ripwire_rank_by_cli(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal rank-by helper matching CLI flags."
+)]
+pub(super) async fn run_ripwire_rank_by_cli_with_cancel(
     binary: &Path,
     root: &Path,
     rank_mode: &str,
@@ -132,6 +152,7 @@ pub(super) async fn run_ripwire_rank_by_cli(
     max_tokens: usize,
     limit: usize,
     scip_path: Option<&Path>,
+    cancel: Option<&CancellationToken>,
 ) -> Result<RipwireOutput, RipwireFailure> {
     let mut args = vec![
         root.to_string_lossy().into_owned(),
@@ -145,7 +166,7 @@ pub(super) async fn run_ripwire_rank_by_cli(
     if let Some(scip) = scip_path {
         args.push(format!("--scip={}", scip.display()));
     }
-    run_ripwire_args(binary, &args).await
+    run_ripwire_args_with_allowed_exit_cancellable(binary, &args, &[], cancel).await
 }
 
 /// Run `ripwire` with explicit CLI arguments under [`configured_ripwire_timeout`].
@@ -153,7 +174,7 @@ pub(crate) async fn run_ripwire_args<S: AsRef<OsStr>>(
     binary: &Path,
     args: &[S],
 ) -> Result<RipwireOutput, RipwireFailure> {
-    run_ripwire_args_with_allowed_exit(binary, args, &[]).await
+    run_ripwire_args_with_allowed_exit_cancellable(binary, args, &[], None).await
 }
 
 /// Variant of [`run_ripwire_args`] accepting non-zero informational exit codes (e.g. `--test-gate` exit 4).
@@ -162,18 +183,82 @@ pub(crate) async fn run_ripwire_args_with_allowed_exit<S: AsRef<OsStr>>(
     args: &[S],
     allowed_exit_codes: &[i32],
 ) -> Result<RipwireOutput, RipwireFailure> {
-    let timeout = configured_ripwire_timeout();
+    run_ripwire_args_with_allowed_exit_cancellable(binary, args, allowed_exit_codes, None).await
+}
 
-    let mut child = Command::new(binary)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| RipwireFailure::Spawn {
-            message: format!("failed to start {}: {error}", binary.display()),
-        })?;
+async fn spawn_ripwire_child<S: AsRef<OsStr>>(
+    binary: &Path,
+    args: &[S],
+    cancel: Option<&CancellationToken>,
+) -> Result<tokio::process::Child, RipwireFailure> {
+    const BUSY_EXEC_ATTEMPTS: u32 = 40;
+    const BUSY_EXEC_BACKOFF: Duration = Duration::from_millis(5);
+
+    let mut attempt = 0_u32;
+    loop {
+        attempt += 1;
+        let mut cmd = Command::new(binary);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .kill_on_drop(true);
+        for key in ALLOWED_RIPWIRE_ENV_VARS {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        for (key, val) in std::env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(|name| name.starts_with("RIPWIRE_"))
+            {
+                cmd.env(key, val);
+            }
+        }
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempt < BUSY_EXEC_ATTEMPTS =>
+            {
+                if let Some(tok) = cancel {
+                    tokio::select! {
+                        () = tok.cancelled() => {
+                            return Err(RipwireFailure::Spawn {
+                                message: "Tool execution cancelled".to_owned(),
+                            });
+                        }
+                        () = tokio::time::sleep(BUSY_EXEC_BACKOFF) => {}
+                    }
+                } else {
+                    tokio::time::sleep(BUSY_EXEC_BACKOFF).await;
+                }
+            }
+            Err(error) => {
+                return Err(RipwireFailure::Spawn {
+                    message: format!("failed to start {}: {error}", binary.display()),
+                });
+            }
+        }
+    }
+}
+
+async fn run_ripwire_args_with_allowed_exit_cancellable<S: AsRef<OsStr>>(
+    binary: &Path,
+    args: &[S],
+    allowed_exit_codes: &[i32],
+    cancel: Option<&CancellationToken>,
+) -> Result<RipwireOutput, RipwireFailure> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(RipwireFailure::Spawn {
+            message: "Tool execution cancelled".to_owned(),
+        });
+    }
+
+    let timeout = configured_ripwire_timeout();
+    let mut child = spawn_ripwire_child(binary, args, cancel).await?;
 
     let stdout = child.stdout.take().ok_or_else(|| RipwireFailure::Spawn {
         message: "ripwire stdout pipe unavailable".to_string(),
@@ -184,7 +269,24 @@ pub(crate) async fn run_ripwire_args_with_allowed_exit<S: AsRef<OsStr>>(
     let stdout_task = tokio::spawn(read_to_end(stdout));
     let stderr_task = tokio::spawn(read_to_end(stderr));
 
-    let status = match tokio::time::timeout(timeout, child.wait()).await {
+    let status = if let Some(tok) = cancel {
+        tokio::select! {
+            () = tok.cancelled() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(RipwireFailure::Spawn {
+                    message: "Tool execution cancelled".to_owned(),
+                });
+            }
+            res = tokio::time::timeout(timeout, child.wait()) => res,
+        }
+    } else {
+        tokio::time::timeout(timeout, child.wait()).await
+    };
+
+    let status = match status {
         Ok(Ok(status)) => status,
         Ok(Err(error)) => {
             let _ = child.kill().await;

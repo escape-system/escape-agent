@@ -194,6 +194,40 @@ pub fn load_accounts(path: &Path) -> Result<AccountStorageV4> {
 /// Atomically persist `storage` to `path` with owner-only permissions (`0600` on Unix)
 static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Create a fresh unique temp file with `0o600` Unix permissions before writing,
+/// preventing any `0o644` -> `0o600` creation race, then atomically rename to `path`.
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("private");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// and ensure parent `.gitignore` ignores `antigravity-accounts.json`.
 pub fn save_accounts(path: &Path, storage: &AccountStorageV4) -> Result<()> {
     let mut normalized = storage.clone();
@@ -205,30 +239,16 @@ pub fn save_accounts(path: &Path, storage: &AccountStorageV4) -> Result<()> {
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
-        ensure_gitignore(parent, path.file_name().and_then(|n| n.to_str()))?;
-    }
-
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("accounts");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-    let json = serde_json::to_string_pretty(&normalized)?;
-    let write_res = (|| -> Result<()> {
-        std::fs::write(&tmp_path, json)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
+        ensure_gitignore(parent, path.file_name().and_then(|n| n.to_str()))?;
     }
+
+    let json = serde_json::to_string_pretty(&normalized)?;
+    write_private_atomic(path, json.as_bytes())?;
     Ok(())
 }
 

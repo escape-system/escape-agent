@@ -162,7 +162,7 @@ async fn execute_antigravity_stream(
     loop {
         let mut last_err: Option<LlmError> = None;
         for (idx, &style) in styles.iter().enumerate().skip(start_idx) {
-            let allow_override = idx > 0 || (cfg.cli_first && style != initial.header_style);
+            let allow_override = idx > 0;
             let override_style = allow_override.then_some(style);
             match dispatch_pool_stream(&svc, &request, style, override_style, strip_thinking).await
             {

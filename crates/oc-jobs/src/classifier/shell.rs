@@ -130,9 +130,17 @@ pub(super) fn split_segments(input: &str) -> Vec<&str> {
                 start = index + character.len_utf8();
             }
             '&' | '|' => {
+                if character == '&' {
+                    let prev_redir = input[..index].chars().next_back();
+                    let next_redir = chars.peek().is_some_and(|(_, next)| *next == '>');
+                    if matches!(prev_redir, Some('>' | '<')) || next_redir {
+                        continue;
+                    }
+                }
                 let mut end = index + character.len_utf8();
-                if chars.peek().is_some_and(|(_, next)| *next == character)
-                    && let Some((next_index, next)) = chars.next()
+                if chars.peek().is_some_and(|(_, next)| {
+                    *next == character || (character == '|' && *next == '&')
+                }) && let Some((next_index, next)) = chars.next()
                 {
                     end = next_index + next.len_utf8();
                 }
@@ -184,4 +192,18 @@ fn manifest_declares_workspace(manifest: &Path) -> bool {
             line.starts_with("[workspace]") || line.starts_with("[workspace.")
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_segments;
+
+    #[test]
+    fn redirection_ampersands_do_not_split_segments() {
+        assert_eq!(split_segments("cargo test 2>&1"), vec!["cargo test 2>&1"]);
+        assert_eq!(
+            split_segments("echo ok &>out <&0 && npm test 2>&1 |& tee log"),
+            vec!["echo ok &>out <&0 ", " npm test 2>&1 ", " tee log"]
+        );
+    }
 }

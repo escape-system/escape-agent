@@ -30,16 +30,8 @@ pub(crate) fn is_symbol_edit_preview(input: &Value) -> bool {
     input.get("operation").and_then(Value::as_str) == Some("preview")
 }
 
-pub(crate) fn symbol_edit_target_path(input: &Value) -> Option<String> {
-    if let Some(raw) = input
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(raw.to_owned());
-    }
-    let sym = input.get("symbol").and_then(Value::as_str)?.trim();
+fn extract_symbol_file(sym: &str) -> Option<String> {
+    let sym = sym.trim();
     if let Some(rest) = sym.strip_prefix('@') {
         let file = rest
             .rsplit_once(':')
@@ -57,6 +49,49 @@ pub(crate) fn symbol_edit_target_path(input: &Value) -> Option<String> {
         return (!trimmed.is_empty()).then(|| trimmed.to_owned());
     }
     None
+}
+
+pub(crate) fn symbol_edit_target_paths(input: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut push_unique = |candidate: String| {
+        if !candidate.is_empty() && !paths.contains(&candidate) {
+            paths.push(candidate);
+        }
+    };
+    if let Some(raw) = input
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        push_unique(raw.to_owned());
+    }
+    if let Some(sym) = input.get("symbol").and_then(Value::as_str)
+        && let Some(file) = extract_symbol_file(sym)
+    {
+        push_unique(file);
+    }
+    if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+        for edit in edits {
+            if let Some(raw) = edit
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                push_unique(raw.to_owned());
+            } else if let Some(sym) = edit.get("symbol").and_then(Value::as_str)
+                && let Some(file) = extract_symbol_file(sym)
+            {
+                push_unique(file);
+            }
+        }
+    }
+    paths
+}
+
+pub(crate) fn symbol_edit_target_path(input: &Value) -> Option<String> {
+    symbol_edit_target_paths(input).into_iter().next()
 }
 
 pub(crate) async fn capture_before_tool(
@@ -93,10 +128,7 @@ pub(crate) async fn capture_before_tool(
             if is_symbol_edit_preview(input) {
                 return;
             }
-            match symbol_edit_target_path(input) {
-                Some(raw) => vec![raw],
-                None => Vec::new(),
-            }
+            symbol_edit_target_paths(input)
         }
         _ => return,
     };
@@ -191,6 +223,26 @@ fn snapshot_id() -> String {
     format!("snap_{raw}")
 }
 
+/// Canonicalizes `path` or walks up to its nearest existing canonicalizable ancestor.
+pub(crate) fn canonical_with_ancestors(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some(real);
+    }
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    loop {
+        let name = cursor.file_name()?;
+        tail.push(name.to_os_string());
+        cursor = cursor.parent()?;
+        if let Ok(mut real) = std::fs::canonicalize(cursor) {
+            for segment in tail.into_iter().rev() {
+                real.push(segment);
+            }
+            return Some(real);
+        }
+    }
+}
+
 /// Resolve a tool target against the session directory, refusing escapes.
 fn resolve(directory: &str, raw: &str) -> Option<PathBuf> {
     let base = lexical(Path::new(directory));
@@ -206,16 +258,10 @@ fn resolve(directory: &str, raw: &str) -> Option<PathBuf> {
     }
 
     // Symlinks can point outside the directory even when the joined path looks
-    // confined; when the filesystem can resolve it, re-check the real target.
+    // confined; verify the canonical target (or nearest existing ancestor) fails closed.
     if let Ok(root) = std::fs::canonicalize(&base) {
-        let real = std::fs::canonicalize(&resolved).ok().or_else(|| {
-            let parent = resolved.parent()?;
-            let name = resolved.file_name()?;
-            Some(std::fs::canonicalize(parent).ok()?.join(name))
-        });
-        if let Some(real) = real
-            && !confined(&root, &real)
-        {
+        let real = canonical_with_ancestors(&resolved)?;
+        if !confined(&root, &real) {
             return None;
         }
     }

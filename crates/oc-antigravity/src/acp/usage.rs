@@ -221,20 +221,28 @@ pub async fn probe_usage(
             ),
         );
     }
-    match profile.sync_usage_token() {
-        Ok(true) => {}
-        Ok(false) => {
+    let sync_profile = profile.clone();
+    match tokio::task::spawn_blocking(move || sync_profile.sync_usage_token()).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
             return unavailable(
                 checked_at,
                 "signed_out",
                 "Sign in with Google to see Antigravity limits.",
             );
         }
-        Err(err) => {
+        Ok(Err(err)) => {
             return unavailable(
                 checked_at,
                 "probe_failed",
                 format!("Could not prepare usage token: {err}"),
+            );
+        }
+        Err(err) => {
+            return unavailable(
+                checked_at,
+                "probe_failed",
+                format!("Usage token task failed: {err}"),
             );
         }
     }

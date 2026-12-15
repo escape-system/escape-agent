@@ -71,6 +71,7 @@ pub async fn list(
     };
     let parent_id = match params.parent_id.as_deref() {
         None => None,
+        Some(raw) if raw.trim().is_empty() => None,
         Some("null") => Some(None),
         Some(id) => Some(Some(id.to_owned())),
     };

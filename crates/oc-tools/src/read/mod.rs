@@ -80,174 +80,196 @@ impl Tool for ReadTool {
         };
         let whole_mode =
             offset.is_none() && limit.is_none() && requested_whole.unwrap_or(ctx.whole_read);
+        let directory = ctx.directory.clone();
         let absolute = util::resolve(ctx, &path);
-
-        let metadata = match fs::metadata(&absolute) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(ToolError::new(util::missing_path_message(
-                    Some(&ctx.directory),
-                    &absolute,
-                    &path,
-                    "File not found",
-                )));
-            }
-            Err(error) => {
-                return Err(ToolError::new(format!("Unable to read {path}: {error}")));
-            }
-        };
-
-        if metadata.is_dir() {
-            return list_directory(&path, &absolute, offset, limit, whole_mode);
-        }
-        if !metadata.is_file() {
-            return Err(non_regular(&path));
-        }
-
-        let mut file = File::open(&absolute)
-            .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
-        let metadata = file
-            .metadata()
-            .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
-        if !metadata.is_file() {
-            return Err(non_regular(&path));
-        }
-
-        let bytes = read_prefix(&mut file, &path)?;
-        let media = media_mime(&bytes);
-        let byte_limit = if media.is_some() {
-            MAX_MEDIA_BYTES
-        } else {
-            MAX_FILE_BYTES
-        };
-        if metadata.len() > byte_limit {
-            return Err(too_large(&path, metadata.len(), byte_limit));
-        }
-        let bytes = read_bounded(file, bytes, byte_limit)
-            .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
-        let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if observed > byte_limit {
-            return Err(too_large(&path, observed, byte_limit));
-        }
-
-        if let Some(mime) = media {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let uri = format!("data:{mime};base64,{encoded}");
-            let label = if mime == "application/pdf" {
-                "PDF read successfully"
-            } else {
-                "Image read successfully"
-            };
-            return Ok(ToolResult::new(
-                Some(label.to_string()),
-                Some(json!([
-                    {"type": "text", "text": label},
-                    {"type": "file", "uri": uri, "mime": mime}
-                ])),
-                Some(json!({"truncated": false})),
-            ));
-        }
-
-        if bytes.contains(&0) {
-            return Err(ToolError::new(format!("Cannot read binary file: {path}")));
-        }
-
-        let text = String::from_utf8_lossy(&bytes);
-        let lines = split_lines(&text);
-        let line_cap = if whole_mode {
-            MAX_HEAVY_LINE_LENGTH
-        } else {
-            MAX_LINE_LENGTH
-        };
-
-        let paged =
-            !whole_mode && (offset.is_some() || limit.is_some() || bytes.len() > MAX_READ_BYTES);
-        if !paged {
-            let mut output = String::new();
-            if lines.is_empty() {
-                let _ = write!(output, "Read file {path}, 0 lines");
-            } else {
-                let _ = write!(output, "Read file {path}, lines 1-{}", lines.len());
-                for (index, line) in lines.iter().enumerate() {
-                    let _ = write!(output, "\n{}: {}", index + 1, clamp_line(line, line_cap));
-                }
-            }
-            return Ok(ToolResult::new(
-                Some(output),
-                None,
-                Some(json!({
-                    "truncated": false,
-                    "whole": whole_mode,
-                    "lines": lines.len(),
-                })),
-            ));
-        }
-
-        let start = util::to_usize(offset.unwrap_or(1).max(1));
-        let requested = limit
-            .map_or(MAX_READ_LINES, |value| {
-                if value == 0 {
-                    MAX_READ_LINES
-                } else {
-                    util::to_usize(value)
-                }
-            })
-            .min(MAX_READ_LINES);
-
-        let mut selected: Vec<String> = Vec::new();
-        let mut size = 0usize;
-        let mut next: Option<usize> = None;
-
-        for (index, line) in lines.iter().enumerate().skip(start - 1) {
-            let number = index + 1;
-            if selected.len() >= requested || size >= MAX_READ_BYTES {
-                next = Some(number);
-                break;
-            }
-            let clamped = clamp_line(line, line_cap);
-            let line_size = clamped.len() + usize::from(!selected.is_empty());
-            if size + line_size > MAX_READ_BYTES {
-                next = Some(number);
-                break;
-            }
-            selected.push(clamped);
-            size += line_size;
-        }
-
-        let total = lines.len();
-        if selected.is_empty() && start != 1 {
+        if crate::sandbox::is_protected_secret_path(&absolute) {
             return Err(ToolError::new(format!(
-                "Offset {start} is out of range for this file ({total} {})",
-                if total == 1 { "line" } else { "lines" }
+                "Access denied: tool `read` may not access protected credential artifact `{path}`."
             )));
         }
 
+        tokio::task::spawn_blocking(move || {
+            execute_read_sync(&directory, &absolute, &path, offset, limit, whole_mode)
+        })
+        .await
+        .map_err(|error| ToolError::new(format!("Read task failed: {error}")))?
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Single synchronous filesystem read/paginate flow on blocking pool.
+fn execute_read_sync(
+    directory: &Path,
+    absolute: &Path,
+    path: &str,
+    offset: Option<u64>,
+    limit: Option<u64>,
+    whole_mode: bool,
+) -> Result<ToolResult, ToolError> {
+    let metadata = match fs::metadata(absolute) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(ToolError::new(util::missing_path_message(
+                Some(directory),
+                absolute,
+                path,
+                "File not found",
+            )));
+        }
+        Err(error) => {
+            return Err(ToolError::new(format!("Unable to read {path}: {error}")));
+        }
+    };
+
+    if metadata.is_dir() {
+        return list_directory(path, absolute, offset, limit, whole_mode);
+    }
+    if !metadata.is_file() {
+        return Err(non_regular(path));
+    }
+
+    let mut file = File::open(absolute)
+        .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
+    if !metadata.is_file() {
+        return Err(non_regular(path));
+    }
+
+    let bytes = read_prefix(&mut file, path)?;
+    let media = media_mime(&bytes);
+    let byte_limit = if media.is_some() {
+        MAX_MEDIA_BYTES
+    } else {
+        MAX_FILE_BYTES
+    };
+    if metadata.len() > byte_limit {
+        return Err(too_large(path, metadata.len(), byte_limit));
+    }
+    let bytes = read_bounded(file, bytes, byte_limit)
+        .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
+    let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if observed > byte_limit {
+        return Err(too_large(path, observed, byte_limit));
+    }
+
+    if let Some(mime) = media {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let uri = format!("data:{mime};base64,{encoded}");
+        let label = if mime == "application/pdf" {
+            "PDF read successfully"
+        } else {
+            "Image read successfully"
+        };
+        return Ok(ToolResult::new(
+            Some(label.to_string()),
+            Some(json!([
+                {"type": "text", "text": label},
+                {"type": "file", "uri": uri, "mime": mime}
+            ])),
+            Some(json!({"truncated": false})),
+        ));
+    }
+
+    if bytes.contains(&0) {
+        return Err(ToolError::new(format!("Cannot read binary file: {path}")));
+    }
+
+    let text = String::from_utf8_lossy(&bytes);
+    let lines = split_lines(&text);
+    let line_cap = if whole_mode {
+        MAX_HEAVY_LINE_LENGTH
+    } else {
+        MAX_LINE_LENGTH
+    };
+
+    let paged =
+        !whole_mode && (offset.is_some() || limit.is_some() || bytes.len() > MAX_READ_BYTES);
+    if !paged {
         let mut output = String::new();
-        if selected.is_empty() {
+        if lines.is_empty() {
             let _ = write!(output, "Read file {path}, 0 lines");
         } else {
-            let _ = write!(
-                output,
-                "Read file {path}, lines {start}-{} of {total}",
-                start + selected.len() - 1
-            );
-            for (index, line) in selected.iter().enumerate() {
-                let _ = write!(output, "\n{}: {}", start + index, line);
+            let _ = write!(output, "Read file {path}, lines 1-{}", lines.len());
+            for (index, line) in lines.iter().enumerate() {
+                let _ = write!(output, "\n{}: {}", index + 1, clamp_line(line, line_cap));
             }
         }
-        if let Some(next) = next {
-            let _ = write!(
-                output,
-                "\n[Output truncated. Continue reading with offset: {next}]"
-            );
-        }
-
-        Ok(ToolResult::new(
+        return Ok(ToolResult::new(
             Some(output),
             None,
-            Some(json!({"truncated": next.is_some(), "lines": total})),
-        ))
+            Some(json!({
+                "truncated": false,
+                "whole": whole_mode,
+                "lines": lines.len(),
+            })),
+        ));
     }
+
+    let start = util::to_usize(offset.unwrap_or(1).max(1));
+    let requested = limit
+        .map_or(MAX_READ_LINES, |value| {
+            if value == 0 {
+                MAX_READ_LINES
+            } else {
+                util::to_usize(value)
+            }
+        })
+        .min(MAX_READ_LINES);
+
+    let mut selected: Vec<String> = Vec::new();
+    let mut size = 0usize;
+    let mut next: Option<usize> = None;
+
+    for (index, line) in lines.iter().enumerate().skip(start - 1) {
+        let number = index + 1;
+        if selected.len() >= requested || size >= MAX_READ_BYTES {
+            next = Some(number);
+            break;
+        }
+        let clamped = clamp_line(line, line_cap);
+        let line_size = clamped.len() + usize::from(!selected.is_empty());
+        if size + line_size > MAX_READ_BYTES {
+            next = Some(number);
+            break;
+        }
+        selected.push(clamped);
+        size += line_size;
+    }
+
+    let total = lines.len();
+    if selected.is_empty() && start != 1 {
+        return Err(ToolError::new(format!(
+            "Offset {start} is out of range for this file ({total} {})",
+            if total == 1 { "line" } else { "lines" }
+        )));
+    }
+
+    let mut output = String::new();
+    if selected.is_empty() {
+        let _ = write!(output, "Read file {path}, 0 lines");
+    } else {
+        let _ = write!(
+            output,
+            "Read file {path}, lines {start}-{} of {total}",
+            start + selected.len() - 1
+        );
+        for (index, line) in selected.iter().enumerate() {
+            let _ = write!(output, "\n{}: {}", start + index, line);
+        }
+    }
+    if let Some(next) = next {
+        let _ = write!(
+            output,
+            "\n[Output truncated. Continue reading with offset: {next}]"
+        );
+    }
+
+    Ok(ToolResult::new(
+        Some(output),
+        None,
+        Some(json!({"truncated": next.is_some(), "lines": total})),
+    ))
 }
 
 fn split_lines(text: &str) -> Vec<&str> {
@@ -337,8 +359,12 @@ fn list_directory(
     let read = fs::read_dir(directory)
         .map_err(|error| ToolError::new(format!("Unable to read {display}: {error}")))?;
     for entry in read.flatten() {
+        let entry_path = entry.path();
+        if crate::sandbox::is_protected_secret_path(&entry_path) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
-        let metadata = fs::metadata(entry.path());
+        let metadata = fs::metadata(&entry_path);
         let is_dir = metadata.as_ref().is_ok_and(fs::Metadata::is_dir);
         let is_file = metadata.as_ref().is_ok_and(fs::Metadata::is_file);
         let is_symlink = entry.file_type().is_ok_and(|kind| kind.is_symlink());

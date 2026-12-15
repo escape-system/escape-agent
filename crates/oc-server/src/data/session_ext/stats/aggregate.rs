@@ -67,7 +67,7 @@ impl TokenCounts {
     }
 
     pub(super) fn total(self) -> i64 {
-        self.input + self.output + self.reasoning + self.cache_read + self.cache_write
+        self.input + self.output.max(self.reasoning) + self.cache_read + self.cache_write
     }
 
     pub(super) fn to_json(self) -> Value {

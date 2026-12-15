@@ -125,8 +125,8 @@ fn snapshot_from_value(value: &Value, policy: GoalPolicy) -> GoalSnapshot {
             .and_then(Value::as_u64)
             .map_or(0, |stalls| u32::try_from(stalls).unwrap_or(u32::MAX)),
         evidence,
-        wait_until_ms: None,
-        wait_started_ms: None,
+        wait_until_ms: value.get("waitUntilMs").and_then(Value::as_i64),
+        wait_started_ms: value.get("waitStartedMs").and_then(Value::as_i64),
         last_progress_ms: value
             .get("lastProgress")
             .and_then(Value::as_i64)
@@ -191,6 +191,8 @@ impl GoalStore for StoreGoalStore {
                 stalls: Some(goal.stalls),
                 last_progress: Some(goal.last_progress_ms),
                 evidence: Some(goal.evidence.clone()),
+                wait_started_ms: Some(goal.wait_started_ms),
+                wait_until_ms: Some(goal.wait_until_ms),
             };
             let updated = self
                 .store
