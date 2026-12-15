@@ -63,6 +63,7 @@ mod session;
 mod session_ext;
 mod snapshot;
 mod usage;
+mod usage_keys;
 mod worktrees;
 
 pub use agentic::{GoalPatch, NewGoal, NewObservation, NewRepair, SessionNodeRow};
@@ -90,4 +91,5 @@ pub use usage::{
     LocalKeyUsageRow, LocalModelUsageRow, MAX_USAGE_ROWS, ModelUsageRow, WindowSum,
     local_key_usage, model_usage,
 };
+pub use usage_keys::{LocalKeyWindowUsageRow, local_key_usage_windows};
 pub use worktrees::NewWorktree;

@@ -48,11 +48,16 @@ pub(super) fn derive_rows(state: &AppState, credentials: &[Value]) -> Vec<Integr
             continue;
         }
         if seen.insert(integration_id.to_owned()) {
+            let methods = if integration_id.starts_with("mcp_") {
+                Vec::new()
+            } else {
+                provider_methods(integration_id, &[], state.antigravity().is_some())
+            };
             rows.push(IntegrationRow {
                 id: integration_id.to_owned(),
                 name: integration_id.to_owned(),
                 metadata: None,
-                methods: Vec::new(),
+                methods,
             });
         }
     }

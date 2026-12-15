@@ -562,6 +562,39 @@
     gap: 8px;
   }
 
+  [data-slot="text-part-speed-bar"] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 20px;
+
+    > [data-slot="text-part-copy-wrapper"] {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  [data-slot="text-part-speed"] {
+    flex: none;
+    margin-top: 4px;
+    margin-left: auto;
+    font-family: var(--v2-font-family-sans);
+    font-size: 12px;
+    font-weight: 440;
+    font-variant-numeric: tabular-nums;
+    line-height: var(--line-height-compact);
+    letter-spacing: 0.03px;
+    color: var(--v2-text-text-faint);
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+  }
+
+  [data-slot="text-part-footer"] > [data-slot="text-part-speed"] {
+    margin-top: 0;
+  }
+
   :root[data-motion="reduce"] & [data-slot="text-part-copy-wrapper"] {
     transition: none;
   }

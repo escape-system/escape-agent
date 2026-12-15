@@ -33,6 +33,7 @@
     "./attachment-card": "./src/message/attachment-card.tsx",
     "./comment-card": "./src/message/comment-card.tsx",
     "./relative-time": "./src/message/relative-time.ts",
+    "./token-speed": "./src/message/token-speed.ts",
     "./markdown-stream": "./src/components/markdown-stream.ts",
     "./markdown-cache": "./src/components/markdown-cache.tsx",
     "./line-comment-styles": "./src/components/line-comment-styles.ts",

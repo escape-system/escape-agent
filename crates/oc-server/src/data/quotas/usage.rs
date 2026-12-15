@@ -86,6 +86,7 @@ async fn scan_local_usage(
     };
     let rows = store.local_provider_usage(now_ms).await?;
     let key_rows = store.local_key_usage().await?;
+    let key_window_rows = store.local_key_usage_windows(now_ms).await?;
     let mut accums: BTreeMap<String, ProviderUsageAccum> = BTreeMap::new();
     for row in rows {
         let entry = accums.entry(row.provider_id).or_default();
@@ -126,7 +127,25 @@ async fn scan_local_usage(
         );
     }
 
-    Ok(UsageSnapshot { providers, keys })
+    let mut key_windows: BTreeMap<(String, String), ProviderLocalUsage> = BTreeMap::new();
+    for row in key_window_rows {
+        let mut acc = ProviderUsageAccum::default();
+        add_window(&mut acc.five_hours, row.five_hours);
+        add_window(&mut acc.day, row.day);
+        add_window(&mut acc.week, row.week);
+        add_window(&mut acc.month, row.month);
+        add_window(&mut acc.all_time, row.all_time);
+        key_windows.insert(
+            (row.provider_id, row.credential_id),
+            finalize_provider_usage(acc),
+        );
+    }
+
+    Ok(UsageSnapshot {
+        providers,
+        keys,
+        key_windows,
+    })
 }
 
 fn finalize_provider_usage(acc: ProviderUsageAccum) -> ProviderLocalUsage {

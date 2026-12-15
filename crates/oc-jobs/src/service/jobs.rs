@@ -1,11 +1,52 @@
 //! Conveyor status queries, filtering, subscriber detach, and waits.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::error::JobError;
 use crate::types::{Job, JobKind, JobState, LaneStatus};
 
 use super::{lane_status_snapshot, timeout_error};
+
+/// Maximum terminal job entries retained in memory between cleanups.
+pub(super) const IN_MEMORY_TERMINAL_CAP: usize = 20;
+
+fn active_dep_targets(state: &super::State) -> HashSet<String> {
+    let mut deps = HashSet::new();
+    for entry in state.jobs.values() {
+        if let JobState::WaitingDep { depends_on } = &entry.job.state {
+            deps.extend(depends_on.iter().cloned());
+        }
+    }
+    deps
+}
+
+pub(super) fn prune_terminal_excess(state: &mut super::State, max_keep: usize) {
+    let protected = active_dep_targets(state);
+    let mut removable: Vec<(String, i64, u64)> = state
+        .jobs
+        .iter()
+        .filter_map(|(id, entry)| {
+            if entry.job.state.is_terminal() && !protected.contains(id) {
+                Some((
+                    id.clone(),
+                    entry.job.finished_ms.unwrap_or(entry.job.queued_ms),
+                    entry.sequence,
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if removable.len() <= max_keep {
+        return;
+    }
+    // Evict oldest finished entries first while preserving the newest `max_keep`.
+    removable.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    for (id, _, _) in removable.into_iter().skip(max_keep) {
+        state.jobs.remove(&id);
+    }
+}
 
 impl super::JobService {
     /// Returns per-lane concurrency and depth snapshot.
@@ -71,6 +112,43 @@ impl super::JobService {
             out.extend(terminal.into_iter().map(|(_, job)| job));
         }
         out
+    }
+
+    /// Returns the number of terminal jobs currently held in memory (optionally filtered by lane).
+    pub async fn terminal_count(&self, lane: Option<&str>) -> usize {
+        let state = self.inner.state.lock().await;
+        state
+            .jobs
+            .values()
+            .filter(|entry| {
+                entry.job.state.is_terminal() && lane.is_none_or(|target| entry.job.lane == target)
+            })
+            .count()
+    }
+
+    /// Removes terminal jobs from memory (except targets still awaited by a `WaitingDep` job).
+    pub async fn clear_terminal(&self, lane: Option<&str>) -> usize {
+        let mut state = self.inner.state.lock().await;
+        let protected = active_dep_targets(&state);
+        let ids: Vec<String> = state
+            .jobs
+            .iter()
+            .filter_map(|(id, entry)| {
+                if entry.job.state.is_terminal()
+                    && lane.is_none_or(|target| entry.job.lane == target)
+                    && !protected.contains(id)
+                {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            state.jobs.remove(&id);
+        }
+        count
     }
 
     /// Drops one session's interest in a coalesced command job (chasing merges).

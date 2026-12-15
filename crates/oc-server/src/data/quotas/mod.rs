@@ -31,6 +31,7 @@ use crate::error::ErrorResponse;
 mod aggregate;
 mod antigravity;
 mod credentials;
+mod key_details;
 mod openrouter;
 mod providers;
 mod types;

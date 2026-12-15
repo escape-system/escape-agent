@@ -1,0 +1,109 @@
+//! Cumulative text/reasoning deduplication and revision detection.
+
+/// Minimum overlap length (in characters) required before frames are merged.
+const DEDUP_MIN_OVERLAP_CHARS: usize = 12;
+/// Upper bound on the overlap scan window (in bytes) for large accumulated strings.
+const DEDUP_MAX_SCAN_BYTES: usize = 64 * 1024;
+
+/// Outcome of comparing a cumulative snapshot with the text already emitted on a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DedupDecision<'a> {
+    /// Append this strict suffix (may be empty for an identical frame).
+    Emit(&'a str),
+    /// The frame is a revision of already-emitted text; emit nothing and keep the old text.
+    Dropped,
+}
+
+pub(super) fn compute_dedup_delta<'a>(accumulated: &str, incoming: &'a str) -> &'a str {
+    match dedup_decision(accumulated, incoming) {
+        DedupDecision::Emit(delta) => delta,
+        DedupDecision::Dropped => "",
+    }
+}
+
+fn dedup_decision<'a>(accumulated: &str, incoming: &'a str) -> DedupDecision<'a> {
+    if accumulated.is_empty() || incoming.is_empty() {
+        return DedupDecision::Emit(incoming);
+    }
+    if let Some(rest) = incoming.strip_prefix(accumulated) {
+        return DedupDecision::Emit(rest);
+    }
+    // Bounded tail of the accumulated text; step back to a valid UTF-8 boundary (MSRV-safe).
+    let mut scan_start = accumulated.len().saturating_sub(DEDUP_MAX_SCAN_BYTES);
+    while scan_start > 0 && !accumulated.is_char_boundary(scan_start) {
+        scan_start -= 1;
+    }
+    let scan = &accumulated[scan_start..];
+
+    // Longest suffix of the accumulated text that is a prefix of the incoming frame wins,
+    // so the smallest safe delta is emitted. One reverse pass counts characters once;
+    // work is bounded by the 64 KiB scan window.
+    let mut suffix_chars = 0usize;
+    for (byte_start, _) in scan.char_indices().rev() {
+        suffix_chars += 1;
+        if suffix_chars < DEDUP_MIN_OVERLAP_CHARS {
+            continue;
+        }
+        let suffix = &scan[byte_start..];
+        if suffix.len() > incoming.len() {
+            // Longer suffixes can only get longer as we walk backwards.
+            break;
+        }
+        if let Some(rest) = incoming.strip_prefix(suffix) {
+            return DedupDecision::Emit(rest);
+        }
+    }
+    // No >=12-char overlap in the tail. If the snapshot still resembles previously emitted
+    // text (a revision or reorder), dropping it avoids re-emitting the whole string. A
+    // genuinely new segment has no such resemblance and must still be delivered once.
+    if snapshot_revises_emitted(accumulated, incoming) {
+        tracing::warn!(
+            channel_len = accumulated.len(),
+            incoming_len = incoming.len(),
+            incoming_hash = snapshot_hash(incoming),
+            "dropping unmatched cumulative snapshot that revises already-emitted text"
+        );
+        return DedupDecision::Dropped;
+    }
+    DedupDecision::Emit(incoming)
+}
+
+/// Detect revisions: a long shared prefix that diverges near the end, or a long shared
+/// suffix (frame reordered/prefix trimmed). Both mean the text was already substantially
+/// emitted and re-sending the entire snapshot would duplicate it.
+fn snapshot_revises_emitted(accumulated: &str, incoming: &str) -> bool {
+    let common_prefix = accumulated
+        .bytes()
+        .zip(incoming.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let common_suffix = accumulated
+        .as_bytes()
+        .iter()
+        .rev()
+        .zip(incoming.as_bytes().iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Require a strong signal (at least 2/3 of the shorter frame AND >=12 bytes) so a
+    // short shared boilerplate prefix cannot swallow a genuinely new segment.
+    let shorter = accumulated.len().min(incoming.len());
+    let threshold = (shorter * 2 / 3).max(DEDUP_MIN_OVERLAP_CHARS);
+    if common_prefix >= threshold || common_suffix >= threshold {
+        return true;
+    }
+    // A middle-edited or trimmed cumulative snapshot keeps both a >=12-byte prefix AND
+    // a >=12-byte suffix that together cover at least 2/3 of the shorter frame.
+    common_prefix >= DEDUP_MIN_OVERLAP_CHARS
+        && common_suffix >= DEDUP_MIN_OVERLAP_CHARS
+        && common_prefix.saturating_add(common_suffix).min(shorter) >= threshold
+}
+
+fn snapshot_hash(text: &str) -> String {
+    // Small, stable, bounded fingerprint for logs; not a security hash.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}

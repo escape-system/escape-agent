@@ -30,6 +30,8 @@ pub struct KeyConnectBody {
     #[serde(default)]
     pub(super) answer: Option<Map<String, Value>>,
     pub(super) label: Option<String>,
+    #[serde(default)]
+    pub(super) active: Option<bool>,
 }
 
 /// `POST /api/integration/{id}/connect/external` and `/connect/oauth`

@@ -23,6 +23,7 @@ import {
   statusLabelKey,
   useQuotasData,
   type AntigravityAccountStatus,
+  type EnvKeyStatus,
   type ProviderApiSpend,
   type ProviderBalanceSummary,
   type ProviderKeyEntry,
@@ -45,6 +46,10 @@ function sourceLabelKey(source: string) {
       return "settings.quotas.source.env" as const
     case "config":
       return "settings.quotas.source.config" as const
+    case "acp":
+      return "settings.quotas.source.acp" as const
+    case "partner":
+      return "settings.quotas.source.partner" as const
     case "history":
       return "settings.quotas.source.history" as const
     default:
@@ -566,6 +571,8 @@ function hasKeyProbeDetails(key: ProviderKeyEntry): boolean {
   return (
     Boolean(key.error) ||
     Boolean(key.spendSummary) ||
+    Boolean(key.rateLimit) ||
+    Boolean(key.localUsage) ||
     Boolean(key.windows && key.windows.length > 0) ||
     Boolean(key.balances && key.balances.length > 0) ||
     Boolean(key.warnings && key.warnings.length > 0)
@@ -574,8 +581,11 @@ function hasKeyProbeDetails(key: ProviderKeyEntry): boolean {
 
 const ProviderKeysSection: Component<{
   keys: ProviderKeyEntry[]
+  envKey?: EnvKeyStatus
   providerID: string
   providerName: string
+  busyKeyId?: string
+  onActivateKey?: (credentialID: string) => void
 }> = (props) => {
   const language = useLanguage()
   const displayLabels = createMemo(() =>
@@ -585,7 +595,6 @@ const ProviderKeysSection: Component<{
       props.providerID,
     ),
   )
-  const multiKey = () => props.keys.length > 1
 
   return (
     <div class="flex flex-col gap-2" data-testid="settings-quotas-keys">
@@ -602,8 +611,12 @@ const ProviderKeysSection: Component<{
             const resetsIn = () =>
               typeof key.cooldownUntilMs === "number" ? formatCountdownDuration(key.cooldownUntilMs) : undefined
             const displayLabel = () => displayLabels()[index()] ?? key.label
-            const hasUsage = () => (key.usedRequests ?? 0) > 0 || (key.usedCostUsd ?? 0) > 0
-            const showBody = () => multiKey() && hasKeyProbeDetails(key)
+            const hasUsage = () =>
+              (key.usedRequests ?? 0) > 0 ||
+              (key.usedCostUsd ?? 0) > 0 ||
+              Boolean(key.localUsage && key.localUsage.allTime.steps > 0)
+            const showBody = () => hasKeyProbeDetails(key)
+            const canActivate = () => Boolean(props.onActivateKey) && !key.active && key.source !== "partner"
 
             return (
               <div
@@ -623,7 +636,10 @@ const ProviderKeysSection: Component<{
                     <Show when={key.active}>
                       <Badge variant="accent">{language.t("settings.quotas.keys.primary")}</Badge>
                     </Show>
-                    <Show when={multiKey() ? key.status : undefined}>
+                    <Show when={key.source}>
+                      {(src) => <Badge variant="subtle">{language.t(sourceLabelKey(src()))}</Badge>}
+                    </Show>
+                    <Show when={key.status}>
                       {(st) => (
                         <Badge variant={st() === "error" ? "neutral" : "subtle"}>
                           {language.t(statusLabelKey(st()))}
@@ -635,9 +651,17 @@ const ProviderKeysSection: Component<{
                     <Show when={hasUsage()}>
                       <span data-testid={`settings-quotas-key-usage-${key.credentialID}`}>
                         {language.t("settings.quotas.usage.requests", {
-                          requests: formatCompactNumber(key.usedRequests ?? 0, language.intl()),
+                          requests: formatCompactNumber(
+                            key.localUsage?.allTime.steps ?? key.usedRequests ?? 0,
+                            language.intl(),
+                          ),
                         })}{" "}
-                        · {formatCurrencyValue(key.usedCostUsd ?? 0, "USD", language.intl())}
+                        ·{" "}
+                        {formatCurrencyValue(
+                          key.localUsage?.allTime.costUsd ?? key.usedCostUsd ?? 0,
+                          "USD",
+                          language.intl(),
+                        )}
                       </span>
                     </Show>
                     <Show when={key.limited}>
@@ -649,6 +673,16 @@ const ProviderKeysSection: Component<{
                     </Show>
                     <Show when={resetsIn()}>
                       {(duration) => <span>{language.t("settings.quotas.keys.resetsIn", { duration: duration() })}</span>}
+                    </Show>
+                    <Show when={canActivate()}>
+                      <Button
+                        size="small"
+                        variant="outline"
+                        disabled={props.busyKeyId === key.credentialID}
+                        onClick={() => props.onActivateKey?.(key.credentialID)}
+                      >
+                        {language.t("settings.quotas.keys.makePrimary")}
+                      </Button>
                     </Show>
                   </div>
                 </div>
@@ -665,12 +699,87 @@ const ProviderKeysSection: Component<{
                     <Show when={key.windows && key.windows.length > 0}>
                       <QuotaWindowsList windows={key.windows!} />
                     </Show>
+                    <Show when={key.rateLimit}>{(rl) => <RateLimitSection rateLimit={rl()} />}</Show>
+                    <Show when={key.localUsage && key.localUsage.allTime.steps > 0 ? key.localUsage : undefined}>
+                      {(usage) => (
+                        <div class="flex flex-wrap gap-3 text-11-regular text-v2-text-text-muted">
+                          <span>
+                            {language.t("settings.quotas.window.fiveHours")}:{" "}
+                            <strong class="text-v2-text-text-base">
+                              {formatCurrencyValue(usage().fiveHours.costUsd, "USD", language.intl())}
+                            </strong>{" "}
+                            ({formatCompactNumber(usage().fiveHours.totalTokens, language.intl())} tok)
+                          </span>
+                          <span>
+                            {language.t("settings.quotas.window.day")}:{" "}
+                            <strong class="text-v2-text-text-base">
+                              {formatCurrencyValue(usage().day.costUsd, "USD", language.intl())}
+                            </strong>{" "}
+                            ({formatCompactNumber(usage().day.totalTokens, language.intl())} tok)
+                          </span>
+                          <span>
+                            {language.t("settings.quotas.window.allTime")}:{" "}
+                            <strong class="text-v2-text-text-base">
+                              {formatCompactNumber(usage().allTime.totalTokens, language.intl())} tok
+                            </strong>
+                          </span>
+                        </div>
+                      )}
+                    </Show>
                   </div>
                 </Show>
               </div>
             )
           }}
         </For>
+        <Show when={props.envKey}>
+          {(env) => {
+            const envKind = () => {
+              const labelKey = keyKindLabelKey(env().kind)
+              return labelKey ? language.t(labelKey) : undefined
+            }
+            const envReset = () =>
+              typeof env().cooldownUntilMs === "number"
+                ? formatCountdownDuration(env().cooldownUntilMs!)
+                : undefined
+            return (
+              <div
+                data-testid="settings-quotas-env-key"
+                data-limited={env().limited ? "true" : "false"}
+                class="flex flex-col gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-3 py-2"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span class="text-12-medium text-v2-text-text-base">
+                      {language.t("settings.quotas.keys.envTitle")}
+                    </span>
+                    <For each={env().envNames}>
+                      {(name) => <Badge variant="subtle">{name}</Badge>}
+                    </For>
+                  </div>
+                  <div class="flex shrink-0 flex-wrap items-center gap-2 text-11-regular text-v2-text-text-muted">
+                    <span>{language.t("settings.quotas.keys.envHint")}</span>
+                    <Show when={env().limited}>
+                      <Badge variant="neutral">
+                        {envKind()
+                          ? language.t("settings.quotas.keys.limitedWithKind", { kind: envKind()! })
+                          : language.t("settings.quotas.keys.limited")}
+                      </Badge>
+                    </Show>
+                    <Show when={envReset()}>
+                      {(duration) => <span>{language.t("settings.quotas.keys.resetsIn", { duration: duration() })}</span>}
+                    </Show>
+                  </div>
+                </div>
+                <Show when={env().rateLimit || env().localUsage}>
+                  <div class="flex flex-col gap-2 border-t border-v2-border-border-base pt-2">
+                    <Show when={env().rateLimit}>{(rl) => <RateLimitSection rateLimit={rl()} />}</Show>
+                  </div>
+                </Show>
+              </div>
+            )
+          }}
+        </Show>
       </div>
     </div>
   )
@@ -689,8 +798,10 @@ const ProviderQuotaRow: Component<{
   onToggle: () => void
   envManaged: boolean
   busyAccountId: string | undefined
+  busyKeyId: string | undefined
   savingMgmt: boolean
   onAccountAction: (id: string, action: "select" | "enable" | "disable") => void
+  onActivateKey: (credentialID: string) => void
   onSaveMgmtKey: (key: string) => Promise<void>
   onClearMgmtKey: () => Promise<void>
 }> = (props) => {
@@ -708,6 +819,8 @@ const ProviderQuotaRow: Component<{
     return values.length > 0 ? Math.min(...values) : undefined
   }
   const limited = () => (e().windows ?? []).some((window) => window.limited === true)
+  const limitedKeyCount = () => (e().keys ?? []).filter((k) => k.limited).length
+  const totalKeyCount = () => e().keys?.length ?? 0
   // Multi-key providers render their live probe breakdown inside each numbered
   // key card so Key 1 and Key 2 don't duplicate the same bars twice.
   const multiKeyDetails = () =>
@@ -733,8 +846,20 @@ const ProviderQuotaRow: Component<{
         <Show when={limited()}>
           <Badge variant="neutral">{language.t("settings.quotas.window.limited")}</Badge>
         </Show>
-        <Show when={e().keys && e().keys!.length > 1}>
-          <Badge variant="subtle">{language.t("settings.quotas.usage.keys", { count: e().keys!.length })}</Badge>
+        <Show when={totalKeyCount() > 0}>
+          <Badge variant="subtle">
+            {totalKeyCount() === 1
+              ? language.t("settings.quotas.usage.keySingle")
+              : language.t("settings.quotas.usage.keys", { count: totalKeyCount() })}
+          </Badge>
+        </Show>
+        <Show when={limitedKeyCount() > 0 && totalKeyCount() > 0}>
+          <Badge variant="neutral">
+            {language.t("settings.quotas.keys.limitedCount", {
+              limited: limitedKeyCount(),
+              total: totalKeyCount(),
+            })}
+          </Badge>
         </Show>
         <span class="shrink-0 text-11-regular text-v2-text-text-muted">
           {language.t("settings.quotas.usage.requests", {
@@ -816,8 +941,15 @@ const ProviderQuotaRow: Component<{
           <Show when={e().rateLimit}>{(rl) => <RateLimitSection rateLimit={rl()} />}</Show>
 
           {/* Per-key rotation rows: the credential axis, never the model axis. */}
-          <Show when={e().keys && e().keys!.length > 0}>
-            <ProviderKeysSection keys={e().keys!} providerID={e().providerID} providerName={e().name} />
+          <Show when={(e().keys && e().keys!.length > 0) || Boolean(e().envKey)}>
+            <ProviderKeysSection
+              keys={e().keys ?? []}
+              envKey={e().envKey}
+              providerID={e().providerID}
+              providerName={e().name}
+              busyKeyId={props.busyKeyId}
+              onActivateKey={props.onActivateKey}
+            />
           </Show>
 
           <Show when={e().localUsage}>{(usage) => <LocalUsageSection usage={usage()} />}</Show>
@@ -837,6 +969,7 @@ export const SettingsQuotas: Component = () => {
   const [refreshing, setRefreshing] = createSignal(false)
   const [savingMgmt, setSavingMgmt] = createSignal(false)
   const [busyAccountId, setBusyAccountId] = createSignal<string | undefined>()
+  const [busyKeyId, setBusyKeyId] = createSignal<string | undefined>()
   const [envManaged, setEnvManaged] = createSignal(false)
   const [openProviders, setOpenProviders] = createSignal<Record<string, boolean>>({})
   const data = () => quotasData(quotas.query.data)
@@ -881,6 +1014,20 @@ export const SettingsQuotas: Component = () => {
       })
     } finally {
       setBusyAccountId(undefined)
+    }
+  }
+
+  const onActivateKey = async (providerID: string, credentialID: string) => {
+    setBusyKeyId(credentialID)
+    try {
+      await quotas.activateKey(providerID, credentialID)
+    } catch (error) {
+      showToast({
+        title: language.t("common.requestFailed"),
+        description: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      setBusyKeyId(undefined)
     }
   }
 
@@ -1048,8 +1195,10 @@ export const SettingsQuotas: Component = () => {
                                     onToggle={() => toggleProvider(providerID)}
                                     envManaged={envManaged()}
                                     busyAccountId={busyAccountId()}
+                                    busyKeyId={busyKeyId()}
                                     savingMgmt={savingMgmt()}
                                     onAccountAction={(id, action) => void onAccountAction(id, action)}
+                                    onActivateKey={(credentialID) => void onActivateKey(providerID, credentialID)}
                                     onSaveMgmtKey={onSaveMgmt}
                                     onClearMgmtKey={onClearMgmt}
                                   />

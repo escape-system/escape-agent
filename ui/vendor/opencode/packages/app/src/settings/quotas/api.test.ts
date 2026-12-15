@@ -308,6 +308,28 @@ describe("parseProviderKeys", () => {
     expect(parsed[0].status).toBe("ok")
     expect(parsed[0].usedCostUsd).toBe(1.25)
     expect(parsed[0].usedRequests).toBe(4)
+
+    const [rich] = parseProviderKeys([
+      {
+        credentialID: "cred_ant_1",
+        label: "Work",
+        source: "credential",
+        active: true,
+        limited: false,
+        rateLimit: {
+          providerId: "anthropic",
+          credentialID: "cred_ant_1",
+          modelId: "claude-sonnet-4",
+          observedAtMs: 1_700_000_000_000,
+          status: 200,
+          requestsLimit: 100,
+          requestsRemaining: 88,
+        },
+      },
+    ])
+    expect(rich.source).toBe("credential")
+    expect(rich.rateLimit?.requestsRemaining).toBe(88)
+    expect(rich.rateLimit?.credentialID).toBe("cred_ant_1")
     expect(parsed[0].windows?.[0].remainingPercent).toBe(90)
     expect(parsed[1].status).toBe("error")
     expect(parsed[1].error).toBe("HTTP 401")

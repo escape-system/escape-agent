@@ -520,7 +520,8 @@ impl ServerHandler for OpencodeMcpServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(format!(
-                "Escape Agent workspace and runtime tools over stdio MCP ({mode}, workspace: {}).",
+                "Escape Agent workspace and runtime tools over stdio MCP ({mode}, workspace: {}). \
+                 Prefer `code_map` (`pack_task`, `recall`, `overview`, `pattern`, `symbol`, `impact`, `safe_delete`, `pr_context`, `plan_lanes`, `verify`) before broad greps or full-file reads, and prefer `symbol_edit` (`preview`, `replace`, `plan`) for symbol-anchored edits when write access is active.",
                 self.workspace_root.display()
             ))
     }

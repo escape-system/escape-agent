@@ -1241,10 +1241,17 @@ function ProviderConnection(props: {
 
     const [formStore, setFormStore] = createStore<{
       value: string
+      label: string
+      keepPrimary: boolean
       error?: string
     }>({
       value: "",
+      label: "",
+      keepPrimary: false,
     })
+
+    const hasExistingKeys = () =>
+      Boolean(controller.integration()?.connections.some((c) => c.type === "credential"))
 
     onMount(() => {
       apiKey?.focus({ preventScroll: true })
@@ -1254,7 +1261,8 @@ function ProviderConnection(props: {
       e.preventDefault()
 
       if (!(e.currentTarget instanceof HTMLFormElement)) return
-      const value = new FormData(e.currentTarget).get("apiKey")
+      const data = new FormData(e.currentTarget)
+      const value = data.get("apiKey")
       const key = value instanceof File || value === null ? "" : value
 
       if (!key.trim()) {
@@ -1264,7 +1272,10 @@ function ProviderConnection(props: {
       }
 
       setFormStore("error", undefined)
-      await controller.auth.connectKey(key)
+      await controller.auth.connectKey(key, {
+        label: formStore.label,
+        keepPrimary: hasExistingKeys() && formStore.keepPrimary,
+      })
     }
 
     return (
@@ -1277,7 +1288,7 @@ function ProviderConnection(props: {
             ? language.t("provider.connect.console.serviceKeyDescription")
             : language.t("provider.connect.apiKey.description", { provider: provider().name })}
         </p>
-        <form onSubmit={handleSubmit} class="flex flex-col items-start gap-5 self-stretch">
+        <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4 self-stretch">
           <label class="flex w-full flex-col gap-2 font-[530] leading-4 text-v2-text-text-base">
             {language.t("provider.connect.apiKey.label", { provider: provider().name })}
             <TextInput
@@ -1294,6 +1305,32 @@ function ProviderConnection(props: {
               onInput={(event) => setFormStore("value", event.currentTarget.value)}
             />
           </label>
+          <Show when={!isConsole}>
+            <label class="flex w-full flex-col gap-2 font-[530] leading-4 text-v2-text-text-base">
+              {language.t("provider.connect.apiKey.optionalLabel")}
+              <TextInput
+                class="!w-full"
+                name="keyLabel"
+                data-input="provider-key-label"
+                placeholder={language.t("provider.connect.apiKey.labelPlaceholder")}
+                value={formStore.label}
+                autocomplete="off"
+                spellcheck={false}
+                onInput={(event) => setFormStore("label", event.currentTarget.value)}
+              />
+            </label>
+          </Show>
+          <Show when={hasExistingKeys()}>
+            <label class="flex cursor-pointer items-center gap-2 text-12-regular text-v2-text-text-base">
+              <input
+                type="checkbox"
+                name="keepPrimary"
+                checked={formStore.keepPrimary}
+                onChange={(event) => setFormStore("keepPrimary", event.currentTarget.checked)}
+              />
+              <span>{language.t("provider.connect.apiKey.keepPrimary")}</span>
+            </label>
+          </Show>
           <Show when={formStore.error}>
             {(error) => (
               <div id={errorID} role="alert" class="-mt-4 text-xs text-v2-state-fg-danger">

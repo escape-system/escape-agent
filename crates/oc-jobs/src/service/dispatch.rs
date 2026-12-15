@@ -142,6 +142,7 @@ impl super::Inner {
             entry.job.finished_ms = Some(now);
             let snap = entry.job.clone();
             entry.sender.send_replace(snap.clone());
+            super::jobs::prune_terminal_excess(&mut state, super::jobs::IN_MEMORY_TERMINAL_CAP);
             snap
         };
         self.events.changed(&changed);

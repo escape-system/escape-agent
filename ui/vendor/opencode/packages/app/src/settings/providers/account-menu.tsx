@@ -124,10 +124,6 @@ function ProviderAccountMenuTrigger(props: {
             <Menu.Separator />
             <Menu.Item disabled={props.busy} onSelect={() => props.onConnect(props.providerID)}>
               <Icon name="plus" size="small" class="shrink-0" />
-              {language.t("settings.providers.account.add")}
-            </Menu.Item>
-            <Menu.Item disabled={props.busy} onSelect={() => props.onAddBackupKey(props.providerID)}>
-              <Icon name="plus" size="small" class="shrink-0" />
               {language.t("settings.providers.account.addBackup")}
             </Menu.Item>
           </Menu.Content>
@@ -139,21 +135,47 @@ function ProviderAccountMenuTrigger(props: {
           variant="ghost-muted"
           size="large"
           icon={<Icon name="outline-dots" />}
-          disabled={props.busy || !props.active}
+          disabled={props.busy || props.accounts.length === 0}
           aria-label={language.t("dialog.provider.accounts.options", { account: props.active?.label ?? "" })}
         />
         <Menu.Portal>
           <Menu.Content onCloseAutoFocus={(event) => props.renamingID && event.preventDefault()}>
-            <Menu.Item onSelect={() => { if (props.active) props.onStartRename(props.active.id) }}>
-              {language.t("common.rename")}
-            </Menu.Item>
-            <Menu.Item
-              onSelect={() => {
-                if (props.active) void props.onRemove(props.active)
-              }}
+            <Show
+              when={props.accounts.length > 1}
+              fallback={
+                <>
+                  <Menu.Item onSelect={() => { if (props.active) props.onStartRename(props.active.id) }}>
+                    {language.t("common.rename")}
+                  </Menu.Item>
+                  <Menu.Item
+                    onSelect={() => {
+                      if (props.active) void props.onRemove(props.active)
+                    }}
+                  >
+                    {language.t("dialog.provider.accounts.remove")}
+                  </Menu.Item>
+                </>
+              }
             >
-              {language.t("dialog.provider.accounts.remove")}
-            </Menu.Item>
+              <For each={props.accounts}>
+                {(account, index) => (
+                  <>
+                    <Show when={index() > 0}>
+                      <Menu.Separator />
+                    </Show>
+                    <Menu.Group>
+                      <Menu.GroupLabel>{account.label}</Menu.GroupLabel>
+                      <Menu.Item disabled={props.busy} onSelect={() => props.onStartRename(account.id)}>
+                        {language.t("common.rename")}
+                      </Menu.Item>
+                      <Menu.Item disabled={props.busy} onSelect={() => void props.onRemove(account)}>
+                        {language.t("dialog.provider.accounts.remove")}
+                      </Menu.Item>
+                    </Menu.Group>
+                  </>
+                )}
+              </For>
+            </Show>
           </Menu.Content>
         </Menu.Portal>
       </Menu>

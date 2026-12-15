@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, type Component } from "solid-js"
 import { Badge } from "@opencode/ui/badge"
-import { Icon } from "@opencode/ui/icon"
 import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { TextInput } from "@opencode/ui/text-input"
 import { useQuery } from "@tanstack/solid-query"
@@ -21,6 +21,21 @@ type BoxItem = {
   size?: number
   revision?: number
   tags?: string[]
+  updatedMs?: number
+}
+
+type DetailLevel = "compact" | "summary" | "detailed"
+
+const DETAIL_STORAGE_KEY = "oc.settings.boxes.detailLevel"
+
+function loadInitialDetailLevel(): DetailLevel {
+  try {
+    const raw = localStorage.getItem(DETAIL_STORAGE_KEY)
+    if (raw === "compact" || raw === "summary" || raw === "detailed") return raw
+  } catch {
+    // Ignore storage unavailability (SSR / tests).
+  }
+  return "summary"
 }
 
 export const SettingsBoxes: Component = () => {
@@ -34,8 +49,33 @@ export const SettingsBoxes: Component = () => {
 
   const [search, setSearch] = createSignal("")
   const [query, setQuery] = createSignal("")
+  const [detailLevel, setDetailLevel] = createSignal<DetailLevel>(loadInitialDetailLevel())
+  const [expanded, setExpanded] = createSignal<Record<string, boolean>>({})
+  const [composerOpen, setComposerOpen] = createSignal(false)
+  const [copiedId, setCopiedId] = createSignal<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(timer))
+
+  const updateDetailLevel = (level: DetailLevel) => {
+    setDetailLevel(level)
+    setExpanded({})
+    try {
+      localStorage.setItem(DETAIL_STORAGE_KEY, level)
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  const isExpanded = (id: string) => {
+    const map = expanded()
+    if (Object.prototype.hasOwnProperty.call(map, id)) return Boolean(map[id])
+    return detailLevel() === "detailed"
+  }
+
+  const toggleItem = (id: string) => {
+    const next = !isExpanded(id)
+    setExpanded((prev) => ({ ...prev, [id]: next }))
+  }
 
   const boxes = useQuery(() => ({
     queryKey: [sdk.scope, "settings-boxes", projectID(), query()],
@@ -61,6 +101,25 @@ export const SettingsBoxes: Component = () => {
   const [tags, setTags] = createSignal("")
   const [submitting, setSubmitting] = createSignal(false)
   const [submitError, setSubmitError] = createSignal<string>()
+
+  const startEdit = (item: BoxItem) => {
+    setKey(item.key)
+    setDescription(item.description ?? "")
+    setContent(item.content)
+    setTags((item.tags ?? []).join(", "))
+    setComposerOpen(true)
+    setSubmitError(undefined)
+  }
+
+  const copyContent = async (item: BoxItem) => {
+    try {
+      await navigator.clipboard.writeText(item.content)
+      setCopiedId(item.id)
+      setTimeout(() => setCopiedId((prev) => (prev === item.id ? undefined : prev)), 1500)
+    } catch {
+      // Ignore clipboard failures in restricted contexts.
+    }
+  }
 
   const save = async () => {
     const pid = projectID()
@@ -94,6 +153,7 @@ export const SettingsBoxes: Component = () => {
       setDescription("")
       setContent("")
       setTags("")
+      setComposerOpen(false)
       void boxes.refetch()
     } catch (cause) {
       setSubmitError(cause instanceof Error ? cause.message : String(cause))
@@ -125,6 +185,37 @@ export const SettingsBoxes: Component = () => {
             <h2 class="settings-tab-title">{language.t("settings.tab.boxes")}</h2>
             <span class="text-11-regular text-v2-text-text-muted">{language.t("settings.boxes.description")}</span>
           </div>
+          <Show when={projectID()}>
+            <div class="settings-boxes-detail-switch" role="group" aria-label={language.t("settings.boxes.detail.label")}>
+              <button
+                type="button"
+                class="settings-boxes-detail-pill"
+                classList={{ "is-active": detailLevel() === "compact" }}
+                data-testid="settings-boxes-detail-compact"
+                onClick={() => updateDetailLevel("compact")}
+              >
+                {language.t("settings.boxes.detail.compact")}
+              </button>
+              <button
+                type="button"
+                class="settings-boxes-detail-pill"
+                classList={{ "is-active": detailLevel() === "summary" }}
+                data-testid="settings-boxes-detail-summary"
+                onClick={() => updateDetailLevel("summary")}
+              >
+                {language.t("settings.boxes.detail.summary")}
+              </button>
+              <button
+                type="button"
+                class="settings-boxes-detail-pill"
+                classList={{ "is-active": detailLevel() === "detailed" }}
+                data-testid="settings-boxes-detail-detailed"
+                onClick={() => updateDetailLevel("detailed")}
+              >
+                {language.t("settings.boxes.detail.detailed")}
+              </button>
+            </div>
+          </Show>
         </div>
       </div>
 
@@ -141,11 +232,10 @@ export const SettingsBoxes: Component = () => {
           }
         >
           <div class="settings-section" data-testid="settings-boxes-list">
-            <div class="settings-section-title">{language.t("settings.boxes.list.title")}</div>
             <div class="mb-3 flex flex-wrap items-center gap-2">
               <TextInput
                 type="search"
-                class="min-w-56 flex-1"
+                class="min-w-52 flex-1"
                 data-testid="settings-boxes-search"
                 aria-label={language.t("settings.boxes.search.placeholder")}
                 placeholder={language.t("settings.boxes.search.placeholder")}
@@ -157,56 +247,89 @@ export const SettingsBoxes: Component = () => {
                   timer = setTimeout(() => setQuery(value), 250)
                 }}
               />
+              <Show when={(boxes.data?.length ?? 0) > 0}>
+                <span class="text-11-regular text-v2-text-text-faint tabular-nums">
+                  {language.t("settings.boxes.count", { count: boxes.data?.length ?? 0 })}
+                </span>
+              </Show>
+              <Button
+                variant={composerOpen() ? "outline" : "neutral"}
+                size="small"
+                data-testid="settings-boxes-toggle-add"
+                onClick={() => setComposerOpen((prev) => !prev)}
+              >
+                <Icon name={composerOpen() ? "chevron-down" : "plus"} size="small" />
+                {language.t("settings.boxes.add.title")}
+              </Button>
             </div>
 
-            <div class="mb-4 flex flex-col gap-2" data-testid="settings-boxes-add">
-              <div class="text-12-medium">{language.t("settings.boxes.add.title")}</div>
-              <div class="flex flex-wrap items-center gap-2">
-                <TextInput
-                  type="text"
-                  class="min-w-44 flex-1"
-                  aria-label={language.t("settings.boxes.add.key")}
-                  placeholder={language.t("settings.boxes.add.key")}
-                  value={key()}
-                  maxLength={64}
-                  onInput={(event) => setKey(event.currentTarget.value)}
-                />
-                <TextInput
-                  type="text"
-                  class="min-w-64 flex-[2]"
-                  aria-label={language.t("settings.boxes.add.description")}
-                  placeholder={language.t("settings.boxes.add.description")}
-                  value={description()}
-                  onInput={(event) => setDescription(event.currentTarget.value)}
-                />
-              </div>
-              <TextInput
-                type="text"
-                class="w-full"
-                aria-label={language.t("settings.boxes.add.content")}
-                placeholder={language.t("settings.boxes.add.content")}
-                value={content()}
-                onInput={(event) => setContent(event.currentTarget.value)}
-              />
-              <div class="flex flex-wrap items-center gap-2">
-                <TextInput
-                  type="text"
-                  class="min-w-56 flex-1"
-                  aria-label={language.t("settings.boxes.add.tags")}
-                  placeholder={language.t("settings.boxes.add.tags")}
-                  value={tags()}
-                  onInput={(event) => setTags(event.currentTarget.value)}
-                />
-                <Button
-                  data-testid="settings-boxes-add-button"
-                  variant="neutral"
-                  size="small"
-                  disabled={submitting() || !key().trim() || !description().trim() || !content().trim()}
-                  onClick={() => void save()}
-                >
-                  {submitting() ? language.t("settings.boxes.add.saving") : language.t("settings.boxes.add.submit")}
-                </Button>
-              </div>
+            <div class="mb-3" data-testid="settings-boxes-add">
+              <Show when={composerOpen()}>
+                <div class="settings-boxes-composer flex flex-col gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 p-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-12-medium">{language.t("settings.boxes.add.title")}</span>
+                    <Button
+                      variant="ghost-muted"
+                      size="small"
+                      onClick={() => {
+                        setKey("")
+                        setDescription("")
+                        setContent("")
+                        setTags("")
+                        setComposerOpen(false)
+                      }}
+                    >
+                      {language.t("common.cancel")}
+                    </Button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <TextInput
+                      type="text"
+                      class="min-w-44 flex-1"
+                      aria-label={language.t("settings.boxes.add.key")}
+                      placeholder={language.t("settings.boxes.add.key")}
+                      value={key()}
+                      maxLength={64}
+                      onInput={(event) => setKey(event.currentTarget.value)}
+                    />
+                    <TextInput
+                      type="text"
+                      class="min-w-64 flex-[2]"
+                      aria-label={language.t("settings.boxes.add.description")}
+                      placeholder={language.t("settings.boxes.add.description")}
+                      value={description()}
+                      onInput={(event) => setDescription(event.currentTarget.value)}
+                    />
+                  </div>
+                  <textarea
+                    rows={4}
+                    class="settings-boxes-textarea w-full rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-2.5 py-2 text-12-regular text-v2-text-text-strong"
+                    aria-label={language.t("settings.boxes.add.content")}
+                    placeholder={language.t("settings.boxes.add.content")}
+                    value={content()}
+                    onInput={(event) => setContent(event.currentTarget.value)}
+                  />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <TextInput
+                      type="text"
+                      class="min-w-56 flex-1"
+                      aria-label={language.t("settings.boxes.add.tags")}
+                      placeholder={language.t("settings.boxes.add.tags")}
+                      value={tags()}
+                      onInput={(event) => setTags(event.currentTarget.value)}
+                    />
+                    <Button
+                      data-testid="settings-boxes-add-button"
+                      variant="neutral"
+                      size="small"
+                      disabled={submitting() || !key().trim() || !description().trim() || !content().trim()}
+                      onClick={() => void save()}
+                    >
+                      {submitting() ? language.t("settings.boxes.add.saving") : language.t("settings.boxes.add.submit")}
+                    </Button>
+                  </div>
+                </div>
+              </Show>
             </div>
 
             <InlineError message={submitError()} testid="settings-boxes-submit-error" />
@@ -223,38 +346,116 @@ export const SettingsBoxes: Component = () => {
               <div class="text-12-regular text-v2-text-text-muted">{language.t("settings.boxes.empty")}</div>
             </Show>
 
-            <div class="flex flex-col gap-2">
+            <div class="flex flex-col gap-1.5">
               <For each={boxes.data ?? []}>
-                {(item) => (
-                  <div
-                    data-testid="settings-boxes-item"
-                    class="flex items-start gap-3 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
-                  >
-                    <div class="flex min-w-0 flex-1 flex-col gap-1">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="text-12-medium">{item.key}</span>
-                        <Badge variant="accent">project</Badge>
-                        <span class="text-11-regular text-v2-text-text-faint">
-                          {language.t("settings.boxes.chars", { value: String(item.size ?? item.content.length) })}
-                        </span>
-                        <For each={item.tags ?? []}>{(tag) => <Badge variant="subtle">#{tag}</Badge>}</For>
+                {(item) => {
+                  const open = () => isExpanded(item.id)
+                  const allTags = () => item.tags ?? []
+                  const summaryTags = () => allTags().slice(0, 2)
+                  const hiddenTagCount = () => Math.max(0, allTags().length - 2)
+                  return (
+                    <div
+                      data-testid="settings-boxes-item"
+                      class="settings-boxes-card rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+                      classList={{ "is-compact": detailLevel() === "compact" && !open() }}
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          aria-expanded={open()}
+                          data-testid="settings-boxes-item-toggle"
+                          onClick={() => toggleItem(item.id)}
+                        >
+                          <Icon
+                            name={open() ? "chevron-down" : "chevron-right"}
+                            size="small"
+                            class="shrink-0 text-v2-text-text-faint"
+                          />
+                          <span class="truncate font-mono text-12-medium text-v2-text-text-strong">{item.key}</span>
+                          <Show when={detailLevel() === "compact" && !open() && item.description}>
+                            {(desc) => (
+                              <span class="truncate text-11-regular text-v2-text-text-muted">{desc()}</span>
+                            )}
+                          </Show>
+                          <Show when={detailLevel() !== "compact" || open()}>
+                            <For each={open() ? allTags() : summaryTags()}>
+                              {(tag) => <Badge variant="subtle">#{tag}</Badge>}
+                            </For>
+                            <Show when={!open() && hiddenTagCount() > 0}>
+                              <span class="text-11-regular text-v2-text-text-faint">+{hiddenTagCount()}</span>
+                            </Show>
+                          </Show>
+                        </button>
+
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <Show when={open() && item.revision !== undefined}>
+                            <span class="text-11-regular text-v2-text-text-faint tabular-nums">
+                              v{item.revision}
+                            </span>
+                          </Show>
+                          <span class="text-11-regular text-v2-text-text-faint tabular-nums">
+                            {language.t("settings.boxes.chars", { value: String(item.size ?? item.content.length) })}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost-muted"
+                            size="small"
+                            onClick={() => startEdit(item)}
+                          >
+                            {language.t("common.edit")}
+                          </Button>
+                          <IconButton
+                            type="button"
+                            variant="ghost-muted"
+                            size="small"
+                            icon={<Icon name="xmark-small" />}
+                            aria-label={language.t("settings.boxes.delete")}
+                            data-testid="settings-boxes-delete"
+                            onClick={() => void remove(item.id)}
+                          />
+                        </div>
                       </div>
-                      <Show when={item.description}>
-                        {(desc) => <span class="text-11-medium text-v2-text-text-muted">{desc()}</span>}
+
+                      <Show when={detailLevel() !== "compact" && !open() && item.description}>
+                        {(desc) => (
+                          <div class="mt-1 truncate pl-5 text-11-regular text-v2-text-text-muted">{desc()}</div>
+                        )}
                       </Show>
-                      <span class="text-12-regular break-words">{item.content}</span>
+
+                      <Show when={open()}>
+                        <div class="mt-2 flex flex-col gap-2 border-t border-v2-border-border-base pt-2">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <Show when={item.description}>
+                              {(desc) => (
+                                <span class="text-11-medium text-v2-text-text-muted">{desc()}</span>
+                              )}
+                            </Show>
+                            <div class="flex items-center gap-1.5">
+                              <Badge variant="accent">{item.scope || "project"}</Badge>
+                              <Button
+                                type="button"
+                                variant="ghost-muted"
+                                size="small"
+                                onClick={() => void copyContent(item)}
+                              >
+                                {copiedId() === item.id
+                                  ? language.t("settings.boxes.copied")
+                                  : language.t("settings.boxes.copy")}
+                              </Button>
+                            </div>
+                          </div>
+                          <pre
+                            class="settings-boxes-content rounded border border-v2-border-border-base bg-v2-background-bg-base p-2.5 text-12-regular whitespace-pre-wrap break-words"
+                            data-testid="settings-boxes-content"
+                          >
+                            {item.content}
+                          </pre>
+                        </div>
+                      </Show>
                     </div>
-                    <IconButton
-                      type="button"
-                      variant="ghost-muted"
-                      size="small"
-                      icon={<Icon name="xmark-small" />}
-                      aria-label={language.t("settings.boxes.delete")}
-                      data-testid="settings-boxes-delete"
-                      onClick={() => void remove(item.id)}
-                    />
-                  </div>
-                )}
+                  )
+                }}
               </For>
             </div>
           </div>

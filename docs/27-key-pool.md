@@ -314,10 +314,15 @@ guessing.
   key it switched to. Capped at 300 characters; a wider aggregate falls back to
   the single-line form. It never contains a credential id or key material.
 
-Per-key local usage attribution (`usedCostUsd` and `usedRequests`) rolls up
-recorded assistant messages carrying `model.credentialID` (`oc_store::local_key_usage`,
-`crates/oc-server/src/data/quotas/usage.rs`), while historical rows without
-`credentialID` contribute only to provider totals rather than being split by guess.
+Per-key rate limits and windowed local usage (`5h`, `24h`, `7d`, `30d`,
+`allTime` via `Store::local_key_usage_windows` in
+`crates/oc-store/src/usage_keys.rs`) roll up recorded assistant messages
+bearing `model.credentialID` (`oc_llm::LlmClient` keys captured rate-limit
+headers by `(provider_id, credential_slot)` so parallel keys never clobber each
+other; `GET /api/quotas` surfaces `rateLimit`, `localUsage`, `envKey`, and
+multi-profile `antigravity-acp` pool keys + UI switcher), while historical rows
+without `credentialID` contribute only to provider totals rather than being split
+by guess.
 
 ## Updates: Explicit `credentialID` preference and transport resilience
 

@@ -19,6 +19,8 @@ import { useServer } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { Timeline } from "@opencode/session-ui/timeline/projection"
 import { createSessionTimelineRowRenderer } from "@opencode/session-ui/timeline/row"
+import { useSecondNow } from "@opencode/session-ui/relative-time"
+import { formatTokensPerSecond, turnTokenSpeed } from "@opencode/session-ui/token-speed"
 import { getReadyMarkdown, preloadMarkdown } from "@opencode/session-ui/markdown-cache"
 import { createTimelineController, type TimelineController, type TimelineSessionSource } from "./controller"
 import { createTimelineVirtualizer } from "./virtualizer"
@@ -462,6 +464,28 @@ function MessageTimelineView(
   // Undelivered input waits below the work the model has seen, so live status moves into the row above it.
   const activityRow = createMemo(() => projection.rows().some((row) => Predicate.isTagged(row, "Activity")))
 
+  const liveNow = useSecondNow(() => sessionStatus().type !== "idle")
+
+  const liveSpeed = createMemo(() => {
+    if (sessionStatus().type === "idle") return undefined
+    const active = projection.activeMessageID()
+    if (!active) return undefined
+    const msgs = projection.assistantMessagesByParent().get(active)
+    if (!msgs?.length) return undefined
+    const speed = turnTokenSpeed(msgs, liveNow())
+    if (!speed) return undefined
+    const rate = formatTokensPerSecond(speed.rate, language.locale())
+    const key = speed.exact ? "ui.message.tokensPerSecond" : "ui.message.tokensPerSecondApprox"
+    const duration = language.t("ui.message.duration.seconds", { count: (speed.durationMs / 1000).toFixed(1) })
+    return {
+      label: language.t(key, { rate }),
+      tooltip: language.t("ui.message.tokensSpeedTooltip", {
+        tokens: String(speed.tokens),
+        duration,
+      }),
+    }
+  })
+
   // The lane keeps its height while empty, so Working and the hint come and go without moving the rows around it.
   // The bottom lane also keeps its height while live status moves into the Activity row, so the tail the activity pill
   // floats in never closes and a pinned timeline does not shift when input waits.
@@ -477,6 +501,17 @@ function MessageTimelineView(
           <div data-component="session-working" role="status">
             <TextShimmer text={language.t("session.timeline.working")} active />
           </div>
+        </Show>
+        <Show when={live() && liveSpeed()}>
+          {(speed) => (
+            <span
+              data-slot="session-working-speed"
+              class="text-[12px] font-normal text-v2-text-text-faint tabular-nums"
+              title={speed().tooltip}
+            >
+              {speed().label}
+            </span>
+          )}
         </Show>
         <Show when={live() && backgroundHintPresence.present()}>
           <div

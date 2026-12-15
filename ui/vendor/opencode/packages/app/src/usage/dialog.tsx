@@ -24,6 +24,56 @@ import {
 import "./dialog.css"
 
 /** The Usage dialog: the location's OpenCode Go allowance and Console budgets, refreshed when it opens. */
+function ConnectedQuotasSummary(props: {
+  entries: ProviderQuotaEntry[]
+  headline: (entry: ProviderQuotaEntry) => string
+}) {
+  const language = useLanguage()
+  return (
+    <Show when={props.entries.length > 0}>
+      <Section label={language.t("usage.quotas.title")}>
+        <Panel>
+          <For each={props.entries.slice(0, 6)}>
+            {(entry, index) => {
+              const keyCount = () => entry.keys?.length ?? 0
+              const limitedCount = () => (entry.keys ?? []).filter((k) => k.limited).length
+              return (
+                <>
+                  <Show when={index() > 0}>
+                    <Divider />
+                  </Show>
+                  <Item>
+                    <div class="flex items-center justify-between gap-3 self-stretch">
+                      <div class="flex min-w-0 items-center gap-2">
+                        <Line class="font-[530] text-v2-text-text-base">{entry.name}</Line>
+                        <Show when={keyCount() > 1}>
+                          <span class="text-[11px] text-v2-text-text-faint">
+                            ({language.t("settings.quotas.usage.keys", { count: keyCount() })}
+                            {limitedCount() > 0
+                              ? ` · ${language.t("settings.quotas.keys.limitedCount", {
+                                  limited: limitedCount(),
+                                  total: keyCount(),
+                                })}`
+                              : ""}
+                            )
+                          </span>
+                        </Show>
+                      </div>
+                      <span class="text-[13px] leading-text-compact font-[440] text-v2-text-text-muted">
+                        {props.headline(entry)}
+                      </span>
+                    </div>
+                  </Item>
+                </>
+              )
+            }}
+          </For>
+        </Panel>
+      </Section>
+    </Show>
+  )
+}
+
 export function DialogUsage(props: {
   location: LocationRef
   /** The model in use, so a per-model budget shows this model's counter. */
@@ -83,6 +133,12 @@ export function DialogUsage(props: {
             model={props.model}
             credits={props.credits}
             onSwitchModel={props.onSwitchModel}
+            quotaEntries={quotasData(quotas.query.data)?.providers ?? []}
+            quotaHeadline={quotaHeadline}
+            onOpenQuotas={() => {
+              dialog.close()
+              openQuotas()
+            }}
           />
         )}
       </Match>
@@ -110,29 +166,10 @@ export function DialogUsage(props: {
               </div>
             }
           >
-            <Show when={quotasData(quotas.query.data)?.providers.length}>
-              <Section label={language.t("usage.quotas.title")}>
-                <Panel>
-                  <For each={quotasData(quotas.query.data)?.providers.slice(0, 6) ?? []}>
-                    {(entry, index) => (
-                      <>
-                        <Show when={index() > 0}>
-                          <Divider />
-                        </Show>
-                        <Item>
-                          <div class="flex items-center justify-between gap-3 self-stretch">
-                            <Line class="font-[530] text-v2-text-text-base">{entry.name}</Line>
-                            <span class="text-[13px] leading-text-compact font-[440] text-v2-text-text-muted">
-                              {quotaHeadline(entry)}
-                            </span>
-                          </div>
-                        </Item>
-                      </>
-                    )}
-                  </For>
-                </Panel>
-              </Section>
-            </Show>
+            <ConnectedQuotasSummary
+              entries={quotasData(quotas.query.data)?.providers ?? []}
+              headline={quotaHeadline}
+            />
 
             <Show
               when={!state.failed}
@@ -167,6 +204,9 @@ export function UsageDialogContent(props: {
   model?: CurrentModel
   credits?: boolean
   onSwitchModel?: () => void
+  quotaEntries?: ProviderQuotaEntry[]
+  quotaHeadline?: (entry: ProviderQuotaEntry) => string
+  onOpenQuotas?: () => void
 }) {
   const language = useLanguage()
   const platform = usePlatform()
@@ -289,6 +329,11 @@ export function UsageDialogContent(props: {
           <span class="flex h-7 min-w-0 flex-1 items-center">
             <Line class="text-v2-text-text-faint">{footer()}</Line>
           </span>
+          <Show when={props.onOpenQuotas}>
+            <Button variant="ghost" class="text-v2-text-text-muted!" onClick={() => props.onOpenQuotas?.()}>
+              {language.t("usage.quotas.openSettings")}
+            </Button>
+          </Show>
           <Button
             variant="ghost"
             class="text-v2-text-text-muted!"
@@ -400,6 +445,9 @@ export function UsageDialogContent(props: {
           </Panel>
         </Show>
       </Section>
+      <Show when={props.quotaEntries && props.quotaEntries.length > 0 && props.quotaHeadline}>
+        <ConnectedQuotasSummary entries={props.quotaEntries ?? []} headline={props.quotaHeadline!} />
+      </Show>
     </UsageFrame>
   )
 }

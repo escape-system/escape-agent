@@ -141,15 +141,15 @@ fn acp_structural_tools_instructions(
     if policy.is_coordinator() || turn.agent_id == "organizer" {
         return Some(
             "[Structural Verification Shortcuts (`code_map`)]\n\
-             - For quick coordinator spot-checks (file/ownership verification, partition checks, or gate verification), prefer `code_map` (`pack_task`, `owners`, `impact`, `awareness`, `verify`, `quality`) over whole-file `read`."
+             - For quick coordinator spot-checks (file/ownership verification, partition/conflict scouting via `plan_lanes`, PR blast radius via `pr_context`, or gate verification), prefer `code_map` (`pack_task`, `plan_lanes`, `owners`, `impact`, `pr_context`, `awareness`, `verify`, `quality`) over whole-file `read`."
                 .to_owned(),
         );
     }
     Some(
         "[Structural Code Intelligence (`code_map` & `symbol_edit` via `escape-agent` MCP)]\n\
-         - Orient with `code_map(operation=\"pack_task\", query=...)` (optional `partitions=2..16`), `communities`, `map` (`rank_by=centrality|authority|churn|churn_decay|coupling|risk`), `owners`, and `exemplar` before broad greps/reads.\n\
-         - Target & inspect with `symbol`/`whereis` (gives handles) -> `expand(compress=true)`, `references`, `impact`, `connect`/`path_between`, `lego`, `slice`, `cochange`, `trace`, and `batch` (up to 16 queries). Pass `precision=\"scip\"|\"lsp\"|\"hybrid\"` when needed.\n\
-         - For whole-symbol edits, prefer `symbol_edit` (`preview` -> `replace`/`insert_before`/`insert_after`) and act on `contract_warnings`, `tests_to_run`, `awareness`, `quality(delta)`, and `verify(test_gate)`."
+         - Orient with `code_map(operation=\"pack_task\", query=...)` (`adaptive`/`with_graph`/`sections`, optional `partitions=2..16`), `recall`, `overview`, `communities`, `map` (`rank_by=centrality|authority|churn|churn_decay|coupling|risk`), `owners`, and `exemplar` before broad greps/reads.\n\
+         - Target & inspect with `symbol`/`whereis` (gives handles) -> `expand(compress=true)`, `pattern` (AST `$X` or compound grep), `references`, `impact`, `safe_delete`, `exercises`, `layout`, `connect`/`path_between`, `lego`, `slice`, `cochange`, `trace`, and `batch` (up to 16 queries). Pass `precision=\"scip\"|\"lsp\"|\"hybrid\"` when needed.\n\
+         - For whole-symbol edits, prefer `symbol_edit` (`preview` -> `replace`/`insert_before`/`insert_after`, or transactional `plan` with `dry_run=true|false`) and inspect `pr_context`, `awareness`, `quality(delta)`, and `verify(test_gate)`."
             .to_owned(),
     )
 }

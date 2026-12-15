@@ -551,13 +551,21 @@ export function createProviderConnectionController(options: {
     dispatch({ type: "method.reset" })
   }
 
-  const connectKey = async (key: string) => {
+  const connectKey = async (key: string, opts?: { label?: string; keepPrimary?: boolean }) => {
+    const prevPrimaryID = opts?.keepPrimary
+      ? integration.latest?.connections.find((c) => c.type === "credential")?.id
+      : undefined
+    const label = opts?.label?.trim() || undefined
     await serverSDK.api.integration.connect.key({
       integrationID: options.provider(),
       location: location(),
       key,
       answer: store.formAnswer,
+      label,
     })
+    if (opts?.keepPrimary && prevPrimaryID) {
+      await serverSDK.api.credential.activate({ credentialID: prevPrimaryID }).catch(() => undefined)
+    }
     await finish()
   }
 

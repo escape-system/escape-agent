@@ -162,4 +162,77 @@ impl Store {
         })
         .await
     }
+
+    /// Removes terminal job rows (`succeeded`, `failed`, `cancelled`, `merged`) from
+    /// both `job` and legacy `lane_ticket` tables, skipping any id still referenced
+    /// in `depends_on` by an active `waiting_dep` job. Returns total deleted rows.
+    pub async fn delete_terminal_jobs(&self, lane: Option<&str>) -> Result<usize, StoreError> {
+        let lane = lane.map(str::to_owned);
+        self.write(move |connection| {
+            in_tx(connection, |tx| {
+                let mut protected = HashSet::new();
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT payload_json FROM job WHERE state_kind = 'waiting_dep'",
+                    )?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                    for raw in rows {
+                        let raw = raw?;
+                        if let Ok(val) = serde_json::from_str::<Value>(&raw)
+                            && let Some(deps) = val
+                                .pointer("/state/dependsOn")
+                                .or_else(|| val.get("dependsOn"))
+                                .and_then(Value::as_array)
+                        {
+                            for dep in deps.iter().filter_map(Value::as_str) {
+                                protected.insert(dep.to_owned());
+                            }
+                        }
+                    }
+                }
+
+                let mut deleted = 0usize;
+                let collect_deletable = |table: &str, state_col: &str| -> Result<Vec<String>, rusqlite::Error> {
+                    let sql = if lane.is_some() {
+                        format!(
+                            "SELECT id FROM {table} WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged') AND lane = ?1"
+                        )
+                    } else {
+                        format!(
+                            "SELECT id FROM {table} WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged')"
+                        )
+                    };
+                    let mut stmt = tx.prepare(&sql)?;
+                    let mut ids = Vec::new();
+                    if let Some(ref lane_name) = lane {
+                        let rows = stmt.query_map(params![lane_name], |r| r.get::<_, String>(0))?;
+                        for id in rows {
+                            let id = id?;
+                            if !protected.contains(&id) {
+                                ids.push(id);
+                            }
+                        }
+                    } else {
+                        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                        for id in rows {
+                            let id = id?;
+                            if !protected.contains(&id) {
+                                ids.push(id);
+                            }
+                        }
+                    }
+                    Ok(ids)
+                };
+
+                for id in collect_deletable("job", "state_kind")? {
+                    deleted += tx.execute("DELETE FROM job WHERE id = ?1", params![id])?;
+                }
+                for id in collect_deletable("lane_ticket", "state")? {
+                    deleted += tx.execute("DELETE FROM lane_ticket WHERE id = ?1", params![id])?;
+                }
+                Ok(deleted)
+            })
+        })
+        .await
+    }
 }

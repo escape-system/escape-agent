@@ -101,7 +101,7 @@ pub(super) async fn execute_native_symbol_edit(
     })))
 }
 
-fn splice_symbol_span(
+pub(super) fn splice_symbol_span(
     source_lf: &str,
     start_line: usize,
     end_line: usize,
@@ -148,7 +148,7 @@ fn splice_symbol_span(
             out.push_str(&normalized);
             out.push_str(&source_lf[span_end_bytes..]);
         }
-        SymbolOp::Preview => return Ok(source_lf.to_string()),
+        SymbolOp::Preview | SymbolOp::Plan => return Ok(source_lf.to_string()),
     }
     Ok(out)
 }

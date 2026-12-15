@@ -5,6 +5,7 @@
 
 mod file;
 mod native;
+mod plan;
 mod resolve;
 mod ripwire;
 
@@ -30,6 +31,7 @@ enum SymbolOp {
     InsertBefore,
     InsertAfter,
     Preview,
+    Plan,
 }
 
 impl SymbolOp {
@@ -39,8 +41,9 @@ impl SymbolOp {
             "insert_before" => Ok(Self::InsertBefore),
             "insert_after" => Ok(Self::InsertAfter),
             "preview" => Ok(Self::Preview),
+            "plan" => Ok(Self::Plan),
             other => Err(ToolError::new(format!(
-                "Invalid `operation` '{other}'. Expected 'replace', 'insert_before', 'insert_after', or 'preview'."
+                "Invalid `operation` '{other}'. Expected 'replace', 'insert_before', 'insert_after', 'preview', or 'plan'."
             ))),
         }
     }
@@ -51,6 +54,7 @@ impl SymbolOp {
             Self::InsertBefore => "insert_before",
             Self::InsertAfter => "insert_after",
             Self::Preview => "preview",
+            Self::Plan => "plan",
         }
     }
 
@@ -59,7 +63,7 @@ impl SymbolOp {
             Self::Replace => "replace_symbol_body",
             Self::InsertBefore => "insert_before_symbol",
             Self::InsertAfter => "insert_after_symbol",
-            Self::Preview => "edit_check",
+            Self::Preview | Self::Plan => "edit_check",
         }
     }
 }
@@ -72,10 +76,10 @@ impl Tool for SymbolEditTool {
 
     fn description(&self) -> &str {
         "Atomically replace or insert code anchored to a structural symbol (`SYM`, `file:SYM`, \
-         or `@FILE:LINE`), or preview contract impact before writing (`operation=\"preview\"`). \
-         Eliminates fragile line-number/whitespace matching and returns unified diff + \
-         caller/test checks in a single call. Uses `ripwire --mcp` when installed with a \
-         pure-Rust AST-span fallback."
+         or `@FILE:LINE`), preview contract impact (`operation=\"preview\"`), or execute a \
+         transactional multi-symbol edit plan (`operation=\"plan\"`, powered by \
+         `ripwire --edit-plan` or the pure-Rust atomic AST planner). Eliminates fragile \
+         line-number/whitespace matching and returns unified diff + caller/test checks."
     }
 
     fn schema(&self) -> Value {
@@ -84,48 +88,106 @@ impl Tool for SymbolEditTool {
             "properties": {
                 "operation": {
                     "type": "string",
-                    "enum": ["replace", "insert_before", "insert_after", "preview"],
+                    "enum": ["replace", "insert_before", "insert_after", "preview", "plan"],
                     "description": "Edit mode: 'replace' replaces the full symbol definition, \
-                                    'insert_before' inserts immediately before the symbol, \
-                                    'insert_after' inserts immediately after the symbol, \
-                                    'preview' checks contract impact/span without modifying files."
+                                    'insert_before' / 'insert_after' inserts around a symbol, \
+                                    'preview' checks contract impact without modifying files, \
+                                    'plan' validates or atomically applies multiple edits across files."
                 },
                 "symbol": {
                     "type": "string",
-                    "description": "Target symbol: `name`, `file:name`, or `@file:line`."
+                    "description": "Target symbol for single-symbol operations: `name`, `file:name`, or `@file:line`."
                 },
                 "path": {
                     "type": "string",
-                    "description": "Optional file or directory path to disambiguate `symbol`."
+                    "description": "Optional file or directory path to disambiguate `symbol` (or base scope for `plan`)."
                 },
                 "content": {
                     "type": "string",
-                    "description": "Replacement body or text to insert (required for replace/insert_before/insert_after; optional hypothetical body for preview)."
+                    "description": "Replacement body or text to insert (required for single-symbol replace/insert_before/insert_after; optional for preview)."
+                },
+                "edits": {
+                    "type": "array",
+                    "description": "Ordered edits for `operation=\"plan\"`.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "operation": {
+                                "type": "string",
+                                "enum": ["replace", "insert_before", "insert_after"]
+                            },
+                            "symbol": { "type": "string" },
+                            "path": { "type": "string" },
+                            "content": { "type": "string" }
+                        },
+                        "required": ["operation", "symbol", "content"],
+                        "additionalProperties": false
+                    }
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "For `operation=\"plan\"`, validate & diff without writing files (default: false)."
                 },
                 "post_check": {
                     "type": "boolean",
                     "description": "Run ripwire post-edit contract & impacted-test checks (default: true)."
                 }
             },
-            "required": ["operation", "symbol"],
+            "required": ["operation"],
             "additionalProperties": false
         })
     }
 
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let op = SymbolOp::parse(&util::required_string(&input, "operation")?)?;
+        let path_arg = util::optional_string(&input, "path")?
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        let post_check = util::optional_bool(&input, "post_check")?.unwrap_or(true);
+        let scope_path = match path_arg.as_deref() {
+            Some(p) => util::resolve(ctx, p),
+            None => ctx.directory.clone(),
+        };
+        if path_arg.is_some() && !scope_path.exists() {
+            return Err(ToolError::new(format!(
+                "Path does not exist: {}",
+                scope_path.display()
+            )));
+        }
+        let root = tree_root_for(ctx, &scope_path);
+
+        if op == SymbolOp::Plan {
+            let raw_edits = input
+                .get("edits")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ToolError::new("Parameter `edits` array is required for operation 'plan'")
+                })?;
+            let mut specs = Vec::with_capacity(raw_edits.len());
+            for item in raw_edits {
+                specs.push(plan::PlanEditSpec::from_value(item)?);
+            }
+            let dry_run = util::optional_bool(&input, "dry_run")?.unwrap_or(false);
+            return plan::execute_symbol_edit_plan(
+                ctx,
+                &root,
+                &scope_path,
+                &specs,
+                dry_run,
+                post_check,
+            )
+            .await;
+        }
+
         let symbol = util::required_string(&input, "symbol")?.trim().to_string();
         if symbol.is_empty() {
             return Err(ToolError::new("`symbol` must not be empty"));
         }
-        let path_arg = util::optional_string(&input, "path")?
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty());
         let content = util::optional_string(&input, "content")?;
-        let post_check = util::optional_bool(&input, "post_check")?.unwrap_or(true);
 
         let body_text = match op {
             SymbolOp::Preview => content,
+            SymbolOp::Plan => None,
             SymbolOp::Replace => {
                 let text = content.ok_or_else(|| {
                     ToolError::new("Parameter `content` is required for operation 'replace'")
@@ -151,19 +213,6 @@ impl Tool for SymbolEditTool {
                 Some(text)
             }
         };
-
-        let scope_path = match path_arg.as_deref() {
-            Some(p) => util::resolve(ctx, p),
-            None => ctx.directory.clone(),
-        };
-        if path_arg.is_some() && !scope_path.exists() {
-            return Err(ToolError::new(format!(
-                "Path does not exist: {}",
-                scope_path.display()
-            )));
-        }
-
-        let root = tree_root_for(ctx, &scope_path);
 
         if let Some(result) = try_ripwire_symbol_edit(
             ctx,

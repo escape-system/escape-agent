@@ -58,6 +58,7 @@ export function SessionAssistantContent(props: {
   contentID: string
   showAssistantCopyPartID?: string | null
   turnDurationMs?: number | null
+  turnMessages?: readonly SessionMessageAssistant[]
   sources?: TurnSources
   onOpenSources?: () => void
   defaultOpen?: boolean
@@ -76,6 +77,7 @@ export function SessionAssistantContent(props: {
             message={props.message}
             showCopy={props.showAssistantCopyPartID === props.contentID}
             turnDurationMs={props.turnDurationMs}
+            turnMessages={props.turnMessages}
             sources={props.sources}
             onOpenSources={props.onOpenSources}
           />

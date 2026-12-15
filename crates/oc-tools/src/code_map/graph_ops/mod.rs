@@ -4,6 +4,7 @@
 //! backed by the persistent `ripwire --mcp` pool with CLI and cached pure-Rust
 //! native fallbacks plus SCIP / `oc-lsp` precision overlays.
 
+mod exec_advanced;
 mod exec_batch;
 mod exec_deep;
 mod exec_discovery;

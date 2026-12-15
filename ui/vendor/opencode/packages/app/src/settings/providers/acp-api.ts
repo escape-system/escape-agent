@@ -111,6 +111,7 @@ export interface AcpProfileSnapshot {
   coolingDown: boolean
   cooldownRemainingSecs?: number
   lastError?: string
+  usage?: AntigravityUsageReport
 }
 
 export interface AntigravityAcpStatus {
@@ -144,6 +145,11 @@ export function clampPercent(raw: number): number {
 
 function parseProfile(raw: unknown): AcpProfileSnapshot | undefined {
   if (!isConfigObject(raw) || typeof raw.id !== "string") return undefined
+  const untilMs = typeof raw.cooldownUntilMs === "number" ? raw.cooldownUntilMs : undefined
+  const remainingFromUntil =
+    untilMs !== undefined && untilMs > Date.now() ? Math.ceil((untilMs - Date.now()) / 1000) : undefined
+  const remaining =
+    typeof raw.cooldownRemainingSecs === "number" ? raw.cooldownRemainingSecs : remainingFromUntil
   return {
     id: raw.id,
     label: typeof raw.label === "string" && raw.label ? raw.label : raw.id,
@@ -152,10 +158,15 @@ function parseProfile(raw: unknown): AcpProfileSnapshot | undefined {
         ? (raw.authMethod as AntigravityAuthMethod)
         : "oauth-personal",
     signedIn: raw.signedIn === true,
-    coolingDown: raw.coolingDown === true,
-    cooldownRemainingSecs:
-      typeof raw.cooldownRemainingSecs === "number" ? raw.cooldownRemainingSecs : undefined,
-    lastError: typeof raw.lastError === "string" ? raw.lastError : undefined,
+    coolingDown: raw.coolingDown === true || remaining !== undefined,
+    cooldownRemainingSecs: remaining,
+    lastError:
+      typeof raw.lastError === "string"
+        ? raw.lastError
+        : typeof raw.cooldownReason === "string"
+          ? raw.cooldownReason
+          : undefined,
+    usage: isConfigObject(raw.usage) ? (raw.usage as unknown as AntigravityUsageReport) : undefined,
   }
 }
 

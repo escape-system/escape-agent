@@ -1,5 +1,6 @@
 //! Boot restore of persisted jobs, restarts, timers, and dependencies.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use oc_observer::Clock;
@@ -150,6 +151,14 @@ impl JobService {
         let mut restored = Vec::new();
         let mut needs_timer = false;
         let mut settled_for_deps: Vec<(String, bool)> = Vec::new();
+        let active_dep_targets: HashSet<String> = records
+            .iter()
+            .filter_map(|r| match &r.state {
+                JobState::WaitingDep { depends_on } => Some(depends_on.iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         {
             let mut state = self.inner.state.lock().await;
             let now = self.inner.clock.now_ms();
@@ -158,6 +167,11 @@ impl JobService {
                     continue;
                 }
                 let (job, wakeup, publish) = restored_job(record, now);
+                if !publish && job.state.is_terminal() && !active_dep_targets.contains(&job.id) {
+                    // Pre-existing terminal history only contributes to `next_id`
+                    // and does not refill the live lane queue after a restart.
+                    continue;
+                }
                 if let Some(w) = wakeup {
                     state.pending_wakeups.push(w);
                 }

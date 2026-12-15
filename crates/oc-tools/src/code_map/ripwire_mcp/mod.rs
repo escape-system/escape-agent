@@ -7,13 +7,14 @@
 //! costs while keeping boot idle RSS at zero and automatically reflecting new
 //! on-disk edits on subsequent queries.
 
+mod client;
 mod daemon;
 mod pool;
 mod wire;
 
 #[cfg(test)]
-pub(super) use self::daemon::call_mcp_tool;
-pub(crate) use self::daemon::call_mcp_tool_with_scip;
+pub(super) use self::client::call_mcp_tool;
+pub(crate) use self::client::call_mcp_tool_with_scip;
 
 use std::time::Duration;
 

@@ -14,6 +14,7 @@ mod models;
 mod pool;
 mod session_ops;
 mod types;
+mod usage_ops;
 
 pub use attachments::prepare_prompt_blocks;
 pub use types::{
@@ -96,6 +97,15 @@ impl AntigravityAcpManager {
         let pool_state = pool::AcpPoolState::load(&config.state_dir, &config.profile_id);
         let profile =
             AntigravityProfile::for_instance(&config.state_dir, &pool_state.active_profile_id);
+        let initial_method = pool_state
+            .records
+            .iter()
+            .find(|r| r.id == pool_state.active_profile_id)
+            .map_or(AntigravityAuthMethod::OAuthPersonal, |r| r.auth_method);
+        let initial_usage = pool_state
+            .usages
+            .get(&pool_state.active_profile_id)
+            .cloned();
         let mut install_cfg = InstallerConfig::new(config.managed_dir.clone());
         install_cfg
             .manifest_base_url
@@ -125,7 +135,10 @@ impl AntigravityAcpManager {
             profile: std::sync::RwLock::new(profile),
             pool: std::sync::RwLock::new(pool_state),
             installer,
-            auth_config: RwLock::new(AntigravityAuthConfig::default()),
+            auth_config: RwLock::new(AntigravityAuthConfig {
+                auth_method: initial_method,
+                ..AntigravityAuthConfig::default()
+            }),
             live: Mutex::new(None),
             prompt_lock: Mutex::new(()),
             switch_lock: Mutex::new(()),
@@ -133,7 +146,7 @@ impl AntigravityAcpManager {
             auth_state: Mutex::new(ActiveAuthState {
                 flow: AuthFlowSnapshot {
                     status: AuthProgressStatus::Idle,
-                    method: AntigravityAuthMethod::OAuthPersonal,
+                    method: initial_method,
                     auth_url: None,
                     redirect_kind: None,
                     error: None,
@@ -141,7 +154,7 @@ impl AntigravityAcpManager {
                 login_proc: None,
                 pending: None,
             }),
-            latest_usage: RwLock::new(None),
+            latest_usage: RwLock::new(initial_usage),
             discovered_models: std::sync::RwLock::new(Vec::new()),
             mcp_bridge: std::sync::RwLock::new(None),
             pump_task: Mutex::new(None),

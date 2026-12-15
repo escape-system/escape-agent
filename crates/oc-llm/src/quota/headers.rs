@@ -9,6 +9,12 @@ use crate::retry::parse_retry_after;
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRateLimit {
     pub provider_id: String,
+    #[serde(
+        rename = "credentialID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub credential_id: Option<String>,
     pub model_id: String,
     pub observed_at_ms: i64,
     pub status: u16,
@@ -32,6 +38,15 @@ pub struct ProviderRateLimit {
     pub retry_after_ms: Option<u64>,
 }
 
+impl ProviderRateLimit {
+    /// Attach the credential ID responsible for this captured response snapshot.
+    #[must_use]
+    pub fn with_credential_id(mut self, credential_id: Option<String>) -> Self {
+        self.credential_id = credential_id;
+        self
+    }
+}
+
 /// Extract normalized rate-limit telemetry from provider HTTP response headers.
 #[must_use]
 pub fn extract_rate_limit(
@@ -47,6 +62,8 @@ pub fn extract_rate_limit(
             "x-ratelimit-limit-requests",
             "anthropic-ratelimit-requests-limit",
             "x-ratelimit-requests-limit",
+            "x-ratelimit-limit-requests-minute",
+            "x-ratelimit-limit-requests-day",
             "ratelimit-limit",
         ],
     );
@@ -56,6 +73,8 @@ pub fn extract_rate_limit(
             "x-ratelimit-remaining-requests",
             "anthropic-ratelimit-requests-remaining",
             "x-ratelimit-requests-remaining",
+            "x-ratelimit-remaining-requests-minute",
+            "x-ratelimit-remaining-requests-day",
             "ratelimit-remaining",
         ],
     );
@@ -65,6 +84,8 @@ pub fn extract_rate_limit(
             "x-ratelimit-reset-requests",
             "anthropic-ratelimit-requests-reset",
             "x-ratelimit-requests-reset",
+            "x-ratelimit-reset-requests-minute",
+            "x-ratelimit-reset-requests-day",
             "ratelimit-reset",
         ],
     );
@@ -79,6 +100,7 @@ pub fn extract_rate_limit(
             "anthropic-ratelimit-tokens-limit",
             "anthropic-ratelimit-input-tokens-limit",
             "x-ratelimit-tokens-limit",
+            "x-ratelimit-limit-tokens-minute",
         ],
     );
     let tokens_remaining = header_u64(
@@ -87,7 +109,9 @@ pub fn extract_rate_limit(
             "x-ratelimit-remaining-tokens",
             "anthropic-ratelimit-tokens-remaining",
             "anthropic-ratelimit-input-tokens-remaining",
+            "anthropic-ratelimit-output-tokens-remaining",
             "x-ratelimit-tokens-remaining",
+            "x-ratelimit-remaining-tokens-minute",
         ],
     );
     let tokens_reset_raw = header_str(
@@ -97,23 +121,14 @@ pub fn extract_rate_limit(
             "anthropic-ratelimit-tokens-reset",
             "anthropic-ratelimit-input-tokens-reset",
             "x-ratelimit-tokens-reset",
+            "x-ratelimit-reset-tokens-minute",
         ],
     );
     let tokens_reset_at_ms = tokens_reset_raw
         .as_deref()
         .and_then(|raw| parse_reset_timestamp(raw, now_ms));
 
-    let retry_after_ms = headers
-        .get("retry-after-ms")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .or_else(|| {
-            headers
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_retry_after)
-                .map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
-        });
+    let retry_after_ms = parse_retry_after_ms(headers);
 
     let has_any_limit = requests_limit.is_some()
         || requests_remaining.is_some()
@@ -128,6 +143,7 @@ pub fn extract_rate_limit(
 
     Some(ProviderRateLimit {
         provider_id: provider_id.to_owned(),
+        credential_id: None,
         model_id: model_id.to_owned(),
         observed_at_ms: now_ms,
         status,
@@ -161,4 +177,18 @@ fn header_u64(headers: &HeaderMap, names: &[&str]) -> Option<u64> {
             .and_then(|value| value.to_str().ok())
             .and_then(|raw| raw.trim().parse::<u64>().ok())
     })
+}
+
+fn parse_retry_after_ms(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get("retry-after-ms")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .or_else(|| {
+            headers
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_retry_after)
+                .map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+        })
 }

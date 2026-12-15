@@ -1,0 +1,317 @@
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use reqwest::Response;
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue};
+
+use super::LlmClient;
+use crate::catalog::{Protocol, ResolvedModel};
+use crate::error::{LlmError, parse_google_error_details};
+use crate::event::{LlmRequest, Timeouts};
+use crate::quota::{extract_rate_limit, now_epoch_ms};
+use crate::retry::{RetryState, parse_retry_after};
+use crate::vertex::is_vertex_target;
+
+#[derive(Clone, Copy)]
+pub(super) struct SendTarget<'a> {
+    pub(super) provider_id: &'a str,
+    pub(super) model_id: &'a str,
+    pub(super) cred_slot: &'a str,
+    pub(super) est_tokens: u32,
+    pub(super) est_cost_usd: f64,
+    pub(super) credential_id: Option<&'a str>,
+}
+
+impl LlmClient {
+    pub(super) async fn resolve_headers(
+        &self,
+        request: &LlmRequest,
+        model: &ResolvedModel,
+    ) -> Result<Vec<(String, String)>, LlmError> {
+        let mut headers = BTreeMap::new();
+        let is_vertex = is_vertex_target(&model.provider.id, &model.base_url);
+        let key = request
+            .options
+            .api_key
+            .clone()
+            .or_else(|| model.api_key_from_env());
+
+        if is_vertex {
+            let settings = model.settings();
+            let token = self
+                .adc
+                .bearer_token(&self.http, key.as_deref(), &settings)
+                .await?;
+            headers.insert(
+                "Authorization".to_string(),
+                format!("Bearer {}", token.as_str()),
+            );
+        } else {
+            match model.protocol {
+                Protocol::OpenAiChat | Protocol::OpenAiResponses => {
+                    if let Some(key) = &key {
+                        headers.insert("Authorization".to_string(), format!("Bearer {key}"));
+                    }
+                }
+                Protocol::AnthropicMessages => {
+                    if let Some(key) = &key {
+                        headers.insert("x-api-key".to_string(), key.clone());
+                    }
+                    headers.insert("anthropic-version".to_string(), "2023-06-01".to_string());
+                }
+                Protocol::Gemini | Protocol::GeminiInteractions => {
+                    if let Some(key) = &key {
+                        headers.insert("x-goog-api-key".to_string(), key.clone());
+                    }
+                }
+                Protocol::Unsupported => {}
+            }
+        }
+        for (name, value) in model.headers() {
+            headers.insert(name, value);
+        }
+        if let Some(cache_key) = &request.options.cache_key
+            && !cache_key.is_empty()
+        {
+            headers.insert("x-session-affinity".to_string(), cache_key.clone());
+            headers.insert("x-opencode-session-id".to_string(), cache_key.clone());
+            headers.insert("x-opencode-session".to_string(), cache_key.clone());
+        }
+        for (name, value) in &request.options.headers {
+            headers.insert(name.clone(), value.clone());
+        }
+        Ok(headers.into_iter().collect())
+    }
+
+    pub(super) async fn send(
+        &self,
+        url: &str,
+        body: Bytes,
+        headers: &[(String, String)],
+        timeouts: &Timeouts,
+        deadline: Option<Instant>,
+        target: Option<SendTarget<'_>>,
+    ) -> Result<Response, LlmError> {
+        let parsed_headers = parse_headers(headers)?;
+        let mut state = RetryState::new(self.retry.clone());
+        loop {
+            let permit = if let Some(target) = target {
+                Some(
+                    self.rate_limiter
+                        .acquire(
+                            target.provider_id,
+                            target.cred_slot,
+                            target.est_tokens,
+                            target.est_cost_usd,
+                        )
+                        .await,
+                )
+            } else {
+                None
+            };
+            let result = self
+                .attempt(
+                    url,
+                    body.clone(),
+                    &parsed_headers,
+                    timeouts.header,
+                    deadline,
+                    target.map(|t| (t.provider_id, t.model_id, t.credential_id)),
+                )
+                .await;
+            // Release concurrency permit immediately before checking/sleeping on retry
+            // so backoff never pins a scarce worker/rate slot.
+            drop(permit);
+            let error = match result {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            let Some(delay) = state.next_delay(&error) else {
+                return Err(error);
+            };
+            if let Some(deadline) = deadline {
+                let wake = Instant::now() + delay;
+                if wake >= deadline {
+                    return Err(LlmError::Timeout {
+                        phase: "retrying the provider",
+                    });
+                }
+                tokio::time::sleep_until(tokio::time::Instant::from_std(wake)).await;
+            } else {
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+
+    async fn attempt(
+        &self,
+        url: &str,
+        body: Bytes,
+        headers: &[(HeaderName, HeaderValue)],
+        header_timeout: Duration,
+        deadline: Option<Instant>,
+        target: Option<(&str, &str, Option<&str>)>,
+    ) -> Result<Response, LlmError> {
+        let mut builder = self
+            .http
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "text/event-stream")
+            .header(ACCEPT_ENCODING, "identity")
+            .body(body);
+        for (name, value) in headers {
+            builder = builder.header(name.clone(), value.clone());
+        }
+
+        let header_deadline = Instant::now() + header_timeout;
+        let limit = deadline.map_or(header_deadline, |deadline| deadline.min(header_deadline));
+        let response =
+            match tokio::time::timeout_at(tokio::time::Instant::from_std(limit), builder.send())
+                .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => return Err(error.into()),
+                Err(_) => {
+                    return Err(LlmError::Timeout {
+                        phase: "waiting for response headers",
+                    });
+                }
+            };
+
+        let status = response.status();
+        if let Some((provider_id, model_id, credential_id)) = target
+            && let Some(snapshot) = extract_rate_limit(
+                provider_id,
+                model_id,
+                status.as_u16(),
+                response.headers(),
+                now_epoch_ms(),
+            )
+        {
+            self.record_rate_limit(snapshot.with_credential_id(credential_id.map(str::to_owned)));
+        }
+        if status.is_success() {
+            return Ok(response);
+        }
+        Err(classify_http_error(response).await)
+    }
+}
+
+fn parse_headers(headers: &[(String, String)]) -> Result<Vec<(HeaderName, HeaderValue)>, LlmError> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let parsed_name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| {
+                LlmError::InvalidRequest {
+                    message: format!("invalid header name `{name}`: {error}"),
+                }
+            })?;
+            let parsed_value =
+                HeaderValue::from_str(value).map_err(|error| LlmError::InvalidRequest {
+                    message: format!("invalid value for header `{name}`: {error}"),
+                })?;
+            Ok((parsed_name, parsed_value))
+        })
+        .collect()
+}
+
+async fn classify_http_error(response: Response) -> LlmError {
+    let status = response.status();
+    let header_retry_after = response
+        .headers()
+        .get("retry-after-ms")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .or_else(|| {
+            response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_retry_after)
+                .map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+        });
+    let should_retry = response
+        .headers()
+        .get("x-should-retry")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let body = match tokio::time::timeout(Duration::from_secs(10), response.text()).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) | Err(_) => String::new(),
+    };
+    let details = parse_google_error_details(&body);
+    let retry_after = match (header_retry_after, details.retry_after_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    let body = truncate(&body, 2_000);
+    if details.terminal_quota {
+        let reason = if details.violations.is_empty() {
+            body.clone()
+        } else {
+            format!("{} ({})", details.violations.join("; "), body)
+        };
+        return LlmError::QuotaTerminal { message: reason };
+    }
+    if status.as_u16() == 402 {
+        let message = if body.is_empty() {
+            "HTTP 402 Payment Required (account balance exhausted)".to_owned()
+        } else {
+            format!("HTTP 402: {body}")
+        };
+        return LlmError::QuotaTerminal { message };
+    }
+    if (body.contains("PROHIBITED_CONTENT") || body.contains("SAFETY")) && status.as_u16() == 400 {
+        return LlmError::PolicyBlocked {
+            message: format!("HTTP {status}: {body}"),
+        };
+    }
+    if should_retry.as_deref() == Some("false") && status.is_server_error() {
+        return LlmError::InvalidRequest {
+            message: format!("provider returned HTTP {status}: {body}"),
+        };
+    }
+    LlmError::Http {
+        status: status.as_u16(),
+        message: if body.is_empty() {
+            status
+                .canonical_reason()
+                .unwrap_or("provider error")
+                .to_string()
+        } else {
+            body
+        },
+        retry_after_ms: retry_after,
+    }
+}
+
+pub(super) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let msg = cause.to_string();
+        if !msg.is_empty() && !out.contains(&msg) {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        source = cause.source();
+    }
+    out
+}
+
+pub(super) fn join_url(base: &str, path: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if path.starts_with('/') {
+        format!("{base}{path}")
+    } else {
+        format!("{base}/{path}")
+    }
+}
+
+fn truncate(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        return value.to_string();
+    }
+    value.chars().take(limit).collect()
+}

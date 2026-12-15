@@ -30,6 +30,7 @@ impl super::JobService {
                 lane.notify.notify_one();
             }
             self.inner.tokens.remove(id);
+            super::jobs::prune_terminal_excess(&mut state, super::jobs::IN_MEMORY_TERMINAL_CAP);
             (job, token)
         };
         token.cancel();

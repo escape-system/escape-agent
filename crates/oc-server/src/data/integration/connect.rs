@@ -56,7 +56,7 @@ pub async fn connect_key(
             integration_id: id,
             label: Some(label),
             value: json!({ "type": "key", "key": body.key }),
-            active: None,
+            active: body.active,
         })
         .await?;
     Ok(no_content())

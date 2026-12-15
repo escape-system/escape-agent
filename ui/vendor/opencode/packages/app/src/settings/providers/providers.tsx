@@ -331,28 +331,43 @@ export const SettingsProviders: Component<{
               fallback={<div class="settings-provider-empty">{language.t("settings.providers.connected.empty")}</div>}
             >
               <Show when={acpConnected() && acp.query.data}>
-                {(st) => (
-                  <div class="settings-provider-row group" data-component="antigravity-acp-connected-row">
-                    <div class="settings-provider-lead">
-                      <ProviderIcon id="google" class="settings-provider-icon shrink-0" />
-                      <div class="settings-provider-main">
-                        <span class="settings-provider-name truncate">{ext("acp.provider.name")}</span>
-                        <Badge>{language.t("settings.providers.tag.account")}</Badge>
-                        <Show when={st().version}>
-                          {(ver) => <Badge variant="subtle">agy {ver()}</Badge>}
-                        </Show>
-                        <Show when={st().profiles.length > 1}>
-                          <Badge variant="subtle">
-                            {ext("acp.provider.profilesBadge", { count: st().profiles.length })}
-                          </Badge>
-                        </Show>
+                {(st) => {
+                  const activeProf = () => st().profiles.find((p) => p.id === st().activeProfileId)
+                  const coolingCount = () => st().profiles.filter((p) => p.coolingDown).length
+                  return (
+                    <div class="settings-provider-row group" data-component="antigravity-acp-connected-row">
+                      <div class="settings-provider-lead">
+                        <ProviderIcon id="google" class="settings-provider-icon shrink-0" />
+                        <div class="settings-provider-main">
+                          <span class="settings-provider-name truncate">{ext("acp.provider.name")}</span>
+                          <Badge>{language.t("settings.providers.tag.account")}</Badge>
+                          <Show when={activeProf()}>
+                            {(prof) => <Badge variant="accent">{prof().label}</Badge>}
+                          </Show>
+                          <Show when={st().version}>
+                            {(ver) => <Badge variant="subtle">agy {ver()}</Badge>}
+                          </Show>
+                          <Show when={st().profiles.length > 0}>
+                            <Badge variant="subtle">
+                              {ext("acp.provider.profilesBadge", { count: st().profiles.length })}
+                            </Badge>
+                          </Show>
+                          <Show when={coolingCount() > 0}>
+                            <Badge variant="neutral">
+                              {language.t("settings.quotas.keys.limitedCount", {
+                                limited: coolingCount(),
+                                total: st().profiles.length,
+                              })}
+                            </Badge>
+                          </Show>
+                        </div>
                       </div>
+                      <Button size="normal" variant="ghost-muted" onClick={openAntigravityAcp}>
+                        {ext("acp.provider.manage")}
+                      </Button>
                     </div>
-                    <Button size="normal" variant="ghost-muted" onClick={openAntigravityAcp}>
-                      {ext("acp.provider.manage")}
-                    </Button>
-                  </div>
-                )}
+                  )
+                }}
               </Show>
               <For each={displayed()}>
                 {(item) => {
@@ -371,31 +386,60 @@ export const SettingsProviders: Component<{
                                 {item.name}
                               </span>
                               <Badge>{type(item)}</Badge>
+                              <Show when={providerAccounts(integration(item)).length > 1}>
+                                <Badge variant="subtle">
+                                  {language.t("settings.providers.key.count", {
+                                    count: providerAccounts(integration(item)).length,
+                                  })}
+                                </Badge>
+                              </Show>
                             </div>
                           </div>
-                          <Show
-                            when={canManageAccounts(item)}
-                            fallback={
-                              <Show
-                                when={canDisconnect(item)}
-                                fallback={
-                                  <span class="settings-provider-env-hint">
-                                    {language.t("settings.providers.connected.environmentDescription")}
-                                  </span>
-                                }
+                          <div class="flex flex-wrap items-center justify-end gap-2">
+                            <Show
+                              when={canManageAccounts(item)}
+                              fallback={
+                                <>
+                                  <Show
+                                    when={canDisconnect(item)}
+                                    fallback={
+                                      <span class="settings-provider-env-hint">
+                                        {language.t("settings.providers.connected.environmentDescription")}
+                                      </span>
+                                    }
+                                  >
+                                    <Button
+                                      size="normal"
+                                      variant="ghost-muted"
+                                      onClick={() => void disconnect(item, item.name)}
+                                    >
+                                      {language.t("common.disconnect")}
+                                    </Button>
+                                  </Show>
+                                  <Button
+                                    size="normal"
+                                    variant="ghost-muted"
+                                    icon="plus"
+                                    data-testid="settings-provider-add-key"
+                                    onClick={() => connect(item.id)}
+                                  >
+                                    {language.t("settings.providers.key.add")}
+                                  </Button>
+                                </>
+                              }
+                            >
+                              <AccountMenu provider={item} />
+                              <Button
+                                size="small"
+                                variant="ghost-muted"
+                                icon="plus"
+                                data-testid="settings-provider-add-key"
+                                onClick={() => connect(item.id)}
                               >
-                                <Button
-                                  size="normal"
-                                  variant="ghost-muted"
-                                  onClick={() => void disconnect(item, item.name)}
-                                >
-                                  {language.t("common.disconnect")}
-                                </Button>
-                              </Show>
-                            }
-                          >
-                            <AccountMenu provider={item} />
-                          </Show>
+                                {language.t("settings.providers.key.add")}
+                              </Button>
+                            </Show>
+                          </div>
                         </div>
                       }
                     >
@@ -437,20 +481,31 @@ export const SettingsProviders: Component<{
                                 </Show>
                               </div>
                             </div>
-                            <Show
-                              when={canManageAccounts(item)}
-                              fallback={
-                                <Button
-                                  size="normal"
-                                  variant="ghost-muted"
-                                  onClick={() => void disconnect(item, language.t("provider.connect.opencode.name"))}
-                                >
-                                  {language.t("common.disconnect")}
-                                </Button>
-                              }
-                            >
-                              <AccountMenu provider={item} name={language.t("provider.connect.opencode.name")} />
-                            </Show>
+                            <div class="flex flex-wrap items-center justify-end gap-2">
+                              <Show
+                                when={canManageAccounts(item)}
+                                fallback={
+                                  <Button
+                                    size="normal"
+                                    variant="ghost-muted"
+                                    onClick={() => void disconnect(item, language.t("provider.connect.opencode.name"))}
+                                  >
+                                    {language.t("common.disconnect")}
+                                  </Button>
+                                }
+                              >
+                                <AccountMenu provider={item} name={language.t("provider.connect.opencode.name")} />
+                              </Show>
+                              <Button
+                                size="small"
+                                variant="ghost-muted"
+                                icon="plus"
+                                data-testid="settings-provider-add-key"
+                                onClick={() => connect(item.id)}
+                              >
+                                {language.t("settings.providers.key.add")}
+                              </Button>
+                            </div>
                           </div>
                           <Show when={state.consoleExpanded}>
                             <div class="settings-provider-console-list">

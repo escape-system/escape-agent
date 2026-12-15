@@ -118,7 +118,7 @@ pub(super) async fn try_ripwire_symbol_edit(
         SymbolOp::InsertBefore | SymbolOp::InsertAfter => {
             args.insert("text".to_string(), json!(body));
         }
-        SymbolOp::Preview => {}
+        SymbolOp::Preview | SymbolOp::Plan => {}
     }
     // IMPORTANT: ripwire 0.6.8 rejects `"post_check": "true"`; omit for default true,
     // pass `"false"` only when explicitly skipping checks.

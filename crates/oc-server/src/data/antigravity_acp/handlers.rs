@@ -137,11 +137,9 @@ pub(super) async fn auth_start(
             ..AntigravityAuthConfig::default()
         }
         .with_api_key(body.api_key.clone().unwrap_or_default());
-        if !body.method.uses_browser() {
-            acp.configure_auth(cfg)
-                .await
-                .map_err(|e| map_acp_error(&e))?;
-        }
+        acp.configure_auth(cfg)
+            .await
+            .map_err(|e| map_acp_error(&e))?;
     }
     let flow = acp
         .start_auth(body.method, body.api_key)
@@ -224,7 +222,10 @@ pub(super) async fn refresh_usage(
     State(state): State<AppState>,
 ) -> Result<Json<DataEnvelope<Value>>, ErrorResponse> {
     let acp = require_acp(&state)?;
-    let report = acp.refresh_usage().await.map_err(|e| map_acp_error(&e))?;
+    let report = acp
+        .refresh_all_usage()
+        .await
+        .map_err(|e| map_acp_error(&e))?;
     Ok(Json(DataEnvelope::new(json!(report))))
 }
 

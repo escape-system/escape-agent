@@ -52,6 +52,7 @@ export interface ProviderApiSpend {
 
 export interface ProviderRateLimit {
   providerId: string
+  credentialID?: string
   modelId: string
   observedAtMs: number
   status: number
@@ -116,6 +117,7 @@ export interface AntigravityAccountStatus {
 export interface ProviderKeyEntry {
   credentialID: string
   label: string
+  source?: string
   active: boolean
   limited: boolean
   cooldownUntilMs?: number
@@ -123,6 +125,8 @@ export interface ProviderKeyEntry {
   failures?: number
   usedCostUsd?: number
   usedRequests?: number
+  rateLimit?: ProviderRateLimit
+  localUsage?: ProviderLocalUsage
   status?: string
   fetchedAtMs?: number
   cached?: boolean
@@ -131,6 +135,16 @@ export interface ProviderKeyEntry {
   spendSummary?: ProviderApiSpend
   warnings?: string[]
   error?: string
+}
+
+export interface EnvKeyStatus {
+  envNames: string[]
+  limited: boolean
+  cooldownUntilMs?: number
+  kind?: string
+  failures?: number
+  rateLimit?: ProviderRateLimit
+  localUsage?: ProviderLocalUsage
 }
 
 export interface UsageWindowTotals {
@@ -181,6 +195,7 @@ export interface ProviderQuotaEntry {
   accounts?: AntigravityAccountStatus[]
   /** Stored credentials in rotation order; omitted when the provider owns none. */
   keys?: ProviderKeyEntry[]
+  envKey?: EnvKeyStatus
   localUsage?: ProviderLocalUsage
   warnings?: string[]
   error?: string
@@ -235,10 +250,13 @@ export function parseProviderKeys(value: unknown): ProviderKeyEntry[] {
       limited: item.limited === true,
     }
     const cooldownUntilMs = optionalNumber(item.cooldownUntilMs)
+    const source = typeof item.source === "string" && item.source.length > 0 ? item.source : undefined
     const kind = typeof item.kind === "string" ? item.kind : undefined
     const failures = optionalNumber(item.failures)
     const usedCostUsd = optionalNumber(item.usedCostUsd)
     const usedRequests = optionalNumber(item.usedRequests)
+    const rateLimit = isRecord(item.rateLimit) ? (item.rateLimit as unknown as ProviderRateLimit) : undefined
+    const localUsage = isRecord(item.localUsage) ? (item.localUsage as unknown as ProviderLocalUsage) : undefined
     const status = typeof item.status === "string" && item.status.length > 0 ? item.status : undefined
     const fetchedAtMs = optionalNumber(item.fetchedAtMs)
     const cached = typeof item.cached === "boolean" ? item.cached : undefined
@@ -256,11 +274,14 @@ export function parseProviderKeys(value: unknown): ProviderKeyEntry[] {
       : undefined
     const error = typeof item.error === "string" && item.error.length > 0 ? item.error : undefined
 
+    if (source) key.source = source
     if (cooldownUntilMs !== undefined) key.cooldownUntilMs = cooldownUntilMs
     if (kind) key.kind = kind
     if (failures !== undefined) key.failures = failures
     if (usedCostUsd !== undefined) key.usedCostUsd = usedCostUsd
     if (usedRequests !== undefined) key.usedRequests = usedRequests
+    if (rateLimit) key.rateLimit = rateLimit
+    if (localUsage) key.localUsage = localUsage
     if (status) key.status = status
     if (fetchedAtMs !== undefined) key.fetchedAtMs = fetchedAtMs
     if (cached !== undefined) key.cached = cached
@@ -539,6 +560,20 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
     await invalidate()
   }
 
+  const activateKey = async (providerID: string, credentialID: string) => {
+    const response =
+      providerID === "antigravity-acp"
+        ? await request("/api/antigravity/acp/profiles/select", {
+            method: "POST",
+            body: JSON.stringify({ id: credentialID }),
+          })
+        : await request(`/api/credential/${encodeURIComponent(credentialID)}/activate`, {
+            method: "POST",
+          })
+    if (!response.ok) throw await requestError(response)
+    await invalidate()
+  }
+
   return {
     query,
     refreshLive,
@@ -546,6 +581,7 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
     saveOpenRouterManagementKey,
     clearOpenRouterManagementKey,
     mutateAntigravityAccount,
+    activateKey,
   }
 }
 

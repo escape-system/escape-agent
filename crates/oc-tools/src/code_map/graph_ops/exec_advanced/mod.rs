@@ -1,0 +1,318 @@
+//! Advanced `ripwire` 0.6.8 operations: `recall`, `pattern`, `safe_delete`,
+//! `pr_context`, `plan_lanes`, `exercises`, `layout`, and `overview`.
+
+mod ops;
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::super::CodeMapTool;
+use super::super::native_index::{native_affected, relative_scope, tree_root_for};
+use super::super::precision::{PrecisionMode, scip_for_mode};
+use super::super::ripwire::{
+    RipwireFailure, compact_ripwire_cli_output, find_ripwire_binary, run_ripwire_args,
+    trimmed_stderr,
+};
+use super::exec_batch::{detect_git_changed_csv, truncate_budget};
+use super::exec_query::attempt_failure_info;
+use super::mcp::{
+    McpAttempt, add_fallback_metadata, mcp_metadata, record_scip_meta, run_mcp, timeout_error,
+};
+use crate::{ToolContext, ToolError, ToolResult};
+use ops::{native_markdown_recall, native_pattern_search};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_cli_op(
+    ctx: &ToolContext,
+    root: &Path,
+    binary: &Path,
+    op: &str,
+    args: Vec<OsString>,
+    max_tokens: usize,
+    precision: PrecisionMode,
+    mut metadata: Value,
+) -> Result<ToolResult, ToolError> {
+    let scip = scip_for_mode(root, precision);
+    let mut full_args = args;
+    if let Some(scip_path) = scip.as_ref() {
+        full_args.push(OsString::from(format!("--scip={}", scip_path.display())));
+    }
+    let cancel = ctx.cancel.clone().unwrap_or_default();
+    let res = tokio::select! {
+        () = cancel.cancelled() => return Err(ToolError::new("Tool execution cancelled")),
+        out = run_ripwire_args(binary, &full_args) => out,
+    };
+    match res {
+        Ok(run) => {
+            let compacted = compact_ripwire_cli_output(&run.stdout);
+            let out = truncate_budget(&compacted, max_tokens.saturating_mul(4).max(400));
+            record_scip_meta(&mut metadata, precision, scip.is_some());
+            if let Some(err) = trimmed_stderr(&run.stderr) {
+                metadata["ripwire_stderr"] = json!(err);
+            }
+            Ok(ToolResult::text(out).with_metadata(metadata))
+        }
+        Err(RipwireFailure::Timeout { timeout }) => Err(timeout_error(op, timeout)),
+        Err(RipwireFailure::Spawn { message }) => Err(ToolError::new(message)),
+        Err(RipwireFailure::Exit { code, stderr }) => Err(ToolError::new(format!(
+            "ripwire {op} failed ({}): {}",
+            code.map_or_else(|| "signal".to_string(), |c| c.to_string()),
+            trimmed_stderr(&stderr).unwrap_or_default()
+        ))),
+    }
+}
+
+impl CodeMapTool {
+    pub(in crate::code_map) async fn execute_recall(
+        ctx: &ToolContext,
+        target_path: &Path,
+        query: &str,
+        max_tokens: usize,
+        limit: usize,
+    ) -> Result<ToolResult, ToolError> {
+        let root = tree_root_for(ctx, target_path);
+        let attempt = run_mcp(
+            ctx,
+            &root,
+            "recall",
+            "memory_recall",
+            &json!({ "path": root, "task": query, "budget_tokens": max_tokens, "top_k": limit }),
+        )
+        .await?;
+        if let Some(McpAttempt::Ok(out)) = &attempt
+            && !out.text.trim().is_empty()
+        {
+            let text = compact_ripwire_cli_output(&out.text);
+            let meta = mcp_metadata("recall", &out.stderr, &json!({ "query": query }));
+            return Ok(ToolResult::text(text).with_metadata(meta));
+        }
+
+        if let Some(binary) = find_ripwire_binary() {
+            let args = vec![
+                OsString::from(root.as_os_str()),
+                OsString::from(format!("--recall={query}")),
+                OsString::from(format!("--max-tokens={max_tokens}")),
+            ];
+            let meta = json!({
+                "operation": "recall",
+                "engine": "ripwire",
+                "transport": "cli",
+                "query": query,
+            });
+            if let Ok(res) = run_cli_op(
+                ctx,
+                &root,
+                &binary,
+                "recall",
+                args,
+                max_tokens,
+                PrecisionMode::Fast,
+                meta,
+            )
+            .await
+            {
+                return Ok(res);
+            }
+        }
+
+        let (failure, stderr) = attempt_failure_info(attempt.as_ref());
+        let (mut text, hits) = native_markdown_recall(ctx, target_path, query, max_tokens, limit);
+        let mut metadata = json!({ "operation": "recall", "engine": "native", "hits": hits });
+        add_fallback_metadata(
+            &mut text,
+            &mut metadata,
+            find_ripwire_binary().is_none(),
+            failure,
+            stderr,
+        );
+        Ok(ToolResult::text(text).with_metadata(metadata))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::code_map) async fn execute_pattern(
+        ctx: &ToolContext,
+        target_path: &Path,
+        query: &str,
+        and_lit: Option<&str>,
+        not_lit: Option<&str>,
+        grep_in: Option<&str>,
+        context_lines: Option<usize>,
+        limit: usize,
+        max_tokens: usize,
+    ) -> Result<ToolResult, ToolError> {
+        let root = tree_root_for(ctx, target_path);
+        let rel_scope = relative_scope(&root, target_path);
+        let trimmed = query.trim();
+
+        if let Some(binary) = find_ripwire_binary() {
+            let mut args = vec![OsString::from(root.as_os_str())];
+            let mode = if let Some(sexp) = trimmed.strip_prefix("match:") {
+                args.push(OsString::from(format!("--match={}", sexp.trim())));
+                "match"
+            } else if let Some(pat) = trimmed.strip_prefix("regex:") {
+                args.push(OsString::from(format!("--regex={}", pat.trim())));
+                args.push(OsString::from("--handles"));
+                "regex"
+            } else if let Some(lit) = trimmed.strip_prefix("grep:") {
+                args.push(OsString::from(format!("--grep={}", lit.trim())));
+                args.push(OsString::from("--handles"));
+                "grep"
+            } else if and_lit.is_some() || not_lit.is_some() {
+                args.push(OsString::from(format!("--grep={trimmed}")));
+                args.push(OsString::from("--handles"));
+                "grep"
+            } else {
+                args.push(OsString::from(format!("--pattern={trimmed}")));
+                args.push(OsString::from("--handles"));
+                "pattern"
+            };
+            if let Some(and_v) = and_lit.filter(|s| !s.is_empty()) {
+                args.push(OsString::from(format!("--and={and_v}")));
+            }
+            if let Some(not_v) = not_lit.filter(|s| !s.is_empty()) {
+                args.push(OsString::from(format!("--not={not_v}")));
+            }
+            if let Some(span) = grep_in.filter(|_| mode != "pattern") {
+                args.push(OsString::from(format!("--grep-in={span}")));
+            }
+            if let Some(c) = context_lines.filter(|_| mode != "pattern") {
+                args.push(OsString::from(format!("--grep-context={c}")));
+            }
+            if let Some(scope) = rel_scope.as_deref() {
+                args.push(OsString::from(format!("--in={scope}")));
+            }
+            args.push(OsString::from(format!("--limit={limit}")));
+
+            let meta = json!({
+                "operation": "pattern",
+                "mode": mode,
+                "engine": "ripwire",
+                "transport": "cli",
+                "query": trimmed,
+            });
+            return run_cli_op(
+                ctx,
+                &root,
+                &binary,
+                "pattern",
+                args,
+                max_tokens,
+                PrecisionMode::Fast,
+                meta,
+            )
+            .await;
+        }
+
+        let needle = trimmed
+            .strip_prefix("regex:")
+            .or_else(|| trimmed.strip_prefix("grep:"))
+            .unwrap_or(trimmed);
+        let is_regex = trimmed.starts_with("regex:");
+        let (mut text, hits) =
+            native_pattern_search(ctx, target_path, needle, and_lit, not_lit, is_regex, limit)?;
+        let mut metadata = json!({ "operation": "pattern", "engine": "native", "hits": hits });
+        add_fallback_metadata(&mut text, &mut metadata, true, None, None);
+        Ok(ToolResult::text(text).with_metadata(metadata))
+    }
+
+    pub(in crate::code_map) async fn execute_safe_delete(
+        ctx: &ToolContext,
+        target_path: &Path,
+        symbol: &str,
+        limit: usize,
+        precision: PrecisionMode,
+    ) -> Result<ToolResult, ToolError> {
+        let root = tree_root_for(ctx, target_path);
+        if let Some(binary) = find_ripwire_binary() {
+            let args = vec![
+                OsString::from(root.as_os_str()),
+                OsString::from(format!("--safe-delete={symbol}")),
+                OsString::from(format!("--limit={limit}")),
+            ];
+            let meta = json!({
+                "operation": "safe_delete",
+                "engine": "ripwire",
+                "transport": "cli",
+                "symbol": symbol,
+            });
+            return run_cli_op(
+                ctx,
+                &root,
+                &binary,
+                "safe_delete",
+                args,
+                2400,
+                precision,
+                meta,
+            )
+            .await;
+        }
+        let refs =
+            CodeMapTool::execute_references(ctx, target_path, symbol, limit, precision).await?;
+        let impact =
+            CodeMapTool::execute_impact(ctx, target_path, symbol, limit, precision).await?;
+        let text = format!(
+            "Safe-delete check for `{symbol}` (native fallback):\n{}\n\n{}",
+            refs.output.unwrap_or_default(),
+            impact.output.unwrap_or_default()
+        );
+        Ok(ToolResult::text(text).with_metadata(json!({
+            "operation": "safe_delete",
+            "engine": "native",
+            "symbol": symbol,
+        })))
+    }
+
+    pub(in crate::code_map) async fn execute_pr_context(
+        ctx: &ToolContext,
+        target_path: &Path,
+        base_ref: Option<&str>,
+        max_tokens: usize,
+        limit: usize,
+        precision: PrecisionMode,
+    ) -> Result<ToolResult, ToolError> {
+        let root = tree_root_for(ctx, target_path);
+        if let Some(binary) = find_ripwire_binary() {
+            let flag = match base_ref.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(r) => format!("--pr-context={r}"),
+                None => "--pr-context".to_owned(),
+            };
+            let args = vec![
+                OsString::from(root.as_os_str()),
+                OsString::from(flag),
+                OsString::from(format!("--token-budget={max_tokens}")),
+                OsString::from(format!("--limit={limit}")),
+            ];
+            let meta =
+                json!({ "operation": "pr_context", "engine": "ripwire", "transport": "cli" });
+            return run_cli_op(
+                ctx,
+                &root,
+                &binary,
+                "pr_context",
+                args,
+                max_tokens,
+                precision,
+                meta,
+            )
+            .await;
+        }
+        let csv = detect_git_changed_csv(&root).await;
+        let (text, count) = if csv.trim().is_empty() {
+            ("No git working-tree changes found.".to_owned(), 0)
+        } else {
+            native_affected(ctx, target_path, &csv, limit)?
+        };
+        Ok(
+            ToolResult::text(format!("PR context (native fallback):\n{text}")).with_metadata(
+                json!({
+                    "operation": "pr_context",
+                    "engine": "native",
+                    "affected_tests": count,
+                }),
+            ),
+        )
+    }
+}

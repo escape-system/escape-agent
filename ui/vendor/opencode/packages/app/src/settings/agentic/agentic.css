@@ -1,4 +1,49 @@
-/* Additive settings pages share the existing settings styles; long box text needs a break hint. */
+/* Additive settings pages share the existing settings styles; long box text needs clean wrapping & detail controls. */
 [data-testid="settings-boxes-item"] {
   overflow-wrap: anywhere;
+}
+
+.settings-boxes-detail-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--background-base);
+}
+
+.settings-boxes-detail-pill {
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-weak);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.settings-boxes-detail-pill:hover {
+  color: var(--text-strong);
+}
+
+.settings-boxes-detail-pill.is-active {
+  background: var(--surface-raised-base);
+  color: var(--text-strong);
+}
+
+.settings-boxes-content {
+  max-height: 260px;
+  overflow-y: auto;
+  font-family: var(--font-family-sans);
+  line-height: 1.45;
+}
+
+.settings-boxes-textarea {
+  min-height: 84px;
+  resize: vertical;
+  font-family: var(--font-family-sans);
+  line-height: 1.45;
 }

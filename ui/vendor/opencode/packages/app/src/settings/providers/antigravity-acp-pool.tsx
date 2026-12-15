@@ -93,6 +93,16 @@ export function AntigravityAcpPoolBar(props: {
                     }}
                   />
                   <span class="font-medium">{prof.label}</span>
+                  <Show when={prof.usage?.windows?.length}>
+                    {(_) => {
+                      const minLeft = Math.min(
+                        ...(prof.usage?.windows ?? []).map((w) => Math.max(0, Math.round(100 - w.used_percent))),
+                      )
+                      return (
+                        <span class="text-10-regular text-v2-text-text-muted tabular-nums">{minLeft}%</span>
+                      )
+                    }}
+                  </Show>
                   <Show when={isActive()}>
                     <Badge variant="accent">{ext("acp.pool.active")}</Badge>
                   </Show>

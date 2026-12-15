@@ -75,12 +75,32 @@ pub(super) struct ProviderQuotaEntry {
     /// provider owns no credential row, never null.
     #[serde(rename = "keys", skip_serializing_if = "Vec::is_empty")]
     pub(super) keys: Vec<ProviderKeyEntry>,
+    #[serde(rename = "envKey", skip_serializing_if = "Option::is_none")]
+    pub(super) env_key: Option<EnvKeyStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) local_usage: Option<ProviderLocalUsage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) error: Option<String>,
+}
+
+/// Active environment-variable key health, rate-limit headers, and usage for a provider.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EnvKeyStatus {
+    pub(super) env_names: Vec<String>,
+    pub(super) limited: bool,
+    #[serde(rename = "cooldownUntilMs", skip_serializing_if = "Option::is_none")]
+    pub(super) cooldown_until_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) failures: Option<u32>,
+    #[serde(rename = "rateLimit", skip_serializing_if = "Option::is_none")]
+    pub(super) rate_limit: Option<ProviderRateLimit>,
+    #[serde(rename = "localUsage", skip_serializing_if = "Option::is_none")]
+    pub(super) local_usage: Option<ProviderLocalUsage>,
 }
 
 /// Normalize a probe result's wire `status` string.
@@ -102,6 +122,7 @@ pub(super) type KeyUsageMap = BTreeMap<(String, String), (f64, u64)>;
 pub(super) struct UsageSnapshot {
     pub(super) providers: BTreeMap<String, ProviderLocalUsage>,
     pub(super) keys: KeyUsageMap,
+    pub(super) key_windows: BTreeMap<(String, String), ProviderLocalUsage>,
 }
 
 /// One stored credential of a provider, joined with its rotation state, live
@@ -120,6 +141,8 @@ pub(super) struct ProviderKeyEntry {
     #[serde(rename = "credentialID")]
     pub(super) credential_id: String,
     pub(super) label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source: Option<String>,
     pub(super) active: bool,
     pub(super) limited: bool,
     #[serde(rename = "cooldownUntilMs", skip_serializing_if = "Option::is_none")]
@@ -132,6 +155,10 @@ pub(super) struct ProviderKeyEntry {
     pub(super) used_cost_usd: f64,
     #[serde(rename = "usedRequests")]
     pub(super) used_requests: u64,
+    #[serde(rename = "rateLimit", skip_serializing_if = "Option::is_none")]
+    pub(super) rate_limit: Option<ProviderRateLimit>,
+    #[serde(rename = "localUsage", skip_serializing_if = "Option::is_none")]
+    pub(super) local_usage: Option<ProviderLocalUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) status: Option<String>,
     #[serde(rename = "fetchedAtMs", skip_serializing_if = "Option::is_none")]

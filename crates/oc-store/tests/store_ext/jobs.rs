@@ -48,4 +48,25 @@ async fn jobs_round_trip_and_merge_legacy_tickets() {
     assert_eq!(all.len(), 2);
     assert!(all.iter().any(|j| j["id"] == "job_4"));
     assert!(all.iter().any(|j| j["id"] == "tkt_3"));
+
+    // Protect terminal jobs that are still depended on by a waiting_dep job,
+    // and clean finished rows from both `job` and legacy `lane_ticket`.
+    store
+        .save_job(&json!({
+            "id": "job_5",
+            "kind": "command",
+            "lane": "cargo",
+            "command": "echo done",
+            "cwd": "/repo",
+            "priority": 0,
+            "state": { "state": "succeeded", "exit": 0 },
+            "queuedMs": 300
+        }))
+        .await
+        .expect("save terminal job");
+    let deleted = store.delete_terminal_jobs(None).await.expect("cleanup");
+    assert_eq!(deleted, 2);
+    let after = store.jobs_all().await.expect("after cleanup");
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0]["id"], "job_4");
 }

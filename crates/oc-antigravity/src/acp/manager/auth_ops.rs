@@ -244,6 +244,7 @@ impl AntigravityAcpManager {
             let _ = std::fs::remove_file(&profile.token_path);
         }
         profile.clear_usage_token();
+        self.clear_active_profile_usage();
         *self.latest_usage.write().await = None;
         let method = self.auth_config.read().await.auth_method;
         self.auth_state.lock().await.flow = AuthFlowSnapshot {

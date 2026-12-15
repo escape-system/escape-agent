@@ -8,7 +8,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use oc_jobs::{
     JobError, JobKind, JobScheduleSpec, MergeRequest, NewJob, RestartRequest, SplitRequest,
     classify,
@@ -25,6 +25,8 @@ use crate::error::ErrorResponse;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/job", get(status).post(enqueue))
+        .route("/api/job/cleanup", post(cleanup))
+        .route("/api/job/terminal", delete(cleanup))
         .route("/api/job/restart", post(restart))
         .route("/api/job/merge", post(merge))
         .route("/api/job/{id}/split", post(split))
@@ -151,11 +153,16 @@ pub async fn status(
     let list = jobs
         .jobs(params.lane.as_deref(), params.include_terminal)
         .await;
+    let terminal_count = jobs.terminal_count(params.lane.as_deref()).await;
     let lanes_val = serde_json::to_value(lanes)
         .map_err(|_| ErrorResponse::from(ApiError::internal("Internal error")))?;
     let jobs_val = serde_json::to_value(list)
         .map_err(|_| ErrorResponse::from(ApiError::internal("Internal error")))?;
-    Ok(Json(json!({ "data": lanes_val, "jobs": jobs_val })))
+    Ok(Json(json!({
+        "data": lanes_val,
+        "jobs": jobs_val,
+        "terminalCount": terminal_count,
+    })))
 }
 
 /// `GET /api/experimental/lane` (compatibility wrapper exposing `tickets`)
@@ -171,6 +178,7 @@ pub async fn legacy_status(
     let list = jobs
         .jobs(params.lane.as_deref(), params.include_terminal)
         .await;
+    let terminal_count = jobs.terminal_count(params.lane.as_deref()).await;
     let lanes_val = serde_json::to_value(lanes)
         .map_err(|_| ErrorResponse::from(ApiError::internal("Internal error")))?;
     let list_val = serde_json::to_value(list)
@@ -179,6 +187,7 @@ pub async fn legacy_status(
         "data": lanes_val,
         "tickets": list_val.clone(),
         "jobs": list_val,
+        "terminalCount": terminal_count,
     })))
 }
 
@@ -387,6 +396,31 @@ pub async fn release(
         .await
         .map_err(|error| ErrorResponse::from(job_error(error)))?;
     Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/job/cleanup` and `DELETE /api/job/terminal`
+pub async fn cleanup(
+    State(state): State<AppState>,
+    params: Result<Query<StatusParams>, QueryRejection>,
+) -> Result<Json<Value>, ErrorResponse> {
+    let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
+    let jobs = state
+        .jobs()
+        .ok_or_else(|| ApiError::service_unavailable("job service not attached"))?;
+    let lane = params.lane.as_deref().filter(|l| !l.trim().is_empty());
+    let mem_cleared = jobs.clear_terminal(lane).await;
+    let db_cleared = match state.store() {
+        Some(store) => store
+            .delete_terminal_jobs(lane)
+            .await
+            .map_err(|_| ErrorResponse::from(ApiError::internal("Failed to clean job history")))?,
+        None => 0,
+    };
+    Ok(Json(json!({
+        "cleared": mem_cleared.max(db_cleared),
+        "memoryCleared": mem_cleared,
+        "storeCleared": db_cleared,
+    })))
 }
 
 /// `POST /api/job/:id/cancel`

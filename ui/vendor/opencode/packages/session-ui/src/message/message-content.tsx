@@ -52,6 +52,7 @@ import type {
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { agentLabel } from "./agent-label"
 import { relativeTime, useNow } from "./relative-time"
+import { formatTokensPerSecond, turnTokenSpeed } from "./token-speed"
 import { attached, imageAttachmentPlaceholderStyle, typeLabel } from "../components/message-file"
 
 export async function writeClipboard(text: string): Promise<boolean> {
@@ -1296,6 +1297,7 @@ export function AssistantTextContent(props: {
   message: SessionMessageAssistant
   showCopy: boolean
   turnDurationMs?: number | null
+  turnMessages?: readonly SessionMessageAssistant[]
   /** The finished turn's web searches and fetches, shown as a chip in its footer. */
   sources?: TurnSources
   onOpenSources?: () => void
@@ -1344,6 +1346,23 @@ export function AssistantTextContent(props: {
     })
   })
 
+  const tokenSpeed = createMemo(() => {
+    if (!props.showCopy || props.message.time.completed === undefined) return undefined
+    const speed = turnTokenSpeed(props.turnMessages?.length ? props.turnMessages : [props.message])
+    if (!speed) return undefined
+    const rate = formatTokensPerSecond(speed.rate, i18n.locale())
+    const durationSec = (speed.durationMs / 1000).toFixed(1)
+    const durLabel = i18n.t("ui.message.duration.seconds", { count: durationSec })
+    const key = speed.exact ? "ui.message.tokensPerSecond" : "ui.message.tokensPerSecondApprox"
+    return {
+      label: i18n.t(key, { rate }),
+      tooltip: i18n.t("ui.message.tokensSpeedTooltip", {
+        tokens: numfmt().format(speed.tokens),
+        duration: durLabel,
+      }),
+    }
+  })
+
   // Mobile omits the per-response agent and model; see CurrentUserMessageDisplay.
   const mobile = createMediaQuery("(max-width: 767px)")
 
@@ -1362,13 +1381,35 @@ export function AssistantTextContent(props: {
     setTimeout(() => setCopied(false), 2000)
   }
 
+  const speedBadge = () => (
+    <Show when={tokenSpeed()}>
+      {(speed) => (
+        <span data-slot="text-part-speed" title={speed().tooltip} aria-label={speed().tooltip}>
+          {speed().label}
+        </span>
+      )}
+    </Show>
+  )
+
   return (
     <Show when={props.text}>
       <div data-component="text-part" data-timeline-part-id={props.id}>
         <div data-slot="text-part-body">
           <PacedMarkdown text={props.text} cacheKey={props.id} streaming={props.message.time.completed === undefined} />
         </div>
-        <Show when={sources()} fallback={<Show when={props.showCopy}>{copyFooter()}</Show>}>
+        <Show
+          when={sources()}
+          fallback={
+            <Show when={props.showCopy}>
+              <Show when={tokenSpeed()} fallback={copyFooter()}>
+                <div data-slot="text-part-speed-bar">
+                  {copyFooter()}
+                  {speedBadge()}
+                </div>
+              </Show>
+            </Show>
+          }
+        >
           {(value) => (
             <div data-slot="text-part-footer">
               <SourcesChip
@@ -1378,6 +1419,7 @@ export function AssistantTextContent(props: {
                 onOpen={() => props.onOpenSources?.()}
               />
               {copyFooter()}
+              {speedBadge()}
             </div>
           )}
         </Show>

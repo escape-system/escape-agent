@@ -1,11 +1,11 @@
 //! The `GET /api/quotas` assembly: provider set, probe pass, ordering and the
 //! spend summary.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use oc_llm::QuotaCapability;
 use oc_llm::quota::now_epoch_ms;
-use oc_llm::{ProviderRateLimit, QuotaCapability};
 use oc_types::now_millis;
 
 use crate::AppState;
@@ -13,6 +13,7 @@ use crate::data::model::active_provider_ids_with_credentials;
 use crate::error::ErrorResponse;
 
 use super::antigravity::refresh_antigravity_if_needed;
+use super::key_details::{attach_provider_details, collect_rate_limits};
 use super::openrouter::resolve_openrouter_management_key;
 use super::providers::{ProbePass, ProviderEntryInput, build_provider_entry, probe_live_providers};
 use super::types::{ProviderQuotaEntry, UnifiedQuotaSummary, UnifiedQuotasResponse};
@@ -54,7 +55,8 @@ pub(super) async fn build_unified_quotas(
     } else {
         usage_cached(state, now_ms).await
     };
-    let mut rate_limit_map = collect_rate_limits(state);
+    let rate_limit_index = collect_rate_limits(state);
+    let mut rate_limit_map = rate_limit_index.by_provider.clone();
 
     // Active providers only; local usage is attached to those that appear.
     let provider_ids: BTreeSet<String> = active_ids.clone();
@@ -101,21 +103,29 @@ pub(super) async fn build_unified_quotas(
         providers.push(entry);
     }
 
-    attach_provider_keys(
+    if let Some(acp_entry) = super::antigravity::antigravity_acp_entry(
         state,
-        now_ms,
-        &mut providers,
-        &probe_results.keys,
-        &usage.keys,
+        force_refresh && allow_probe,
+        usage.providers.get("antigravity-acp").cloned(),
+        rate_limit_index.by_provider.get("antigravity-acp").cloned(),
     )
-    .await;
-
-    if let Some(acp_entry) =
-        super::antigravity::antigravity_acp_entry(state, force_refresh && allow_probe).await
+    .await
     {
         providers.retain(|existing| existing.provider_id != acp_entry.provider_id);
         providers.push(acp_entry);
     }
+
+    attach_provider_details(
+        state,
+        now_ms,
+        catalog,
+        config,
+        &mut providers,
+        &probe_results.keys,
+        &rate_limit_index,
+        &usage,
+    )
+    .await;
 
     providers.sort_by(|a, b| {
         provider_sort_rank(a)
@@ -177,107 +187,5 @@ fn summarize_providers(providers: &[ProviderQuotaEntry]) -> UnifiedQuotaSummary 
         spend24h_usd: day_usd,
         spend7d_usd: week_usd,
         spend30d_usd: month_usd,
-    }
-}
-
-fn collect_rate_limits(state: &AppState) -> BTreeMap<String, ProviderRateLimit> {
-    let mut map = BTreeMap::new();
-    if let Some(llm) = state.llm() {
-        for item in llm.rate_limits() {
-            map.insert(item.provider_id.clone(), item);
-        }
-    }
-    map
-}
-
-/// Join every provider's stored credentials with its per-key rotation state,
-/// per-key live quota probe (when available), and attributed local usage.
-///
-/// Order is the store's rotation order (active first, then ids ascending), so
-/// `keys[0]` is the key a request would try first. Providers that own no
-/// credential row keep an empty list, which the wire omits entirely.
-async fn attach_provider_keys(
-    state: &AppState,
-    now_ms: i64,
-    providers: &mut [super::types::ProviderQuotaEntry],
-    key_probes: &BTreeMap<(String, String), (oc_llm::ProviderQuotaProbeResult, bool)>,
-    key_usage: &super::types::KeyUsageMap,
-) {
-    let Some(store) = state.store() else {
-        return;
-    };
-    // `KeyPool` normalizes provider ids (trim + lowercase); compare the same way.
-    let health = state
-        .key_pool()
-        .map(|pool| pool.entries(now_ms))
-        .unwrap_or_default();
-    for entry in providers.iter_mut() {
-        let provider_key = entry.provider_id.trim().to_ascii_lowercase();
-        let rows = match store.credential_pool(&entry.provider_id).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(%error, provider = %entry.provider_id, "could not read credential pool");
-                continue;
-            }
-        };
-        entry.keys = rows
-            .into_iter()
-            .map(|row| {
-                let cooling = health.iter().find(|item| {
-                    item.provider == provider_key
-                        && item.credential_id.as_deref() == Some(row.id.as_str())
-                });
-                let cache_key = (entry.provider_id.clone(), row.id.clone());
-                let (used_cost_usd, used_requests) =
-                    key_usage.get(&cache_key).copied().unwrap_or((0.0, 0));
-                let probe = key_probes.get(&cache_key);
-                build_provider_key_entry(
-                    row.id,
-                    row.label,
-                    row.active,
-                    cooling,
-                    used_cost_usd,
-                    used_requests,
-                    probe,
-                )
-            })
-            .collect();
-    }
-}
-
-fn build_provider_key_entry(
-    credential_id: String,
-    label: String,
-    active: bool,
-    cooling: Option<&oc_llm::KeyHealthEntry>,
-    used_cost_usd: f64,
-    used_requests: u64,
-    probe: Option<&(oc_llm::ProviderQuotaProbeResult, bool)>,
-) -> super::types::ProviderKeyEntry {
-    super::types::ProviderKeyEntry {
-        credential_id,
-        label,
-        active,
-        limited: cooling.is_some(),
-        cooldown_until_ms: cooling.map(|item| item.until_ms),
-        kind: cooling.map(|item| item.kind.as_str().to_owned()),
-        failures: cooling.map(|item| item.failures),
-        used_cost_usd,
-        used_requests,
-        status: probe.map(|(p, _)| super::types::probe_status(p)),
-        fetched_at_ms: probe.map(|(p, _)| p.fetched_at_ms),
-        cached: probe.map(|(_, cached)| *cached),
-        windows: probe
-            .map(|(p, _)| {
-                p.windows
-                    .iter()
-                    .map(super::types::QuotaWindowEntry::from_probe)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        balances: probe.map(|(p, _)| p.balances.clone()).unwrap_or_default(),
-        spend_summary: probe.and_then(|(p, _)| p.spend_summary.clone()),
-        warnings: probe.map(|(p, _)| p.warnings.clone()).unwrap_or_default(),
-        error: probe.and_then(|(p, _)| p.error.clone()),
     }
 }

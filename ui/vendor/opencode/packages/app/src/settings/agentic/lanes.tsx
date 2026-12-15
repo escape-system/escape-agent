@@ -23,7 +23,10 @@ type LaneResult = {
   message?: string
   lanes: LaneStatus[]
   jobs: LaneTicket[]
+  terminalCount: number
 }
+
+const TERMINAL_JOB_STATES = new Set<LaneTicket["state"]>(["succeeded", "failed", "cancelled", "merged"])
 
 const LANES = [
   { key: "cargo", fallback: 1 },
@@ -62,22 +65,26 @@ export const SettingsLanes: Component = () => {
   const status = useQuery(() => ({
     queryKey: [sdk.scope, "settings-lane-status"],
     queryFn: async (): Promise<LaneResult> => {
-      const response = await request("/api/job?include_terminal=true")
+      const response = await request("/api/job")
 
       if (response.status === 503) {
-        return { unavailable: true, message: await serverMessage(response), lanes: [], jobs: [] }
+        return { unavailable: true, message: await serverMessage(response), lanes: [], jobs: [], terminalCount: 0 }
       }
 
       if (!response.ok) throw new Error(await serverMessage(response))
       const body: unknown = await response.json()
       const data = isConfigObject(body) && Array.isArray(body.data) ? body.data : []
       const rawJobs = isConfigObject(body) && Array.isArray(body.jobs) ? body.jobs : []
-      const jobs = rawJobs.flatMap((row) => {
-        const parsed = parseLaneTicket(row)
-        return parsed ? [parsed] : []
-      })
+      const jobs = rawJobs
+        .flatMap((row) => {
+          const parsed = parseLaneTicket(row)
+          return parsed ? [parsed] : []
+        })
+        .filter((job) => !TERMINAL_JOB_STATES.has(job.state))
+      const terminalCount =
+        isConfigObject(body) && typeof body.terminalCount === "number" ? Math.max(0, body.terminalCount) : 0
 
-      return { unavailable: false, lanes: data.filter(isLaneStatus), jobs }
+      return { unavailable: false, lanes: data.filter(isLaneStatus), jobs, terminalCount }
     },
     staleTime: 30_000,
     retry: false,
@@ -85,6 +92,11 @@ export const SettingsLanes: Component = () => {
 
   const jobAction = async (id: string, action: "hold" | "release" | "cancel") => {
     const res = await request(`/api/job/${encodeURIComponent(id)}/${action}`, { method: "POST" })
+    if (res.ok) await status.refetch()
+  }
+
+  const cleanupFinished = async () => {
+    const res = await request("/api/job/cleanup", { method: "POST" })
     if (res.ok) await status.refetch()
   }
 
@@ -139,14 +151,28 @@ export const SettingsLanes: Component = () => {
         <div class="settings-section">
           <div class="flex items-center justify-between gap-3">
             <div class="settings-section-title">{language.t("settings.lanes.status.title")}</div>
-            <Button
-              variant="ghost-muted"
-              size="small"
-              data-testid="settings-lanes-refresh"
-              onClick={() => void status.refetch()}
-            >
-              {language.t("settings.lanes.status.refresh")}
-            </Button>
+            <div class="flex items-center gap-2">
+              <Show when={(status.data?.terminalCount ?? 0) > 0}>
+                <Button
+                  variant="ghost-muted"
+                  size="small"
+                  data-testid="settings-lanes-cleanup"
+                  onClick={() => void cleanupFinished()}
+                >
+                  {language.t("settings.lanes.status.clearFinished", {
+                    count: status.data?.terminalCount ?? 0,
+                  })}
+                </Button>
+              </Show>
+              <Button
+                variant="ghost-muted"
+                size="small"
+                data-testid="settings-lanes-refresh"
+                onClick={() => void status.refetch()}
+              >
+                {language.t("settings.lanes.status.refresh")}
+              </Button>
+            </div>
           </div>
 
           <Show when={status.data?.unavailable}>
@@ -222,17 +248,17 @@ export const SettingsLanes: Component = () => {
                     <div class="flex shrink-0 items-center gap-1">
                       <Show when={job.state === "queued" || job.state === "scheduled" || job.state === "waiting_dep"}>
                         <Button variant="ghost-muted" size="small" onClick={() => void jobAction(job.id, "hold")}>
-                          Hold
+                          {language.t("settings.lanes.job.hold")}
                         </Button>
                       </Show>
                       <Show when={job.state === "held"}>
                         <Button variant="ghost-muted" size="small" onClick={() => void jobAction(job.id, "release")}>
-                          Release
+                          {language.t("settings.lanes.job.release")}
                         </Button>
                       </Show>
                       <Show when={job.state === "queued" || job.state === "held" || job.state === "scheduled" || job.state === "waiting_dep" || job.state === "running"}>
                         <Button variant="ghost-muted" size="small" onClick={() => void jobAction(job.id, "cancel")}>
-                          Cancel
+                          {language.t("settings.lanes.job.cancel")}
                         </Button>
                       </Show>
                     </div>

@@ -3,6 +3,7 @@
 //! Every test is offline and deterministic: upstreams are local axum servers and
 //! caches live in `tempfile` directories.
 
+mod auth_and_variants;
 mod extra;
 
 use axum::Router;

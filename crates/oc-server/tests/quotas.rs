@@ -515,6 +515,7 @@ async fn harness_parts() -> HarnessParts {
     let llm_client = LlmClient::new().unwrap();
     llm_client.record_rate_limit(ProviderRateLimit {
         provider_id: "opencode-go".to_owned(),
+        credential_id: None,
         model_id: "glm-5".to_owned(),
         observed_at_ms: now_millis(),
         status: 200,
@@ -1237,6 +1238,7 @@ fn rate_limit_snapshot(provider_id: &str) -> ProviderRateLimit {
     let now = now_millis();
     ProviderRateLimit {
         provider_id: provider_id.to_owned(),
+        credential_id: None,
         model_id: "captured-model".to_owned(),
         observed_at_ms: now,
         status: 200,

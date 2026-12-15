@@ -110,6 +110,7 @@ pub(super) fn build_antigravity_entry(
             rate_limit,
             accounts: Vec::new(),
             keys: Vec::new(),
+            env_key: None,
             local_usage,
             warnings: Vec::new(),
             error: None,
@@ -164,6 +165,7 @@ pub(super) fn build_antigravity_entry(
         rate_limit,
         accounts: ag.accounts.clone(),
         keys: Vec::new(),
+        env_key: None,
         local_usage,
         warnings: ag.warnings.clone(),
         error: ag.error.clone(),
@@ -173,56 +175,46 @@ pub(super) fn build_antigravity_entry(
 pub(super) async fn antigravity_acp_entry(
     state: &AppState,
     force_refresh: bool,
+    local_usage: Option<ProviderLocalUsage>,
+    rate_limit: Option<ProviderRateLimit>,
 ) -> Option<ProviderQuotaEntry> {
-    refresh_antigravity_acp_entry_data(state, force_refresh).await
+    refresh_antigravity_acp_entry_data(state, force_refresh, local_usage, rate_limit).await
 }
 
 async fn refresh_antigravity_acp_entry_data(
     state: &AppState,
     force_refresh: bool,
+    local_usage: Option<ProviderLocalUsage>,
+    rate_limit: Option<ProviderRateLimit>,
 ) -> Option<ProviderQuotaEntry> {
     let acp = state.antigravity_acp()?;
     let mut status = acp.status().await;
     if force_refresh
-        && status.signed_in
-        && let Ok(fresh) = acp.refresh_usage().await
+        && (status.signed_in || status.profiles.iter().any(|p| p.signed_in))
+        && let Ok(fresh) = acp.refresh_all_usage().await
     {
+        status = acp.status().await;
         status.usage = Some(fresh);
     }
-    if !status.signed_in && status.usage.is_none() {
+    let any_signed_in = status.signed_in || status.profiles.iter().any(|p| p.signed_in);
+    let any_usage = status.usage.is_some() || status.profiles.iter().any(|p| p.usage.is_some());
+    if !any_signed_in && !any_usage {
         return None;
     }
     let usage = status.usage.as_ref();
     let fetched_at_ms =
         usage.and_then(|u| oc_antigravity::acp::outcome::parse_rfc3339_utc_ms(&u.checked_at));
-    let windows: Vec<QuotaWindowEntry> = usage
-        .map(|u| {
-            u.windows
-                .iter()
-                .map(|w| QuotaWindowEntry {
-                    id: w.id.clone(),
-                    label: w.label.clone(),
-                    group_key: Some(format!("acp:{:?}", w.kind).to_ascii_lowercase()),
-                    unit: "percent".to_owned(),
-                    limit: Some(100.0),
-                    used: Some(w.used_percent),
-                    remaining: Some((100.0 - w.used_percent).clamp(0.0, 100.0)),
-                    used_percent: Some(w.used_percent),
-                    remaining_percent: Some((100.0 - w.used_percent).clamp(0.0, 100.0)),
-                    limited: Some(w.used_percent >= 100.0),
-                    reset_at_ms: w
-                        .resets_at
-                        .as_deref()
-                        .and_then(oc_antigravity::acp::outcome::parse_rfc3339_utc_ms),
-                    reset_label: w.resets_at.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let windows = super::key_details::acp_usage_windows(usage);
+    let keys = super::key_details::acp_profile_keys(&status.profiles);
 
-    let report_status = if !status.signed_in {
+    let report_status = if !any_signed_in {
         "not_connected"
-    } else if usage.is_some_and(|u| u.available) {
+    } else if usage.is_some_and(|u| u.available)
+        || status
+            .profiles
+            .iter()
+            .any(|p| p.usage.as_ref().is_some_and(|u| u.available))
+    {
         "ok"
     } else {
         "unavailable"
@@ -232,15 +224,16 @@ async fn refresh_antigravity_acp_entry_data(
     Some(ProviderQuotaEntry {
         provider_id: "antigravity-acp".to_owned(),
         name: "Google Antigravity (ACP)".to_owned(),
-        connected: status.signed_in,
-        connection_source: if status.signed_in {
+        connected: any_signed_in,
+        connection_source: if any_signed_in {
             "acp".to_owned()
         } else {
             "none".to_owned()
         },
         capability: QuotaCapability::LiveApi,
         capability_note: Some(
-            "Reads official `agy usage --json` buckets inside an isolated ACP profile.".to_owned(),
+            "Reads official `agy usage --json` buckets inside each isolated ACP profile."
+                .to_owned(),
         ),
         status: report_status,
         fetched_at_ms,
@@ -252,10 +245,11 @@ async fn refresh_antigravity_acp_entry_data(
         windows,
         balances: Vec::new(),
         spend_summary: None,
-        rate_limit: None,
+        rate_limit,
         accounts: Vec::new(),
-        keys: Vec::new(),
-        local_usage: None,
+        keys,
+        env_key: None,
+        local_usage,
         warnings: Vec::new(),
         error: usage.and_then(|u| (!u.available).then(|| u.message.clone()).flatten()),
     })

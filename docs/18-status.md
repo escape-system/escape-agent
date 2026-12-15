@@ -804,3 +804,18 @@ Verified workspace suite in that release wave (snapshot 2026-11-13, same commit 
   `oc_mcp::effective_name` so long `<server>_<tool>` names never fail provider
   tool-name validation; and strict separation of terminal HTTP `402` billing
   exhaustion from resetting HTTP `429` rate-limit/quota windows.
+
+### Wave: Multi-key providers & quotas, deep ripwire support, UI rework, chat `tok/s`, & v0.5.1 hardening
+
+- **Per-provider multi-key credentials & Quotas telemetry (`oc-llm`, `oc-store`, `oc-server`, UI).**
+  Keyed `LlmClient::rate_limits` by `(provider_id, credential_slot)` with `credentialID` attribution so multi-key rate-limit headers stay isolated; added `Store::local_key_usage_windows` (`5h`/`24h`/`7d`/`30d`/`allTime`); surfaced `source`, `rateLimit`, `localUsage`, `envKey`, `opencode-go` partner fallback, ad-hoc key connect + `active: false` backup saving (`ApiAuthView`, inline `+ Add key`, per-key Rename/Remove/Make primary) in Settings -> Providers, Quotas & Usage, and `DialogUsage`.
+- **Antigravity ACP persistence & multi-profile pool depth (`oc-antigravity`, `oc-server`, UI).**
+  Persisted per-profile `auth_method` and quota cache (`acp-usage-cache.json`) across restarts, fixed `oauth-business` GCP config persistence in `auth_start`, added `refresh_all_usage()` across signed-in ACP pool profiles, cleared cached state on logout, and surfaced pool profile remaining % and refresh controls in UI.
+- **Lanes cleanup & Context Boxes UI rework (`oc-store`, `oc-jobs`, `oc-server`, `oc-cli`, UI).**
+  Added startup terminal job cleanup (`Store::delete_terminal_jobs`), `IN_MEMORY_TERMINAL_CAP`, and `POST /api/job/cleanup` (`DELETE /api/job/terminal`) + UI `Clear finished`; reworked Settings -> Project Boxes with persisted `Compact` / `Summary` / `Full detail` views, per-card disclosure, collapsible composer, and Edit/Copy/Delete.
+- **Deep `ripwire 0.6.8` integration & transactional `symbol_edit(plan)` (`oc-tools`, `oc-config`, `oc-runtime`, `oc-cli`, skills).**
+  Added `code_map` operations (`recall`, `pattern`, `safe_delete`, `pr_context`, `plan_lanes`, `exercises`, `layout`, `overview`) plus `adaptive`/`with_graph`/`sections` on `pack_task` and atomic multi-symbol `symbol_edit(operation="plan", dry_run=true|false)` via `--edit-plan` + native overlap-checked AST fallback, and wired structural navigation guidance across builtin prompts, ACP instructions, `opencode mcp` info, and `.opencode/skill/code-map-navigation/SKILL.md`.
+- **Live & per-reply chat `tok/s` telemetry (`packages/session-ui`, `packages/app`, `packages/ui`).**
+  Added `token-speed.ts` (`assistantOutputStats`, `turnTokenSpeed`, `formatTokensPerSecond`) rendering live generation throughput beside the working status strip and persisted output+reasoning `tok/s` badges in completed assistant response footers.
+- **Core crate modularization (`<= 460` lines/file) & audit fixes (`13` workspace crates).**
+  Split oversized Rust files in `oc-types`, `oc-config`, `oc-subagents`, `oc-jobs`, `oc-pty`, `oc-observer`, `oc-lsp`, `oc-mcp`, `oc-testkit`, `oc-store`, `oc-llm`, `oc-tools`, and `oc-antigravity`; fixed LSP `begin_spawn`/`sweep` slot race & double-release, `split_job` atomic rollback, MCP `SseDecoder` oversize discard + `405`/`501` probe flag + shutdown wake, Vertex inline SHA-256 cache keying, ACP lock poison unwinding + unique account temp files, and `ripwire_mcp` stderr ring-buffer tail retention.

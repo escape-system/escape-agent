@@ -504,6 +504,11 @@ export function createSessionTimelineRowRenderer(input: {
                 contentID={ref()!.partID}
                 showAssistantCopyPartID={copyContentID(row().userMessageID)}
                 turnDurationMs={duration(row().userMessageID)}
+                turnMessages={
+                  copyContentID(row().userMessageID) === ref()!.partID
+                    ? input.projection.assistantMessagesByParent().get(row().userMessageID)
+                    : undefined
+                }
                 sources={turnSourcesValue()}
                 onOpenSources={() => sourcesHost?.open(row().userMessageID)}
                 defaultOpen={defaultOpen()}

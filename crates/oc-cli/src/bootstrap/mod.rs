@@ -370,6 +370,11 @@ pub(crate) async fn attach_extensions(
         .context("restore job service")?,
     );
     runner.bind(jobs.as_ref());
+    if let Ok(cleaned) = services.store.delete_terminal_jobs(None).await
+        && cleaned > 0
+    {
+        tracing::debug!(removed = cleaned, "cleaned finished job history");
+    }
     state = state.with_jobs(Arc::clone(&jobs));
 
     Ok((

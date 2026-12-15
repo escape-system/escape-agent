@@ -80,3 +80,34 @@ pub(crate) fn relative_to(root: &Path, target: &Path) -> String {
         target.to_string_lossy().into_owned()
     }
 }
+
+/// Process-unique scratch file that removes itself on drop.
+pub(crate) struct TempScratchFile(PathBuf);
+
+impl TempScratchFile {
+    pub(crate) fn write_new(
+        prefix: &str,
+        suffix: &str,
+        contents: &[u8],
+    ) -> Result<Self, ToolError> {
+        let name = format!(
+            "{prefix}-{}-{}{suffix}",
+            std::process::id(),
+            crate::util::unique()
+        );
+        let path = std::env::temp_dir().join(name);
+        crate::util::atomic_write(&path, contents)
+            .map_err(|e| ToolError::new(format!("Failed to write temp file: {e}")))?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempScratchFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}

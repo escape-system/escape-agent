@@ -4,7 +4,7 @@ import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui
 import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
-import { For, Show, createEffect, createSignal } from "solid-js"
+import { Show, createEffect, createSignal } from "solid-js"
 import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
@@ -234,11 +234,49 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
                   : language.t("settings.providers.acp.connect")}
             </Button>
             <Show when={st().signedIn}>
+              <Button size="small" variant="outline" disabled={busy()} onClick={() => void runAction(acp.refreshUsage)}>
+                {language.t("settings.providers.acp.refreshUsage")}
+              </Button>
               <Button size="normal" variant="ghost-muted" disabled={busy()} onClick={() => void runAction(acp.logout)}>
                 {language.t("settings.providers.acp.logout")}
               </Button>
             </Show>
           </div>
+
+          <Show when={st().usage}>
+            {(usage) => (
+              <div class="flex flex-col gap-1.5 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-12-medium text-v2-text-text-base">
+                    {language.t("settings.quotas.usage.title")}
+                  </span>
+                  <span class="text-11-regular text-v2-text-text-muted">{usage().checked_at}</span>
+                </div>
+                <Show
+                  when={usage().available && usage().windows.length > 0}
+                  fallback={
+                    <Show when={usage().message}>
+                      {(msg) => <span class="text-11-regular text-v2-text-text-muted">{msg()}</span>}
+                    </Show>
+                  }
+                >
+                  <div class="flex flex-wrap gap-3 text-11-regular text-v2-text-text-muted">
+                    {usage().windows.map((w) => (
+                      <span>
+                        {w.label}:{" "}
+                        <strong class="font-medium text-v2-text-text-base">
+                          {Math.max(0, Math.round(100 - w.used_percent))}%
+                        </strong>{" "}
+                        {language.t("settings.quotas.usage.remaining", {
+                          percent: Math.max(0, Math.round(100 - w.used_percent)),
+                        })}
+                      </span>
+                    ))}
+                  </div>
+                </Show>
+              </div>
+            )}
+          </Show>
 
           <Show when={authFlow()?.status === "pending"}>
             <div class="flex flex-col gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-layer-01 p-3">

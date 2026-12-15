@@ -29,16 +29,36 @@ impl SseParser {
     /// Feed one byte chunk and return every event completed by it.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         let mut events = Vec::new();
-        for byte in chunk {
-            if *byte == b'\n' {
-                let mut line = std::mem::take(&mut self.line);
-                if line.last() == Some(&b'\r') {
-                    line.pop();
+        let mut start = 0;
+        for (idx, &byte) in chunk.iter().enumerate() {
+            if byte == b'\n' {
+                let slice = &chunk[start..idx];
+                if self.line.is_empty() {
+                    let line = slice.strip_suffix(b"\r").unwrap_or(slice);
+                    process_sse_line(
+                        &mut self.data,
+                        &mut self.event,
+                        &mut self.retry,
+                        line,
+                        &mut events,
+                    );
+                } else {
+                    self.line.extend_from_slice(slice);
+                    let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+                    process_sse_line(
+                        &mut self.data,
+                        &mut self.event,
+                        &mut self.retry,
+                        line,
+                        &mut events,
+                    );
+                    self.line.clear();
                 }
-                self.process_line(&line, &mut events);
-            } else {
-                self.line.push(*byte);
+                start = idx + 1;
             }
+        }
+        if start < chunk.len() {
+            self.line.extend_from_slice(&chunk[start..]);
         }
         events
     }
@@ -48,13 +68,17 @@ impl SseParser {
     pub fn finish(&mut self) -> Vec<SseEvent> {
         let mut events = Vec::new();
         if !self.line.is_empty() {
-            let mut line = std::mem::take(&mut self.line);
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            self.process_line(&line, &mut events);
+            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+            process_sse_line(
+                &mut self.data,
+                &mut self.event,
+                &mut self.retry,
+                line,
+                &mut events,
+            );
+            self.line.clear();
         }
-        self.dispatch(&mut events);
+        dispatch_event(&mut self.data, &mut self.event, &mut events);
         events
     }
 
@@ -63,45 +87,51 @@ impl SseParser {
     pub fn retry(&self) -> Option<u64> {
         self.retry
     }
+}
 
-    fn process_line(&mut self, line: &[u8], events: &mut Vec<SseEvent>) {
-        if line.is_empty() {
-            self.dispatch(events);
-            return;
-        }
-        if line.first() == Some(&b':') {
-            return;
-        }
-        let line = String::from_utf8_lossy(line);
-        let (field, value) = match line.split_once(':') {
-            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
-            // A line without a colon is a field with an empty value. Unknown
-            // fields (including malformed ones) are ignored.
-            None => (line.as_ref(), ""),
-        };
-        match field {
-            "data" => {
-                if !self.data.is_empty() {
-                    self.data.push('\n');
-                }
-                self.data.push_str(value);
+fn process_sse_line(
+    data: &mut String,
+    event: &mut Option<String>,
+    retry: &mut Option<u64>,
+    line: &[u8],
+    events: &mut Vec<SseEvent>,
+) {
+    if line.is_empty() {
+        dispatch_event(data, event, events);
+        return;
+    }
+    if line.first() == Some(&b':') {
+        return;
+    }
+    let line = String::from_utf8_lossy(line);
+    let (field, value) = match line.split_once(':') {
+        Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+        // A line without a colon is a field with an empty value. Unknown
+        // fields (including malformed ones) are ignored.
+        None => (line.as_ref(), ""),
+    };
+    match field {
+        "data" => {
+            if !data.is_empty() {
+                data.push('\n');
             }
-            "event" => self.event = Some(value.to_string()),
-            "retry" => self.retry = value.parse().ok(),
-            _ => {}
+            data.push_str(value);
         }
+        "event" => *event = Some(value.to_string()),
+        "retry" => *retry = value.parse().ok(),
+        _ => {}
     }
+}
 
-    fn dispatch(&mut self, events: &mut Vec<SseEvent>) {
-        if self.data.is_empty() && self.event.is_none() {
-            self.data.clear();
-            return;
-        }
-        events.push(SseEvent {
-            event: self.event.take(),
-            data: std::mem::take(&mut self.data),
-        });
+fn dispatch_event(data: &mut String, event: &mut Option<String>, events: &mut Vec<SseEvent>) {
+    if data.is_empty() && event.is_none() {
+        data.clear();
+        return;
     }
+    events.push(SseEvent {
+        event: event.take(),
+        data: std::mem::take(data),
+    });
 }
 
 #[cfg(test)]
