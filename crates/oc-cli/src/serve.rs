@@ -148,6 +148,7 @@ fn write_service_registration(
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn finish_or_exec_restart(restart_now: bool) -> anyhow::Result<()> {
     if restart_now {
         let supervised = std::env::var_os("INVOCATION_ID").is_some()

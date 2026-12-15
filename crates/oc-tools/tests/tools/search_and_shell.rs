@@ -6,7 +6,9 @@ use tempfile::TempDir;
 
 use oc_tools::{GlobTool, GrepTool, ShellTool, Tool};
 
-use super::common::{ctx, read};
+use super::common::ctx;
+#[cfg(unix)]
+use super::common::read;
 
 #[tokio::test]
 async fn glob_hidden_limit_and_gitignore() {

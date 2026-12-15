@@ -116,12 +116,14 @@ impl GoogleAdcClient {
             if let Some(hit) = self.cached(&cache_key) {
                 return Ok(hit);
             }
-            let raw = tokio::fs::read_to_string(&path).await.map_err(|error| LlmError::Config {
-                message: format!(
-                    "failed to read GCP credentials at {}: {error}",
-                    path.display()
-                ),
-            })?;
+            let raw = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|error| LlmError::Config {
+                    message: format!(
+                        "failed to read GCP credentials at {}: {error}",
+                        path.display()
+                    ),
+                })?;
             return self.token_from_adc_json(http, &cache_key, &raw).await;
         }
 

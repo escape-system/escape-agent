@@ -89,7 +89,7 @@ pub(super) async fn drain_stderr_pipe(
 }
 
 /// Execute an MCP tool call on a persistent `ripwire <root> --mcp` daemon.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::code_map) async fn call_mcp_tool(
     binary: &Path,
     root: &Path,

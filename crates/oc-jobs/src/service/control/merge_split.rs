@@ -101,11 +101,7 @@ impl super::super::JobService {
                     .jobs
                     .get(&req.job_id)
                     .ok_or_else(|| JobError::UnknownJob(req.job_id.clone()))?;
-                (
-                    entry.job.clone(),
-                    entry.sequence,
-                    entry.cancel.clone(),
-                )
+                (entry.job.clone(), entry.sequence, entry.cancel.clone())
             };
             validate_split_source(&parent)?;
             self.inner.tokens.remove(&req.job_id);

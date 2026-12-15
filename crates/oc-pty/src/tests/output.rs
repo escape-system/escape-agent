@@ -1,8 +1,10 @@
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout};
 
+#[cfg(unix)]
+use super::next_event;
 use super::{
-    POLL, WAIT, create_or_skip, next_event, one_shot, request, shell, shell_guard, wait_exit,
+    POLL, WAIT, create_or_skip, one_shot, request, shell, shell_guard, wait_exit,
     wait_output_contains, wait_snapshot_contains,
 };
 use crate::{PtyConfig, PtyError, PtyEvent, PtyManager};

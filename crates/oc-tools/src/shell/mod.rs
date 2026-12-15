@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use crate::sandbox::{ShellSandboxMode, build_sandboxed_shell_command};
 use crate::util;
 use crate::{Tool, ToolContext, ToolError, ToolResult};
-use process::{ProcessGroupGuard, ShellKind, capture_tail, kill_tree, select_shell, signal_name};
+#[cfg(unix)]
+use process::{ProcessGroupGuard, signal_name};
+use process::{ShellKind, capture_tail, kill_tree, select_shell};
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 2 * 60 * 1_000;
 pub const MAX_LINES: usize = 2_000;

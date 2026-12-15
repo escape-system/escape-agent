@@ -12,7 +12,7 @@ mod daemon;
 mod pool;
 mod wire;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use self::client::call_mcp_tool;
 pub(crate) use self::client::call_mcp_tool_with_scip;
 
@@ -38,7 +38,7 @@ pub(crate) enum McpCallError {
     Io { message: String, stderr: Vec<u8> },
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
