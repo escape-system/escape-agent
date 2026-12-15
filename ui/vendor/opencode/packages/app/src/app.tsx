@@ -1,6 +1,5 @@
 import "@/index.css"
 import { VoiceProvider } from "@/voice/context"
-import { VoiceOverlay } from "@/voice/composer"
 import { DialogProvider } from "@opencode/ui/context/dialog"
 import { FileComponentProvider } from "@opencode/ui/context/file"
 import { Font } from "@opencode/ui/font"
@@ -8,7 +7,12 @@ import { ThemeProvider } from "@opencode/ui/theme/context"
 import { MetaProvider, Title } from "@solidjs/meta"
 import { type BaseRouterProps, Router } from "@solidjs/router"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
-import { type Component, createRenderEffect, ErrorBoundary, type JSX, type ParentProps } from "solid-js"
+import { type Component, createRenderEffect, ErrorBoundary, type JSX, lazy, type ParentProps, Suspense } from "solid-js"
+
+const VoiceOverlay = lazy(async () => {
+  const { VoiceOverlay } = await import("@/voice/composer")
+  return { default: VoiceOverlay }
+})
 import { Dynamic } from "solid-js/web"
 import { CommandProvider } from "@/shell/commands/command"
 import { DesktopCommands } from "@/shell/commands/desktop"
@@ -109,7 +113,9 @@ export function AppInterface(props: {
             <VoiceProvider>
               {props.children}
               {rootProps.children}
-              <VoiceOverlay />
+              <Suspense>
+                <VoiceOverlay />
+              </Suspense>
             </VoiceProvider>
           </CommandProvider>
         </ProjectIconsProvider>

@@ -386,3 +386,44 @@ fn disabled_by_config_and_effective_on_report_raw_config_compat() {
         vec!["empty_response", "transport"]
     );
 }
+
+#[test]
+fn quota_budget_and_candidate_lookup_normalize_dots_variants_and_disabled_providers() {
+    let policy = parse_models_policy(&json!({
+        "quota": {
+            "models": {
+                "anthropic/claude-sonnet-4.5": { "max_requests": 10 }
+            }
+        }
+    }));
+    let quota = policy.quota.expect("quota");
+    assert_eq!(
+        quota
+            .budget_for("anthropic/claude-sonnet-4-5#high")
+            .and_then(|b| b.max_requests),
+        Some(10)
+    );
+
+    let mut catalog = oc_llm::Catalog::default();
+    catalog
+        .apply_config(&json!({
+            "acme": {
+                "enabled": true,
+                "models": { "alpha-4-5": { "name": "Alpha" } }
+            },
+            "off": {
+                "disabled": true,
+                "models": { "beta": { "name": "Beta" } }
+            }
+        }))
+        .expect("apply config");
+
+    let client = oc_llm::SharedLlmClient::new(oc_llm::LlmClient::new().expect("client"));
+    let avail = super::candidate_available_models(
+        &["acme/alpha-4.5#default".to_owned(), "off/beta".to_owned()],
+        &catalog,
+        &client,
+        None,
+    );
+    assert_eq!(avail, vec!["acme/alpha-4-5"]);
+}

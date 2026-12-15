@@ -232,7 +232,7 @@ pub(crate) async fn run_execution(
         .expect("subagent state")
         .clear_queue_ids_seen(session);
 
-    let mut turn = match runtime.resolve_turn(&info, &directory) {
+    let mut turn = match runtime.resolve_turn_with_tools(&info, &directory, false) {
         Ok(turn) => turn,
         Err(error) => {
             runtime

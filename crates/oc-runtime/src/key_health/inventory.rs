@@ -124,7 +124,7 @@ fn collect_agent_models(
         "engineer",
         "organizer",
         "heavy",
-        "builder",
+        "foreman",
         "general",
         "explore",
         "ui",

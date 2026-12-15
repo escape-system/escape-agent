@@ -1407,7 +1407,7 @@ export function createSessionTimelineRowRenderer(input: {
         return value
       }
 
-      const worker = createMemo(() => data.store.session.find((item) => item.id === current().sessionID))
+      const worker = createMemo(() => data.session(current().sessionID))
 
       const running = createMemo(() => {
         const entry = worker()

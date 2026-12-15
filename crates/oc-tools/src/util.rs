@@ -491,8 +491,138 @@ impl PathGlob {
     }
 }
 
+/// Format a missing-path error message and append nearby non-secret entries
+/// from the nearest existing ancestor directory when available.
+pub fn missing_path_message(
+    base: Option<&Path>,
+    target: &Path,
+    display: &str,
+    prefix: &str,
+) -> String {
+    let mut message = format!("{prefix}: {display}");
+    let Some((ancestor, missing_tail)) = nearest_existing_ancestor(base, target) else {
+        return message;
+    };
+    if let Ok(meta) = fs::metadata(&ancestor)
+        && !meta.is_dir()
+    {
+        let ancestor_display = match base {
+            Some(root) => relative_display(root, &ancestor),
+            None => slash(&ancestor),
+        };
+        let _ = std::fmt::Write::write_fmt(
+            &mut message,
+            format_args!("\nAncestor path is a file, not a directory: {ancestor_display}"),
+        );
+        return message;
+    }
+
+    let Ok(read_dir) = fs::read_dir(&ancestor) else {
+        return message;
+    };
+    let needle = missing_tail
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&missing_tail)
+        .to_ascii_lowercase();
+    let needle_stem = Path::new(&needle)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&needle)
+        .to_owned();
+
+    let mut candidates: Vec<(u8, String)> = Vec::new();
+    for entry in read_dir.take(150).flatten() {
+        let path = entry.path();
+        if crate::sandbox::is_protected_secret_path(&path) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" {
+            continue;
+        }
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        let formatted = if is_dir {
+            format!("{name}/")
+        } else {
+            name.clone()
+        };
+        let low = name.to_ascii_lowercase();
+        let score = if !needle.is_empty() && low == needle {
+            4
+        } else if !needle_stem.is_empty()
+            && (low.starts_with(&needle_stem) || low.contains(&needle_stem))
+        {
+            3
+        } else if !needle.is_empty() && shared_prefix_len(&low, &needle) >= 3 {
+            2
+        } else {
+            u8::from(is_dir)
+        };
+        candidates.push((score, formatted));
+    }
+    if candidates.is_empty() {
+        return message;
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let shown: Vec<String> = candidates.into_iter().take(8).map(|(_, s)| s).collect();
+    let ancestor_display = match base {
+        Some(root) => relative_display(root, &ancestor),
+        None => slash(&ancestor),
+    };
+    let _ = std::fmt::Write::write_fmt(
+        &mut message,
+        format_args!(
+            "\nNearby existing entries in {ancestor_display}: {}",
+            shown.join(", ")
+        ),
+    );
+    message
+}
+
+fn nearest_existing_ancestor(base: Option<&Path>, target: &Path) -> Option<(PathBuf, String)> {
+    let abs_target = lexical_absolute(target);
+    let abs_base = base.map(lexical_absolute);
+    let mut cur = abs_target.parent()?.to_path_buf();
+    for _ in 0..4 {
+        if let Some(root) = &abs_base
+            && !cur.starts_with(root)
+        {
+            if root.exists() {
+                let tail = abs_target.strip_prefix(root).map(slash).unwrap_or_default();
+                return Some((root.clone(), tail));
+            }
+            return None;
+        }
+        if cur.exists() {
+            let tail = abs_target.strip_prefix(&cur).map(slash).unwrap_or_default();
+            return Some((cur, tail));
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn shared_prefix_len(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(ca, cb)| ca == cb)
+        .count()
+}
+
+/// Read a file's bytes within `base`, mapping common failures cleanly.
+pub fn read_file_in(base: &Path, path: &Path, display: &str) -> Result<Vec<u8>, ToolError> {
+    read_file_inner(Some(base), path, display)
+}
+
 /// Read a file's bytes, mapping the common failures to tool messages.
 pub fn read_file(path: &Path, display: &str) -> Result<Vec<u8>, ToolError> {
+    read_file_inner(None, path, display)
+}
+
+fn read_file_inner(base: Option<&Path>, path: &Path, display: &str) -> Result<Vec<u8>, ToolError> {
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_dir() => {
             return Err(ToolError::new(format!(
@@ -501,7 +631,12 @@ pub fn read_file(path: &Path, display: &str) -> Result<Vec<u8>, ToolError> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(ToolError::new(format!("File not found: {display}")));
+            return Err(ToolError::new(missing_path_message(
+                base,
+                path,
+                display,
+                "File not found",
+            )));
         }
         Err(error) => {
             return Err(ToolError::new(format!("Unable to read {display}: {error}")));

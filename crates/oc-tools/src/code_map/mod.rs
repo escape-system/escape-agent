@@ -31,6 +31,7 @@ pub use precision::{
 };
 pub use radar::{
     EditRadarReport, PartitionSlice, PartitionedTask, collect_post_edit_radar, partition_task,
+    partition_task_with_precision,
 };
 pub use ripwire::{
     DEFAULT_RIPWIRE_TIMEOUT_MS, RIPWIRE_INSTALL_CMD, RIPWIRE_TIMEOUT_ENV, is_executable_file,
@@ -39,6 +40,7 @@ pub use ripwire::{
 pub(crate) use files::relative_to;
 pub(crate) use graph_ops::parse_mcp_json_text;
 pub(crate) use native_index::{NativeSymbolLocation, find_native_symbol_locations, tree_root_for};
+pub(crate) use radar::extract_test_paths;
 pub(crate) use ripwire::{configured_ripwire_timeout, find_ripwire_binary};
 pub(crate) use ripwire_mcp::{McpCallError, call_mcp_tool_with_scip};
 
@@ -105,16 +107,19 @@ impl Tool for CodeMapTool {
     }
 
     fn description(&self) -> &str {
-        "Graph-backed structural code intelligence and token-budgeted context packing. \
+        "Graph-backed structural code intelligence and token-budgeted context packing powered by \
+         `ripwire` (+ SCIP/LSP precision & pure-Rust fallback). \
          Prefer over repeated `grep` + whole-file `read` calls: use `pack_task` (with optional \
-         `partitions` 2..16 for parallel worker slices) for task-relevant signatures + call \
-         neighbors + code slices in one call, `communities` for architectural module clusters, \
-         `map` for ranked repo maps, `symbol`/`expand` for definitions and compressed bodies, \
-         `impact`/`references`/`connect`/`affected` for blast radius and test impact, `trace` for \
-         stack traces, `batch` for up to 16 sub-queries, plus deep lenses `lego` (trait/interface \
-         implementors), `slice` (intra-procedural variable flow), `cochange` (git co-edit coupling), \
-         `doc_drift` (stale docs), `flags` (feature/env gates), and `quality` (delta/dead_code/\
-         clones/hotspots/deps/seams). Supports `precision`: 'fast' | 'scip' | 'lsp' | 'hybrid'."
+         `partitions` 2..16 for disjoint worker slices) for focal signatures + callers + bodies, \
+         `map` (ranked by `centrality` | `authority` | `churn` | `churn_decay` | `coupling` | `risk`), \
+         `communities` for module clusters, `outline`/`symbol`/`expand` for defs + handles + bodies, \
+         `impact`/`references`/`connect`/`path_between`/`affected`/`awareness` for blast radius, paths & tests, \
+         `trace` for stack traces, `batch` for up to 16 sub-queries in one turn, \
+         `exemplar` (idiomatic example before coding), `owners` (git ownership), `mentions` (doc backticks), \
+         `whereis` (defs + refs), `stray` (stray markers/artifacts), `verify` (claim / `--test-gate` / `edit_check`), \
+         plus deep lenses `lego` (trait/interface impls), `slice` (variable flow), `cochange` (git co-edits), \
+         `doc_drift` (stale docs), `flags` (feature/env gates), and `quality` (delta/baseline/dead_code/clones/hotspots/deps/seams). \
+         Supports `precision`: 'fast' | 'scip' | 'lsp' | 'hybrid'."
     }
 
     fn schema(&self) -> Value {
@@ -135,19 +140,26 @@ fn core_schema_properties() -> serde_json::Map<String, Value> {
             "type": "string",
             "enum": [
                 "pack_task", "map", "communities", "outline", "symbol", "expand",
-                "impact", "references", "connect", "affected", "trace", "batch",
+                "impact", "references", "connect", "path_between", "affected", "awareness",
+                "trace", "batch", "exemplar", "owners", "mentions", "whereis", "stray", "verify",
                 "lego", "slice", "cochange", "doc_drift", "flags", "quality"
             ],
             "description": "Operation: 'pack_task' (budgeted focal signatures + callers + bodies, optional `partitions`), \
                             'map' (ranked structural map), 'communities' (module clusters & bridges), \
                             'outline' (file/dir signatures), 'symbol' (definition + handle + 1-hop edges), \
                             'expand' (full or sliced body), 'impact' (blast radius dependents), \
-                            'references' (callers & literal hits), 'connect' (shortest path `A -> B`), \
-                            'affected' (tests impacted by changes), 'trace' (stack trace mapping), \
-                            'batch' (up to 16 sub-queries), 'lego' (trait/interface contract & impls), \
-                            'slice' (def-use variable slice inside a symbol), 'cochange' (git co-edit partners), \
-                            'doc_drift' (broken doc path/symbol anchors), 'flags' (feature/env gates), \
-                            'quality' (`delta` regressions, `dead_code`, `clones`, `hotspots`, `deps`, `seams`)."
+                            'references' (callers, find_referencing_symbols & literal hits), \
+                            'connect' (2..16 endpoint subgraph, optional `depth` radius 1..12), \
+                            'path_between' (directed shortest call path `A -> B`), \
+                            'affected' (tests impacted by changes), 'awareness' (pre-PR situational_awareness), \
+                            'trace' (stack trace mapping), 'batch' (up to 16 sub-queries), \
+                            'exemplar' (best existing pattern by kind or task before coding), \
+                            'owners' (file/symbol git owners), 'mentions' (docs mentioning symbol in backticks), \
+                            'whereis' (all defs + refs across workspace), 'stray' (stray markers/artifacts), \
+                            'verify' (claim / `test_gate[:csv]` / `edit_check:SYM`), \
+                            'lego' (trait/interface contract & impls), 'slice' (def-use variable slice inside a symbol), \
+                            'cochange' (git co-edit partners), 'doc_drift' (broken doc anchors), \
+                            'flags' (feature/env gates), 'quality' (delta|baseline|dead_code|clones|hotspots|deps|seams)."
         }),
     );
     map.insert(
@@ -156,7 +168,7 @@ fn core_schema_properties() -> serde_json::Map<String, Value> {
     );
     map.insert(
         "query".into(),
-        json!({ "type": "string", "description": "Symbol/type name, file:symbol, @file:line, handle, task description, `A -> B` pair (for connect), CSV seeds (for affected), stack trace (for trace), file path (for cochange), filter (for doc_drift/flags), or mode (for quality: delta|dead_code|clones|hotspots|deps|seams)." }),
+        json!({ "type": "string", "description": "Symbol/type name, file:symbol, @file:line, handle, task or claim (`verify`), `kind|task` (`exemplar`), `A -> B` or comma-separated symbols (`connect`/`path_between`), CSV seeds (`affected`/`awareness`/`verify:test_gate`), stack trace (`trace`), file (`cochange`), filter (`doc_drift`/`flags`/`stray`/`communities`), or lens (`quality`: delta|baseline|dead_code|clones|hotspots|deps|seams)." }),
     );
     map.insert(
         "limit".into(),
@@ -168,7 +180,7 @@ fn core_schema_properties() -> serde_json::Map<String, Value> {
     );
     map.insert(
         "rank_by".into(),
-        json!({ "type": "string", "enum": ["centrality", "churn", "coupling", "risk"], "description": "Optional ranking lens for 'map': centrality, churn, coupling, or risk." }),
+        json!({ "type": "string", "enum": ["centrality", "authority", "churn", "churn_decay", "coupling", "risk"], "description": "Optional ranking lens for 'map': centrality (pagerank), authority, churn, churn_decay, coupling (hub), or risk (rrf)." }),
     );
     map
 }
@@ -289,10 +301,19 @@ impl CodeMapRequest {
             )));
         }
         if let Some(ref mode) = rank_by
-            && !matches!(mode.as_str(), "centrality" | "churn" | "coupling" | "risk")
+            && !matches!(
+                mode.as_str(),
+                "centrality"
+                    | "authority"
+                    | "churn"
+                    | "churn_decay"
+                    | "churn-decay"
+                    | "coupling"
+                    | "risk"
+            )
         {
             return Err(ToolError::new(format!(
-                "Invalid `rank_by` '{mode}'. Expected 'centrality', 'churn', 'coupling', or 'risk'."
+                "Invalid `rank_by` '{mode}'. Expected 'centrality', 'authority', 'churn', 'churn_decay', 'coupling', or 'risk'."
             )));
         }
 
@@ -385,6 +406,7 @@ impl CodeMapRequest {
                     self.start_line,
                     self.end_line,
                     self.compress,
+                    self.precision,
                 )
                 .await
             }
@@ -398,14 +420,7 @@ impl CodeMapRequest {
             }
             "connect" => {
                 let q = require_query(self.query, "connect")?;
-                CodeMapTool::execute_connect(ctx, p, &q, self.precision).await
-            }
-            "affected" => {
-                CodeMapTool::execute_affected(ctx, p, self.query.as_deref(), self.limit).await
-            }
-            "trace" => {
-                let q = require_query(self.query, "trace")?;
-                CodeMapTool::execute_trace(ctx, p, &q, self.max_tokens).await
+                CodeMapTool::execute_connect(ctx, p, &q, self.depth, self.precision).await
             }
             "batch" => {
                 let items = self.queries.ok_or_else(|| {
@@ -428,6 +443,34 @@ impl CodeMapRequest {
     async fn dispatch_deep(self, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         let p = &self.target_path;
         match self.operation.as_str() {
+            "path_between" => {
+                let q = require_query(self.query, "path_between")?;
+                CodeMapTool::execute_path_between(ctx, p, &q, self.precision).await
+            }
+            "affected" => {
+                CodeMapTool::execute_affected(
+                    ctx,
+                    p,
+                    self.query.as_deref(),
+                    self.limit,
+                    self.precision,
+                )
+                .await
+            }
+            "awareness" => {
+                CodeMapTool::execute_awareness(
+                    ctx,
+                    p,
+                    self.query.as_deref(),
+                    self.limit,
+                    self.precision,
+                )
+                .await
+            }
+            "trace" => {
+                let q = require_query(self.query, "trace")?;
+                CodeMapTool::execute_trace(ctx, p, &q, self.max_tokens, self.precision).await
+            }
             "lego" => {
                 let q = require_query(self.query, "lego")?;
                 CodeMapTool::execute_lego(ctx, p, &q, self.limit, self.precision).await
@@ -475,6 +518,63 @@ impl CodeMapRequest {
                 )
                 .await
             }
+            _ => self.dispatch_discovery(ctx).await,
+        }
+    }
+
+    async fn dispatch_discovery(self, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+        let p = &self.target_path;
+        match self.operation.as_str() {
+            "exemplar" => {
+                let q = require_query(self.query, "exemplar")?;
+                CodeMapTool::execute_exemplar(
+                    ctx,
+                    p,
+                    &q,
+                    self.max_tokens,
+                    self.limit,
+                    self.precision,
+                )
+                .await
+            }
+            "owners" => {
+                CodeMapTool::execute_owners(
+                    ctx,
+                    p,
+                    self.query.as_deref(),
+                    self.limit,
+                    self.precision,
+                )
+                .await
+            }
+            "mentions" => {
+                let q = require_query(self.query, "mentions")?;
+                CodeMapTool::execute_mentions(ctx, p, &q, self.limit, self.precision).await
+            }
+            "whereis" => {
+                let q = require_query(self.query, "whereis")?;
+                CodeMapTool::execute_whereis(ctx, p, &q, self.limit, self.precision).await
+            }
+            "stray" => {
+                CodeMapTool::execute_stray(
+                    ctx,
+                    p,
+                    self.query.as_deref(),
+                    self.limit,
+                    self.precision,
+                )
+                .await
+            }
+            "verify" => {
+                CodeMapTool::execute_verify(
+                    ctx,
+                    p,
+                    self.query.as_deref(),
+                    self.max_tokens,
+                    self.precision,
+                )
+                .await
+            }
             "quality" => {
                 CodeMapTool::execute_quality(
                     ctx,
@@ -487,7 +587,7 @@ impl CodeMapRequest {
                 .await
             }
             other => Err(ToolError::new(format!(
-                "Unsupported operation '{other}'. Expected one of: pack_task, map, communities, outline, symbol, expand, impact, references, connect, affected, trace, batch, lego, slice, cochange, doc_drift, flags, quality."
+                "Unsupported operation '{other}'. Expected one of: pack_task, map, communities, outline, symbol, expand, impact, references, connect, path_between, affected, awareness, trace, batch, exemplar, owners, mentions, whereis, stray, verify, lego, slice, cochange, doc_drift, flags, quality."
             ))),
         }
     }

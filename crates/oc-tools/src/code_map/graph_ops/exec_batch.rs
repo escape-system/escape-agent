@@ -10,8 +10,9 @@ use tokio::process::Command;
 use super::super::CodeMapTool;
 use super::super::files::{read_bounded_file, relative_to};
 use super::super::native_index::{
-    native_affected, native_communities, native_connect, native_expand, native_impact, native_map,
-    native_pack_task, native_symbol, native_trace, tree_root_for,
+    native_affected, native_cochange, native_communities, native_connect, native_doc_drift,
+    native_expand, native_flags, native_impact, native_lego, native_map, native_pack_task,
+    native_slice, native_symbol, native_trace, tree_root_for,
 };
 use super::super::parsers::parse_symbols;
 use super::super::ripwire::{compact_ripwire_cli_output, strip_comments_and_blank_runs};
@@ -51,6 +52,7 @@ impl CodeMapTool {
             )
             .await?
                 && !out.text.trim().is_empty()
+                && !out.text.contains("ok=\"0\"")
             {
                 let compacted = compact_ripwire_cli_output(&out.text);
                 return Ok(build_mcp_result(
@@ -62,52 +64,21 @@ impl CodeMapTool {
             }
         }
 
-        // Native (or mixed) batched fallback: evaluate each sub-query locally.
+        // Mixed or unsupported batch verbs execute individually (MCP-first where supported,
+        // otherwise native) so unsupported sub-verbs never emit `ok="0"` errors.
         let mut combined = String::from("<batch>\n");
         let per_budget = (max_tokens / queries.len().max(1)).max(250);
+        let mut any_mcp = false;
+        let mut any_native = false;
         for (idx, item) in parsed.iter().enumerate() {
-            let section = match item.verb.as_str() {
-                "find_symbol" | "symbol" => {
-                    native_symbol(ctx, target_path, &item.arg, limit).map(|(s, _)| s)
-                }
-                "impact" => native_impact(ctx, target_path, &item.arg, limit).map(|(s, _)| s),
-                "uses" | "references" => {
-                    Self::execute_references_native(ctx, target_path, &item.arg, limit)
-                        .map(|r| r.output.unwrap_or_default())
-                }
-                "for" | "map" => native_map(ctx, target_path, &item.arg, None, per_budget, limit)
-                    .map(|(s, _, _)| s),
-                "explore" | "pack_task" => {
-                    native_pack_task(ctx, target_path, &item.arg, per_budget, limit).map(|(s, _)| s)
-                }
-                "expand" | "fetch_body" => {
-                    native_expand(ctx, target_path, &item.arg, None, None, compress).map(|(s, _)| s)
-                }
-                "connect" | "path_between" => {
-                    let (a, b) = parse_connect_endpoints(&item.arg).ok_or_else(|| {
-                        ToolError::new(format!("Invalid connect pair in batch: '{}'", item.arg))
-                    })?;
-                    native_connect(ctx, target_path, &a, &b).map(|(s, _)| s)
-                }
-                "affected" => {
-                    let csv = if item.arg.is_empty() {
-                        detect_git_changed_csv(&root).await
-                    } else {
-                        item.arg.clone()
-                    };
-                    native_affected(ctx, target_path, &csv, limit).map(|(s, _)| s)
-                }
-                "trace" | "from_trace" => {
-                    native_trace(ctx, target_path, &item.arg, per_budget).map(|(s, _)| s)
-                }
-                "communities" => {
-                    let filter = (!item.arg.is_empty()).then_some(item.arg.as_str());
-                    native_communities(ctx, target_path, filter, limit).map(|(s, _)| s)
-                }
-                "grep" => Self::execute_references_native(ctx, target_path, &item.arg, limit)
-                    .map(|r| r.output.unwrap_or_default()),
-                other => Err(ToolError::new(format!("Unsupported batch verb '{other}'"))),
-            }?;
+            let (section, used_mcp) =
+                execute_batch_item(ctx, target_path, &root, item, per_budget, limit, compress)
+                    .await?;
+            if used_mcp {
+                any_mcp = true;
+            } else {
+                any_native = true;
+            }
             let _ = writeln!(
                 combined,
                 "<q i=\"{idx}\" verb=\"{}\">\n{}\n</q>",
@@ -116,11 +87,179 @@ impl CodeMapTool {
         }
         combined.push_str("</batch>");
 
+        let engine = match (any_mcp, any_native) {
+            (true, false) => "ripwire",
+            (true, true) => "mixed",
+            _ => "native",
+        };
         Ok(ToolResult::text(combined).with_metadata(json!({
             "operation": "batch",
-            "engine": "native",
+            "engine": engine,
             "count": queries.len(),
         })))
+    }
+}
+
+async fn execute_batch_item(
+    ctx: &ToolContext,
+    target_path: &Path,
+    root: &Path,
+    item: &BatchItem,
+    per_budget: usize,
+    limit: usize,
+    compress: bool,
+) -> Result<(String, bool), ToolError> {
+    if item.supports_mcp_batch()
+        && let Some(McpAttempt::Ok(out)) = run_mcp(
+            ctx,
+            root,
+            "batch",
+            "batch",
+            &json!({ "path": root, "queries": [item.to_mcp_json(limit)] }),
+        )
+        .await?
+        && !out.text.trim().is_empty()
+        && !out.text.contains("ok=\"0\"")
+    {
+        return Ok((compact_ripwire_cli_output(&out.text), true));
+    }
+
+    if let Some((verb, args)) = direct_mcp_batch_call(root, item, per_budget, limit).await
+        && let Some(McpAttempt::Ok(out)) = run_mcp(ctx, root, "batch", verb, &args).await?
+        && !out.text.trim().is_empty()
+    {
+        return Ok((compact_ripwire_cli_output(&out.text), true));
+    }
+
+    let section =
+        execute_native_batch_item(ctx, target_path, root, item, per_budget, limit, compress)
+            .await?;
+    Ok((section, false))
+}
+
+async fn direct_mcp_batch_call(
+    root: &Path,
+    item: &BatchItem,
+    per_budget: usize,
+    limit: usize,
+) -> Option<(&'static str, Value)> {
+    match item.verb.as_str() {
+        "explore" | "pack_task" => Some((
+            "explore",
+            json!({ "path": root, "task": item.arg, "budget_tokens": per_budget }),
+        )),
+        "from_trace" | "trace" => Some((
+            "from_trace",
+            json!({ "path": root, "trace": item.arg, "budget_tokens": per_budget }),
+        )),
+        "affected" => {
+            let csv = if item.arg.is_empty() {
+                detect_git_changed_csv(root).await
+            } else {
+                item.arg.clone()
+            };
+            (!csv.is_empty()).then(|| ("affected", json!({ "path": root, "files": csv })))
+        }
+        "whereis" => Some((
+            "whereis",
+            json!({ "path": root, "symbol": item.arg, "limit": limit }),
+        )),
+        "stray" | "stray_content" => {
+            let mut args = serde_json::Map::new();
+            args.insert("path".to_string(), json!(root));
+            args.insert("limit".to_string(), json!(limit));
+            if !item.arg.is_empty() {
+                args.insert("kind".to_string(), json!(item.arg));
+            }
+            Some(("stray_content", Value::Object(args)))
+        }
+        "flags" => {
+            let mut args = serde_json::Map::new();
+            args.insert("path".to_string(), json!(root));
+            args.insert("limit".to_string(), json!(limit));
+            if !item.arg.is_empty() {
+                args.insert("kind".to_string(), json!(item.arg));
+            }
+            Some(("flags", Value::Object(args)))
+        }
+        "doc_drift" => Some(("doc_drift", json!({ "path": root, "limit": limit }))),
+        "connect" => {
+            let endpoints = parse_connect_endpoints_list(&item.arg);
+            (endpoints.len() >= 2)
+                .then(|| ("connect", json!({ "path": root, "symbols": endpoints })))
+        }
+        _ => None,
+    }
+}
+
+async fn execute_native_batch_item(
+    ctx: &ToolContext,
+    target_path: &Path,
+    root: &Path,
+    item: &BatchItem,
+    per_budget: usize,
+    limit: usize,
+    compress: bool,
+) -> Result<String, ToolError> {
+    match item.verb.as_str() {
+        "find_symbol" | "symbol" => {
+            native_symbol(ctx, target_path, &item.arg, limit).map(|(s, _)| s)
+        }
+        "impact" => native_impact(ctx, target_path, &item.arg, limit).map(|(s, _)| s),
+        "uses" | "references" | "find_referencing_symbols" => {
+            CodeMapTool::execute_references_native(ctx, target_path, &item.arg, limit)
+                .map(|r| r.output.unwrap_or_default())
+        }
+        "for" | "map" => {
+            native_map(ctx, target_path, &item.arg, None, per_budget, limit).map(|(s, _, _)| s)
+        }
+        "explore" | "pack_task" => {
+            native_pack_task(ctx, target_path, &item.arg, per_budget, limit).map(|(s, _)| s)
+        }
+        "expand" | "fetch_body" => {
+            native_expand(ctx, target_path, &item.arg, None, None, compress).map(|(s, _)| s)
+        }
+        "connect" | "path_between" => {
+            let (a, b) = parse_connect_endpoints(&item.arg).ok_or_else(|| {
+                ToolError::new(format!("Invalid connect pair in batch: '{}'", item.arg))
+            })?;
+            native_connect(ctx, target_path, &a, &b).map(|(s, _)| s)
+        }
+        "affected" => {
+            let csv = if item.arg.is_empty() {
+                detect_git_changed_csv(root).await
+            } else {
+                item.arg.clone()
+            };
+            native_affected(ctx, target_path, &csv, limit).map(|(s, _)| s)
+        }
+        "trace" | "from_trace" => {
+            native_trace(ctx, target_path, &item.arg, per_budget).map(|(s, _)| s)
+        }
+        "communities" => {
+            let filter = (!item.arg.is_empty()).then_some(item.arg.as_str());
+            native_communities(ctx, target_path, filter, limit).map(|(s, _)| s)
+        }
+        "lego" => native_lego(ctx, target_path, &item.arg, limit).map(|(s, _)| s),
+        "slice" => native_slice(ctx, target_path, &item.arg, None, None, 8).map(|(s, _)| s),
+        "cochange" => Ok(native_cochange(ctx, &root.join(&item.arg), limit).0),
+        "doc_drift" => native_doc_drift(
+            ctx,
+            target_path,
+            (!item.arg.is_empty()).then_some(item.arg.as_str()),
+            limit,
+        )
+        .map(|(s, _)| s),
+        "flags" => native_flags(
+            ctx,
+            target_path,
+            (!item.arg.is_empty()).then_some(item.arg.as_str()),
+            limit,
+        )
+        .map(|(s, _)| s),
+        "grep" => CodeMapTool::execute_references_native(ctx, target_path, &item.arg, limit)
+            .map(|r| r.output.unwrap_or_default()),
+        other => Err(ToolError::new(format!("Unsupported batch verb '{other}'"))),
     }
 }
 
@@ -130,6 +269,7 @@ pub(super) struct BatchItem {
 }
 
 impl BatchItem {
+    /// Only the verbs actually registered in ripwire's `batch` sub-verb table.
     pub(super) fn supports_mcp_batch(&self) -> bool {
         matches!(
             self.verb.as_str(),
@@ -137,19 +277,23 @@ impl BatchItem {
                 | "symbol"
                 | "uses"
                 | "references"
+                | "find_referencing_symbols"
+                | "callees"
                 | "impact"
                 | "grep"
                 | "for"
                 | "map"
-                | "explore"
-                | "pack_task"
-                | "connect"
-                | "path_between"
+                | "analyze"
                 | "fetch_body"
                 | "expand"
-                | "from_trace"
-                | "trace"
-                | "affected"
+                | "path_between"
+                | "exemplar"
+                | "owners"
+                | "mentions"
+                | "lego"
+                | "cochange"
+                | "slice"
+                | "edit_check"
         )
     }
 
@@ -161,24 +305,46 @@ impl BatchItem {
             "uses" | "references" => {
                 json!({ "verb": "uses", "symbol": self.arg, "limit": limit })
             }
+            "find_referencing_symbols" => {
+                json!({ "verb": "find_referencing_symbols", "symbol": self.arg, "limit": limit })
+            }
+            "callees" => json!({ "verb": "callees", "symbol": self.arg, "limit": limit }),
             "impact" => json!({ "verb": "impact", "symbol": self.arg, "limit": limit }),
             "grep" => json!({ "verb": "grep", "pattern": self.arg, "limit": limit, "in": "any" }),
             "for" | "map" => json!({ "verb": "for", "task": self.arg, "limit": limit }),
-            "explore" | "pack_task" => {
-                json!({ "verb": "explore", "task": self.arg, "limit": limit })
-            }
+            "analyze" => json!({ "verb": "analyze" }),
             "fetch_body" | "expand" => {
                 let handle =
                     resolve_direct_handle(&self.arg, None).unwrap_or_else(|| self.arg.clone());
                 json!({ "verb": "fetch_body", "handle": handle })
             }
-            "from_trace" | "trace" => json!({ "verb": "from_trace", "trace": self.arg }),
-            "affected" => json!({ "verb": "affected", "file": self.arg }),
-            "connect" | "path_between" => {
+            "path_between" => {
                 let (from, to) = parse_connect_endpoints(&self.arg)
                     .unwrap_or_else(|| (self.arg.clone(), String::new()));
                 json!({ "verb": "path_between", "from": from, "to": to })
             }
+            "exemplar" => {
+                if matches!(
+                    self.arg.as_str(),
+                    "fn" | "method" | "class" | "struct" | "iface" | "var"
+                ) {
+                    json!({ "verb": "exemplar", "kind": self.arg })
+                } else {
+                    json!({ "verb": "exemplar", "task": self.arg })
+                }
+            }
+            "owners" => {
+                if self.arg.is_empty() {
+                    json!({ "verb": "owners", "limit": limit })
+                } else {
+                    json!({ "verb": "owners", "symbol": self.arg, "limit": limit })
+                }
+            }
+            "mentions" => json!({ "verb": "mentions", "symbol": self.arg, "limit": limit }),
+            "lego" => json!({ "verb": "lego", "type": self.arg, "limit": limit }),
+            "cochange" => json!({ "verb": "cochange", "file": self.arg, "limit": limit }),
+            "slice" => json!({ "verb": "slice", "symbol": self.arg }),
+            "edit_check" => json!({ "verb": "edit_check", "symbol": self.arg, "limit": limit }),
             _ => json!({ "verb": self.verb, "symbol": self.arg }),
         }
     }
@@ -202,21 +368,38 @@ pub(super) fn parse_batch_item(raw: &str) -> Result<BatchItem, ToolError> {
 }
 
 pub(super) fn parse_connect_endpoints(raw: &str) -> Option<(String, String)> {
+    let items = parse_connect_endpoints_list(raw);
+    if items.len() >= 2 {
+        Some((items[0].clone(), items[1].clone()))
+    } else {
+        None
+    }
+}
+
+pub(super) fn parse_connect_endpoints_list(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
-    for sep in ["->", "..", ","] {
-        if let Some((a, b)) = trimmed.split_once(sep) {
-            let left = a.trim().to_string();
-            let right = b.trim().to_string();
-            if !left.is_empty() && !right.is_empty() {
-                return Some((left, right));
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.contains("->") || trimmed.contains("..") || trimmed.contains(',') {
+        let mut out = Vec::new();
+        for chunk in trimmed
+            .split("->")
+            .flat_map(|s| s.split(".."))
+            .flat_map(|s| s.split(','))
+        {
+            let sym = chunk.trim();
+            if !sym.is_empty() && out.len() < 16 {
+                out.push(sym.to_string());
             }
         }
+        return out;
     }
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    if parts.len() == 2 {
-        return Some((parts[0].to_string(), parts[1].to_string()));
-    }
-    None
+    trimmed
+        .split_whitespace()
+        .take(16)
+        .map(ToString::to_string)
+        .collect()
 }
 
 pub(super) fn resolve_direct_handle(query: &str, rel_scope: Option<&str>) -> Option<String> {
@@ -238,19 +421,40 @@ pub(super) fn resolve_direct_handle(query: &str, rel_scope: Option<&str>) -> Opt
     None
 }
 
+fn find_symbol_entries(val: &Value) -> Vec<&Value> {
+    if let Some(sym) = val.get("symbol").filter(|v| v.is_object()) {
+        return vec![sym];
+    }
+    for key in ["defs", "results", "matches"] {
+        if let Some(arr) = val.get(key).and_then(Value::as_array) {
+            return arr.iter().collect();
+        }
+    }
+    Vec::new()
+}
+
 pub(super) fn extract_handle_from_find_symbol(
     json_text: &str,
     rel_scope: Option<&str>,
 ) -> Option<String> {
     let val: Value = serde_json::from_str(json_text).ok()?;
-    let sym = val.get("symbol")?;
-    let file = sym.get("file").and_then(Value::as_str)?;
-    if !matches_scope(file, rel_scope) {
-        return None;
+    for sym in find_symbol_entries(&val) {
+        let Some(file) = sym
+            .get("file")
+            .or_else(|| sym.get("p"))
+            .or_else(|| sym.get("path"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if !matches_scope(file, rel_scope) {
+            continue;
+        }
+        if let Some(handle) = sym.get("handle").and_then(Value::as_str) {
+            return Some(handle.to_string());
+        }
     }
-    sym.get("handle")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
+    None
 }
 
 pub(super) fn format_find_symbol_json(
@@ -259,53 +463,77 @@ pub(super) fn format_find_symbol_json(
     rel_scope: Option<&str>,
     query: &str,
     json_text: &str,
+    limit: usize,
 ) -> Option<String> {
     let val: Value = serde_json::from_str(json_text).ok()?;
-    let sym = val.get("symbol")?;
-    let rel_file = sym.get("file").and_then(Value::as_str)?;
-    if !matches_scope(rel_file, rel_scope) {
-        return None;
-    }
-    let name = sym.get("name").and_then(Value::as_str).unwrap_or(query);
-    let raw_kind = sym.get("kind").and_then(Value::as_str).unwrap_or("symbol");
-    let line = usize::try_from(sym.get("line").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
-    let handle = sym.get("handle").and_then(Value::as_str).unwrap_or("");
+    let entries = find_symbol_entries(&val);
+    let mut formatted_rows = Vec::new();
+    for sym in entries {
+        let Some(rel_file) = sym
+            .get("file")
+            .or_else(|| sym.get("p"))
+            .or_else(|| sym.get("path"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if !matches_scope(rel_file, rel_scope) {
+            continue;
+        }
+        let name = sym.get("name").and_then(Value::as_str).unwrap_or(query);
+        let raw_kind = sym.get("kind").and_then(Value::as_str).unwrap_or("symbol");
+        let line =
+            usize::try_from(sym.get("line").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
+        let handle = sym.get("handle").and_then(Value::as_str).unwrap_or("");
 
-    let abs_file = root.join(rel_file);
-    let display_rel = relative_to(&ctx.directory, &abs_file);
+        let abs_file = root.join(rel_file);
+        let display_rel = relative_to(&ctx.directory, &abs_file);
 
-    let (norm_kind, signature) = resolve_kind_and_signature(&abs_file, name, raw_kind, line);
+        let (norm_kind, signature) = resolve_kind_and_signature(&abs_file, name, raw_kind, line);
 
-    let mut out = format!("{display_rel}:{line} [{norm_kind}] {signature}");
-    if !handle.is_empty() {
-        let _ = write!(out, " | handle={handle}");
-    }
+        let mut row = format!("{display_rel}:{line} [{norm_kind}] {signature}");
+        if !handle.is_empty() {
+            let _ = write!(row, " | handle={handle}");
+        }
 
-    if let Some(callers) = val.get("calledBy").and_then(Value::as_array)
-        && !callers.is_empty()
-    {
-        let names: Vec<&str> = callers
-            .iter()
-            .take(5)
-            .filter_map(|c| c.get("name").and_then(Value::as_str))
-            .collect();
-        if !names.is_empty() {
-            let _ = write!(out, " | callers:[{}]", names.join(","));
+        let callers = sym
+            .get("calledBy")
+            .or_else(|| val.get("calledBy"))
+            .and_then(Value::as_array);
+        if let Some(callers) = callers
+            && !callers.is_empty()
+        {
+            let names: Vec<&str> = callers
+                .iter()
+                .take(5)
+                .filter_map(|c| c.get("name").and_then(Value::as_str))
+                .collect();
+            if !names.is_empty() {
+                let _ = write!(row, " | callers:[{}]", names.join(","));
+            }
+        }
+        let calls = sym
+            .get("calls")
+            .or_else(|| val.get("calls"))
+            .and_then(Value::as_array);
+        if let Some(calls) = calls
+            && !calls.is_empty()
+        {
+            let names: Vec<&str> = calls
+                .iter()
+                .take(5)
+                .filter_map(|c| c.get("name").and_then(Value::as_str))
+                .collect();
+            if !names.is_empty() {
+                let _ = write!(row, " | calls:[{}]", names.join(","));
+            }
+        }
+        formatted_rows.push(row);
+        if formatted_rows.len() >= limit {
+            break;
         }
     }
-    if let Some(calls) = val.get("calls").and_then(Value::as_array)
-        && !calls.is_empty()
-    {
-        let names: Vec<&str> = calls
-            .iter()
-            .take(5)
-            .filter_map(|c| c.get("name").and_then(Value::as_str))
-            .collect();
-        if !names.is_empty() {
-            let _ = write!(out, " | calls:[{}]", names.join(","));
-        }
-    }
-    Some(out)
+    (!formatted_rows.is_empty()).then(|| formatted_rows.join("\n"))
 }
 
 fn resolve_kind_and_signature(

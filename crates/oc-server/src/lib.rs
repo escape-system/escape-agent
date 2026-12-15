@@ -28,7 +28,7 @@ use std::sync::Arc;
 use oc_antigravity::AntigravityService;
 use oc_antigravity::acp::AntigravityAcpManager;
 use oc_config::ConfigService;
-use oc_lanes::LaneService;
+use oc_jobs::JobService;
 use oc_llm::{Catalog, CatalogCell, SharedLlmClient};
 use oc_lsp::LspSupervisor;
 use oc_observer::ObserverEngine;
@@ -70,7 +70,7 @@ pub struct AppState {
     mcp: Option<Arc<McpManager>>,
     lsp: Option<Arc<LspSupervisor>>,
     plugins: Option<Arc<PluginRegistry>>,
-    lanes: Option<Arc<LaneService>>,
+    jobs: Option<Arc<JobService>>,
     antigravity: Option<Arc<AntigravityService>>,
     antigravity_acp: Option<Arc<AntigravityAcpManager>>,
     llm: Option<Arc<SharedLlmClient>>,
@@ -133,7 +133,7 @@ impl AppState {
             mcp: None,
             lsp: None,
             plugins: None,
-            lanes: None,
+            jobs: None,
             antigravity: None,
             antigravity_acp: None,
             llm: None,
@@ -363,17 +363,29 @@ impl AppState {
         self.plugins.as_ref()
     }
 
-    /// Attach the build-lane service serving `/api/experimental/lane` and the
-    /// lane-aware shell tool.
+    /// Attach the conveyor job service serving `/api/job/*`,
+    /// `/api/experimental/lane*`, and the conveyor-aware shell tool.
     #[must_use]
-    pub fn with_lanes(mut self, lanes: Arc<LaneService>) -> Self {
-        self.lanes = Some(lanes);
+    pub fn with_jobs(mut self, jobs: Arc<JobService>) -> Self {
+        self.jobs = Some(jobs);
         self
     }
 
     #[must_use]
-    pub fn lanes(&self) -> Option<&Arc<LaneService>> {
-        self.lanes.as_ref()
+    pub fn jobs(&self) -> Option<&Arc<JobService>> {
+        self.jobs.as_ref()
+    }
+
+    /// Compat alias for [`Self::with_jobs`].
+    #[must_use]
+    pub fn with_lanes(self, jobs: Arc<JobService>) -> Self {
+        self.with_jobs(jobs)
+    }
+
+    /// Compat alias for [`Self::jobs`].
+    #[must_use]
+    pub fn lanes(&self) -> Option<&Arc<JobService>> {
+        self.jobs()
     }
 
     /// Attach the native Google Antigravity OAuth, account pool, and quota service.

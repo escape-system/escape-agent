@@ -2,7 +2,7 @@ use oc_config::{ConfigService, Effect as ConfigEffect, PermissionRule, SessionFl
 use oc_types::{Effect as WireEffect, SessionInfo};
 use serde_json::Value;
 
-/// Returns `true` when `name` is a direct filesystem/shell/lane tool disabled on Complex Level 2-4 roots.
+/// Returns `true` when `name` is a direct filesystem/shell/job tool disabled on Complex Level 2-4 roots.
 #[must_use]
 pub fn is_complex_root_restricted_tool(name: &str) -> bool {
     matches!(
@@ -16,6 +16,7 @@ pub fn is_complex_root_restricted_tool(name: &str) -> bool {
             | "grep"
             | "code_map"
             | "shell"
+            | "job"
             | "lane"
     )
 }
@@ -64,18 +65,18 @@ pub(crate) fn team_role_instructions(
             format!("Your parent session is `{logical_parent}`")
         };
         let worker_list = if flags.heavy.enabled {
-            "`general`, `explore`, `heavy`, `ui`, `docs`, `builder`"
+            "`general`, `explore`, `heavy`, `ui`, `docs`, `foreman`"
         } else {
-            "`general`, `explore`, `ui`, `docs`, `builder` (`heavy` disabled in flags)"
+            "`general`, `explore`, `ui`, `docs`, `foreman` (`heavy` disabled in flags)"
         };
         let heavy_pref = if flags.heavy.primary && flags.heavy.enabled {
-            "\n- Heavy preference is active: favor dispatching `heavy` workers for deep whole-file analysis or complex multi-module edits while routing searches to `explore` and compile/lint/test gates to `builder`."
+            "\n- Heavy preference is active: favor dispatching `heavy` workers for deep whole-file analysis or complex multi-module edits while routing searches to `explore` and compile/lint/test/conveyor supervision to `foreman`."
         } else {
             ""
         };
         return Some(format!(
             "[Coordinator Placement]\n\
-             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you send one consolidated synthesis to `{logical_parent}`.{heavy_pref}",
+             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you deliver ONE consolidated synthesis to `{logical_parent}` (end cleanly when driven by `subagent`, or call `talk(to=\"{logical_parent}\", kind=\"answer\", ...)` when replying to a direct `<peer>` wakeup).{heavy_pref}",
             node.id
         ));
     }

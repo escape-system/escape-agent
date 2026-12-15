@@ -128,11 +128,7 @@ impl PromptOutcomeBaseline {
 }
 
 pub(super) fn safe_session_db_path(profile_dir: &Path, session_id: &str) -> Option<PathBuf> {
-    if session_id.is_empty()
-        || !session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
+    if !super::profile::is_valid_acp_session_id(session_id) {
         return None;
     }
     let filename = format!("{session_id}.db");

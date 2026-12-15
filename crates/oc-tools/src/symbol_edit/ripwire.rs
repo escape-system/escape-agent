@@ -11,8 +11,8 @@ use super::file::{FileSnapshot, format_with_bom_eol, read_snapshot};
 use super::resolve::{resolve_unique_candidate_abs, split_symbol_and_file};
 
 use crate::code_map::{
-    McpCallError, call_mcp_tool_with_scip, configured_ripwire_timeout, find_ripwire_binary,
-    parse_mcp_json_text,
+    McpCallError, call_mcp_tool_with_scip, configured_ripwire_timeout, extract_test_paths,
+    find_ripwire_binary, parse_mcp_json_text,
 };
 use crate::util;
 use crate::{ToolContext, ToolError, ToolResult, diff};
@@ -79,8 +79,23 @@ pub(super) async fn try_ripwire_symbol_edit(
         };
     }
 
+    let (mcp_sym, mcp_file) = split_symbol_and_file(symbol, path_arg);
+
     // Best-effort pre-edit snapshot + intra-process lock if we can identify the file first.
-    let candidate = resolve_unique_candidate_abs(ctx, root, scope_path, symbol, path_arg);
+    let candidate = match resolve_unique_candidate_abs(ctx, root, scope_path, symbol, path_arg) {
+        Some(found) => Some(found),
+        None => {
+            lookup_ripwire_symbol_file(
+                &binary,
+                root,
+                &cancel,
+                timeout,
+                &mcp_sym,
+                mcp_file.as_deref(),
+            )
+            .await
+        }
+    };
     let _lock = match candidate.as_ref() {
         Some(p) if p.is_file() => Some(util::lock_file(p).await),
         _ => None,
@@ -89,8 +104,6 @@ pub(super) async fn try_ripwire_symbol_edit(
         .as_ref()
         .filter(|p| p.is_file())
         .and_then(|p| read_snapshot(&ctx.directory, p).ok());
-
-    let (mcp_sym, mcp_file) = split_symbol_and_file(symbol, path_arg);
     let mut args = Map::new();
     args.insert("path".to_string(), json!(root));
     args.insert("symbol".to_string(), json!(mcp_sym));
@@ -168,7 +181,7 @@ fn parse_ripwire_edit_receipt(
         }
         return Ok(None);
     }
-    if val.get("applied").and_then(Value::as_bool) != Some(true) {
+    if !is_applied_receipt(val.get("applied")) {
         return Ok(None);
     }
 
@@ -180,21 +193,12 @@ fn parse_ripwire_edit_receipt(
         "Applied `{}` on symbol `{resolved_sym}` in {display_path}.",
         op.as_str()
     );
-    if let Some(lines) = val.get("lines").and_then(Value::as_str) {
+    if let Some(lines) = format_receipt_lines(val.get("lines")) {
         let _ = write!(summary, " (lines {lines})");
     }
 
     let contract_warnings = append_edit_check_warnings(&val, &mut summary);
-    let tests_to_run: Vec<String> = val
-        .get("tests_to_run")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let tests_to_run = extract_test_paths(&val);
     if !tests_to_run.is_empty() {
         let _ = writeln!(summary, "\ntests_to_run: {}", tests_to_run.join(", "));
     }
@@ -268,24 +272,123 @@ fn append_edit_check_warnings(val: &Value, summary: &mut String) -> Vec<String> 
         return contract_warnings;
     };
     let status = check.get("status").and_then(Value::as_str).unwrap_or("ok");
-    if status != "ok" && status != "clean" {
+    let benign = matches!(
+        status,
+        "ok" | "clean" | "unchanged" | "no-baseline" | "new-symbol"
+    );
+    if !benign {
         let msg = format!("edit_check status: {status}");
         contract_warnings.push(msg.clone());
         let _ = write!(summary, "\n{msg}");
     }
-    if let Some(incompat) = check.get("incompatible").and_then(Value::as_array)
-        && !incompat.is_empty()
-    {
-        let _ = writeln!(summary, "\nincompatible callers ({}):", incompat.len());
-        for item in incompat.iter().take(6) {
-            let text = item
-                .as_str()
-                .map_or_else(|| item.to_string(), ToString::to_string);
-            contract_warnings.push(text.clone());
-            let _ = writeln!(summary, "  - {text}");
+    match check.get("incompatible") {
+        Some(Value::Array(incompat)) if !incompat.is_empty() => {
+            let _ = writeln!(summary, "\nincompatible callers ({}):", incompat.len());
+            for item in incompat.iter().take(6) {
+                let text = item
+                    .as_str()
+                    .map_or_else(|| item.to_string(), ToString::to_string);
+                contract_warnings.push(text.clone());
+                let _ = writeln!(summary, "  - {text}");
+            }
         }
+        Some(Value::Number(count)) if count.as_u64().unwrap_or(0) > 0 => {
+            let n = count.as_u64().unwrap_or(0);
+            if let Some(sites) = check.get("sites").and_then(Value::as_array)
+                && !sites.is_empty()
+            {
+                let _ = writeln!(summary, "\nincompatible callers ({n}):");
+                for item in sites.iter().take(6) {
+                    let text = item
+                        .as_str()
+                        .map_or_else(|| item.to_string(), ToString::to_string);
+                    contract_warnings.push(text.clone());
+                    let _ = writeln!(summary, "  - {text}");
+                }
+            } else {
+                let msg = format!("incompatible callers: {n}");
+                contract_warnings.push(msg.clone());
+                let _ = write!(summary, "\n{msg}");
+            }
+        }
+        _ => {}
     }
     contract_warnings
+}
+
+fn is_applied_receipt(applied: Option<&Value>) -> bool {
+    match applied {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("false")
+        }
+        _ => false,
+    }
+}
+
+fn format_receipt_lines(lines: Option<&Value>) -> Option<String> {
+    match lines {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(Value::Object(obj)) => {
+            let start = obj.get("start").and_then(Value::as_u64)?;
+            let end = obj.get("end").and_then(Value::as_u64)?;
+            Some(format!("{start}-{end}"))
+        }
+        _ => None,
+    }
+}
+
+async fn lookup_ripwire_symbol_file(
+    binary: &Path,
+    root: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+    timeout: std::time::Duration,
+    mcp_sym: &str,
+    mcp_file: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    if let Some(rel) = mcp_file {
+        let p = root.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut args = Map::new();
+    args.insert("path".to_string(), json!(root));
+    args.insert("symbol".to_string(), json!(mcp_sym));
+    let out = call_mcp_tool_with_scip(
+        binary,
+        root,
+        None,
+        cancel,
+        timeout,
+        "find_symbol",
+        &Value::Object(args),
+    )
+    .await
+    .ok()?;
+    let val = parse_mcp_json_text(&out.text)?;
+    let arr = val
+        .get("defs")
+        .or_else(|| val.get("results"))
+        .or_else(|| val.get("matches"))
+        .and_then(Value::as_array)?;
+    let mut files = Vec::new();
+    for entry in arr {
+        let rel = entry
+            .get("file")
+            .or_else(|| entry.get("p"))
+            .or_else(|| entry.get("path"))
+            .and_then(Value::as_str)?;
+        let abs = root.join(rel);
+        if abs.is_file() && !files.contains(&abs) {
+            files.push(abs);
+        }
+    }
+    (files.len() == 1).then(|| files.into_iter().next().unwrap())
 }
 
 fn canonical_eq(a: &Path, b: &Path) -> bool {

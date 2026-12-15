@@ -134,26 +134,31 @@ impl AntigravityAcpManager {
         system_append: Option<&str>,
         policy: AcpSessionPolicy,
     ) -> Result<(AcpSessionSummary, bool)> {
-        let abs_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let abs_cwd = tokio::fs::canonicalize(cwd)
+            .await
+            .unwrap_or_else(|_| cwd.to_path_buf());
         let normalized_append = system_append.map(str::trim).filter(|text| !text.is_empty());
-        let mut stale_session_to_close: Option<String> = None;
-        let existing_summary = if let Some(sid) = existing_acp_session_id {
+        // Connect first so a crashed/restarted child invalidates stale in-memory session handles.
+        self.ensure_connected(&abs_cwd).await?;
+
+        let requested_mode = session_mode.unwrap_or("default");
+        let existing_summary = if let Some(sid) = existing_acp_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let entry_opt = self.shared.sessions.read().await.get(sid).cloned();
             if let Some(entry) = entry_opt {
                 let policy_matches = entry.system_prompt_append.as_deref() == normalized_append
                     && entry.policy == policy;
-                if !entry.broken
-                    && entry.cwd == abs_cwd
-                    && policy_matches
-                    && self.ensure_connected(&abs_cwd).await.is_ok()
-                {
+                if !entry.broken && entry.cwd == abs_cwd && policy_matches {
                     Some(entry.summary(sid))
                 } else {
-                    stale_session_to_close = Some(sid.to_owned());
+                    let _ = self.close_session(sid).await;
                     None
                 }
             } else {
-                None
+                self.try_reattach_session(&abs_cwd, sid, requested_mode, normalized_append, &policy)
+                    .await
             }
         } else {
             None
@@ -162,9 +167,6 @@ impl AntigravityAcpManager {
         let (mut summary, created_fresh) = if let Some(found) = existing_summary {
             (found, false)
         } else {
-            if let Some(stale_id) = stale_session_to_close.as_deref() {
-                let _ = self.close_session(stale_id).await;
-            }
             (
                 self.new_session_with_policy(&abs_cwd, session_mode, normalized_append, policy)
                     .await?,

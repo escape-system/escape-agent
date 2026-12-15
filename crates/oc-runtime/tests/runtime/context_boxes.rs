@@ -1082,6 +1082,13 @@ async fn deleting_all_boxes_emits_empty_notice_once_and_unpins() {
 
     harness.prompt("turn 3 steady empty").await;
     let reqs_steady = harness.model.requests();
+    assert!(
+        reqs_steady.len() > reqs_after_del.len(),
+        "turn 3 must send a new model request (before={}, after={}, events={:?})",
+        reqs_after_del.len(),
+        reqs_steady.len(),
+        harness.sink.kinds()
+    );
     let req3 = reqs_steady.last().expect("req3");
     let req3_last: String = req3
         .messages

@@ -156,12 +156,20 @@ impl Tool for LspDiagnosticsTool {
         } else {
             ctx.directory.join(path)
         };
-        let value = self
-            .supervisor
-            .execute_diagnostics_tool(&path)
-            .await
-            .map_err(|error| ToolError::new(error.to_string()))?;
-        Ok(ToolResult::text(json_text(&value)))
+        let report = self.supervisor.diagnostics_report(&path).await;
+        let count = report.diagnostics.as_array().map_or(0, Vec::len);
+        let text = match report.note {
+            Some(note) => format!("{}\nNote: {note}", json_text(&report.diagnostics)),
+            None => json_text(&report.diagnostics),
+        };
+        Ok(ToolResult::new(
+            Some(text),
+            None,
+            Some(json!({
+                "serverState": report.server_state,
+                "count": count,
+            })),
+        ))
     }
 }
 
@@ -207,18 +215,31 @@ impl oc_runtime::EditDiagnosticsHook for LspEditDiagnosticsHook {
         root: &std::path::Path,
         files: &[String],
     ) -> oc_runtime::PostEditDiagnostics {
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .take(6)
+            .map(|rel| {
+                let candidate = PathBuf::from(rel);
+                if candidate.is_absolute() {
+                    candidate
+                } else {
+                    root.join(candidate)
+                }
+            })
+            .collect();
+        let results = futures_util::future::join_all(
+            paths
+                .iter()
+                .map(|abs| oc_lsp::tools::edit_diagnostics(&self.supervisor, abs)),
+        )
+        .await;
+
         let mut texts = Vec::new();
         let mut all_diagnostics = Vec::new();
         let mut error_count = 0usize;
 
-        for rel in files.iter().take(6) {
-            let candidate = PathBuf::from(rel);
-            let abs = if candidate.is_absolute() {
-                candidate
-            } else {
-                root.join(candidate)
-            };
-            if let Ok(Some(diag)) = oc_lsp::tools::edit_diagnostics(&self.supervisor, &abs).await {
+        for result in results {
+            if let Ok(Some(diag)) = result {
                 if let Some(items) = diag.metadata.as_array() {
                     for item in items {
                         if item.get("severity").and_then(Value::as_i64) == Some(1) {

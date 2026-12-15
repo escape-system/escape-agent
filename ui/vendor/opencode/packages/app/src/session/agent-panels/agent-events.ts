@@ -108,13 +108,19 @@ export function createAgentEvents(input: {
 
         return
       }
+      case "job.queued":
+      case "job.scheduled":
+      case "job.held":
+      case "job.started":
+      case "job.restarting":
+      case "job.merged":
+      case "job.finished":
+      case "job.cancelled":
       case "lane.queued":
       case "lane.started":
       case "lane.finished":
       case "lane.cancelled": {
         const ticket = parseLaneTicket(data)
-        // A ticket belongs to the session that submitted it; another session's
-        // queue is shown by that session, not here.
         if (!ticket || ticket.owner !== sessionID) return
         setTickets(ticket.id, ticket)
 
@@ -127,7 +133,15 @@ export function createAgentEvents(input: {
   onCleanup(stop)
 
   const activeTickets = createMemo(() =>
-    Object.values(tickets).filter((ticket) => ticket.state === "queued" || ticket.state === "running"),
+    Object.values(tickets).filter(
+      (ticket) =>
+        ticket.state === "queued" ||
+        ticket.state === "running" ||
+        ticket.state === "held" ||
+        ticket.state === "scheduled" ||
+        ticket.state === "waiting_dep" ||
+        ticket.state === "pending_restart",
+    ),
   )
 
   return { repairs, escalation, goal, activeTickets }

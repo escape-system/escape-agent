@@ -9,6 +9,8 @@ import { createAgenticConfig, isConfigObject, serverMessage, useAgenticRequest }
 import { InlineError, NumberField, RestartNotice } from "./fields"
 import "./agentic.css"
 
+import { parseLaneTicket, type LaneTicket } from "@/session/agent-panels/agent-wire"
+
 type LaneStatus = {
   lane: string
   concurrency: number
@@ -20,6 +22,7 @@ type LaneResult = {
   unavailable: boolean
   message?: string
   lanes: LaneStatus[]
+  jobs: LaneTicket[]
 }
 
 const LANES = [
@@ -59,21 +62,31 @@ export const SettingsLanes: Component = () => {
   const status = useQuery(() => ({
     queryKey: [sdk.scope, "settings-lane-status"],
     queryFn: async (): Promise<LaneResult> => {
-      const response = await request("/api/experimental/lane")
+      const response = await request("/api/job?include_terminal=true")
 
       if (response.status === 503) {
-        return { unavailable: true, message: await serverMessage(response), lanes: [] }
+        return { unavailable: true, message: await serverMessage(response), lanes: [], jobs: [] }
       }
 
       if (!response.ok) throw new Error(await serverMessage(response))
       const body: unknown = await response.json()
       const data = isConfigObject(body) && Array.isArray(body.data) ? body.data : []
+      const rawJobs = isConfigObject(body) && Array.isArray(body.jobs) ? body.jobs : []
+      const jobs = rawJobs.flatMap((row) => {
+        const parsed = parseLaneTicket(row)
+        return parsed ? [parsed] : []
+      })
 
-      return { unavailable: false, lanes: data.filter(isLaneStatus) }
+      return { unavailable: false, lanes: data.filter(isLaneStatus), jobs }
     },
     staleTime: 30_000,
     retry: false,
   }))
+
+  const jobAction = async (id: string, action: "hold" | "release" | "cancel") => {
+    const res = await request(`/api/job/${encodeURIComponent(id)}/${action}`, { method: "POST" })
+    if (res.ok) await status.refetch()
+  }
 
   return (
     <>
@@ -187,6 +200,46 @@ export const SettingsLanes: Component = () => {
                 </tbody>
               </table>
             </Show>
+          </Show>
+
+          <Show when={(status.data?.jobs.length ?? 0) > 0}>
+            <div class="mt-4 flex flex-col gap-2" data-testid="settings-jobs-list">
+              <For each={status.data?.jobs ?? []}>
+                {(job) => (
+                  <div class="flex items-center justify-between gap-2 rounded-md border border-v2-border-border-base px-2.5 py-1.5 text-12-regular">
+                    <div class="flex min-w-0 flex-col gap-0.5">
+                      <div class="flex items-center gap-2">
+                        <span class="font-mono text-11-medium text-v2-text-text-strong">{job.id}</span>
+                        <span class="text-11-regular text-v2-text-text-muted">{job.lane}</span>
+                        <span class="rounded bg-v2-background-bg-layer-01 px-1.5 py-0.5 text-10-medium text-v2-text-text-strong">
+                          {job.state}
+                        </span>
+                      </div>
+                      <Show when={job.command}>
+                        <span class="truncate font-mono text-11-regular text-v2-text-text-faint">{job.command}</span>
+                      </Show>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1">
+                      <Show when={job.state === "queued" || job.state === "scheduled" || job.state === "waiting_dep"}>
+                        <Button variant="ghost-muted" size="small" onClick={() => void jobAction(job.id, "hold")}>
+                          Hold
+                        </Button>
+                      </Show>
+                      <Show when={job.state === "held"}>
+                        <Button variant="ghost-muted" size="small" onClick={() => void jobAction(job.id, "release")}>
+                          Release
+                        </Button>
+                      </Show>
+                      <Show when={job.state === "queued" || job.state === "held" || job.state === "scheduled" || job.state === "waiting_dep" || job.state === "running"}>
+                        <Button variant="ghost-muted" size="small" onClick={() => void jobAction(job.id, "cancel")}>
+                          Cancel
+                        </Button>
+                      </Show>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
           </Show>
         </div>
       </div>

@@ -289,14 +289,14 @@ export function useSessionGoalQuery(sessionID: () => string | undefined) {
   }))
 }
 
-export function useLaneSnapshotQuery() {
+export function useJobSnapshotQuery() {
   const sdk = useServerSDK()
   const request = useAgenticRequest()
 
   return useQuery(() => ({
-    queryKey: [sdk.scope, "agent-panels", "lanes"],
+    queryKey: [sdk.scope, "agent-panels", "jobs"],
     queryFn: async ({ signal }): Promise<Fetched<LaneStatus[]>> => {
-      const result = await readExperimental(request, "/api/experimental/lane", signal)
+      const result = await readExperimental(request, "/api/job", signal)
       if (result.kind === "unavailable") return { available: false, reason: result.reason }
 
       return { available: true, value: parseLaneStatuses(result.value) }
@@ -307,3 +307,5 @@ export function useLaneSnapshotQuery() {
     retry: false,
   }))
 }
+
+export const useLaneSnapshotQuery = useJobSnapshotQuery

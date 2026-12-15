@@ -102,15 +102,18 @@ pub(super) fn collect_tool_lines(
                     stats.record_verification(step_number);
                 }
             }
-            "lane" => {
+            "job" | "lane" => {
                 if lane_verified_command(metadata.as_ref()) {
                     stats.record_verification(step_number);
                 }
             }
             "subagent"
                 if matches!(
-                    input.get("agent").and_then(Value::as_str),
-                    Some("builder" | "steward")
+                    input
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .map(oc_config::normalize_agent_id),
+                    Some("foreman" | "steward")
                 ) && steward_verified_command(&text) =>
             {
                 stats.record_verification(step_number);
@@ -145,7 +148,8 @@ pub(super) fn tool_text(content: &[ToolContent]) -> String {
 }
 
 fn lane_verified_command(metadata: Option<&serde_json::Map<String, Value>>) -> bool {
-    let Some(ticket) = metadata.and_then(|meta| meta.get("ticket")) else {
+    let Some(ticket) = metadata.and_then(|meta| meta.get("job").or_else(|| meta.get("ticket")))
+    else {
         return false;
     };
     let succeeded = ticket

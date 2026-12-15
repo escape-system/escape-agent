@@ -78,8 +78,19 @@ async fn compute_warm_caller(
 ) -> Result<crate::subagent::state::WarmCallerData, ToolError> {
     let parent = load_node(runtime, caller).await?;
     let parent_info = load_info(runtime, caller).await?;
-    let flags = crate::subagent::flags::session_flags(runtime, caller).await;
-    let settings = crate::subagent::settings::settings_for_session(runtime, caller).await;
+    let (flags, explicit_mode) = crate::subagent::flags::session_flags_and_mode(
+        runtime,
+        caller,
+        parent_info.metadata.as_ref(),
+        Some(parent.root_id.as_str()),
+    )
+    .await;
+    let mut settings = crate::subagent::settings::settings(runtime);
+    crate::subagent::settings::apply_flags_to_settings(
+        &mut settings,
+        flags,
+        explicit_mode.as_deref(),
+    );
     let available = available_agents_for_flags(&runtime.inner.config.config, flags);
     let primary_only = crate::subagent::settings::primary_only_agents(&runtime.inner.config.config);
     let quota_usage = match &settings.models.quota {
@@ -206,7 +217,7 @@ pub(super) async fn prepare_spawn_context(
             "HeavyAgentDisabledError: `heavy` subagent is disabled in session flags (enable `flags.heavy.enabled` or run `/heavy on`)",
         ));
     }
-    let role = requested_role(input, settings, agent);
+    let role = requested_role(input, settings, agent, caller_node.role);
     let mut limits = settings.limits.clone();
     if !limits.enabled {
         return Err(spawn_error(&SpawnError::Disabled));

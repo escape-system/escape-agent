@@ -34,6 +34,60 @@ async fn refresh_now_fetches_caches_and_applies_once() {
     assert_eq!(read_cache(&cache).unwrap().unwrap(), LIVE);
 }
 
+#[tokio::test]
+async fn conditional_fetch_returns_304_when_the_cached_etag_matches() {
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+
+    async fn live(headers: HeaderMap) -> Response {
+        if headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            == Some("\"v1\"")
+        {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+        (StatusCode::OK, [(header::ETAG, "\"v1\"")], LIVE).into_response()
+    }
+
+    let router = axum::Router::new().route("/live", axum::routing::get(live));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/live", listener.local_addr().unwrap());
+    let server = tokio::spawn(axum::serve(listener, router).into_future());
+
+    let first = fetch_live_conditional(&client(), &url, None).await.unwrap();
+    assert_eq!(
+        first,
+        LiveFetch::Modified {
+            body: LIVE.to_owned(),
+            etag: Some("\"v1\"".to_owned()),
+        }
+    );
+
+    let second = fetch_live_conditional(&client(), &url, Some("\"v1\""))
+        .await
+        .unwrap();
+    assert_eq!(second, LiveFetch::NotModified);
+
+    let stale = fetch_live_conditional(&client(), &url, Some("\"v0\""))
+        .await
+        .unwrap();
+    assert!(matches!(stale, LiveFetch::Modified { .. }));
+    server.abort();
+}
+
+#[test]
+fn cache_etag_round_trips_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join(CACHE_FILE);
+    assert_eq!(read_cache_etag(&cache), None);
+    write_cache_etag(&cache, Some("\"v1\"")).unwrap();
+    assert_eq!(read_cache_etag(&cache), Some("\"v1\"".to_owned()));
+    write_cache_etag(&cache, None).unwrap();
+    assert_eq!(read_cache_etag(&cache), None);
+    assert!(!cache_etag_path(&cache).exists());
+}
+
 const GO_MODELS: &str = r#"{
   "object": "list",
   "data": [

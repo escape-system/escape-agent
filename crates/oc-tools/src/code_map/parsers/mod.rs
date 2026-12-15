@@ -163,4 +163,21 @@ async def serve_forever():
         assert!(signature.len() <= 140);
         assert!(long.starts_with(signature.trim_end_matches("...")));
     }
+
+    #[test]
+    fn parses_export_default_and_pub_in_qualifiers() {
+        let ts = "export default async function renderChart() {}\n";
+        let ts_syms = parse_ts_js_symbols(ts);
+        assert_eq!(ts_syms.len(), 1);
+        assert_eq!(ts_syms[0].name, "renderChart");
+        assert_eq!(ts_syms[0].visibility, Visibility::Public);
+
+        let rs = "pub(in crate::code_map) fn inner_pack() {}\npub(self) struct LocalState {}\n";
+        let rs_syms = parse_rust_symbols(rs);
+        assert_eq!(rs_syms.len(), 2);
+        assert_eq!(rs_syms[0].name, "inner_pack");
+        assert_eq!(rs_syms[0].visibility, Visibility::Public);
+        assert_eq!(rs_syms[1].name, "LocalState");
+        assert_eq!(rs_syms[1].visibility, Visibility::Public);
+    }
 }

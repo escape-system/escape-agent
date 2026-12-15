@@ -195,7 +195,9 @@ pub(super) async fn append_lsp_precision(
         return;
     };
 
-    let Some((abs_file, line, character)) = locate_symbol_line_col(ctx, target_path, query) else {
+    let anchor = locate_symbol_line_col(ctx, target_path, query)
+        .or_else(|| resolve_file_line_anchor(ctx, target_path, query));
+    let Some((abs_file, line, character)) = anchor else {
         if let Ok(ws_val) = oracle
             .query(SemanticRequest::WorkspaceSymbol {
                 query: query.to_string(),
@@ -386,6 +388,29 @@ async fn append_lsp_diagnostics(
             }
         }
     }
+}
+
+fn resolve_file_line_anchor(
+    ctx: &ToolContext,
+    target_path: &Path,
+    query: &str,
+) -> Option<(PathBuf, u32, u32)> {
+    let token = query
+        .split_whitespace()
+        .find(|w| w.contains(':'))?
+        .trim_start_matches('@')
+        .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '`'));
+    let (file_raw, line_raw) = token.rsplit_once(':')?;
+    let line_1 = line_raw.parse::<u32>().ok()?;
+    let base = if target_path.is_dir() {
+        target_path
+    } else {
+        target_path.parent().unwrap_or(&ctx.directory)
+    };
+    let abs = [base.join(file_raw), ctx.directory.join(file_raw)]
+        .into_iter()
+        .find(|p| p.is_file())?;
+    Some((abs, line_1.saturating_sub(1), 0))
 }
 
 fn extract_lsp_locations(base: &Path, val: &Value, cap: usize) -> Vec<String> {

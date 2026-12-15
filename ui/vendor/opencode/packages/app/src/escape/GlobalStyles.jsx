@@ -1028,6 +1028,35 @@ form[data-component="composer"]:focus-within,
   scroll-behavior: auto !important;
 }
 
+/* Avoid heavy backdrop-filter blur pyramids on mobile viewports & touch devices where GPUs re-composite on every scroll or keyboard resize. */
+@media (max-width: 767px), (hover: none), (prefers-reduced-motion: reduce) {
+  .ea-header,
+  .ea-sidebar,
+  form[data-component="composer"],
+  [data-component="composer"],
+  [data-component="home-session-search-panel"],
+  [data-slot="dialog-content"],
+  [data-component="menu-v2-content"],
+  [data-component="popover-content"],
+  [data-component="context-menu"],
+  [data-component="hover-card-content"],
+  [data-component="session-tab-popover"],
+  [data-component="tooltip-v2"],
+  [data-component="dialog-v2"]::backdrop,
+  [data-component="connect-server"] .server-connect-content {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  form[data-component="composer"],
+  [data-component="composer"] {
+    background-color: rgb(14 14 14 / 0.94);
+  }
+  :root[data-color-scheme="light"] form[data-component="composer"],
+  :root[data-color-scheme="light"] [data-component="composer"] {
+    background-color: rgb(252 248 240 / 0.96);
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════════════
    Mobile
    ═══════════════════════════════════════════════════════════════════ */

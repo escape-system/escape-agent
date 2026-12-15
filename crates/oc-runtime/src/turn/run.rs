@@ -223,6 +223,9 @@ impl Runtime {
                     Err(error) => return Err(error),
                 };
                 if self.promote_steers(session, &turn.directory).await? || ran_compaction {
+                    if ran_compaction {
+                        stall_guard.clear_reads();
+                    }
                     context = self.load_context(session).await?;
                     self.refresh_turn_instructions(session, turn).await?;
                 }
@@ -253,6 +256,7 @@ impl Runtime {
                             );
                     match self.compact(session, turn, &context, cancel, request).await {
                         Ok(()) => {
+                            stall_guard.clear_reads();
                             context = self.load_context(session).await?;
                             self.refresh_turn_instructions(session, turn).await?;
                             let post_estimate =
@@ -470,6 +474,7 @@ impl Runtime {
                     let request = compaction::CompactionRequest::new(CompactionTrigger::Overflow);
                     match self.compact(session, turn, &context, cancel, request).await {
                         Ok(()) => {
+                            stall_guard.clear_reads();
                             auto_compactions += 1;
                             context = self.load_context(session).await?;
                             self.refresh_turn_instructions(session, turn).await?;
@@ -545,12 +550,20 @@ impl Runtime {
                 }
             }
             for part in &step.state.content {
-                if let oc_types::message::AssistantPart::Tool(tool) = part
-                    && let oc_types::message::ToolState::Error { input, error, .. } = &tool.state
-                    && let Some(warning) =
-                        stall_guard.record_failure(&tool.name, input, &error.message)
-                {
-                    pending_stall_notice.get_or_insert(warning);
+                if let oc_types::message::AssistantPart::Tool(tool) = part {
+                    match &tool.state {
+                        oc_types::message::ToolState::Error { input, error, .. } => {
+                            if let Some(warning) =
+                                stall_guard.record_failure(&tool.name, input, &error.message)
+                            {
+                                pending_stall_notice.get_or_insert(warning);
+                            }
+                        }
+                        oc_types::message::ToolState::Completed { input, .. } => {
+                            stall_guard.record_mutation(&tool.name, input);
+                        }
+                        _ => {}
+                    }
                 }
             }
             collect_tool_lines(stats, &step.state, step_number);

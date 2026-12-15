@@ -24,12 +24,13 @@ use crate::error::Respond;
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const ALLOWED: [&str; 10] = [
+const ALLOWED: [&str; 11] = [
     "shell",
     "subagents",
     "observer",
     "goal",
     "memory",
+    "jobs",
     "lanes",
     "lsp_install",
     "events",

@@ -18,8 +18,21 @@ mod tests;
 mod tests_feeds;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use reqwest::Client;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_cache_temp(path: &Path) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("cache.json");
+    path.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
+}
 
 use super::Catalog;
 use crate::error::LlmError;
@@ -76,8 +89,14 @@ pub const NOUS_CACHE_FILE: &str = "nous-models-cache.json";
 pub const OPENCODE_GO_CACHE_FILE: &str = "opencode-go-models-cache.json";
 /// Fetch timeout.
 pub const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Interval between background refreshes.
+/// Interval between background refreshes when the upstream publishes no `ETag`
+/// validator (every poll transfers the full catalog body).
 pub const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+/// Interval between cheap conditional polls once the upstream serves an `ETag`:
+/// an unchanged catalog answers `304 Not Modified` with no body, so a new
+/// provider release becomes visible within minutes instead of hours.
+pub const CONDITIONAL_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(5 * 60);
 /// Delay before the first background fetch so startup stays offline.
 pub const BOOT_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Minimum total models in a plausible catalog publish.
@@ -173,11 +192,36 @@ pub fn write_cache(path: &Path, body: &str) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, body)
-        .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
-    std::fs::rename(&temp, path)
-        .map_err(|error| format!("cannot replace {}: {error}", path.display()))
+    let temp = unique_cache_temp(path);
+    if let Err(error) = std::fs::write(&temp, body) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("cannot write {}: {error}", temp.display()));
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("cannot replace {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+/// Async version of [`write_cache`] using `tokio::fs` so discovery tasks do
+/// not block async executor worker threads.
+pub async fn write_cache_async(path: &Path, body: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let temp = unique_cache_temp(path);
+    if let Err(error) = tokio::fs::write(&temp, body).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(format!("cannot write {}: {error}", temp.display()));
+    }
+    if let Err(error) = tokio::fs::rename(&temp, path).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(format!("cannot replace {}: {error}", path.display()));
+    }
+    Ok(())
 }
 
 /// Download the published catalog as raw JSON.
@@ -199,6 +243,87 @@ pub async fn fetch_live(client: &Client, url: &str) -> Result<String, LlmError> 
     Ok(response.text().await?)
 }
 
+/// Outcome of a conditional catalog fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveFetch {
+    /// The upstream answered `304 Not Modified`; the cached body is still current.
+    NotModified,
+    /// The upstream returned a fresh body and, when it serves one, its `ETag`.
+    Modified { body: String, etag: Option<String> },
+}
+
+/// Download the published catalog, sending `If-None-Match` when an `ETag` is
+/// supplied. A validator mismatch returns the fresh body plus the new `ETag`;
+/// a match returns [`LiveFetch::NotModified`] without transferring the body.
+pub async fn fetch_live_conditional(
+    client: &Client,
+    url: &str,
+    etag: Option<&str>,
+) -> Result<LiveFetch, LlmError> {
+    let mut request = client
+        .get(url)
+        .timeout(FETCH_TIMEOUT)
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(etag) = etag.filter(|value| !value.is_empty()) {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let response = request.send().await?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(LiveFetch::NotModified);
+    }
+    if !status.is_success() {
+        return Err(LlmError::Http {
+            status: status.as_u16(),
+            message: format!("model catalog fetch failed for {url}"),
+            retry_after_ms: None,
+        });
+    }
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    Ok(LiveFetch::Modified {
+        body: response.text().await?,
+        etag,
+    })
+}
+
+/// Path of the `ETag` validator stored next to a catalog cache body.
+#[must_use]
+pub fn cache_etag_path(cache: &Path) -> PathBuf {
+    let name = cache
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(CACHE_FILE);
+    cache.with_file_name(format!("{name}.etag"))
+}
+
+/// Read the stored `ETag` validator for a catalog cache body, if any.
+#[must_use]
+pub fn read_cache_etag(cache: &Path) -> Option<String> {
+    std::fs::read_to_string(cache_etag_path(cache))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Store (or clear, with `None`) the `ETag` validator for a catalog cache body.
+pub fn write_cache_etag(cache: &Path, etag: Option<&str>) -> Result<(), String> {
+    let path = cache_etag_path(cache);
+    let Some(etag) = etag.map(str::trim).filter(|value| !value.is_empty()) else {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("cannot remove {}: {error}", path.display())),
+        };
+    };
+    write_cache(&path, etag)
+}
+
 /// Parse a published body (models.dev v1 or v2) into a standalone catalog.
 pub fn parse_live(body: &str) -> Result<Catalog, LlmError> {
     Catalog::from_snapshot(body)
@@ -213,13 +338,13 @@ pub fn parse_live_owned(body: String) -> Result<Catalog, LlmError> {
 /// Whether a catalog is complete enough to replace the one being served.
 #[must_use]
 pub fn is_plausible(catalog: &Catalog) -> bool {
-    catalog.models().len() >= MIN_PLAUSIBLE_MODELS
+    catalog.model_count() >= MIN_PLAUSIBLE_MODELS
 }
 
 /// Replace the cell's catalog with a parsed published body.
 pub fn replace_live(cell: &super::CatalogCell, body: &str) -> Result<usize, LlmError> {
     let live = parse_live(body)?;
-    let count = live.models().len();
+    let count = live.model_count();
     cell.replace(live);
     Ok(count)
 }

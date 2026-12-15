@@ -80,7 +80,7 @@ async fn run() {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        handle(
+        let should_exit = handle(
             &mut lines,
             &mut stdout,
             &mut next_agent_id,
@@ -88,6 +88,9 @@ async fn run() {
             message,
         )
         .await;
+        if should_exit {
+            break;
+        }
     }
 }
 
@@ -97,7 +100,7 @@ async fn handle(
     next_agent_id: &mut i64,
     next_session_seq: &mut u64,
     message: Value,
-) {
+) -> bool {
     let method = message
         .get("method")
         .and_then(Value::as_str)
@@ -136,18 +139,7 @@ async fn handle(
             .await;
         }
         ("session/load" | "session/resume", Some(id)) => {
-            replay(stdout, &params).await;
-            send(
-                stdout,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "configOptions": default_config_options()
-                    }
-                }),
-            )
-            .await;
+            load_or_resume(stdout, id, &params).await;
         }
         ("session/list", Some(id)) => {
             send(
@@ -182,7 +174,15 @@ async fn handle(
         ("session/set_mode" | "session/close" | "authenticate" | "logout", Some(id)) => {
             send(stdout, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await;
         }
-        ("session/prompt", Some(id)) => prompt(lines, stdout, next_agent_id, id, &params).await,
+        ("session/prompt", Some(id)) => {
+            prompt(lines, stdout, next_agent_id, id, &params).await;
+            if let Ok(marker) = std::env::var("FAKE_EXIT_ONCE_FILE")
+                && !std::path::Path::new(&marker).exists()
+            {
+                let _ = std::fs::write(&marker, b"1");
+                return true;
+            }
+        }
         (method, Some(id)) => {
             send(
                 stdout,
@@ -196,6 +196,7 @@ async fn handle(
         }
         _ => {}
     }
+    false
 }
 
 fn default_config_options() -> Value {
@@ -278,22 +279,61 @@ async fn initialize(stdout: &mut tokio::io::Stdout, id: Value, params: &Value) {
     .await;
 }
 
-async fn replay(stdout: &mut tokio::io::Stdout, params: &Value) {
+async fn load_or_resume(stdout: &mut tokio::io::Stdout, id: Value, params: &Value) {
+    if std::env::var("FAKE_FAIL_LOAD").as_deref() == Ok("1") {
+        send(
+            stdout,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32602, "message": "unknown session"}
+            }),
+        )
+        .await;
+        return;
+    }
+    replay(stdout, params).await;
     send(
         stdout,
         json!({
             "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": params.get("sessionId").cloned().unwrap_or(Value::Null),
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "replayed"}
-                }
+            "id": id,
+            "result": {
+                "configOptions": default_config_options()
             }
         }),
     )
     .await;
+}
+
+async fn replay(stdout: &mut tokio::io::Stdout, params: &Value) {
+    let count: usize = std::env::var("FAKE_REPLAY_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let session_id = params.get("sessionId").cloned().unwrap_or(Value::Null);
+    for idx in 0..count {
+        let text = if count == 1 {
+            "replayed".to_owned()
+        } else {
+            format!("replayed-{idx}")
+        };
+        send(
+            stdout,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": text}
+                    }
+                }
+            }),
+        )
+        .await;
+    }
 }
 
 async fn prompt(

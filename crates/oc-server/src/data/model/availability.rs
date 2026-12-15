@@ -63,12 +63,11 @@ impl ModelCache {
             }
         }
         let entries: Vec<EnvProviderEntry> = catalog
-            .providers()
-            .into_iter()
+            .providers_iter()
             .map(|provider| EnvProviderEntry {
-                id: provider.id,
+                id: provider.id.clone(),
                 activation: provider.activation,
-                env: provider.env,
+                env: provider.env.clone(),
             })
             .collect();
         let mut guard = self

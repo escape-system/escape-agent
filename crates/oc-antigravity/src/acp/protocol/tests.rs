@@ -98,14 +98,24 @@ fn session_updates_parse_and_preserve_unknown_variants() {
         "sessionUpdate": "usage_update",
         "used": 53000,
         "size": 200_000,
-        "cost": {"amount": 0.045, "currency": "USD"}
+        "cost": {"amount": 0.045, "currency": "USD"},
+        "outputTokens": 1240,
+        "reasoningTokens": 310,
+        "cacheRead": 4096
     }))
     .expect("usage");
     match usage {
-        SessionUpdate::Usage(usage) => {
+        SessionUpdate::Usage(ref usage) => {
             assert_eq!(usage.used, 53_000);
             assert_eq!(usage.size, 200_000);
-            assert_eq!(usage.cost.expect("cost").currency, "USD");
+            assert_eq!(usage.cost.as_ref().expect("cost").currency, "USD");
+            assert_eq!(usage.extra["outputTokens"], 1240);
+            assert_eq!(usage.extra["reasoningTokens"], 310);
+            assert_eq!(usage.extra["cacheRead"], 4096);
+            let encoded = serde_json::to_value(usage).expect("re-serialize usage");
+            assert_eq!(encoded["outputTokens"], 1240);
+            assert_eq!(encoded["reasoningTokens"], 310);
+            assert_eq!(encoded["cacheRead"], 4096);
         }
         other => panic!("unexpected {other:?}"),
     }

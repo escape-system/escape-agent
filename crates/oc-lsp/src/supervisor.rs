@@ -18,7 +18,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::broadcast;
 
 use crate::client::{DIAGNOSTICS_WAIT, INIT_TIMEOUT, LspClient, REQUEST_TIMEOUT, SpawnRequest};
-use crate::config::{GLOBAL_SLOT_BUDGET, LspConfig, LspServerConfig, resolve_root};
+use crate::config::{
+    GLOBAL_SLOT_BUDGET, LspConfig, LspServerConfig, has_explicit_root_marker, resolve_root,
+};
 use crate::error::LspError;
 use crate::{LspEvent, tools};
 
@@ -97,13 +99,28 @@ type SpawnFuture = Shared<BoxFuture<'static, Result<Arc<LspClient>, Arc<LspError
 enum SlotState {
     Cold,
     Spawning(SpawnFuture),
-    Ready(Arc<LspClient>),
+    Ready {
+        client: Arc<LspClient>,
+        ready_at: Instant,
+    },
     Broken {
         until: Instant,
         failures: u32,
         permanent: bool,
         reason: String,
     },
+}
+
+/// Structured result returned for `lsp_diagnostics` tool invocations.
+#[derive(Debug, Clone)]
+pub struct DiagnosticsReport {
+    /// Cached or freshly fetched diagnostics JSON array (`[]` when empty/unbacked).
+    pub diagnostics: Value,
+    /// Active server status: `"ready"`, `"not_configured"`, `"binary_missing"`,
+    /// `"backoff"`, `"disabled"`, or `"error"`.
+    pub server_state: &'static str,
+    /// Actionable note when no live LSP server could inspect the file.
+    pub note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -256,8 +273,8 @@ impl LspSupervisor {
         for slot in slots {
             let state = slot.state.lock().await;
             let status = match &*state {
-                SlotState::Ready(client) if !client.is_exited() => "connected",
-                SlotState::Ready(_) | SlotState::Broken { .. } => "error",
+                SlotState::Ready { client, .. } if !client.is_exited() => "connected",
+                SlotState::Ready { .. } | SlotState::Broken { .. } => "error",
                 SlotState::Spawning(_) | SlotState::Cold => "starting",
             };
             statuses.push(LspStatus {
@@ -305,6 +322,12 @@ impl LspSupervisor {
         let mut unavailable: Option<LspError> = None;
         let mut failure: Option<LspError> = None;
         for server in candidates {
+            if server.id == "deno"
+                && server.command.first().map(String::as_str) == Some("deno")
+                && !has_explicit_root_marker("deno", &file, &self.inner.workspace_root)
+            {
+                continue;
+            }
             let root = resolve_root(&server.id, &file, &self.inner.workspace_root);
             let argv = match server.resolve_command(&root) {
                 Ok(argv) => argv,
@@ -393,7 +416,7 @@ impl LspSupervisor {
             let client = {
                 let state = slot.state.lock().await;
                 match &*state {
-                    SlotState::Ready(client) => Some(client.clone()),
+                    SlotState::Ready { client, .. } => Some(client.clone()),
                     _ => None,
                 }
             };
@@ -415,7 +438,7 @@ impl LspSupervisor {
             let cached = {
                 let state = slot.state.lock().await;
                 match &*state {
-                    SlotState::Ready(client) => client.cached_diagnostics(&file),
+                    SlotState::Ready { client, .. } => client.cached_diagnostics(&file),
                     _ => None,
                 }
             };
@@ -435,6 +458,73 @@ impl LspSupervisor {
         tools::execute(self, input).await
     }
 
+    /// Diagnostics report for the `lsp_diagnostics` tool, including whether a
+    /// live server actually inspected the file vs being unavailable/unconfigured.
+    pub async fn diagnostics_report(&self, file: &Path) -> DiagnosticsReport {
+        let abs = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            self.inner.workspace_root.join(file)
+        };
+        let canonical = canonical_or_owned(&abs);
+
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().values().cloned().collect();
+        for slot in slots {
+            if !canonical.starts_with(&slot.key.root) {
+                continue;
+            }
+            let ready_client = {
+                let state = slot.state.lock().await;
+                match &*state {
+                    SlotState::Ready { client, .. } if !client.is_exited() => {
+                        Some(Arc::clone(client))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(client) = ready_client
+                && client.cached_diagnostics(&canonical).is_some()
+            {
+                return DiagnosticsReport {
+                    diagnostics: self.diagnostics_json(&canonical).await,
+                    server_state: "ready",
+                    note: None,
+                };
+            }
+        }
+
+        match self.client_for_file(&canonical).await {
+            Ok(client) => {
+                let _ = client.touch_file(&canonical, true).await;
+                DiagnosticsReport {
+                    diagnostics: self.diagnostics_json(&canonical).await,
+                    server_state: "ready",
+                    note: None,
+                }
+            }
+            Err(err) => {
+                let server_state = match &err {
+                    LspError::Disabled => "disabled",
+                    LspError::NoServer(_) => "not_configured",
+                    LspError::Unavailable { .. } | LspError::Spawn { missing: true, .. } => {
+                        "binary_missing"
+                    }
+                    LspError::Backoff { .. } => "backoff",
+                    _ => "error",
+                };
+                let note = format!(
+                    "No active LSP server for `{}` ({err}). Do NOT treat [] as clean syntax/type verification; run compiler, linter, or tests directly.",
+                    file.display()
+                );
+                DiagnosticsReport {
+                    diagnostics: Value::Array(Vec::new()),
+                    server_state,
+                    note: Some(note),
+                }
+            }
+        }
+    }
+
     /// `lsp_diagnostics` tool entry point.
     pub async fn execute_diagnostics_tool(&self, path: &Path) -> Result<Value, LspError> {
         Ok(self.diagnostics_json(path).await)
@@ -450,7 +540,7 @@ impl LspSupervisor {
         let mut clients = Vec::new();
         for slot in &slots {
             let state = slot.state.lock().await;
-            if let SlotState::Ready(client) = &*state {
+            if let SlotState::Ready { client, .. } = &*state {
                 clients.push(client.clone());
             }
         }
@@ -472,8 +562,7 @@ impl LspSupervisor {
         let shared = match action {
             Action::Return(result) => return result,
             Action::Await(shared) => shared,
-            Action::Start => self.begin_spawn(&slot, &server, argv, false).await,
-            Action::Restart => self.begin_spawn(&slot, &server, argv, true).await,
+            Action::Start => self.begin_spawn(&slot, &server, argv).await,
         };
         self.finish_spawn(&slot, shared).await
     }
@@ -490,12 +579,43 @@ impl LspSupervisor {
     }
 
     async fn action_for(&self, slot: &Arc<Slot>) -> Action {
-        let state = slot.state.lock().await;
+        const HEALTHY_UPTIME: Duration = Duration::from_secs(30);
+        let mut state = slot.state.lock().await;
         match &*state {
-            SlotState::Ready(client) if !client.is_exited() => {
+            SlotState::Ready { client, .. } if !client.is_exited() => {
                 Action::Return(Ok(Arc::clone(client)))
             }
-            SlotState::Ready(_) => Action::Restart,
+            SlotState::Ready { ready_at, .. } => {
+                let elapsed = ready_at.elapsed();
+                self.inner.release(slot.cost);
+                if elapsed >= HEALTHY_UPTIME {
+                    slot.failures.store(0, Ordering::Release);
+                    *state = SlotState::Cold;
+                    Action::Start
+                } else {
+                    let attempt = slot.failures.fetch_add(1, Ordering::AcqRel) + 1;
+                    if attempt >= 2 {
+                        let index = usize::try_from(attempt - 2).unwrap_or(usize::MAX).min(2);
+                        let delay = self.inner.options.backoff[index];
+                        let reason = "language server exited unexpectedly".to_owned();
+                        *state = SlotState::Broken {
+                            until: Instant::now() + delay,
+                            failures: attempt,
+                            permanent: false,
+                            reason: reason.clone(),
+                        };
+                        let _ = self.inner.events.send(LspEvent::Updated);
+                        Action::Return(Err(LspError::Backoff {
+                            server: slot.key.server_id.clone(),
+                            failures: attempt,
+                            reason,
+                        }))
+                    } else {
+                        *state = SlotState::Cold;
+                        Action::Start
+                    }
+                }
+            }
             SlotState::Spawning(shared) => Action::Await(shared.clone()),
             SlotState::Broken {
                 until,
@@ -522,22 +642,7 @@ impl LspSupervisor {
         slot: &Arc<Slot>,
         server: &LspServerConfig,
         argv: Vec<String>,
-        restart: bool,
     ) -> SpawnFuture {
-        if restart {
-            let released = {
-                let mut state = slot.state.lock().await;
-                if matches!(&*state, SlotState::Ready(client) if client.is_exited()) {
-                    *state = SlotState::Cold;
-                    true
-                } else {
-                    false
-                }
-            };
-            if released {
-                self.inner.release(slot.cost);
-            }
-        }
         let started = self.start_spawn(server, slot.key.root.clone(), argv);
         let mut state = slot.state.lock().await;
         if let SlotState::Spawning(existing) = &*state {
@@ -565,8 +670,10 @@ impl LspSupervisor {
                     client.shutdown().await;
                     return Err(LspError::Disabled);
                 }
-                *slot.state.lock().await = SlotState::Ready(Arc::clone(&client));
-                slot.failures.store(0, Ordering::Release);
+                *slot.state.lock().await = SlotState::Ready {
+                    client: Arc::clone(&client),
+                    ready_at: Instant::now(),
+                };
                 let _ = self.inner.events.send(LspEvent::Updated);
                 Ok(client)
             }
@@ -632,7 +739,7 @@ impl LspSupervisor {
         let mut best: Option<(bool, Instant, ServerKey, Arc<LspClient>, usize)> = None;
         for slot in slots {
             let state = slot.state.lock().await;
-            let SlotState::Ready(client) = &*state else {
+            let SlotState::Ready { client, .. } = &*state else {
                 continue;
             };
             if client.is_exited() || client.in_flight() > 0 {
@@ -667,7 +774,6 @@ enum Action {
     Return(Result<Arc<LspClient>, LspError>),
     Await(SpawnFuture),
     Start,
-    Restart,
 }
 
 impl Inner {
@@ -721,7 +827,7 @@ async fn sweep(inner: &Arc<Inner>) {
         let expired = {
             let state = slot.state.lock().await;
             match &*state {
-                SlotState::Ready(client) => {
+                SlotState::Ready { client, .. } => {
                     client.in_flight() == 0 && client.last_used().elapsed() >= ttl
                 }
                 _ => false,
@@ -736,7 +842,7 @@ async fn sweep(inner: &Arc<Inner>) {
         let client = {
             let state = slot.state.lock().await;
             match &*state {
-                SlotState::Ready(client) => Some(Arc::clone(client)),
+                SlotState::Ready { client, .. } => Some(Arc::clone(client)),
                 _ => None,
             }
         };

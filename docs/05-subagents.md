@@ -443,17 +443,10 @@ serializes on its lock, agents block, turns stall, tokens burn.
    blocks; the tool reports progress and streams output when the ticket runs.
    `lane.wait` is an await on a channel with a deadline, returning `outputTail`
    and `outputTruncated` alongside ticket state.
-4. **Coordinator subagent** (`steward`, role `coordinator`, project agent
-   template) gets the `lane` tool:
-   - `lane.queue {lane, command, cwd, priority, owner, tree_rev?}` →
-     `{id, subscribed}` (auto-computes `tree_rev` on `cargo:` lanes when omitted)
-   - `lane.order {ticket, priority}`
-   - `lane.status {ticket|lane}` (includes active `tickets` and `outputTail`)
-   - `lane.list` (lists all configured lanes and active tickets)
-   - `lane.cancel {ticket}`
-   - `lane.notify {session_id, text}`
-   It decides ordering (format → clippy → test, or affected crate first),
-   batches (`cargo nextest --no-fail-fast`), and messages siblings with results.
+4. **LLM Conveyor Coordinator (`foreman`, built-in `mode: "subagent"`, `role: "coordinator"`)** replaces the legacy `builder` runner and `steward` project template and gets the `job` tool:
+   - `job(action="queue"|"schedule"|"status"|"list"|"wait"|"order"|"hold"|"release"|"merge"|"split"|"cancel"|"restart"|"notify")`
+   - Supervises the conveyor belt (`cargo:*`, `node:*`, `network`, `gpu`, `restart`, `default`), holds/reorders/merges duplicate or batchable queued jobs, splits failing/coarse pipelines, schedules timers & dependency chains, coordinates safe bot self-restarts with boot wakeups, and notifies requester sessions upon completion (see [33](33-jobs.md)).
+   - Read-only on source files (`edit`/`write`/`patch` denied); allowed `job`, `shell`, `read`, `glob`, `grep`, `code_map`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `box:*`, `external_directory`. Legacy alias `builder` normalizes to `foreman`.
 
    `lane.queue` coalesces identical work: when the caller supplies a non-empty
    `tree_rev` and the same `(lane, normalized command, cwd, tree_rev)` ticket is
@@ -488,32 +481,16 @@ dir. The coordinator is the optimization layer, not the safety layer.
 
 ### Events and UI
 
-- `lane.queued|started|finished|cancelled` (our extension, ephemeral).
-- Subagent bar shows agent, model, lane, ticket, status, elapsed/expected.
+- `job.queued|scheduled|held|started|merged|split|finished|cancelled|restarting|restart_resumed` (alongside compatible `lane.*` events).
+- Composer pill `<SessionJobPill />` shows active/held/scheduled jobs and lane queue depth; Settings `Jobs` tab manages lane concurrency and live conveyor jobs.
 - Session tree shows coordinator → workers with sibling links.
 
-### Agent templates (steward)
+### Coordinator & Foreman Built-ins (`organizer`, `foreman`)
 
-`steward` is a **project template**, not a built-in agent: the file
-`.opencode/agent/steward.md` carries the prompt with `mode: subagent` in its
-frontmatter, and `agents.steward` in `opencode.json` carries what markdown
-cannot express — its `permissions` (deny `edit`, deny `subagent`, allow
-`shell`/`lane`/`read`/`grep`/`glob`/`box:*`/`talk`/`roster`/`digest`) and
-`steps: 120`. Markdown frontmatter honors only `description`, `color`,
-`hidden`, `steps`, `mode`, `model`, `temperature`, `top_p` and `disabled`; it
-does **not** honor `permissions` and does **not** read `name` (the id is the
-file stem). The `opencode.json` entry is therefore load-bearing: drop it and
-the template loads with default permissions. `mode: subagent` is required for
-`subagent {agent:"steward"}` to resolve, because only `subagent`/`all` agents
-are advertised as spawnable. Across arbitrary workspaces without `.opencode/agent/steward.md`,
-built-in **`builder`** (`mode: subagent`, read-only on source files, serialized via
-`lane`/shell) handles compile, lint, check, test, and benchmark verification gates.
-No lane coordinator template is a built-in: the built-in set is
+Both `organizer` (worker & key broker) and `foreman` (conveyor-belt & verification supervisor) default to `role: "coordinator"`. Across arbitrary workspaces without custom project templates, built-in **`foreman`** (`mode: "subagent"`, `role: "coordinator"`, read-only on source files) replaces legacy `builder` and `steward` for serialized verification gates, job merge/split/hold/reorder supervision, scheduled tasks, and controlled self-restart.
+The canonical built-in set is:
 `engineer`, `architect`, `review`, `general`, `explore`, `ui`, `docs`,
-`organizer` (persistent resource/worker orchestrator, `role: coordinator`, placed as
-a `peerID` peer of the caller and spawning workers onto that caller's session via
-`coordinatorID` reporting while delegating direct `shell`/search/edits), `builder`
-(compile/lint/test/bench verifier), `compaction`,
+`organizer`, `foreman` (`builder` legacy alias), `heavy`, `compaction`,
 `title`, `summary`.
 
 Canonical capability routing for every agent (mirrored in the builtin prompts at

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 mod parse;
 
+pub(crate) use parse::extract_test_paths;
 use parse::{populate_from_quality_delta, populate_from_situational_awareness};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -18,7 +19,7 @@ use super::graph_ops::{extract_xml_attr, parse_mcp_json_text};
 use super::native_index::{
     NativePartitionSlice, native_affected_tests_for_files, native_partition_task, tree_root_for,
 };
-use super::precision::{PrecisionMode, scip_for_mode};
+use super::precision::{PrecisionMode, discover_scip_index, scip_for_mode};
 use super::ripwire::{compact_ripwire_cli_output, find_ripwire_binary};
 use super::ripwire_mcp::call_mcp_tool_with_scip;
 use crate::{ToolContext, ToolError};
@@ -175,6 +176,26 @@ pub async fn partition_task(
     partitions: usize,
     budget_tokens: usize,
 ) -> Result<PartitionedTask, ToolError> {
+    partition_task_with_precision(
+        ctx,
+        target_path,
+        task,
+        partitions,
+        budget_tokens,
+        PrecisionMode::Hybrid,
+    )
+    .await
+}
+
+/// Variant of [`partition_task`] honoring an explicit [`PrecisionMode`].
+pub async fn partition_task_with_precision(
+    ctx: &ToolContext,
+    target_path: &Path,
+    task: &str,
+    partitions: usize,
+    budget_tokens: usize,
+    precision: PrecisionMode,
+) -> Result<PartitionedTask, ToolError> {
     let count = partitions.clamp(2, 16);
     let root = tree_root_for(ctx, target_path);
     let canonical = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
@@ -189,7 +210,7 @@ pub async fn partition_task(
 
     if let Some(binary) = find_ripwire_binary() {
         let cancel = ctx.cancel.clone().unwrap_or_default();
-        let scip = scip_for_mode(&root, PrecisionMode::Hybrid);
+        let scip = scip_for_mode(&root, precision);
         let timeout = super::ripwire::configured_ripwire_timeout();
         if let Ok(out) = call_mcp_tool_with_scip(
             &binary,
@@ -406,11 +427,12 @@ pub async fn collect_post_edit_radar(
     let mut got_mcp = false;
 
     if let Some(binary) = find_ripwire_binary() {
+        let scip = discover_scip_index(root);
         let csv = changed_files.join(",");
         if let Ok(out) = call_mcp_tool_with_scip(
             &binary,
             root,
-            None,
+            scip.as_deref(),
             &cancel,
             timeout,
             "situational_awareness",
@@ -431,7 +453,7 @@ pub async fn collect_post_edit_radar(
             && let Ok(out) = call_mcp_tool_with_scip(
                 &binary,
                 root,
-                None,
+                scip.as_deref(),
                 &cancel,
                 timeout,
                 "quality_delta",

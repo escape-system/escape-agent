@@ -133,6 +133,18 @@ impl CatalogCell {
         self.current().providers()
     }
 
+    /// First cataloged model in canonical sorted order without cloning the entire catalog.
+    #[must_use]
+    pub fn first_model(&self) -> Option<super::ModelInfo> {
+        self.current().first_model().cloned()
+    }
+
+    /// Total number of cataloged models in the current generation.
+    #[must_use]
+    pub fn model_count(&self) -> usize {
+        self.current().model_count()
+    }
+
     /// Monotonic revision; changes exactly when the catalog changed.
     #[must_use]
     pub fn revision(&self) -> u64 {

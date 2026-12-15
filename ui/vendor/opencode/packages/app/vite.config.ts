@@ -49,6 +49,14 @@ export default defineConfig({
       : {}),
     assetsDir: "_assets",
     target: "esnext",
+    modulePreload: {
+      resolveDependencies: (_filename, deps, { hostType }) => {
+        if (hostType !== "html") return deps
+        return deps.filter(
+          (dep) => !/(?:shiki|mermaid|highlights|diffs|worker|docx|pptx|xlsx|fonts-cjk|sentry|voice|lab)/i.test(dep),
+        )
+      },
+    },
     // Maps exist only for Sentry: `hidden` keeps them off the served HTML and the
     // Sentry plugin uploads then deletes them. Without a Sentry token no map is
     // emitted at all, so a plain `ui/build.sh` never serves sources or `*.map`.

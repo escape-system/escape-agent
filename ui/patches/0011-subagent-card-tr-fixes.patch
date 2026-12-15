@@ -1,0 +1,102 @@
+diff --git a/packages/session-ui/src/tools/subagent-workers.test.ts b/packages/session-ui/src/tools/subagent-workers.test.ts
+index 9571fa3..a5a5d48 100644
+--- a/packages/session-ui/src/tools/subagent-workers.test.ts
++++ b/packages/session-ui/src/tools/subagent-workers.test.ts
+@@ -66,6 +66,8 @@ describe("selectCoordinatedWorkers", () => {
+     expect(resolveTaskSessionID("Verify yimalloc", "ses_root", sessions)).toBe("ses_org")
+     expect(resolveTaskSessionID("Explore", "ses_root", sessions)).toBe("ses_child")
+     expect(resolveTaskSessionID("Verify", "ses_other", sessions)).toBeUndefined()
++    expect(resolveTaskSessionID(undefined, "ses_root", sessions)).toBeUndefined()
++    expect(resolveTaskSessionID("   ", "ses_root", sessions)).toBeUndefined()
+   })
+ 
+   test("selectAttachedSubagents returns coordinator-attached children missing an inline tool call", () => {
+diff --git a/packages/session-ui/src/tools/subagent-workers.ts b/packages/session-ui/src/tools/subagent-workers.ts
+index b66e52d..a9305fb 100644
+--- a/packages/session-ui/src/tools/subagent-workers.ts
++++ b/packages/session-ui/src/tools/subagent-workers.ts
+@@ -77,7 +77,8 @@ export function resolveTaskSessionID(
+   parentID: string | undefined,
+   sessions: readonly SessionSummary[] | undefined,
+ ): string | undefined {
+-  if (!parentID) return undefined
++  const trimmed = description?.trim()
++  if (!parentID || !trimmed) return undefined
+ 
+   return (sessions ?? [])
+     .filter(
+@@ -85,7 +86,7 @@ export function resolveTaskSessionID(
+         (session.parentID === parentID || sessionPeerID(session.metadata) === parentID) &&
+         !(session as { time?: { archived?: number } }).time?.archived,
+     )
+-    .filter((session) => (description ? session.title?.startsWith(description) : true))
++    .filter((session) => session.title?.startsWith(trimmed))
+     .sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0))[0]?.id
+ }
+ 
+diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
+index 82c34da..f9250d3 100644
+--- a/packages/session-ui/src/tools/tool-renderer.tsx
++++ b/packages/session-ui/src/tools/tool-renderer.tsx
+@@ -1399,10 +1399,17 @@ export function ToolDisplay(
+   if (props.tool === "todowrite") return null
+   const hideQuestion = () => props.tool === "question" && (props.status === "streaming" || props.status === "running")
+ 
++  const error = createMemo(() => toolDisplayError(props))
++
+   const taskId = createMemo(() => {
+     if (props.tool !== "subagent") return undefined
+ 
+-    return toolMetadata(props.metadata).sessionID || taskSession(toolInput(props.input).description, data.sessionID, data.store.session)
++    const input = toolInput(props.input)
++    const explicit = toolMetadata(props.metadata).sessionID || input.sessionID || input.session_id
++    if (explicit) return explicit
++    if (error()) return undefined
++
++    return taskSession(input.description, data.sessionID, data.store.session)
+   })
+ 
+   const taskHref = createMemo(() => sessionLink(taskId(), data.sessionHref))
+@@ -1426,7 +1433,6 @@ export function ToolDisplay(
+   })
+ 
+   const errorSubtitle = createMemo(() => toolErrorSubtitle(props, i18n))
+-  const error = createMemo(() => toolDisplayError(props))
+   const render = createMemo(() => ToolRegistry.render(props.tool) ?? GenericTool)
+ 
+   return (
+@@ -1454,7 +1460,9 @@ export function ToolDisplay(
+                   title={
+                     props.tool === "websearch"
+                       ? webSearchProviderLabel(toolMetadata(props.metadata).provider, i18n)
+-                      : undefined
++                      : props.tool === "subagent"
++                        ? taskAgentName(toolInput(props.input).agent, data.store.agent)
++                        : undefined
+                   }
+                   defaultOpen={props.defaultOpen}
+                   open={props.open}
+@@ -1806,7 +1814,7 @@ export function SubagentTaskCard(props: {
+   const delegating = () => props.status === "streaming"
+ 
+   const childSessionId = createMemo(
+-    () => props.sessionID || taskSession(props.description, data.sessionID, data.store.session),
++    () => props.sessionID || (props.error ? undefined : taskSession(props.description, data.sessionID, data.store.session)),
+   )
+ 
+   const title = createMemo(() => taskAgentName(props.agent, data.store.agent) ?? i18n.t("ui.tool.agent.default"))
+diff --git a/packages/ui/src/i18n/tr.ts b/packages/ui/src/i18n/tr.ts
+index b11cfbd..b0955a4 100644
+--- a/packages/ui/src/i18n/tr.ts
++++ b/packages/ui/src/i18n/tr.ts
+@@ -278,8 +278,8 @@ export const dict = {
+   "ui.messagePart.compaction.interrupted": "Oturum sıkıştırması kesintiye uğradı",
+   "ui.messagePart.providerCompaction": "Oturum sağlayıcı tarafından sıkıştırıldı",
+   "ui.messagePart.compaction.usage": "{{input}} giriş · {{output}} çıkış",
+-  "ui.messagePart.tools.used.one": "İkinci el {{count}} {{tools}}",
+-  "ui.messagePart.tools.used.other": "İkinci el {{count}} {{tools}}",
++  "ui.messagePart.tools.used.one": "{{count}} {{tools}} kullanıldı",
++  "ui.messagePart.tools.used.other": "{{count}} {{tools}} kullanıldı",
+   "ui.tool.browser": "Tarayıcı",
+   "ui.common.fileCount.one": "{{count}} dosyası",
+   "ui.common.fileCount.other": "{{count}} dosyaları",

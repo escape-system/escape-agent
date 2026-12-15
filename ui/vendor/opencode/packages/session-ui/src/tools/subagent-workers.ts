@@ -77,7 +77,8 @@ export function resolveTaskSessionID(
   parentID: string | undefined,
   sessions: readonly SessionSummary[] | undefined,
 ): string | undefined {
-  if (!parentID) return undefined
+  const trimmed = description?.trim()
+  if (!parentID || !trimmed) return undefined
 
   return (sessions ?? [])
     .filter(
@@ -85,7 +86,7 @@ export function resolveTaskSessionID(
         (session.parentID === parentID || sessionPeerID(session.metadata) === parentID) &&
         !(session as { time?: { archived?: number } }).time?.archived,
     )
-    .filter((session) => (description ? session.title?.startsWith(description) : true))
+    .filter((session) => session.title?.startsWith(trimmed))
     .sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0))[0]?.id
 }
 

@@ -63,6 +63,8 @@ fn build_acp_system_append(
             depth: policy.depth,
             role: policy.mode_role,
             is_heavy_agent: turn.agent_id == "heavy",
+            can_spawn: policy.can_spawn,
+            is_harness: true,
         })
     {
         if !mode_block.trim().is_empty() {
@@ -76,6 +78,9 @@ fn build_acp_system_append(
     }
     if let Some(acp_note) = acp_harness_orchestration_instructions(turn, policy) {
         parts.push(acp_note);
+    }
+    if let Some(graph_note) = acp_structural_tools_instructions(turn, policy) {
+        parts.push(graph_note);
     }
     if let Some(kh) = key_health
         && !kh.trim().is_empty()
@@ -93,29 +98,60 @@ fn acp_harness_orchestration_instructions(
         let level = policy.flags.complex.level;
         return Some(format!(
             "[Antigravity ACP Runtime Tool Policy — Complex Level {level}]\n\
-             - Direct filesystem, search, read, edit, and shell tools (including native `run_command`, `command_status`, `view_file`, `client_view_file`, `list_dir`, `find_by_name`, `grep_search`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, and MCP `read`/`glob`/`grep`/`code_map`/`edit`/`patch`/`symbol_edit`/`write`/`shell`/`lane`) are POLICY-DISABLED on this root session and will be rejected.\n\
-             - Escape Agent orchestration tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `compact_context`) ARE available on your `escape-agent-orchestrator` MCP server.\n\
-             - Begin immediately with your orchestration tool calls (for multi-step or inspection tasks, call `subagent` with `agent: \"organizer\"` and `background: true` as your primary delegation step — do NOT call `run_command` or direct file/search tools first).\n\
-             - Always pass `background: true` (or omit `background`) when spawning subagents from an Antigravity ACP session, never `background: false`; once `organizer` / workers are running, end your turn cleanly so their completion wakes this session automatically."
+             - Direct filesystem, search, read, edit, and shell tools (including native `run_command`, `command_status`, `view_file`, `client_view_file`, `list_dir`, `find_by_name`, `grep_search`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, and MCP `read`/`glob`/`grep`/`code_map`/`edit`/`patch`/`symbol_edit`/`write`/`shell`/`job`) are POLICY-DISABLED on this root session and will be rejected.\n\
+             - Escape Agent orchestration tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `compact_context`) ARE exposed directly on your `escape-agent-orchestrator` MCP server as tools (NOT MCP resources — never call `list_resources`).\n\
+             - Exact call contracts: open a coordinator with `subagent({{\"agent\":\"organizer\",\"description\":\"...\",\"prompt\":\"...\",\"background\":true}})`; continue an existing `organizer` wave with `subagent({{\"sessionID\":\"ses_...\",\"description\":\"...\",\"prompt\":\"...\",\"background\":true}})`; send short peer questions/notes with `talk({{\"to\":\"ses_...\",\"kind\":\"question\",\"text\":\"...\"}})`.\n\
+             - Begin immediately with your orchestration tool calls; do NOT call `run_command` or direct file/search tools first. Always keep `background: true` (or omit `background`) on `subagent`, and end your turn cleanly once `organizer` / workers are running so completion wakes you automatically."
         ));
     }
-    if policy.is_coordinator || turn.agent_id == "organizer" {
+    if turn.agent_id == "foreman" {
         return Some(
-            "[Antigravity ACP Coordinator Tool Policy]\n\
-             - Direct shell execution and file edits are disabled on `organizer`; coordinate through `escape-agent-orchestrator` MCP tools (`key_health`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `box_*`, `goal_*`).\n\
-             - When spawning workers that run on `antigravity-acp/*`, always keep `background: true` and finish your turn so queued ACP turns can execute sequentially without blocking; do not block inside `roster(wait_all=true)` while waiting on serialized ACP workers."
+            "[Antigravity ACP Foreman Tool Policy]\n\
+             - You supervise the `job` conveyor belt (`queue`, `schedule`, `hold`, `release`, `merge`, `split`, `order`, `cancel`, `restart`, `status`, `wait`, `notify`) and serialized `shell` gates without editing application source files (`edit`/`write`/`patch` are denied).\n\
+             - Use `job` conveyor controls to combine duplicate jobs, split failing pipelines, schedule timers/deps, and coordinate clean self-restarts; report compactly with `output_path`."
                 .to_owned(),
         );
     }
-    if policy.flags.complex.enabled || policy.flags.heavy.enabled {
+    if policy.is_coordinator() || turn.agent_id == "organizer" {
+        return Some(
+            "[Antigravity ACP Coordinator Tool Policy]\n\
+             - Direct shell execution and file edits are disabled on `organizer`; coordinate through `escape-agent` MCP tools (`key_health`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `box_*`, `goal_*`) and reserve read-only inspection (`read`, `glob`, `grep`, `code_map`) strictly for tiny verification spot-checks (delegate verification/conveyor/restart gates to `foreman`).\n\
+             - When spawning workers that run on `antigravity-acp/*`, always keep `background: true` and finish your turn cleanly so queued ACP turns execute sequentially and your Turn-2 consolidated synthesis is delivered automatically once workers settle; do not block inside `roster(wait_all=true)` while waiting on serialized ACP workers."
+                .to_owned(),
+        );
+    }
+    if policy.can_spawn && (policy.flags.complex.enabled || policy.flags.heavy.enabled) {
         return Some(
             "[Antigravity ACP Runtime Integration]\n\
-             - Escape Agent orchestration tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `lane`, `compact_context`) are exposed on the `escape-agent` MCP server.\n\
+             - Escape Agent orchestration tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `job`, `compact_context`) are exposed on the `escape-agent` MCP server.\n\
              - Always spawn `subagent` calls with `background: true` (or omit `background`) when parent and child share the Antigravity ACP runtime so turns never deadlock waiting on the ACP session lock."
                 .to_owned(),
         );
     }
     None
+}
+
+fn acp_structural_tools_instructions(
+    turn: &ResolvedTurn,
+    policy: &SessionPolicyContext,
+) -> Option<String> {
+    if policy.root_restricted {
+        return None;
+    }
+    if policy.is_coordinator() || turn.agent_id == "organizer" {
+        return Some(
+            "[Structural Verification Shortcuts (`code_map`)]\n\
+             - For quick coordinator spot-checks (file/ownership verification, partition checks, or gate verification), prefer `code_map` (`pack_task`, `owners`, `impact`, `awareness`, `verify`, `quality`) over whole-file `read`."
+                .to_owned(),
+        );
+    }
+    Some(
+        "[Structural Code Intelligence (`code_map` & `symbol_edit` via `escape-agent` MCP)]\n\
+         - Orient with `code_map(operation=\"pack_task\", query=...)` (optional `partitions=2..16`), `communities`, `map` (`rank_by=centrality|authority|churn|churn_decay|coupling|risk`), `owners`, and `exemplar` before broad greps/reads.\n\
+         - Target & inspect with `symbol`/`whereis` (gives handles) -> `expand(compress=true)`, `references`, `impact`, `connect`/`path_between`, `lego`, `slice`, `cochange`, `trace`, and `batch` (up to 16 queries). Pass `precision=\"scip\"|\"lsp\"|\"hybrid\"` when needed.\n\
+         - For whole-symbol edits, prefer `symbol_edit` (`preview` -> `replace`/`insert_before`/`insert_after`) and act on `contract_warnings`, `tests_to_run`, `awareness`, `quality(delta)`, and `verify(test_gate)`."
+            .to_owned(),
+    )
 }
 
 fn acp_policy_signature(turn: &ResolvedTurn, policy: &SessionPolicyContext) -> String {
@@ -154,10 +190,16 @@ impl Runtime {
         let messages = self.list_all_messages(session).await?;
         let (prompt_text, attachments, transcript_summary) = extract_harness_prompt(&messages);
         let policy = self
-            .resolve_session_policy_context(session, info, &turn.agent_id, None)
+            .resolve_session_policy_context(
+                session,
+                info,
+                &turn.agent_id,
+                &turn.session_rules,
+                None,
+            )
             .await?;
         let include_key_health =
-            policy.root_restricted || policy.is_coordinator || turn.agent_id == "organizer";
+            policy.root_restricted || policy.is_coordinator() || turn.agent_id == "organizer";
         let key_health = if include_key_health {
             crate::key_health::key_health_block(self).await
         } else {
@@ -198,7 +240,7 @@ impl Runtime {
         )
         .await?;
 
-        let existing_acp_session_id = info
+        let raw_acp_session_id = info
             .metadata
             .as_ref()
             .and_then(|meta| meta.get("acpSessionID"))
@@ -206,6 +248,16 @@ impl Runtime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let stored_acp_policy_sig = info
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("acpPolicySignature"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let existing_acp_session_id = raw_acp_session_id
+            .as_ref()
+            .filter(|_| stored_acp_policy_sig.as_deref() == Some(policy_signature.as_str()))
+            .cloned();
 
         let permission_auto_allow = self.effect(&turn.agent_id, &turn.session_rules, "edit", "*")
             == oc_config::Effect::Allow
@@ -234,7 +286,7 @@ impl Runtime {
             orchestration_auto_allow,
             flags: policy.flags,
             restricts_root_tools: policy.root_restricted,
-            policy_signature,
+            policy_signature: policy_signature.clone(),
         };
 
         self.inner
@@ -312,26 +364,55 @@ impl Runtime {
         self.close_reasoning(session, turn, &mut state).await?;
         self.close_text(session, turn, &mut state).await?;
 
-        if let Some(new_acp_id) = outcome.acp_session_id.as_deref()
-            && existing_acp_session_id.as_deref() != Some(new_acp_id)
-        {
+        if let Some(new_acp_id) = outcome.acp_session_id.as_deref() {
+            if raw_acp_session_id.as_deref() != Some(new_acp_id)
+                || stored_acp_policy_sig.as_deref() != Some(policy_signature.as_str())
+            {
+                let mut meta = info.metadata.clone().unwrap_or_default();
+                meta.insert(
+                    "acpSessionID".to_owned(),
+                    Value::String(new_acp_id.to_owned()),
+                );
+                meta.insert(
+                    "acpPolicySignature".to_owned(),
+                    Value::String(policy_signature.clone()),
+                );
+                let _ = self
+                    .inner
+                    .config
+                    .store
+                    .patch_session(
+                        session,
+                        SessionPatch {
+                            metadata: Some(Value::Object(meta)),
+                            ..SessionPatch::default()
+                        },
+                    )
+                    .await;
+            }
+        } else if raw_acp_session_id.is_some() || stored_acp_policy_sig.is_some() {
             let mut meta = info.metadata.clone().unwrap_or_default();
-            meta.insert(
-                "acpSessionID".to_owned(),
-                Value::String(new_acp_id.to_owned()),
-            );
-            let _ = self
-                .inner
-                .config
-                .store
-                .patch_session(
-                    session,
-                    SessionPatch {
-                        metadata: Some(Value::Object(meta)),
-                        ..SessionPatch::default()
-                    },
-                )
-                .await;
+            let removed_id = meta.remove("acpSessionID").is_some();
+            let removed_sig = meta.remove("acpPolicySignature").is_some();
+            if removed_id || removed_sig {
+                let metadata = if meta.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Object(meta)
+                };
+                let _ = self
+                    .inner
+                    .config
+                    .store
+                    .patch_session(
+                        session,
+                        SessionPatch {
+                            metadata: Some(metadata),
+                            ..SessionPatch::default()
+                        },
+                    )
+                    .await;
+            }
         }
 
         if outcome.interrupted {

@@ -206,7 +206,7 @@ pub fn router(state: AppState) -> Router {
         .merge(data::mcp::routes())
         .merge(data::lsp::routes())
         .merge(data::plugin::routes())
-        .merge(data::lane::routes())
+        .merge(data::job::routes())
         .merge(data::integration::routes())
         .merge(data::antigravity::routes())
         .merge(data::antigravity_acp::routes())

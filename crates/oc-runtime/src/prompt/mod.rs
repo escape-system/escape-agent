@@ -128,7 +128,7 @@ fn append_coordination_and_box_routing(
              files or running commands; give each child a self-contained prompt. Otherwise delegate \
              self-contained parallel work with `subagent` instead of doing everything yourself; omit \
              `agent` to use the configured default, use `explore` for read-only searches, and use \
-             `builder` for compile/lint/test/benchmark runs. Pass \
+             `foreman` for conveyor-supervised compile/lint/test/schedule/restart workflows. Pass \
              `partitions` (2..16) to auto-split cross-module tasks using `code_map` graph partitioning \
              so parallel workers stay disjoint with minimal `<shared_core>` overhead. For multi-worker \
              tasks that need `key_health` inspection, model/key routing across providers, retries, and \
@@ -204,26 +204,24 @@ fn append_workspace_and_workflow_routing(prompt: &mut String, tool_names: &[Stri
     if has_tool(tool_names, "code_map") {
         prompt.push_str(
             "- Prefer `code_map` FIRST before repeated `grep` or whole-file `read` calls:\n  \
-               - Start unfamiliar tasks with `code_map(operation=\"pack_task\", query=...)` (or add `partitions=N` for multi-agent slices), or `communities` / `map` for module hubs and architecture.\n  \
-               - Use `symbol` + `expand` (with `compress: true` to strip comments) instead of reading whole files, `impact` before modifying shared symbols, `connect` / `trace` / `affected` to trace call paths, stack traces, or impacted tests, and `batch` for up to 16 lookups in one call.\n  \
-               - For deeper analysis use `lego` (trait/interface contracts), `slice` (data/variable flow), `cochange` (files historically edited together), `doc_drift`, `flags`, and `quality` (`delta`/`dead_code`/`clones`/`hotspots`/`deps`/`seams`); pass `precision: \"scip\" | \"lsp\" | \"hybrid\"` when compiler-exact typing is needed.\n",
+               - **Orient & Plan**: use `pack_task` (add `partitions=2..16` for parallel multi-agent slices), `communities` for module boundaries, `map` (`rank_by`: `centrality` | `authority` | `churn` | `churn_decay` | `coupling` | `risk`), `owners` for file/symbol history, and `exemplar` BEFORE writing new abstractions so new code matches repo style.\n  \
+               - **Locate & Read Bodies**: use `symbol` / `whereis` to find definitions + edges + edit handles (`sym#...` / `@FILE:LINE`), `expand(compress=true)` to read exact symbol bodies without loading whole files, `references` (call-graph + `find_referencing_symbols` + literal grep), `impact` before changing shared APIs, `connect` (2..16 symbols + `depth` radius) or `path_between` (`A -> B`), `trace` for raw stack traces, and `batch` for up to 16 mixed lookups in one call.\n  \
+               - **Deep & Pre-Stop Checks**: use `lego` (trait/interface impls), `slice` (`var` + `flow: back|fwd|both`), `cochange` (git co-edit partners), `mentions` + `doc_drift` (Markdown backticks & stale anchors), `flags` (env/feature gates), `stray` (TODO/stray scan), `affected` / `awareness` (`situational_awareness`: tests_to_run + forgotten partners), `quality` (`delta` | `baseline` | `dead_code` | `clones` | `hotspots` | `deps` | `seams`), and `verify` (`claim` | `test_gate[:csv]` | `edit_check:SYM`). Pass `precision: \"scip\" | \"lsp\" | \"hybrid\"` when compiler-exact typing is needed.\n",
         );
     }
     if has_tool(tool_names, "symbol_edit") {
         prompt.push_str(
-            "- Prefer `symbol_edit` (`replace`, `insert_before`, `insert_after`, `preview`) over brittle text matching when replacing or annotating whole functions, structs, methods, or classes by symbol name; act on any `<lsp_diagnostics>` or `<post_edit_radar>` surfaced after edits.\n",
+            "- Prefer `symbol_edit` (`replace`, `insert_before`, `insert_after`, `preview`) over brittle text matching when replacing or annotating whole functions, structs, methods, or classes by `SYM`, `file:SYM`, or `@FILE:LINE` (use `preview` before risky contract changes, inspect `contract_warnings` & `tests_to_run`, and act on `<lsp_diagnostics>` / `<post_edit_radar>`).\n",
         );
     }
-    if has_tool(tool_names, "lane") {
+    if has_tool(tool_names, "job") {
         prompt.push_str(
-            "- Build & test serialization (`lane`): inspect `status` (or `list`) for active/queued \
-             tickets before submitting duplicate builds; `queue` submits a ticket and auto-computes \
-             `tree_rev` for cargo coalescing; `wait` waits and returns trailing output; `order`/`cancel`/`notify` steer execution.\n",
+            "- Job conveyor & timer scheduler (`job`): inspect `status`/`list` for active/queued/held/scheduled jobs before submitting duplicate runs; `queue` submits a command with automatic `tree_rev` cargo coalescing and automatic completion wakeup when `notify: true`; `schedule` sets delayed/interval/cron/dependency timers; `hold`/`release`/`order`/`merge`/`split` supervise the belt (assign to `foreman` for multi-gate coordination); `restart` requests a clean self-restart with post-boot LLM resume.\n",
         );
     } else if has_tool(tool_names, "shell") {
         prompt.push_str(
             "- Build and test commands (`cargo`, `npm`/`pnpm`/`bun`/`yarn`, `pytest`, `go test`, etc.) \
-             run through workspace lanes automatically so concurrent builds serialize cleanly without lock fights.\n",
+             serialize cleanly on the `job` conveyor belt (`background: true` returns immediately and notifies you on finish).\n",
         );
     }
     if has_tool(tool_names, "skill") {
@@ -259,27 +257,22 @@ fn append_harness_mechanics(prompt: &mut String, tool_names: &[String]) {
     }
     if has_tool(tool_names, "subagent") {
         notes.push(
-            "- `subagent` consequences: runs in the background by default unless `background: false`. Only pass `model` when intentionally choosing a verified model listed in `key_health(include_models=true)` (when `favorites`, `chain`/`chains`, or `agentModels` are configured, stay strictly within those curated models; omit `model` to follow configured defaults/parent model). Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
+            "- `subagent` consequences: runs in the background by default unless `background: false`. Pass `sessionID` to continue an existing direct child or peer coordinator (`organizer`) across waves with guaranteed completion delivery (prefer `subagent(sessionID=...)` over `talk` when launching another work turn). Only pass `model` when intentionally choosing a verified model listed in `key_health(include_models=true)` (when `favorites`, `chain`/`chains`, or `agentModels` are configured, stay strictly within those curated models; omit `model` to follow configured defaults/parent model). Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
         );
     }
     if has_tool(tool_names, "roster") {
         notes.push(
-            "- `roster(wait_seconds=..., wait_all=...)`: waits only for active (`status == \"busy\"`) children or newly arrived unread inbox items (`wait_all: true` suppresses staggered per-child wakes until the entire watched wave settles), returning terminal states, `idleReason`, `lastError`, `counts`, `wakeReason`, and `callerInbox`. When children run with `background: true` and you have nothing else to do in parallel, finish your step rather than calling `roster` repeatedly so background delivery wakes you in one hop.",
+            "- `roster(wait_seconds=..., wait_all=...)`: waits only for active (`status == \"busy\"`) children or newly arrived unread inbox items (`wait_all: true` suppresses staggered per-child wakes until the entire watched wave settles), returning terminal states, `idleReason`, `lastError`, `counts`, `wakeReason`, and `callerInbox`. When non-coordinator parents spawn background workers with nothing else to do, finish your step so background delivery wakes you; coordinators managing non-ACP background workers MUST stay in `roster(wait_seconds=900, wait_all=true, include_completed=false)` across `timeout` wakes until all workers settle.",
         );
     }
     if has_tool(tool_names, "talk") || has_tool(tool_names, "session_write") {
         notes.push(
-            "- Peer messaging (`talk` / `session_write`): messages materialize immediately onto the recipient's main timeline (`metadata.source = \"peer\"`) and wake idle recipients automatically (`subagents.siblings.wake`). Respect write/message rate limits (`max_writes_per_min` / `max_messages_per_min`); `session_write` targets descendants only.",
+            "- Peer messaging (`talk` / `session_write`): messages materialize immediately onto the recipient's main timeline (`metadata.source = \"peer\"`) and wake idle recipients automatically (`subagents.siblings.wake`). Respect write/message rate limits (`max_writes_per_min` / `max_messages_per_min`); `session_write` targets descendants only, while `talk` is for peer notes, questions, or answers (`subagent(sessionID=...)` is preferred for launching full follow-up waves).",
         );
     }
     if has_tool(tool_names, "box_write") || has_tool(tool_names, "box_read") {
         notes.push(
             "- Context boxes (`box_*`): `tree`/`session` scopes hold working state for the current session tree, while `scope=\"project\"` persists cross-session project notes (requires `description`, never credentials). Call `box_list` before creating new keys, and store verified concise notes rather than raw dumps.",
-        );
-    }
-    if has_tool(tool_names, "verify_on_stop") {
-        notes.push(
-            "- Stop verification (`verify_on_stop`): commands registered here execute automatically before the session settles idle (`finish: \"stop\"`); if any check fails, the turn re-enters repair instead of stopping cleanly.",
         );
     }
     if has_tool(tool_names, "key_health") {

@@ -12,7 +12,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::daemon::McpDaemon;
 
 /// Maximum concurrent warm `ripwire --mcp` daemons across workspaces.
-const MAX_DAEMONS: usize = 2;
+const MAX_DAEMONS: usize = 4;
 
 /// Idle eviction threshold for unused `ripwire --mcp` daemons.
 const DAEMON_IDLE_TTL: Duration = Duration::from_secs(300);

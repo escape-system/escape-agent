@@ -22,7 +22,7 @@ const CONTRACT_ORDER: [&str; 13] = [
     "ui",
     "docs",
     "organizer",
-    "builder",
+    "foreman",
     "heavy",
     "compaction",
     "title",
@@ -651,16 +651,14 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
             .contains("key_health"),
         "organizer prompt covers key_health resource checks"
     );
-    for action in [
-        "edit", "write", "patch", "question", "shell", "bash", "glob", "grep",
-    ] {
+    for action in ["edit", "write", "patch", "question", "shell", "bash"] {
         assert_eq!(
             service.evaluate(Some("organizer"), action, "crates/oc-config/src/lib.rs"),
             Effect::Deny,
-            "organizer must delegate edits/questions/shell/search: {action}"
+            "organizer must delegate edits/questions/shell: {action}"
         );
     }
-    for action in ["read", "subagent"] {
+    for action in ["read", "glob", "grep", "code_map", "subagent"] {
         assert_eq!(
             service.evaluate(Some("organizer"), action, "*"),
             Effect::Allow,
@@ -668,22 +666,47 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
         );
     }
 
-    // builder: dedicated compile/lint/test runner, read-only on source files.
-    let builder = service.agent("builder").expect("builder");
-    assert_eq!(builder["mode"], "subagent");
-    assert_eq!(builder["hidden"], false);
-    for action in ["edit", "write", "patch", "question", "subagent"] {
+    // explore & heavy deny shell search/read utilities while keeping read-only git/tooling shell.
+    for agent_id in ["explore", "heavy"] {
+        for cmd in [
+            "rg foo crates/",
+            "cat Cargo.toml",
+            "find . -name '*.rs'",
+            "ls -la",
+        ] {
+            assert_eq!(
+                service.evaluate(Some(agent_id), "shell", cmd),
+                Effect::Deny,
+                "{agent_id} should use structured tools instead of shell `{cmd}`"
+            );
+        }
         assert_eq!(
-            service.evaluate(Some("builder"), action, "crates/oc-config/src/lib.rs"),
-            Effect::Deny,
-            "builder must not edit files or spawn children: {action}"
+            service.evaluate(Some(agent_id), "shell", "git status"),
+            Effect::Allow,
+            "{agent_id} keeps git shell commands"
         );
     }
-    for action in ["shell", "lane", "read", "glob", "grep"] {
+
+    // foreman: persistent conveyor supervisor & verification coordinator, read-only on source files.
+    let foreman = service.agent("foreman").expect("foreman");
+    assert_eq!(foreman["mode"], "subagent");
+    assert_eq!(foreman["hidden"], false);
+    assert_eq!(foreman["steps"], 120);
+    assert_eq!(oc_config::normalize_agent_id("builder"), "foreman");
+    for action in ["edit", "write", "patch", "question"] {
         assert_eq!(
-            service.evaluate(Some("builder"), action, "*"),
+            service.evaluate(Some("foreman"), action, "crates/oc-config/src/lib.rs"),
+            Effect::Deny,
+            "foreman must not edit files or prompt users: {action}"
+        );
+    }
+    for action in [
+        "job", "shell", "read", "glob", "grep", "code_map", "subagent",
+    ] {
+        assert_eq!(
+            service.evaluate(Some("foreman"), action, "*"),
             Effect::Allow,
-            "builder keeps {action}"
+            "foreman keeps {action}"
         );
     }
 

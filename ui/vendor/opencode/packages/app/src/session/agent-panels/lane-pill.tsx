@@ -2,17 +2,15 @@ import { Icon } from "@opencode/ui/icon"
 import { Show, createMemo } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { createAgentEvents } from "./agent-events"
-import { useLaneSnapshotQuery } from "./agent-queries"
+import { useJobSnapshotQuery } from "./agent-queries"
 
 /**
- * The lane pill (`docs/13-ui.md`): the lane this session's build command is
- * waiting in, with the lane's queue depth. With no lane service attached the
- * server answers `503`, and the pill says so inline instead of showing a
- * healthy empty queue.
+ * Conveyor pill (`docs/33-jobs.md`): displays this session's active/held/scheduled
+ * job alongside its lane queue depth, falling back cleanly when the service is unavailable.
  */
-export function SessionLanePill(props: { sessionID: string }) {
+export function SessionJobPill(props: { sessionID: string }) {
   const language = useLanguage()
-  const snapshot = useLaneSnapshotQuery()
+  const snapshot = useJobSnapshotQuery()
   const events = createAgentEvents({ sessionID: () => props.sessionID, root: () => props.sessionID })
 
   const ticket = createMemo(() => events.activeTickets()[0])
@@ -33,7 +31,7 @@ export function SessionLanePill(props: { sessionID: string }) {
         <Show when={unavailable()}>
           {(reason) => (
             <span
-              data-component="session-lane-pill"
+              data-component="session-job-pill"
               data-state="unavailable"
               class="pointer-events-auto flex h-6 items-center gap-1.5 rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-faint"
               title={reason()}
@@ -47,10 +45,10 @@ export function SessionLanePill(props: { sessionID: string }) {
     >
       {(current) => (
         <span
-          data-component="session-lane-pill"
+          data-component="session-job-pill"
           data-state={current().state}
           class="pointer-events-auto flex h-6 items-center gap-1.5 rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-muted"
-          title={current().command}
+          title={current().command || current().lane}
         >
           <Icon name="outline-worktree" size="small" class="shrink-0 text-v2-icon-icon-faint" />
           <span class="shrink-0 font-mono">{laneName()}</span>
@@ -67,3 +65,5 @@ export function SessionLanePill(props: { sessionID: string }) {
     </Show>
   )
 }
+
+export const SessionLanePill = SessionJobPill

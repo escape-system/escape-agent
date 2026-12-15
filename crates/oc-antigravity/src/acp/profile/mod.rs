@@ -224,6 +224,55 @@ pub fn antigravity_managed_path(
     })
 }
 
+/// Validates that `session_id` contains only safe path-component characters.
+#[must_use]
+pub(in crate::acp) fn is_valid_acp_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Verifies that no symlink exists along any present segment of
+/// `<profile_dir>/antigravity-acp/conversations/<session_id>.db`.
+#[must_use]
+pub(in crate::acp) fn has_safe_acp_session_storage(profile_dir: &Path, session_id: &str) -> bool {
+    if !is_valid_acp_session_id(session_id) {
+        return false;
+    }
+    let Ok(canonical_root) = std::fs::canonicalize(profile_dir) else {
+        // Test profiles without a materialized directory yet still pass character validation.
+        return true;
+    };
+    let filename = format!("{session_id}.db");
+    let segments = ["antigravity-acp", "conversations", &filename];
+    let mut current = canonical_root;
+    for (idx, segment) in segments.iter().enumerate() {
+        current = current.join(segment);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return false;
+                }
+                let is_last_file = idx + 1 == segments.len();
+                if is_last_file {
+                    if !meta.is_file() {
+                        return false;
+                    }
+                    if std::fs::canonicalize(&current).ok().as_ref() != Some(&current) {
+                        return false;
+                    }
+                } else if !meta.is_dir() {
+                    return false;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// Isolated Antigravity ACP profile on disk.
 #[derive(Debug, Clone)]
 pub struct AntigravityProfile {

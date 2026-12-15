@@ -378,18 +378,33 @@ fn executable_names(program: &str) -> Vec<String> {
 pub fn resolve_root(server_id: &str, file: &Path, workspace_root: &Path) -> PathBuf {
     let markers = root_markers(server_id);
     let workspace_root = canonical_or_owned(workspace_root);
+    find_marker_dir(markers, file, &workspace_root).unwrap_or(workspace_root)
+}
+
+/// Whether an explicit marker for `server_id` exists anywhere between `file` and
+/// `workspace_root`.
+pub(crate) fn has_explicit_root_marker(
+    server_id: &str,
+    file: &Path,
+    workspace_root: &Path,
+) -> bool {
+    let workspace_root = canonical_or_owned(workspace_root);
+    find_marker_dir(root_markers(server_id), file, &workspace_root).is_some()
+}
+
+fn find_marker_dir(markers: &[&str], file: &Path, workspace_root: &Path) -> Option<PathBuf> {
     let start = file.parent().map(canonical_or_owned);
     let mut cursor = start.as_deref();
     while let Some(directory) = cursor {
         if has_marker(directory, markers) {
-            return directory.to_path_buf();
+            return Some(directory.to_path_buf());
         }
         if directory == workspace_root {
             break;
         }
         cursor = directory.parent();
     }
-    workspace_root
+    None
 }
 
 fn has_marker(directory: &Path, markers: &[&str]) -> bool {

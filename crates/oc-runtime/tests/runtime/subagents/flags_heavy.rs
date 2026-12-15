@@ -150,7 +150,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
 
     // 2. Complex Level 4 with `heavy.primary = true` and `heavy.enabled = true`
     // MUST still restrict direct root tools (`read`, `glob`, `grep`, `shell`,
-    // `lane`, `edit`, `write`, `patch`, `symbol_edit`, `code_map`), enforce
+    // `job`, `edit`, `write`, `patch`, `symbol_edit`, `code_map`), enforce
     // `ComplexModePolicyError`, and direct root to open `organizer`.
     let l4_harness = Harness::new(
         vec![
@@ -204,7 +204,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
         "grep",
         "code_map",
         "shell",
-        "lane",
+        "job",
     ] {
         assert!(
             !root_tool_names.contains(&forbidden),
@@ -249,7 +249,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     );
 
     // 3. Spawning `agent: "heavy"` in Complex L4 still works with untruncated
-    // `whole: true` reads and receives anti-shell-loop / organizer / builder guidance.
+    // `whole: true` reads and receives anti-shell-loop / organizer / foreman guidance.
     let spawn_l4 = subagent_tool(&l4_harness, "subagent");
     let heavy_out = spawn_l4
         .execute(
@@ -288,8 +288,8 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     let heavy_sys = heavy_req.system.join("\n");
     assert!(
         heavy_sys.contains("open persistent coordinator `agent: \"organizer\"`")
-            && heavy_sys.contains("`builder`"),
-        "uncoordinated heavy worker in Complex L4 should be guided toward organizer/builder instead of shell loops: {heavy_sys}"
+            && heavy_sys.contains("`foreman`"),
+        "uncoordinated heavy worker in Complex L4 should be guided toward organizer/foreman instead of shell loops: {heavy_sys}"
     );
 
     // Spawning `organizer` in L4 + `heavy.primary = true` carries the heavy preference hint

@@ -60,7 +60,7 @@ impl Tool for DigestTool {
                 "session_id": { "type": "string", "description": "Session to summarize; defaults to this session." },
                 "tool_call_id": { "type": "string", "description": "Focus on one tool call." },
                 "question": { "type": "string", "description": "What to answer about the transcript." },
-                "max_tokens": { "type": "integer", "minimum": 1, "description": "Answer budget, default 300." }
+                "max_tokens": { "type": "integer", "minimum": 1, "description": "Answer budget, default 1200." }
             },
             "additionalProperties": false
         })
@@ -80,7 +80,7 @@ impl Tool for DigestTool {
         let max_tokens = input
             .get("max_tokens")
             .and_then(Value::as_u64)
-            .unwrap_or(300)
+            .unwrap_or(1200)
             .clamp(1, 4096);
         let settings = settings_for_session(runtime, &caller).await;
         let scribe = runtime.scribe_model().ok_or_else(|| {
@@ -107,7 +107,7 @@ impl Tool for DigestTool {
             })
             .await
             .map_err(|error| store_error(&error))?;
-        let excerpts = digest_excerpts(&page.items);
+        let excerpts = digest_excerpts(&page.items, tool_call_id.as_deref());
         let hash = digest_hash(&target, tool_call_id.as_deref(), &question, &excerpts);
         let key = format!("{target}:{hash}");
         if let Some(cached) = runtime
@@ -196,7 +196,7 @@ fn truncate_tokens(text: &str, max_tokens: u64) -> String {
     text.chars().take(limit).collect()
 }
 
-fn digest_excerpts(messages: &[Value]) -> String {
+fn digest_excerpts(messages: &[Value], focus_tool_call_id: Option<&str>) -> String {
     // `messages` arrive newest-first (`Order::Desc`), so the first assistant
     // message with text is the session's final answer.
     let final_index = messages.iter().position(|message| {
@@ -205,6 +205,12 @@ fn digest_excerpts(messages: &[Value]) -> String {
     });
 
     let mut out = String::new();
+    if let Some(focus_id) = focus_tool_call_id
+        && let Some(detail) = focus_tool_detail(messages, focus_id)
+    {
+        out.push_str(&detail);
+        out.push('\n');
+    }
     if let Some(index) = final_index {
         let final_text = message_text(&messages[index]);
         out.push_str("FINAL ANSWER (complete):\n");
@@ -224,55 +230,7 @@ fn digest_excerpts(messages: &[Value]) -> String {
             continue;
         }
         let mut entry = String::new();
-        let kind = message.get("type").and_then(Value::as_str).unwrap_or("?");
-        match kind {
-            "user" | "synthetic" | "peer" => {
-                entry.push_str(kind);
-                entry.push_str(": ");
-                push_bounded(
-                    &mut entry,
-                    message_text(message).trim(),
-                    DIGEST_CONTEXT_MESSAGE_CAP,
-                    "…[truncated]",
-                );
-                entry.push('\n');
-            }
-            "assistant" => {
-                let text = message_text(message);
-                if !text.trim().is_empty() {
-                    entry.push_str("assistant: ");
-                    push_bounded(
-                        &mut entry,
-                        text.trim(),
-                        DIGEST_CONTEXT_ASSISTANT_CAP,
-                        "…[truncated]",
-                    );
-                    entry.push('\n');
-                }
-                if let Some(parts) = message.get("content").and_then(Value::as_array) {
-                    for part in parts {
-                        if part.get("type").and_then(Value::as_str) != Some("tool") {
-                            continue;
-                        }
-                        let name = part.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        let state = part
-                            .get("state")
-                            .and_then(|state| state.get("status"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("?");
-                        let _ = writeln!(entry, "tool {name}: {state}");
-                    }
-                }
-            }
-            "idle" => {
-                let outcome = message
-                    .get("outcome")
-                    .and_then(Value::as_str)
-                    .unwrap_or("idle");
-                let _ = writeln!(entry, "idle: {outcome}");
-            }
-            _ => {}
-        }
+        append_digest_context_entry(&mut entry, message);
         if context.chars().count() + entry.chars().count() > DIGEST_CONTEXT_BUDGET {
             omitted = true;
             break;
@@ -293,6 +251,69 @@ fn digest_excerpts(messages: &[Value]) -> String {
     out
 }
 
+fn append_digest_context_entry(entry: &mut String, message: &Value) {
+    let kind = message.get("type").and_then(Value::as_str).unwrap_or("?");
+    match kind {
+        "user" | "synthetic" | "peer" => {
+            entry.push_str(kind);
+            entry.push_str(": ");
+            push_bounded(
+                entry,
+                message_text(message).trim(),
+                DIGEST_CONTEXT_MESSAGE_CAP,
+                "…[truncated]",
+            );
+            entry.push('\n');
+        }
+        "assistant" => {
+            let text = message_text(message);
+            if !text.trim().is_empty() {
+                entry.push_str("assistant: ");
+                push_bounded(
+                    entry,
+                    text.trim(),
+                    DIGEST_CONTEXT_ASSISTANT_CAP,
+                    "…[truncated]",
+                );
+                entry.push('\n');
+            }
+            if let Some(parts) = message.get("content").and_then(Value::as_array) {
+                for part in parts {
+                    if part.get("type").and_then(Value::as_str) != Some("tool") {
+                        continue;
+                    }
+                    let name = part.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    let state = part
+                        .get("state")
+                        .and_then(|state| state.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let _ = write!(entry, "tool {name}: {state}");
+                    if let Some(summary) =
+                        tool_arg_summary(part.get("state").and_then(|s| s.get("input")))
+                    {
+                        let _ = write!(entry, " ({summary})");
+                    }
+                    if matches!(state, "error" | "failed")
+                        && let Some(err) = tool_error_summary(part.get("state"))
+                    {
+                        let _ = write!(entry, " — err: {err}");
+                    }
+                    entry.push('\n');
+                }
+            }
+        }
+        "idle" => {
+            let outcome = message
+                .get("outcome")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let _ = writeln!(entry, "idle: {outcome}");
+        }
+        _ => {}
+    }
+}
+
 /// Appends `text`, cutting it at `limit` characters when it exceeds the budget
 /// and marking the cut explicitly.
 fn push_bounded(out: &mut String, text: &str, limit: usize, marker: &str) {
@@ -302,4 +323,112 @@ fn push_bounded(out: &mut String, text: &str, limit: usize, marker: &str) {
     }
     out.extend(text.chars().take(limit));
     out.push_str(marker);
+}
+
+fn tool_arg_summary(input: Option<&Value>) -> Option<String> {
+    let map = input?.as_object()?;
+    for key in [
+        "path",
+        "filePath",
+        "pattern",
+        "command",
+        "session_id",
+        "sessionID",
+        "agent",
+        "to",
+        "key",
+        "query",
+    ] {
+        if let Some(val) = map.get(key).and_then(Value::as_str) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                let mut out = format!("{key}=");
+                push_bounded(&mut out, trimmed, 100, "…");
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
+fn tool_error_summary(state: Option<&Value>) -> Option<String> {
+    let state = state?;
+    let msg = state
+        .pointer("/error/message")
+        .or_else(|| state.pointer("/error/data/message"))
+        .or_else(|| state.get("error"))
+        .and_then(Value::as_str)?;
+    let trimmed = msg.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    push_bounded(&mut out, trimmed, 180, "…");
+    Some(out)
+}
+
+fn focus_tool_detail(messages: &[Value], target_id: &str) -> Option<String> {
+    for message in messages {
+        let Some(parts) = message.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for part in parts {
+            if part.get("type").and_then(Value::as_str) != Some("tool") {
+                continue;
+            }
+            let part_id = part
+                .get("id")
+                .or_else(|| part.get("callID"))
+                .or_else(|| part.get("toolCallId"))
+                .and_then(Value::as_str);
+            if part_id != Some(target_id) {
+                continue;
+            }
+            let name = part.get("name").and_then(Value::as_str).unwrap_or("tool");
+            let state = part.get("state");
+            let status = state
+                .and_then(|s| s.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let mut out = format!("TARGET TOOL CALL ({target_id}, {name}: {status}):\n");
+            if let Some(input) = state.and_then(|s| s.get("input"))
+                && !input.is_null()
+            {
+                let serialized = input.to_string();
+                out.push_str("input: ");
+                push_bounded(&mut out, &serialized, 1_500, "…[truncated]");
+                out.push('\n');
+            }
+            if let Some(err) = tool_error_summary(state) {
+                let _ = writeln!(out, "error: {err}");
+            }
+            if let Some(content) = state
+                .and_then(|s| s.get("content"))
+                .and_then(Value::as_array)
+            {
+                let mut body = String::new();
+                for item in content {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        if !body.is_empty() {
+                            body.push('\n');
+                        }
+                        body.push_str(text);
+                    }
+                }
+                if !body.trim().is_empty() {
+                    out.push_str("output: ");
+                    push_bounded(&mut out, body.trim(), 3_000, "…[truncated]");
+                    out.push('\n');
+                }
+            } else if let Some(output) = state.and_then(|s| s.get("output")).and_then(Value::as_str)
+                && !output.trim().is_empty()
+            {
+                out.push_str("output: ");
+                push_bounded(&mut out, output.trim(), 3_000, "…[truncated]");
+                out.push('\n');
+            }
+            return Some(out);
+        }
+    }
+    None
 }

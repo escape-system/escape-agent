@@ -48,7 +48,15 @@ async fn subagent_schemas_match_the_documented_keys() {
         keys("talk"),
         ["kind", "reply_to", "request_reply", "text", "to"]
     );
-    assert_eq!(keys("roster"), ["session_ids", "wait_all", "wait_seconds"]);
+    assert_eq!(
+        keys("roster"),
+        [
+            "include_completed",
+            "session_ids",
+            "wait_all",
+            "wait_seconds"
+        ]
+    );
     assert_eq!(
         keys("session_write"),
         [
@@ -677,7 +685,7 @@ struct GatedPairModel {
 impl oc_runtime::ModelClient for GatedPairModel {
     fn stream(
         &self,
-        _request: oc_llm::LlmRequest,
+        request: oc_llm::LlmRequest,
     ) -> futures_util::future::BoxFuture<'static, Result<oc_llm::LlmStream, oc_llm::LlmError>> {
         use futures_util::StreamExt;
         use futures_util::stream;
@@ -685,10 +693,12 @@ impl oc_runtime::ModelClient for GatedPairModel {
         use std::sync::atomic::Ordering;
 
         let idx = self.step.fetch_add(1, Ordering::SeqCst);
-        let gate = if idx == 0 {
-            self.gate1.lock().expect("gate1").take()
-        } else {
+        let gate = if request_contains(&request, "work 2")
+            || (!request_contains(&request, "work 1") && idx != 0)
+        {
             self.gate2.lock().expect("gate2").take()
+        } else {
+            self.gate1.lock().expect("gate1").take()
         };
         Box::pin(async move {
             if let Some(rx) = gate {
@@ -744,7 +754,7 @@ async fn roster_wait_all_suppresses_early_wakes_until_all_children_settle() {
                 &tool_context(&harness, &harness.session),
                 json!({
                     "description": format!("worker {i}"),
-                    "prompt": "work",
+                    "prompt": format!("work {i}"),
                     "background": true,
                 }),
             )
@@ -821,7 +831,7 @@ async fn roster_wait_all_suppresses_peer_notes_and_unrelated_sibling_completions
                 &tool_context(&harness, &harness.session),
                 json!({
                     "description": format!("worker {i}"),
-                    "prompt": "work",
+                    "prompt": format!("work {i}"),
                     "background": true,
                 }),
             )
@@ -842,7 +852,7 @@ async fn roster_wait_all_suppresses_peer_notes_and_unrelated_sibling_completions
         roster
             .execute(
                 &ctx,
-                json!({ "wait_seconds": 10, "wait_all": true, "session_ids": [watched_id] }),
+                json!({ "wait_seconds": 30, "wait_all": true, "session_ids": [watched_id] }),
             )
             .await
     });
@@ -862,8 +872,9 @@ async fn roster_wait_all_suppresses_peer_notes_and_unrelated_sibling_completions
 
     // Unrelated active sibling (`other_id`) completing must not break wait_all for `[watched_id]`.
     let _ = gate2_tx.send(());
+    let deadline = tokio::time::Instant::now() + EVENT_WAIT;
     let mut settled_other = false;
-    for _ in 0..30 {
+    while tokio::time::Instant::now() < deadline {
         if harness
             .store
             .session_node(&other_id)
@@ -874,7 +885,7 @@ async fn roster_wait_all_suppresses_peer_notes_and_unrelated_sibling_completions
             settled_other = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(POLL).await;
     }
     assert!(settled_other, "unrelated sibling settled");
     tokio::time::sleep(Duration::from_millis(60)).await;
@@ -926,7 +937,7 @@ async fn roster_wait_all_ignores_first_child_subagent_inbox_until_second_settles
                 &tool_context(&harness, &harness.session),
                 json!({
                     "description": format!("pair worker {i}"),
-                    "prompt": "work",
+                    "prompt": format!("work {i}"),
                     "background": true,
                 }),
             )
@@ -946,7 +957,7 @@ async fn roster_wait_all_ignores_first_child_subagent_inbox_until_second_settles
         roster
             .execute(
                 &ctx,
-                json!({ "wait_seconds": 10, "wait_all": true, "session_ids": wait_ids }),
+                json!({ "wait_seconds": 30, "wait_all": true, "session_ids": wait_ids }),
             )
             .await
     });
@@ -954,7 +965,7 @@ async fn roster_wait_all_ignores_first_child_subagent_inbox_until_second_settles
     // Release worker 1 and wait until its watcher actually delivers the
     // `source: "subagent"` synthetic completion message to caller's inbox/transcript.
     let _ = gate1_tx.send(());
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + EVENT_WAIT;
     let mut delivered_w1 = false;
     while tokio::time::Instant::now() < deadline {
         let messages = session_messages(&harness.store, &harness.session).await;
@@ -984,4 +995,61 @@ async fn roster_wait_all_ignores_first_child_subagent_inbox_until_second_settles
     let meta = result.metadata.expect("meta");
     assert_eq!(meta["wakeReason"], "all_settled");
     assert_eq!(meta["settledIDs"].as_array().expect("settled").len(), 2);
+}
+
+#[tokio::test]
+async fn roster_include_completed_false_omits_settled_history_while_preserving_counts() {
+    let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    let done = create_child(&harness, &harness.session, "ses_roster_old_done", "general").await;
+    harness
+        .store
+        .mark_session_busy(&done, 1_000)
+        .await
+        .expect("mark old done child busy");
+    harness
+        .store
+        .mark_session_idle(&done, 2_000, "succeeded")
+        .await
+        .expect("finish old done child");
+    let busy = create_child(
+        &harness,
+        &harness.session,
+        "ses_roster_still_busy",
+        "general",
+    )
+    .await;
+    harness
+        .store
+        .mark_session_busy(&busy, 3_000)
+        .await
+        .expect("mark second child busy");
+
+    let roster = subagent_tool(&harness, "roster");
+    let full = roster
+        .execute(&tool_context(&harness, &harness.session), json!({}))
+        .await
+        .expect("default roster");
+    assert_eq!(full.metadata.as_ref().unwrap()["counts"]["total"], 2);
+    assert_eq!(
+        full.metadata.as_ref().unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let filtered = roster
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({ "include_completed": false }),
+        )
+        .await
+        .expect("filtered roster");
+    let meta = filtered.metadata.expect("meta");
+    assert_eq!(meta["counts"]["total"], 2);
+    assert_eq!(meta["counts"]["completed"], 1);
+    assert_eq!(meta["counts"]["busy"], 1);
+    let children = meta["children"].as_array().expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["id"], busy);
 }

@@ -7,11 +7,10 @@ fn strip_rust_qualifiers(mut s: &str) -> (&str, Visibility) {
     let mut vis = Visibility::Private;
     loop {
         s = s.trim_start();
-        if let Some(rest) = s.strip_prefix("pub(crate)") {
-            s = rest;
-            vis = Visibility::Public;
-        } else if let Some(rest) = s.strip_prefix("pub(super)") {
-            s = rest;
+        if let Some(after_pub) = s.strip_prefix("pub(")
+            && let Some(close_idx) = after_pub.find(')')
+        {
+            s = &after_pub[close_idx + 1..];
             vis = Visibility::Public;
         } else if let Some(rest) = s.strip_prefix("pub ") {
             s = rest;

@@ -33,7 +33,13 @@ async fn subagent_foreground_returns_only_the_child_final_text() {
     harness.prompt("hi").await;
 
     let children = child_sessions(&harness.store, &harness.session).await;
-    assert_eq!(children.len(), 1, "one child was created");
+    assert_eq!(
+        children.len(),
+        1,
+        "one child was created (requests={}, events={:?})",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     let child = &children[0];
     let messages = session_messages(&harness.store, child).await;
     let visible: Vec<&Value> = messages

@@ -17,7 +17,7 @@ import { VoiceComposer } from "@/voice/composer"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { createPeerFeed } from "../agent-panels/agent-events"
 import { SessionGoalChip } from "../agent-panels/goal-chip"
-import { SessionLanePill } from "../agent-panels/lane-pill"
+import { SessionJobPill } from "../agent-panels/lane-pill"
 import { SessionPeerDrawer } from "../agent-panels/peer-drawer"
 import type { SessionModel } from "../model"
 import { useOpenSessionRoute } from "../session-identity-header"
@@ -199,7 +199,7 @@ export function ActiveSessionComposerRegion(props: {
                 onBack={props.model.region.openParent}
                 lane={
                   <Show when={info().id}>
-                    {(id) => <SessionLanePill sessionID={id()} />}
+                    {(id) => <SessionJobPill sessionID={id()} />}
                   </Show>
                 }
                 peer={{
@@ -221,7 +221,7 @@ export function ActiveSessionComposerRegion(props: {
                   {(id) => (
                     <>
                       <SessionGoalChip sessionID={id} />
-                      <SessionLanePill sessionID={id} />
+                      <SessionJobPill sessionID={id} />
                     </>
                   )}
                 </Show>

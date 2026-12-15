@@ -32,7 +32,8 @@ pub(super) async fn continue_child(
         .can_write(&caller_node, &target_node, &tree)
         .map_err(|error| write_error(&error))?;
 
-    let requested_agent = optional_str(input, "agent");
+    let requested_agent =
+        optional_str(input, "agent").map(|agent| oc_config::normalize_agent_id(&agent).to_owned());
     if let Some(req_agent) = requested_agent.as_deref() {
         if req_agent == "heavy" && !warm.flags.heavy.enabled {
             return Err(ToolError::new(
@@ -54,7 +55,7 @@ pub(super) async fn continue_child(
     }
     let effective_agent = requested_agent
         .clone()
-        .unwrap_or_else(|| target_node.agent.clone());
+        .unwrap_or_else(|| oc_config::normalize_agent_id(&target_node.agent).to_owned());
 
     let model_override = super::prepare::model_select::resolve_continuation_model(
         runtime,
@@ -127,19 +128,21 @@ pub(super) async fn continue_child(
             .map_err(|error| store_error(&error))?;
     }
 
-    let prompt_id = enqueue_prompt(runtime, target, prompt, caller, None).await?;
+    let coordinator_ref = target_info
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("coordinatorID"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let prompt_id =
+        enqueue_prompt(runtime, target, prompt, caller, coordinator_ref.as_deref()).await?;
     runtime
         .notify(target)
         .await
         .map_err(|error| runtime_error(&error))?;
     let child_timeout =
         super::super::wait::effective_child_timeout(settings.timeout, target_node.role);
-    let report_target = target_info
-        .metadata
-        .as_ref()
-        .and_then(|meta| meta.get("coordinatorID"))
-        .and_then(Value::as_str)
-        .map_or_else(|| caller.to_owned(), str::to_owned);
+    let report_target = coordinator_ref.unwrap_or_else(|| caller.to_owned());
     if background {
         spawn_watcher(
             runtime.clone(),

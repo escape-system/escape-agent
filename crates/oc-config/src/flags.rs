@@ -214,29 +214,36 @@ impl SessionFlags {
     }
 
     pub fn apply_metadata_map(&mut self, metadata: &Map<String, Value>) {
-        if let Some(mode) = metadata
-            .get("subagentMode")
-            .or_else(|| metadata.get("mode"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            if mode.eq_ignore_ascii_case("complex") {
-                self.complex.enabled = true;
-                if self.complex.level == 0 {
-                    self.complex.level = DEFAULT_COMPLEX_LEVEL;
+        let has_structured_complex = metadata
+            .get("flags")
+            .and_then(|v| v.get("complex"))
+            .is_some_and(Value::is_object);
+        if !has_structured_complex {
+            if let Some(mode) = metadata
+                .get("subagentMode")
+                .or_else(|| metadata.get("mode"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                if mode.eq_ignore_ascii_case("complex") {
+                    self.complex.enabled = true;
+                    if self.complex.level == 0 {
+                        self.complex.level = DEFAULT_COMPLEX_LEVEL;
+                    }
+                } else if mode.eq_ignore_ascii_case("basic") {
+                    self.complex.enabled = false;
+                    self.complex.level = 0;
+                    self.complex.max_depth = None;
                 }
-            } else if mode.eq_ignore_ascii_case("basic") {
-                self.complex.enabled = false;
-                self.complex.level = 0;
             }
-        }
-        if let Some(depth) = metadata
-            .get("maxDepth")
-            .or_else(|| metadata.get("max_depth"))
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-        {
-            self.complex.max_depth = Some(depth.clamp(1, MAX_OVERRIDE_DEPTH));
+            if let Some(depth) = metadata
+                .get("maxDepth")
+                .or_else(|| metadata.get("max_depth"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+            {
+                self.complex.max_depth = Some(depth.clamp(1, MAX_OVERRIDE_DEPTH));
+            }
         }
         if let Some(flags_obj) = metadata.get("flags") {
             self.apply_flags_object(flags_obj);
@@ -247,9 +254,13 @@ impl SessionFlags {
     fn apply_flags_object(&mut self, flags_obj: &Value) {
         if let Some(complex) = flags_obj.get("complex").and_then(Value::as_object) {
             if let Some(enabled) = complex.get("enabled").and_then(Value::as_bool) {
+                let changed = self.complex.enabled != enabled;
                 self.complex.enabled = enabled;
                 if enabled && self.complex.level == 0 {
                     self.complex.level = DEFAULT_COMPLEX_LEVEL;
+                }
+                if !enabled || changed {
+                    self.complex.max_depth = None;
                 }
             }
             if let Some(level) = complex
@@ -257,6 +268,7 @@ impl SessionFlags {
                 .and_then(Value::as_u64)
                 .and_then(|v| u8::try_from(v).ok())
             {
+                self.complex.max_depth = None;
                 if level == 0 {
                     self.complex.enabled = false;
                     self.complex.level = 0;
@@ -400,5 +412,44 @@ mod tests {
         assert_eq!(meta["maxDepth"], 4);
         assert_eq!(meta["flags"]["complex"]["level"], 3);
         assert_eq!(meta["flags"]["heavy"]["primary"], true);
+    }
+
+    #[test]
+    fn basic_metadata_does_not_poison_complex_transition_or_child_level() {
+        // Simulates root session persisted with `/basic` (which writes legacy `maxDepth: 1`
+        // alongside `flags.complex.enabled = false`).
+        let mut basic_flags = SessionFlags::default();
+        basic_flags.apply_patch(&SessionFlagsPatch {
+            complex: Some(ComplexFlagPatch {
+                enabled: Some(false),
+                level: Some(0),
+                max_depth: None,
+            }),
+            heavy: None,
+        });
+        let mut root_meta = Map::new();
+        basic_flags.write_metadata(&mut root_meta);
+        assert_eq!(root_meta["maxDepth"], 1);
+
+        // 1. Stale legacy `maxDepth: 1` on the same metadata map must not override
+        //    a structured `flags.complex` upgrade.
+        let mut upgraded_meta = root_meta.clone();
+        upgraded_meta.insert(
+            "flags".to_owned(),
+            json!({ "complex": { "enabled": true, "level": 3 } }),
+        );
+        let upgraded = SessionFlags::resolve_map(Some(&upgraded_meta), &json!({}));
+        assert!(upgraded.complex.enabled);
+        assert_eq!(upgraded.complex.level, 3);
+        assert_eq!(upgraded.complex.effective_max_depth(), 4);
+
+        // 2. Layering a child `flags.complex` override over root's `/basic` metadata
+        //    must likewise yield Level 3 depth (4), never 1.
+        let mut layered = SessionFlags::from_config(&json!({}));
+        layered.apply_metadata_map(&root_meta);
+        layered.apply_metadata(&json!({
+            "flags": { "complex": { "enabled": true, "level": 3 } }
+        }));
+        assert_eq!(layered.complex.effective_max_depth(), 4);
     }
 }

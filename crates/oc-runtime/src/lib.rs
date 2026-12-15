@@ -61,9 +61,9 @@
 //! `goal_status`), [`BoxTools`] (`box_list`, `box_read`, `box_write`,
 //! `box_edit`, `box_search`, `box_meta`, `box_delete`, `compact_context`),
 //! [`skill::SkillTools`] (`skill`, `skill_write`, `skill_lint`) and
-//! [`lane::LaneTools`] (`lane`, plus a lane-aware `shell` that shadows the
-//! built-in). The lane tools dispatch through the `oc_lanes::LaneService`
-//! attached with [`Runtime::with_lanes`].
+//! [`job::JobTools`] (`job`, plus a conveyor-aware `shell` that shadows the
+//! built-in). The job tools dispatch through [`oc_jobs::JobService`] attached
+//! with [`Runtime::with_jobs`].
 //!
 //! Hosts add their own dynamic tools with [`Runtime::add_tool_provider`];
 //! providers are merged between [`RuntimeConfig::tools`] and the runtime tool
@@ -75,8 +75,8 @@ pub mod expectation;
 pub mod goal;
 mod goal_store;
 pub mod instructions;
+pub mod job;
 mod key_health;
-pub mod lane;
 mod observer;
 pub mod prompt;
 mod recover;
@@ -97,7 +97,10 @@ pub use goal_store::StoreGoalStore;
 pub use instructions::{
     InstructionDelta, InstructionSet, InstructionSource, SourceKind, hash_text, render,
 };
-pub use lane::{LaneTools, ProcessLaneRunner, cleanup_stale_lane_logs};
+pub use job::{
+    JobTools, LaneTools, ProcessJobRunner, ProcessLaneRunner, cleanup_stale_job_logs,
+    cleanup_stale_lane_logs,
+};
 pub use observer::{ObserverBinding, RepairChannel, RepairCommand};
 pub use prompt::{
     InstructionAssembly, InstructionContext, MAX_STEPS_PROMPT, assemble_instructions,

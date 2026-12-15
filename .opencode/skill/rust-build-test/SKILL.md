@@ -13,9 +13,7 @@ turns. Never run cargo directly when more than one agent may be working.
 
 ## 1. Get a ticket
 
-- If the `lane` tool exists: `lane.queue` with
-  `{ "lane": "cargo:<workspace>", "command": "<exact command>", "cwd": "<dir>",
-  "priority": "high|normal|low", "owner": "<your session id>" }`.
+- If the `job` tool exists: `job(action="queue", lane="cargo:<workspace>", command="<exact command>", cwd="<dir>", priority=0)` (or spawn `foreman` to supervise/merge/split/schedule verification jobs).
 - If it does not: serialize with a lock directory next to the workspace:
   `mkdir .cargo-lane.lock` in a retry loop with 2 s sleep and a 20 min deadline;
   remove it in a `finally` block. Never delete a lock you do not own.
@@ -63,19 +61,15 @@ first error: <file:line: message, ≤ 2 lines>
 Send it to the coordinator (or the requesting sibling) with `talk`. Do not paste
 full compiler output; attach the command and the first error.
 
-## 5. When you are the coordinator
+## 5. When you are the coordinator (`foreman`)
 
-You are the big brother. You do not write code while holding the lane.
+You supervise the `job` conveyor belt (`hold`, `release`, `order`, `merge`, `split`, `schedule`, `restart`). You do not edit source files while holding the lane.
 
-1. Collect requests as tickets; dedupe identical commands.
-2. Order: format → check (affected crates) → clippy → tests. Run the smallest
-   scope that can prove the change.
-3. Batch independent test binaries into one `nextest` run with
-   `--no-fail-fast`; do not start one lane ticket per test.
-4. On failure, send the failing test ids and first error to the owning sibling,
-   not the whole log.
-5. Keep the lane busy but never run two cargo commands in one target dir. If a
-   sibling must build in parallel, give it a separate `CARGO_TARGET_DIR`.
+1. Inspect `job(action="status")`; dedupe/merge compatible queued jobs via `job(action="merge")` (`tree_rev` also coalesces identical command runs automatically).
+2. Order: format → check (affected crates) → clippy → tests. Split huge or failing pipelines via `job(action="split", sequential=true)`.
+3. Batch independent test binaries into one `nextest` run with `--no-fail-fast`; do not start one job per test.
+4. Rely on automatic completion notifications (`notify: true`) rather than polling loops.
+5. Keep the lane busy cleanly and delegate any source fixes back to the owning coding worker.
 
 ## 6. Hard stops
 

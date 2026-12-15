@@ -13,7 +13,7 @@ async-trait.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 oc-config.workspace = true
-oc-lanes = { path = "../oc-lanes" }
+oc-jobs = { path = "../oc-jobs" }
 oc-llm.workspace = true
 oc-observer.workspace = true
 oc-store.workspace = true

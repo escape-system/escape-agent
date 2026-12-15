@@ -1,12 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
+use futures_util::stream::{self, StreamExt};
 use oc_antigravity::ANTIGRAVITY_PROVIDER_ID;
+use oc_antigravity::acp::ACP_PROVIDER_ID;
 use oc_llm::catalog::refresh;
 use oc_llm::{Activation, Catalog, ProviderInfo};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::AppState;
-use crate::data::quotas::{resolve_provider_api_key, resolve_provider_base_url};
+use crate::data::quotas::{
+    resolve_custom_provider_base_url, resolve_provider_api_key, resolve_provider_base_url,
+};
 
 use super::availability::{has_non_empty_env, load_credentials};
 
@@ -15,6 +19,7 @@ const SPECIALIZED_DISCOVERY_PROVIDERS: [&str; 3] = [
     refresh::OPENCODE_GO_PROVIDER_ID,
     refresh::NOUS_PROVIDER_ID,
 ];
+const MAX_DISCOVERY_CONCURRENCY: usize = 8;
 
 /// Outcome of one provider's discovery poll.
 #[derive(Debug, Clone)]
@@ -39,6 +44,9 @@ pub async fn discover_provider_models(
     let mut skip = BTreeSet::new();
     if state.antigravity().is_some() {
         skip.insert(ANTIGRAVITY_PROVIDER_ID.to_owned());
+    }
+    if state.antigravity_acp().is_some() {
+        skip.insert(ACP_PROVIDER_ID.to_owned());
     }
     apply_discovery_targets_skipping(
         catalog,
@@ -85,20 +93,39 @@ pub async fn apply_discovery_targets_skipping(
             .filter_map(|target| apply_cached_discovery(catalog, target))
             .collect();
     }
-    let client = refresh::transient_client();
-    let mut reports = Vec::with_capacity(targets.len());
-    for target in &targets {
-        let provider_id = target.provider_id.clone();
-        match oc_llm::catalog::discovery::fetch_discovery(&client, target).await {
-            Ok(discovered) => {
-                let path = oc_llm::catalog::discovery::discovery_cache_path(&provider_id);
-                if let Err(error) = refresh::write_cache(&path, &discovered.raw_body) {
-                    tracing::debug!(
-                        %error,
-                        provider = %provider_id,
-                        "provider model discovery cache write skipped"
+    let client = refresh::client();
+    let results: Vec<_> = stream::iter(targets)
+        .map(|target| {
+            let client = &client;
+            async move {
+                let res = oc_llm::catalog::discovery::fetch_discovery(client, &target).await;
+                if let Ok(discovered) = &res {
+                    let path = oc_llm::catalog::discovery::discovery_cache_path_for(
+                        &target.provider_id,
+                        &target.base_url,
                     );
+                    if let Err(error) =
+                        refresh::write_cache_async(&path, &discovered.raw_body).await
+                    {
+                        tracing::debug!(
+                            %error,
+                            provider = %target.provider_id,
+                            "provider model discovery cache write skipped"
+                        );
+                    }
                 }
+                (target, res)
+            }
+        })
+        .buffer_unordered(MAX_DISCOVERY_CONCURRENCY)
+        .collect()
+        .await;
+
+    let mut reports = Vec::with_capacity(results.len());
+    for (target, res) in results {
+        let provider_id = target.provider_id.clone();
+        match res {
+            Ok(discovered) => {
                 let applied = oc_llm::catalog::discovery::apply_discovered_models(
                     catalog,
                     &provider_id,
@@ -135,9 +162,9 @@ fn apply_cached_discovery(
     target: &oc_llm::catalog::discovery::DiscoveryTarget,
 ) -> Option<ProviderDiscoveryReport> {
     let provider_id = target.provider_id.clone();
-    let body = match refresh::read_cache(&oc_llm::catalog::discovery::discovery_cache_path(
-        &provider_id,
-    )) {
+    let scoped_path =
+        oc_llm::catalog::discovery::discovery_cache_path_for(&provider_id, &target.base_url);
+    let body = match refresh::read_cache(&scoped_path) {
         None => return None,
         Some(Ok(body)) => body,
         Some(Err(error)) => {
@@ -175,58 +202,62 @@ fn discovery_targets(
     config: Option<&oc_config::ConfigService>,
     skip: &BTreeSet<String>,
 ) -> Vec<oc_llm::catalog::discovery::DiscoveryTarget> {
+    let configured_providers = config
+        .and_then(|cfg| cfg.merged().get("providers"))
+        .and_then(Value::as_object);
+    let cred_integrations: HashSet<&str> = credentials
+        .iter()
+        .filter_map(|entry| entry.get("integrationID").and_then(Value::as_str))
+        .collect();
+
     let mut targets = Vec::new();
-    for provider in catalog.providers() {
+    for provider in catalog.providers_iter() {
         let id = provider.id.as_str();
         if skip.contains(id) || SPECIALIZED_DISCOVERY_PROVIDERS.contains(&id) {
             continue;
         }
-        if provider.activation == Activation::Disabled || config_disables_provider(config, id) {
+        if provider.activation == Activation::Disabled
+            || config_disables_provider(configured_providers, id)
+        {
             continue;
         }
-        if id == "google-vertex" || !discovery_provider_available(&provider, credentials, config) {
+        if id == "google-vertex"
+            || !discovery_provider_available(provider, configured_providers, &cred_integrations)
+        {
             continue;
         }
-        if let Some(target) = discovery_target_for(&provider, credentials, config, catalog) {
+        if let Some(target) = discovery_target_for(provider, credentials, config, catalog) {
             targets.push(target);
         }
     }
     targets
 }
 
-fn config_disables_provider(config: Option<&oc_config::ConfigService>, id: &str) -> bool {
-    let Some(entry) = config
-        .and_then(|config| config.merged().get("providers"))
-        .and_then(Value::as_object)
+fn config_disables_provider(providers: Option<&Map<String, Value>>, id: &str) -> bool {
+    let Some(entry) = providers
         .and_then(|providers| providers.get(id))
         .and_then(Value::as_object)
     else {
         return false;
     };
-    if entry.get("disabled").and_then(Value::as_bool) == Some(true) {
-        return true;
+    if let Some(enabled) = entry.get("enabled").and_then(Value::as_bool) {
+        return !enabled;
     }
-    if entry.get("enabled").and_then(Value::as_bool) == Some(false) {
-        return true;
+    if let Some(disabled) = entry.get("disabled").and_then(Value::as_bool) {
+        return disabled;
     }
     entry.get("activation").and_then(Value::as_str) == Some("disabled")
 }
 
 fn discovery_provider_available(
     provider: &ProviderInfo,
-    credentials: &[Value],
-    config: Option<&oc_config::ConfigService>,
+    configured_providers: Option<&Map<String, Value>>,
+    cred_integrations: &HashSet<&str>,
 ) -> bool {
-    if config
-        .and_then(|config| config.merged().get("providers"))
-        .and_then(Value::as_object)
-        .is_some_and(|providers| providers.contains_key(&provider.id))
-    {
+    if configured_providers.is_some_and(|providers| providers.contains_key(&provider.id)) {
         return true;
     }
-    if credentials.iter().any(|entry| {
-        entry.get("integrationID").and_then(Value::as_str) == Some(provider.id.as_str())
-    }) {
+    if cred_integrations.contains(provider.id.as_str()) {
         return true;
     }
     has_non_empty_env(&provider.env, |name| std::env::var_os(name))
@@ -312,24 +343,9 @@ fn discovery_base_url(
     config: Option<&oc_config::ConfigService>,
     catalog: &Catalog,
 ) -> Option<String> {
-    let from_config = config
-        .and_then(|config| {
-            config
-                .merged()
-                .pointer(&format!("/providers/{provider_id}/settings/baseURL"))
-                .or_else(|| {
-                    config
-                        .merged()
-                        .pointer(&format!("/providers/{provider_id}/options/baseURL"))
-                })
-        })
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned);
-    let candidate = from_config
-        .or_else(|| resolve_provider_base_url(provider_id, Some(catalog), config))
-        .or_else(|| default_discovery_base_url(provider_id).map(str::to_owned))?;
+    let candidate = resolve_custom_provider_base_url(provider_id, Some(catalog), config)
+        .or_else(|| default_discovery_base_url(provider_id).map(str::to_owned))
+        .or_else(|| resolve_provider_base_url(provider_id, Some(catalog), config))?;
     let candidate = candidate.trim().trim_end_matches('/');
     if candidate.is_empty()
         || candidate.contains("${")
@@ -353,12 +369,41 @@ fn is_local_base_url(base_url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(base_url) else {
         return false;
     };
-    if parsed.scheme() == "http" {
-        return true;
-    }
     parsed.host().is_some_and(|host| match host {
         url::Host::Ipv4(address) => address.is_loopback(),
         url::Host::Ipv6(address) => address.is_loopback(),
         url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_loopback_http_url_is_not_treated_as_local() {
+        assert!(!is_local_base_url("http://example.com/v1"));
+        assert!(is_local_base_url("http://127.0.0.1:11434/v1"));
+        assert!(is_local_base_url("http://localhost:8080/v1"));
+        assert!(is_local_base_url("https://[::1]:8443/v1"));
+    }
+
+    #[test]
+    fn enabled_true_overrides_inherited_disabled_and_google_oauth_is_skipped() {
+        let mut providers = Map::new();
+        providers.insert(
+            "custom".to_owned(),
+            serde_json::json!({"disabled": true, "enabled": true}),
+        );
+        assert!(!config_disables_provider(Some(&providers), "custom"));
+        providers.insert("off".to_owned(), serde_json::json!({"disabled": true}));
+        assert!(config_disables_provider(Some(&providers), "off"));
+
+        let creds = vec![serde_json::json!({
+            "integrationID": "google",
+            "active": true,
+            "value": { "type": "oauth", "access": "ya29.consumer-oauth" }
+        })];
+        assert_eq!(resolve_provider_api_key("google", None, None, &creds), None);
+    }
 }

@@ -8,7 +8,7 @@ use super::index::{
 use super::ops_affected::is_test_path_or_symbol;
 use crate::{ToolContext, ToolError};
 
-/// Native structural quality lens (`delta`, `dead_code`, `clones`, `hotspots`, `deps`, `seams`).
+/// Native structural quality lens (`delta`, `baseline`, `dead_code`, `clones`, `hotspots`, `deps`, `seams`).
 pub(in crate::code_map) fn native_quality(
     ctx: &ToolContext,
     target_path: &Path,
@@ -22,6 +22,8 @@ pub(in crate::code_map) fn native_quality(
             "dead_code" => quality_dead_code(ws, scope.as_deref()),
             "hotspots" => quality_hotspots(ws, scope.as_deref(), limit),
             "clones" => quality_clones(ws, &root, scope.as_deref()),
+            "seams" => quality_seams(ws, scope.as_deref(), limit),
+            "delta" | "baseline" => quality_baseline_or_delta(ws, scope.as_deref(), mode, limit),
             _ => quality_edges(ws, scope.as_deref(), limit),
         };
         let total = rows.len();
@@ -32,6 +34,49 @@ pub(in crate::code_map) fn native_quality(
         }
         Ok((out, total))
     })
+}
+
+fn quality_seams(ws: &CachedWorkspace, scope: Option<&str>, limit: usize) -> Vec<String> {
+    let mut file_stats: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for sym in &ws.all_symbols {
+        if !path_matches_scope(&sym.rel_path, scope) {
+            continue;
+        }
+        let entry = file_stats.entry(sym.rel_path.clone()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += ws.fan_in(sym.id) + ws.fan_out(sym.id);
+    }
+    let mut seams: Vec<(usize, String, usize, usize)> = file_stats
+        .into_iter()
+        .filter(|(_, (syms, deg))| *syms >= 6 || *deg >= 10)
+        .map(|(file, (syms, deg))| (syms * 2 + deg, file, syms, deg))
+        .collect();
+    seams.sort_by_key(|item| std::cmp::Reverse(item.0));
+    seams
+        .into_iter()
+        .take(limit)
+        .map(|(_, file, syms, deg)| {
+            format!("  [seam candidate] {file} (symbols={syms}, degree={deg})")
+        })
+        .collect()
+}
+
+fn quality_baseline_or_delta(
+    ws: &CachedWorkspace,
+    scope: Option<&str>,
+    mode: &str,
+    limit: usize,
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    let dead = quality_dead_code(ws, scope);
+    if !dead.is_empty() {
+        rows.push(format!(
+            "  [{mode}] private unreferenced candidates: {}",
+            dead.len()
+        ));
+    }
+    rows.extend(quality_hotspots(ws, scope, limit.min(6)));
+    rows
 }
 
 fn quality_dead_code(ws: &CachedWorkspace, scope: Option<&str>) -> Vec<String> {

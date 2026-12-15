@@ -51,7 +51,7 @@ fn is_bridge_exposed_tool(name: &str, direct_allowed: bool) -> bool {
     if is_orchestration_bridge_tool(name) {
         return true;
     }
-    direct_allowed && matches!(name, "lane" | "shell")
+    direct_allowed && matches!(name, "job" | "lane" | "shell")
 }
 
 impl Runtime {
@@ -83,12 +83,17 @@ impl Runtime {
     ) -> Result<Vec<ToolDefinition>, RuntimeError> {
         let info = self.load_bridge_session_info(session_id).await?;
         let directory = info.location.directory.clone();
-        let turn = self.resolve_turn(&info, &directory)?;
+        let turn = self.resolve_turn_with_tools(&info, &directory, false)?;
         let policy = self
-            .resolve_session_policy_context(session_id, &info, &turn.agent_id, None)
+            .resolve_session_policy_context(
+                session_id,
+                &info,
+                &turn.agent_id,
+                &turn.session_rules,
+                None,
+            )
             .await?;
-        let direct_allowed =
-            include_direct_tools && !policy.root_restricted && turn.agent_id != "organizer";
+        let direct_allowed = include_direct_tools && !policy.root_restricted;
         let (registry, _, _) =
             self.build_session_tools(&info, &turn.agent_id, &turn.session_rules, policy.flags);
         Ok(registry
@@ -120,12 +125,17 @@ impl Runtime {
     ) -> Result<Result<ToolResult, ToolError>, RuntimeError> {
         let info = self.load_bridge_session_info(session_id).await?;
         let directory = info.location.directory.clone();
-        let turn = self.resolve_turn(&info, &directory)?;
+        let turn = self.resolve_turn_with_tools(&info, &directory, false)?;
         let policy = self
-            .resolve_session_policy_context(session_id, &info, &turn.agent_id, None)
+            .resolve_session_policy_context(
+                session_id,
+                &info,
+                &turn.agent_id,
+                &turn.session_rules,
+                None,
+            )
             .await?;
-        let direct_allowed =
-            include_direct_tools && !policy.root_restricted && turn.agent_id != "organizer";
+        let direct_allowed = include_direct_tools && !policy.root_restricted;
 
         if !is_bridge_exposed_tool(tool_name, direct_allowed) {
             if is_complex_root_restricted_tool(tool_name) && policy.root_restricted {

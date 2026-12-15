@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -158,6 +160,10 @@ pub struct UsageUpdate {
     /// Cumulative cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
+    /// Additional provider/harness token breakdown fields (`outputTokens`,
+    /// `reasoningTokens`, `cacheRead`, etc.) forwarded verbatim to turn hooks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// A cost amount and its unit.

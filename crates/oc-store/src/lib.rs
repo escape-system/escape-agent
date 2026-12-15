@@ -51,6 +51,7 @@ mod event;
 mod form;
 mod inbox;
 mod instructions;
+mod job;
 mod lane;
 mod message;
 mod permissions;

@@ -84,8 +84,12 @@ impl Catalog {
                 _ => Activation::Auto,
             };
         }
-        if object.get("disabled").and_then(Value::as_bool) == Some(true) {
-            provider.activation = Activation::Disabled;
+        if let Some(disabled) = object.get("disabled").and_then(Value::as_bool) {
+            if disabled {
+                provider.activation = Activation::Disabled;
+            } else if provider.activation == Activation::Disabled {
+                provider.activation = Activation::Auto;
+            }
         }
         if let Some(enabled) = object.get("enabled").and_then(Value::as_bool) {
             provider.activation = if enabled {

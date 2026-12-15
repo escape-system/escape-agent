@@ -193,20 +193,39 @@ fn compute_symbol_end_line(
     let mut depth: i32 = 0;
     let mut saw_open = false;
     for (offset, line) in lines[start_idx..limit_idx].iter().enumerate() {
-        let code = line.split("//").next().unwrap_or(line);
-        for ch in code.chars() {
-            match ch {
-                '{' => {
+        let code = strip_line_comment_outside_strings(line);
+        let mut in_string: Option<u8> = None;
+        let mut escaped = false;
+        for &b in code.as_bytes() {
+            if let Some(q) = in_string {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if b == b'\\' {
+                    escaped = true;
+                    continue;
+                }
+                if b == q {
+                    in_string = None;
+                }
+                continue;
+            }
+            match b {
+                b'"' | b'\'' | b'`' => {
+                    in_string = Some(b);
+                }
+                b'{' => {
                     depth += 1;
                     saw_open = true;
                 }
-                '}' => {
+                b'}' => {
                     depth = depth.saturating_sub(1);
                     if saw_open && depth == 0 {
                         return start_line_1 + offset;
                     }
                 }
-                ';' if !saw_open && depth == 0 => {
+                b';' if !saw_open && depth == 0 => {
                     return start_line_1 + offset;
                 }
                 _ => {}
@@ -214,6 +233,37 @@ fn compute_symbol_end_line(
         }
     }
     (start_line_1 + 12).min(total)
+}
+
+fn strip_line_comment_outside_strings(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_string: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_string = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            in_string = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
 }
 
 pub(super) fn extract_call_idents(line: &str) -> Vec<String> {

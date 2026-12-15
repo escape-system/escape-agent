@@ -75,6 +75,12 @@ contains them, and `build.sh`/`build.ps1` do not apply them.
   quota icon mapping (`settings/quotas/quotas.tsx`), untruncated permission details
   (`session/requests/session-permission-dock.tsx`), and `en`/`tr` strings.
   HEAD predates 0010, so `diff -ruN a b` applies cleanly against HEAD via `git apply --check -p1`.
+- `0011-subagent-card-tr-fixes.patch` — guards `resolveTaskSessionID`,
+  `ToolDisplay`, and `SubagentTaskCard` so failed `subagent` calls without an
+  explicit `sessionID` never link an unrelated child session card, renders known
+  `subagent` agent titles on tool error cards, and fixes the Turkish
+  `ui.messagePart.tools.used.{one,other}` translation (`İkinci el ...` →
+  `... kullanıldı`).
 
 Rules:
 

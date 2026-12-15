@@ -19,11 +19,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use oc_lanes::{
-    BoxFuture, LaneConfig, LaneEvents, LaneRunner, LaneService, NewTicket, RunnerResult,
-    SystemClock, Ticket, TicketState, classify,
+use oc_jobs::{
+    BoxFuture, Job, JobConfig, JobEvents, JobKind, JobRunner, JobService, JobState, NewJob,
+    RunnerResult, SystemClock, classify,
 };
-use oc_runtime::LaneTools;
+use oc_runtime::JobTools;
 use serde_json::{Value, json};
 
 use crate::support::*;
@@ -60,8 +60,8 @@ fn init_repository(work: &Path) {
 #[derive(Debug)]
 struct IgnoreEvents;
 
-impl LaneEvents for IgnoreEvents {
-    fn changed(&self, _ticket: &Ticket) {}
+impl JobEvents for IgnoreEvents {
+    fn changed(&self, _job: &Job) {}
 }
 
 /// Blocks every run until the test releases it, so a queued ticket becomes
@@ -89,8 +89,8 @@ impl GatedRunner {
     }
 }
 
-impl LaneRunner for GatedRunner {
-    fn run<'a>(&'a self, _ticket: &'a Ticket) -> BoxFuture<'a, RunnerResult> {
+impl JobRunner for GatedRunner {
+    fn run<'a>(&'a self, _job: &'a Job) -> BoxFuture<'a, RunnerResult> {
         self.started.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             let _permit = self.release.acquire().await.expect("the test releases it");
@@ -118,18 +118,18 @@ async fn a_timed_out_subscriber_keeps_the_owner_run_alive() {
     let harness =
         Harness::new_with_setup(vec![], Arc::new(AllowAll), json!({}), None, init_repository).await;
     let runner = GatedRunner::new();
-    let service = Arc::new(LaneService::new(
-        LaneConfig::default(),
+    let service = Arc::new(JobService::new(
+        JobConfig::default(),
         runner.clone(),
         Arc::new(IgnoreEvents),
         Arc::new(SystemClock),
     ));
-    let runtime = harness.runtime.clone().with_lanes(Arc::clone(&service));
-    let shell = LaneTools::new(runtime)
+    let runtime = harness.runtime.clone().with_jobs(Arc::clone(&service));
+    let shell = JobTools::new(runtime)
         .registry()
         .get("shell")
         .cloned()
-        .expect("the lane shell tool is registered");
+        .expect("the job shell tool is registered");
 
     let command = "cargo test -p oc-runtime --lib";
     let request = classify(command, &harness.work).expect("cargo test is lane-routed");
@@ -160,14 +160,14 @@ async fn a_timed_out_subscriber_keeps_the_owner_run_alive() {
         .await
         .expect_err("the subscriber's wait must time out");
     let metadata = error.metadata.expect("the timeout carries metadata");
-    let ticket_id = metadata["ticket"]
+    let ticket_id = metadata["job"]
         .as_str()
-        .expect("the timeout names its ticket")
+        .expect("the timeout names its job")
         .to_owned();
     assert_eq!(
         metadata["subscribed"],
         json!(true),
-        "the second call must join the owner's ticket instead of enqueuing"
+        "the second call must join the owner's job instead of enqueuing"
     );
     assert_eq!(metadata["status"], json!("timeout"));
     assert!(
@@ -181,8 +181,8 @@ async fn a_timed_out_subscriber_keeps_the_owner_run_alive() {
         error.message
     );
     assert_eq!(
-        service.ticket(&ticket_id).await.expect("ticket").state,
-        TicketState::Running,
+        service.job(&ticket_id).await.expect("job").state,
+        JobState::Running,
         "the subscriber's timeout must not cancel the owner's run"
     );
 
@@ -191,7 +191,7 @@ async fn a_timed_out_subscriber_keeps_the_owner_run_alive() {
         .wait(&ticket_id, IDLE_WAIT)
         .await
         .expect("the released run finishes");
-    assert_eq!(finished.state, TicketState::Succeeded { exit: 0 });
+    assert_eq!(finished.state, JobState::Succeeded { exit: 0 });
 
     let owner_result = owner_task
         .await
@@ -200,11 +200,11 @@ async fn a_timed_out_subscriber_keeps_the_owner_run_alive() {
     let owner_metadata: Value = owner_result
         .metadata
         .expect("the done result carries metadata");
-    assert_eq!(owner_metadata["ticket"], json!(ticket_id));
+    assert_eq!(owner_metadata["job"], json!(ticket_id));
     assert_eq!(owner_metadata["status"], json!("succeeded"));
     assert_eq!(
-        service.ticket(&ticket_id).await.expect("ticket").state,
-        TicketState::Succeeded { exit: 0 }
+        service.job(&ticket_id).await.expect("job").state,
+        JobState::Succeeded { exit: 0 }
     );
     service.shutdown().await;
 }
@@ -218,8 +218,8 @@ async fn two_subscribers_receive_the_same_result() {
     let harness =
         Harness::new_with_setup(vec![], Arc::new(AllowAll), json!({}), None, init_repository).await;
     let runner = GatedRunner::new();
-    let service = Arc::new(LaneService::new(
-        LaneConfig::default(),
+    let service = Arc::new(JobService::new(
+        JobConfig::default(),
         runner.clone(),
         Arc::new(IgnoreEvents),
         Arc::new(SystemClock),
@@ -227,14 +227,7 @@ async fn two_subscribers_receive_the_same_result() {
 
     let command = "cargo test -p oc-runtime --lib";
     let request = classify(command, &harness.work).expect("cargo test is lane-routed");
-    let new_ticket = |owner: &str| NewTicket {
-        command: command.to_owned(),
-        cwd: harness.work.clone(),
-        priority: 0,
-        owner_session: Some(owner.to_owned()),
-        label: None,
-        tree_rev: Some("git:shared-result".to_owned()),
-    };
+    let new_ticket = |owner: &str| sample_coalesced_job(command, &harness.work, owner);
 
     let owner = service
         .enqueue_detailed(request.lane.clone(), new_ticket("ses_lane_owner"))
@@ -280,7 +273,7 @@ async fn two_subscribers_receive_the_same_result() {
         lane_status[0].queued, 0,
         "coalescing must not enqueue copies"
     );
-    let shared = service.ticket(&owner.id).await.expect("the shared ticket");
+    let shared = service.job(&owner.id).await.expect("the shared job");
     let expected: Vec<String> = subscribers.iter().map(|id| (*id).to_owned()).collect();
     assert_eq!(
         shared.subscribers, expected,
@@ -299,7 +292,7 @@ async fn two_subscribers_receive_the_same_result() {
     for (session, ticket) in &finished {
         assert_eq!(
             ticket.state,
-            TicketState::Succeeded { exit: 0 },
+            JobState::Succeeded { exit: 0 },
             "{session} must see the shared success"
         );
         assert_eq!(
@@ -317,4 +310,23 @@ async fn two_subscribers_receive_the_same_result() {
         "coalescing must not silently split the run"
     );
     service.shutdown().await;
+}
+
+fn sample_coalesced_job(command: &str, cwd: &Path, owner: &str) -> NewJob {
+    NewJob {
+        kind: JobKind::Command,
+        command: command.to_owned(),
+        cwd: cwd.to_path_buf(),
+        priority: 0,
+        owner_session: Some(owner.to_owned()),
+        notify_session_id: Some(owner.to_owned()),
+        notify_on_finish: false,
+        prompt: None,
+        reason: None,
+        label: None,
+        tree_rev: Some("git:shared-result".to_owned()),
+        depends_on: Vec::new(),
+        hold: false,
+        schedule: None,
+    }
 }

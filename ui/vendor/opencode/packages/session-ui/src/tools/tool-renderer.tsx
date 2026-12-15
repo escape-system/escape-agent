@@ -42,6 +42,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { AnimatedNumber } from "@opencode/ui/animated-number"
 import { changedFileDiff, patchFileGroups } from "../components/apply-patch-file"
+import { useSecondNow } from "../message/relative-time"
 import { resolveTaskSessionID, selectCoordinatedWorkers } from "./subagent-workers"
 import { animate } from "@kitlangton/solid-motion"
 import { SessionProgressIndicatorV2 } from "../v2/components/session-progress-indicator-v2"
@@ -435,14 +436,7 @@ export function CurrentContextToolGroup(props: {
   // Thoughts alone are not finished work yet, so the live group reads as Thinking, in place of Working, rather than
   // "Used 1 Thought".
   const thinking = createMemo(() => props.busy && reasoning().length > 0 && reasoning().length === props.parts.length)
-  const [now, setNow] = createSignal(Date.now())
-
-  createEffect(() => {
-    if (!thinking()) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    onCleanup(() => clearInterval(timer))
-  })
+  const now = useSecondNow(thinking)
 
   const elapsed = createMemo(() => {
     const started = reasoning()[0]?.time?.created
@@ -1399,10 +1393,17 @@ export function ToolDisplay(
   if (props.tool === "todowrite") return null
   const hideQuestion = () => props.tool === "question" && (props.status === "streaming" || props.status === "running")
 
+  const error = createMemo(() => toolDisplayError(props))
+
   const taskId = createMemo(() => {
     if (props.tool !== "subagent") return undefined
 
-    return toolMetadata(props.metadata).sessionID || taskSession(toolInput(props.input).description, data.sessionID, data.store.session)
+    const input = toolInput(props.input)
+    const explicit = toolMetadata(props.metadata).sessionID || input.sessionID || input.session_id
+    if (explicit) return explicit
+    if (error()) return undefined
+
+    return taskSession(input.description, data.sessionID, data.store.session)
   })
 
   const taskHref = createMemo(() => sessionLink(taskId(), data.sessionHref))
@@ -1426,7 +1427,6 @@ export function ToolDisplay(
   })
 
   const errorSubtitle = createMemo(() => toolErrorSubtitle(props, i18n))
-  const error = createMemo(() => toolDisplayError(props))
   const render = createMemo(() => ToolRegistry.render(props.tool) ?? GenericTool)
 
   return (
@@ -1454,7 +1454,9 @@ export function ToolDisplay(
                   title={
                     props.tool === "websearch"
                       ? webSearchProviderLabel(toolMetadata(props.metadata).provider, i18n)
-                      : undefined
+                      : props.tool === "subagent"
+                        ? taskAgentName(toolInput(props.input).agent, data.store.agent)
+                        : undefined
                   }
                   defaultOpen={props.defaultOpen}
                   open={props.open}
@@ -1806,7 +1808,7 @@ export function SubagentTaskCard(props: {
   const delegating = () => props.status === "streaming"
 
   const childSessionId = createMemo(
-    () => props.sessionID || taskSession(props.description, data.sessionID, data.store.session),
+    () => props.sessionID || (props.error ? undefined : taskSession(props.description, data.sessionID, data.store.session)),
   )
 
   const title = createMemo(() => taskAgentName(props.agent, data.store.agent) ?? i18n.t("ui.tool.agent.default"))

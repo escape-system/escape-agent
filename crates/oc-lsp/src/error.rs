@@ -122,6 +122,7 @@ impl LspError {
             Self::Rpc(error) => match error {
                 RpcError::Io(io) => Self::Io(std::io::Error::new(io.kind(), io.to_string())),
                 RpcError::Timeout(method) => Self::Rpc(RpcError::Timeout(method.clone())),
+                RpcError::Closed => Self::Rpc(RpcError::Closed),
                 RpcError::Server { code, message } => Self::Server {
                     code: *code,
                     message: message.clone(),

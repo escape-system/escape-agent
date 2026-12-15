@@ -6,6 +6,7 @@
 
 mod exec_batch;
 mod exec_deep;
+mod exec_discovery;
 mod exec_query;
 mod mcp;
 

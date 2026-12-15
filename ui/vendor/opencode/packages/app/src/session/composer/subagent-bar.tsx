@@ -3,7 +3,8 @@ import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
 import { Slash } from "@opencode/ui/slash"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
-import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, type Accessor, type JSX } from "solid-js"
+import { useSecondNow } from "@opencode/session-ui/relative-time"
+import { For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { formatKeybind } from "@/shell/commands/command"
 import { formatElapsed } from "./activity-chips"
@@ -25,7 +26,7 @@ export function SubagentBar(props: {
   peer?: { count: Accessor<number>; queued?: Accessor<number>; open?: Accessor<boolean>; onOpen: () => void }
 }) {
   const language = useLanguage()
-  const [now, setNow] = createSignal(Date.now())
+  const now = useSecondNow(() => props.status === "running")
 
   // Only what is known shows, with one separator between neighbours.
   const parts = () => [
@@ -33,14 +34,6 @@ export function SubagentBar(props: {
     ...(props.agent ? (["agent"] as const) : []),
     ...(props.model ? (["model"] as const) : []),
   ]
-
-  createEffect(() => {
-    if (props.status !== "running") return
-
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    onCleanup(() => clearInterval(timer))
-  })
 
   return (
     // The timeline scrolls on underneath, so the line keeps its surface and fades the text passing into it.

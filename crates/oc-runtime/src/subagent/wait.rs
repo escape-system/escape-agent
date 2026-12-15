@@ -91,6 +91,55 @@ fn evaluate_idle_child(
     })
 }
 
+async fn coordinator_holds_on_busy_children(
+    runtime: &Runtime,
+    store: &oc_store::Store,
+    child: &str,
+    tail: &[Value],
+    outcome_state: &str,
+    yielded_after_assistants: &mut Option<usize>,
+    yield_drained_since: &mut Option<tokio::time::Instant>,
+) -> bool {
+    if outcome_state != "completed" {
+        return false;
+    }
+    let child_node = store.session_node(child).await.ok().flatten();
+    if child_node
+        .as_ref()
+        .is_none_or(|node| node.role != "coordinator")
+    {
+        return false;
+    }
+    let assistant_count = tail
+        .iter()
+        .filter(|m| m.get("type").and_then(Value::as_str) == Some("assistant"))
+        .count();
+    let session_uses_harness = child_node
+        .as_ref()
+        .and_then(|node| node.model.as_deref())
+        .and_then(|raw| raw.split_once('/'))
+        .filter(|(p, id)| !p.is_empty() && !id.is_empty())
+        .is_some_and(|(p, id)| {
+            let clean_id = id.split('#').next().unwrap_or(id);
+            runtime.model_uses_harness(&oc_types::ModelRef::new(p, clean_id))
+        });
+    let busy_coordinator_work = super::roster::has_busy_harness_child(runtime, child, None).await
+        || (session_uses_harness
+            && super::roster::has_busy_coordinated_child(runtime, child).await);
+    if busy_coordinator_work {
+        *yielded_after_assistants = Some(assistant_count);
+        *yield_drained_since = None;
+        true
+    } else if let Some(prev_count) = *yielded_after_assistants
+        && assistant_count <= prev_count
+    {
+        let drained_start = *yield_drained_since.get_or_insert_with(tokio::time::Instant::now);
+        drained_start.elapsed() < CHILD_START_GRACE
+    } else {
+        false
+    }
+}
+
 async fn wait_child(
     runtime: &Runtime,
     child: &str,
@@ -103,6 +152,7 @@ async fn wait_child(
     let mut started_observed = false;
     let mut observed_activity = false;
     let mut unstarted_since: Option<tokio::time::Instant> = None;
+    let mut yield_state = (None::<usize>, None::<tokio::time::Instant>);
     loop {
         if runtime.inner.shutdown.is_cancelled() {
             return Err(runtime_error(&crate::RuntimeError::Shutdown));
@@ -168,33 +218,54 @@ async fn wait_child(
                 && started
                 && let Some(outcome) =
                     evaluate_idle_child(durable.as_deref(), tail, observed_activity)
+                && !coordinator_holds_on_busy_children(
+                    runtime,
+                    store,
+                    child,
+                    tail,
+                    &outcome.0,
+                    &mut yield_state.0,
+                    &mut yield_state.1,
+                )
+                .await
             {
                 return Ok(outcome);
             }
         }
-        let now = tokio::time::Instant::now();
-        if let Some(deadline) = deadline
-            && now >= deadline
-        {
+        if let Some(next_wake) = wait_timeout_step(deadline, unstarted_since) {
+            tokio::select! {
+                biased;
+                () = runtime.inner.shutdown.cancelled() => {
+                    return Err(runtime_error(&crate::RuntimeError::Shutdown));
+                }
+                () = &mut wake => {}
+                () = tokio::time::sleep(next_wake) => {}
+            }
+        } else {
             return Ok(("running".to_owned(), String::new()));
         }
-        let mut next_wake = WAIT_SAFETY_WAKE;
-        if let Some(deadline) = deadline {
-            next_wake = next_wake.min(deadline.saturating_duration_since(now));
-        }
-        if let Some(start) = unstarted_since {
-            let remaining_grace = CHILD_START_GRACE.saturating_sub(start.elapsed());
-            next_wake = next_wake.min(remaining_grace.max(Duration::from_millis(20)));
-        }
-        tokio::select! {
-            biased;
-            () = runtime.inner.shutdown.cancelled() => {
-                return Err(runtime_error(&crate::RuntimeError::Shutdown));
-            }
-            () = &mut wake => {}
-            () = tokio::time::sleep(next_wake) => {}
-        }
     }
+}
+
+fn wait_timeout_step(
+    deadline: Option<tokio::time::Instant>,
+    unstarted_since: Option<tokio::time::Instant>,
+) -> Option<Duration> {
+    let now = tokio::time::Instant::now();
+    if let Some(deadline) = deadline
+        && now >= deadline
+    {
+        return None;
+    }
+    let mut next_wake = WAIT_SAFETY_WAKE;
+    if let Some(deadline) = deadline {
+        next_wake = next_wake.min(deadline.saturating_duration_since(now));
+    }
+    if let Some(start) = unstarted_since {
+        let remaining_grace = CHILD_START_GRACE.saturating_sub(start.elapsed());
+        next_wake = next_wake.min(remaining_grace.max(Duration::from_millis(20)));
+    }
+    Some(next_wake)
 }
 
 const COORDINATOR_TIMEOUT_FLOOR: Duration = Duration::from_secs(7200);
@@ -219,6 +290,79 @@ pub(super) fn spawn_watcher(
     description: String,
     prompt_id: String,
     timeout: Duration,
+) {
+    spawn_watcher_inner(
+        runtime,
+        parent,
+        child,
+        agent,
+        description,
+        prompt_id,
+        timeout,
+        None,
+    );
+}
+
+/// Watch a child/coordinator turn woken via `talk`, delivering its final output
+/// if it finishes without sending an explicit `talk` reply back to `parent`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_talk_reply_watcher(
+    runtime: Runtime,
+    parent: String,
+    child: String,
+    agent: String,
+    description: String,
+    prompt_id: String,
+    enqueued_ms: i64,
+    timeout: Duration,
+) {
+    spawn_watcher_inner(
+        runtime,
+        parent,
+        child,
+        agent,
+        description,
+        prompt_id,
+        timeout,
+        Some(enqueued_ms),
+    );
+}
+
+async fn has_peer_reply_since(
+    runtime: &Runtime,
+    parent: &str,
+    child: &str,
+    since_ms: i64,
+    prompt_id: &str,
+) -> bool {
+    let Ok(messages) = runtime.list_all_messages(parent).await else {
+        return false;
+    };
+    messages.iter().rev().any(|msg| {
+        let created = msg
+            .pointer("/time/created")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if created < since_ms {
+            return false;
+        }
+        msg.get("id").and_then(Value::as_str) != Some(prompt_id)
+            && msg.pointer("/metadata/source").and_then(Value::as_str) == Some("peer")
+            && msg.pointer("/metadata/from").and_then(Value::as_str) == Some(child)
+            && msg.pointer("/metadata/kind").and_then(Value::as_str) != Some("question")
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_watcher_inner(
+    runtime: Runtime,
+    parent: String,
+    child: String,
+    agent: String,
+    description: String,
+    prompt_id: String,
+    timeout: Duration,
+    skip_if_peer_replied_since: Option<i64>,
 ) {
     let Some(watcher_id) = ({
         let mut state = runtime.inner.subagents.lock().expect("subagent state");
@@ -257,7 +401,27 @@ pub(super) fn spawn_watcher(
                 ("failed".to_owned(), reason.clone(), Some(reason))
             }
         };
-        deliver_subagent_result(&runtime, &parent, &child, &agent, &description, outcome).await;
+        let is_current = {
+            let state = runtime.inner.subagents.lock().expect("subagent state");
+            state
+                .active_watchers
+                .get(&(parent.clone(), child.clone()))
+                .is_some_and(|(id, _)| *id == watcher_id)
+        };
+        if is_current {
+            let already_replied = match skip_if_peer_replied_since {
+                Some(since_ms) if outcome.0 == "completed" => {
+                    has_peer_reply_since(&runtime, &parent, &child, since_ms, &prompt_id).await
+                }
+                _ => false,
+            };
+            if already_replied {
+                persist_child_outcome(&runtime, &child, &outcome.0).await;
+            } else {
+                deliver_subagent_result(&runtime, &parent, &child, &agent, &description, outcome)
+                    .await;
+            }
+        }
         {
             let mut state = runtime.inner.subagents.lock().expect("subagent state");
             let key = (parent.clone(), child.clone());

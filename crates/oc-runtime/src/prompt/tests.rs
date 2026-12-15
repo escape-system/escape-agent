@@ -57,7 +57,7 @@ fn system_prefix_injects_dynamic_capability_routing_for_custom_agent_prompts() {
     let tools = vec![
         "read".to_owned(),
         "box_write".to_owned(),
-        "lane".to_owned(),
+        "job".to_owned(),
         "code_map".to_owned(),
         "compact_context".to_owned(),
     ];
@@ -66,12 +66,12 @@ fn system_prefix_injects_dynamic_capability_routing_for_custom_agent_prompts() {
     let sys = &parts[0];
     assert!(sys.contains("Custom engineer prompt."), "{sys}");
     assert!(
-        sys.contains("Available tools: read, box_write, lane, code_map, compact_context"),
+        sys.contains("Available tools: read, box_write, job, code_map, compact_context"),
         "{sys}"
     );
     assert!(sys.contains("box_*"), "{sys}");
     assert!(sys.contains("<boxes scope=\"project\">"), "{sys}");
-    assert!(sys.contains("`lane`"), "{sys}");
+    assert!(sys.contains("`job`"), "{sys}");
     assert!(sys.contains("`code_map`"), "{sys}");
     assert!(sys.contains("`compact_context`"), "{sys}");
     // Absent tools are never advertised.

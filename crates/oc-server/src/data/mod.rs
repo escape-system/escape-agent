@@ -20,7 +20,7 @@ pub mod git;
 pub mod goal;
 pub mod inbox;
 pub mod integration;
-pub mod lane;
+pub mod job;
 pub mod lists;
 pub mod location;
 pub mod log;

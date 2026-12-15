@@ -138,18 +138,30 @@ pub(super) fn spawn_catalog_refresh_loop(
 ) {
     tokio::spawn(async move {
         let mut first = true;
+        let mut conditional = false;
+        let mut last_full = std::time::Instant::now();
         loop {
             let delay = if first {
                 oc_llm::catalog::refresh::BOOT_DELAY
+            } else if conditional {
+                oc_llm::catalog::refresh::CONDITIONAL_REFRESH_INTERVAL
             } else {
                 oc_llm::catalog::refresh::REFRESH_INTERVAL
             };
-            first = false;
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
                 () = shutdown.cancelled() => break,
             }
-            refresh_catalog_once(&cell, &state).await;
+            let force_full =
+                first || last_full.elapsed() >= oc_llm::catalog::refresh::REFRESH_INTERVAL;
+            let outcome = refresh_catalog_once(&cell, &state, force_full).await;
+            if force_full {
+                last_full = std::time::Instant::now();
+            }
+            if let Some(value) = outcome.conditional {
+                conditional = value;
+            }
+            first = false;
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             oc_alloc::purge_idle_memory();
         }
@@ -175,63 +187,138 @@ fn validate_live_catalog(
     }
 }
 
-async fn fetch_refresh_bodies(
-    models_url: &str,
-) -> (
-    Option<String>,
-    Option<Vec<oc_llm::ModelInfo>>,
-    Option<Vec<oc_llm::ModelInfo>>,
-) {
+/// Result of one conditional fetch of the published catalog.
+enum CatalogPoll {
+    /// A fresh body was received (and cached).
+    Modified(String),
+    /// Upstream answered `304 Not Modified`; the cached body stays current.
+    NotModified,
+    /// Fetch, parse or HTTP status failed; keep serving the current catalog.
+    Failed,
+}
+
+struct RefreshFetch {
+    catalog: CatalogPoll,
+    opencode_go: Option<Vec<oc_llm::ModelInfo>>,
+    nous: Option<Vec<oc_llm::ModelInfo>>,
+    conditional: Option<bool>,
+}
+
+/// What one refresh pass did, so the loop can pick the next poll interval.
+#[derive(Clone, Copy, Default)]
+struct RefreshOutcome {
+    published: bool,
+    /// `Some(true)` when the catalog endpoint answered with `ETag` support
+    /// (`304` or a body carrying an `ETag`), `None` when the check failed.
+    conditional: Option<bool>,
+}
+
+async fn fetch_refresh_bodies(models_url: &str, force_full: bool) -> RefreshFetch {
     let models_cache = oc_llm::catalog::refresh::cache_path();
-    let go_url = oc_llm::catalog::refresh::opencode_go_models_url();
-    let go_cache = oc_llm::catalog::refresh::opencode_go_cache_path();
     let client = oc_llm::catalog::refresh::transient_client();
-    let live_body = match oc_llm::catalog::refresh::fetch_live(&client, models_url).await {
-        Ok(body) => {
+    // Only send `If-None-Match` while a cached body exists: a `304` is useful
+    // only when there is a matching body to keep serving.
+    let cached_body = matches!(
+        oc_llm::catalog::refresh::read_cache(&models_cache),
+        Some(Ok(_))
+    );
+    let cached_etag = cached_body
+        .then(|| oc_llm::catalog::refresh::read_cache_etag(&models_cache))
+        .flatten();
+    let (catalog, conditional) = match oc_llm::catalog::refresh::fetch_live_conditional(
+        &client,
+        models_url,
+        cached_etag.as_deref(),
+    )
+    .await
+    {
+        Ok(oc_llm::catalog::refresh::LiveFetch::NotModified) => {
+            (CatalogPoll::NotModified, Some(true))
+        }
+        Ok(oc_llm::catalog::refresh::LiveFetch::Modified { body, etag }) => {
             if let Err(error) = oc_llm::catalog::refresh::write_cache(&models_cache, &body) {
                 tracing::warn!(%error, "model catalog cache write failed");
             }
-            Some(body)
+            let supported = etag.is_some();
+            if let Err(error) =
+                oc_llm::catalog::refresh::write_cache_etag(&models_cache, etag.as_deref())
+            {
+                tracing::debug!(%error, "model catalog etag cache write failed");
+            }
+            (CatalogPoll::Modified(body), Some(supported))
         }
         Err(error) => {
             tracing::debug!(%error, "model catalog refresh failed");
-            None
+            (CatalogPoll::Failed, None)
         }
     };
-    let go_models = match oc_llm::catalog::refresh::fetch_opencode_go_models_with_body(
+
+    let go_url = oc_llm::catalog::refresh::opencode_go_models_url();
+    let go_cache = oc_llm::catalog::refresh::opencode_go_cache_path();
+    let opencode_go = match oc_llm::catalog::refresh::fetch_opencode_go_models_with_body(
         &client, &go_url,
     )
     .await
     {
         Ok((body, models)) => {
-            if let Err(error) = oc_llm::catalog::refresh::write_cache(&go_cache, &body) {
-                tracing::debug!(%error, "opencode-go model list cache write failed");
+            let unchanged = matches!(
+                oc_llm::catalog::refresh::read_cache(&go_cache),
+                Some(Ok(previous)) if previous == body
+            );
+            if unchanged {
+                None
+            } else {
+                if let Err(error) = oc_llm::catalog::refresh::write_cache(&go_cache, &body) {
+                    tracing::debug!(%error, "opencode-go model list cache write failed");
+                }
+                Some(models)
             }
-            Some(models)
         }
         Err(error) => {
             tracing::debug!(%error, "opencode-go model list refresh failed");
             None
         }
     };
-    let nous_models = match oc_llm::catalog::refresh::fetch_nous_models_now(&client).await {
-        Ok((body, models)) => {
-            if let Err(error) = oc_llm::catalog::refresh::write_cache(
-                &oc_llm::catalog::refresh::nous_cache_path(),
-                &body,
-            ) {
-                tracing::debug!(%error, "nous catalog cache write failed");
+
+    // The `nous` feed is only meaningful on a full pass or when the published
+    // catalog changed; skipping it on an unchanged fast poll keeps the 5 min
+    // ETag check cheap.
+    let fetch_nous = force_full || matches!(catalog, CatalogPoll::Modified(_));
+    let nous = if fetch_nous {
+        let nous_cache = oc_llm::catalog::refresh::nous_cache_path();
+        match oc_llm::catalog::refresh::fetch_nous_models_now(&client).await {
+            Ok((body, models)) => {
+                let unchanged = matches!(
+                    oc_llm::catalog::refresh::read_cache(&nous_cache),
+                    Some(Ok(previous)) if previous == body
+                );
+                if unchanged {
+                    None
+                } else {
+                    if let Err(error) = oc_llm::catalog::refresh::write_cache(&nous_cache, &body) {
+                        tracing::debug!(%error, "nous catalog cache write failed");
+                    }
+                    Some(models)
+                }
             }
-            Some(models)
+            Err(error) => {
+                tracing::debug!(%error, "nous model catalog refresh failed");
+                None
+            }
         }
-        Err(error) => {
-            tracing::debug!(%error, "nous model catalog refresh failed");
-            None
-        }
+    } else {
+        None
     };
-    (live_body, go_models, nous_models)
+
+    RefreshFetch {
+        catalog,
+        opencode_go,
+        nous,
+        conditional,
+    }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_catalog_refresh_sync(
     cell: &oc_llm::CatalogCell,
     models_url: &str,
@@ -239,24 +326,49 @@ fn run_catalog_refresh_sync(
     config: Option<&oc_config::ConfigService>,
     antigravity: Option<&oc_antigravity::AntigravityService>,
     antigravity_acp: Option<&oc_antigravity::acp::AntigravityAcpManager>,
-) -> bool {
+    force_full: bool,
+) -> RefreshOutcome {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
         .build()
     else {
-        return false;
+        return RefreshOutcome::default();
     };
 
-    let (live_body, go_models, nous_models) = rt.block_on(fetch_refresh_bodies(models_url));
+    let RefreshFetch {
+        catalog,
+        opencode_go: go_models,
+        nous: nous_models,
+        conditional,
+    } = rt.block_on(fetch_refresh_bodies(models_url, force_full));
+    let catalog_changed = matches!(catalog, CatalogPoll::Modified(_));
+    let live_ok = matches!(catalog, CatalogPoll::Modified(_) | CatalogPoll::NotModified);
+    let feed_changed = go_models.is_some() || nous_models.is_some();
+    // Fast conditional poll: 304 and unchanged feeds mean there is nothing to
+    // rebuild, swap or announce.
+    if !catalog_changed && !feed_changed && !force_full {
+        rt.shutdown_timeout(std::time::Duration::from_millis(200));
+        return RefreshOutcome {
+            published: false,
+            conditional,
+        };
+    }
+    let live_body = match catalog {
+        CatalogPoll::Modified(body) => Some(body),
+        CatalogPoll::NotModified | CatalogPoll::Failed => None,
+    };
     let had_raw_payloads = live_body.is_some() || go_models.is_some() || nous_models.is_some();
 
     let live_catalog = live_body
         .and_then(|body| validate_live_catalog(oc_llm::catalog::refresh::parse_live_owned(body)));
     let had_payloads = live_catalog.is_some() || go_models.is_some() || nous_models.is_some();
-    if !had_raw_payloads && credentials.is_empty() && config.is_none() {
+    if !had_raw_payloads && !live_ok && credentials.is_empty() && config.is_none() {
         rt.shutdown_timeout(std::time::Duration::from_millis(200));
-        return false;
+        return RefreshOutcome {
+            published: false,
+            conditional,
+        };
     }
 
     let mut next = if let Some(live) = live_catalog {
@@ -267,7 +379,10 @@ fn run_catalog_refresh_sync(
                 .build()
         else {
             rt.shutdown_timeout(std::time::Duration::from_millis(200));
-            return false;
+            return RefreshOutcome {
+                published: false,
+                conditional,
+            };
         };
         if go_models.is_none() {
             apply_cached_opencode_go_models(&mut assembled);
@@ -294,12 +409,20 @@ fn run_catalog_refresh_sync(
         next.upsert_provider_models(models);
     }
 
-    let reports = rt.block_on(oc_server::data::model::apply_discovery_targets(
-        &mut next,
-        credentials,
-        config,
-        false,
-    ));
+    // Generic provider discovery hits every connected provider's `/models`, so
+    // fast conditional polls only run it when the published catalog changed;
+    // the periodic full refresh covers provider-side-only changes.
+    let run_discovery = force_full || catalog_changed;
+    let reports = if run_discovery {
+        rt.block_on(oc_server::data::model::apply_discovery_targets(
+            &mut next,
+            credentials,
+            config,
+            false,
+        ))
+    } else {
+        Vec::new()
+    };
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
 
     let discovered = reports.iter().any(|report| report.added > 0);
@@ -312,8 +435,11 @@ fn run_catalog_refresh_sync(
             "provider model discovery"
         );
     }
-    if !had_payloads && !discovered {
-        return false;
+    if !(had_payloads || discovered || (force_full && live_ok)) {
+        return RefreshOutcome {
+            published: false,
+            conditional,
+        };
     }
 
     if let Some(config) = config
@@ -321,7 +447,10 @@ fn run_catalog_refresh_sync(
         && let Err(error) = next.apply_config(providers)
     {
         tracing::warn!(%error, "catalog config reapply failed");
-        return false;
+        return RefreshOutcome {
+            published: false,
+            conditional,
+        };
     }
     if let Some(antigravity) = antigravity {
         antigravity.overlay_catalog(&mut next);
@@ -332,10 +461,17 @@ fn run_catalog_refresh_sync(
     next.shrink_to_fit();
     let previous = cell.swap(next);
     drop(previous);
-    true
+    RefreshOutcome {
+        published: true,
+        conditional,
+    }
 }
 
-async fn refresh_catalog_once(cell: &Arc<oc_llm::CatalogCell>, state: &AppState) {
+async fn refresh_catalog_once(
+    cell: &Arc<oc_llm::CatalogCell>,
+    state: &AppState,
+    force_full: bool,
+) -> RefreshOutcome {
     let models_url = oc_llm::catalog::refresh::models_url();
     let credentials = match state.store() {
         Some(store) => store.list_credentials().await.unwrap_or_else(|error| {
@@ -369,22 +505,24 @@ async fn refresh_catalog_once(cell: &Arc<oc_llm::CatalogCell>, state: &AppState)
                 config.as_deref(),
                 antigravity.as_deref(),
                 antigravity_acp.as_deref(),
+                force_full,
             )
         })
     else {
-        return;
+        return RefreshOutcome::default();
     };
 
     let _ = done_rx.await;
     while !handle.is_finished() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    let published = handle.join().ok().unwrap_or(false);
+    let outcome = handle.join().ok().unwrap_or_default();
     oc_alloc::purge_idle_memory();
-    if published {
+    if outcome.published {
         state.publish(oc_types::EventEnvelope::now(
             "models-dev.refreshed",
             serde_json::json!({}),
         ));
     }
+    outcome
 }

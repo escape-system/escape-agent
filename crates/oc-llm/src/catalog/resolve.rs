@@ -27,18 +27,60 @@ impl Catalog {
 
     #[must_use]
     pub fn models(&self) -> Vec<ModelInfo> {
-        self.sorted_models
-            .iter()
-            .filter_map(|&index| self.models.get(index).cloned())
-            .collect()
+        self.models_iter().cloned().collect()
     }
 
     #[must_use]
     pub fn providers(&self) -> Vec<ProviderInfo> {
+        self.providers_iter().cloned().collect()
+    }
+
+    /// Borrow-based iterator over sorted providers without cloning entries.
+    pub fn providers_iter(&self) -> impl Iterator<Item = &ProviderInfo> {
         self.sorted_providers
             .iter()
-            .filter_map(|&index| self.providers.get(index).cloned())
-            .collect()
+            .filter_map(|&index| self.providers.get(index))
+    }
+
+    /// Borrow-based iterator over sorted models without cloning entries.
+    pub fn models_iter(&self) -> impl Iterator<Item = &ModelInfo> {
+        self.sorted_models
+            .iter()
+            .filter_map(|&index| self.models.get(index))
+    }
+
+    /// Returns the first model in canonical sorted order without cloning the catalog.
+    #[must_use]
+    pub fn first_model(&self) -> Option<&ModelInfo> {
+        self.sorted_models
+            .first()
+            .and_then(|&index| self.models.get(index))
+    }
+
+    /// Borrow-based iterator over models belonging to `provider_id` in sorted order (`O(log M)`).
+    pub fn provider_models<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> impl Iterator<Item = &'a ModelInfo> {
+        let start = self
+            .sorted_models
+            .partition_point(|&index| self.models[index].provider_id.as_str() < provider_id);
+        self.sorted_models[start..]
+            .iter()
+            .filter_map(|&index| self.models.get(index))
+            .take_while(move |model| model.provider_id == provider_id)
+    }
+
+    /// Total number of cataloged models without allocating a `Vec`.
+    #[must_use]
+    pub fn model_count(&self) -> usize {
+        self.models.len()
+    }
+
+    /// Total number of cataloged providers without allocating a `Vec`.
+    #[must_use]
+    pub fn provider_count(&self) -> usize {
+        self.providers.len()
     }
 
     #[must_use]
@@ -154,5 +196,40 @@ impl Catalog {
             .into_iter()
             .map(|(_, id)| format!("{provider_id}/{id}"))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Catalog;
+
+    #[test]
+    fn borrowed_iterators_and_provider_slice_match_owned_vectors() {
+        let catalog = Catalog::embedded().expect("embedded catalog");
+        assert_eq!(catalog.model_count(), catalog.models().len());
+        assert_eq!(catalog.provider_count(), catalog.providers().len());
+
+        let owned_first = catalog.models().into_iter().next();
+        assert_eq!(catalog.first_model(), owned_first.as_ref());
+
+        let owned_providers = catalog.providers();
+        let borrowed_providers: Vec<_> = catalog.providers_iter().collect();
+        assert_eq!(borrowed_providers.len(), owned_providers.len());
+        assert!(
+            borrowed_providers
+                .iter()
+                .zip(owned_providers.iter())
+                .all(|(a, b)| *a == b)
+        );
+
+        let Some(sample_pid) = catalog.providers_iter().next().map(|p| p.id.as_str()) else {
+            return;
+        };
+        let expected: Vec<_> = catalog
+            .models_iter()
+            .filter(|m| m.provider_id == sample_pid)
+            .collect();
+        let sliced: Vec<_> = catalog.provider_models(sample_pid).collect();
+        assert_eq!(sliced, expected);
     }
 }

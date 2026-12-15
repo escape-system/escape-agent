@@ -87,7 +87,7 @@ impl Tool for EditTool {
         let absolute = util::resolve(ctx, &path);
         let _file_guard = util::lock_file(&absolute).await;
         reject_oversized(&absolute, &path)?;
-        let bytes = util::read_file(&absolute, &path)?;
+        let bytes = util::read_file_in(&ctx.directory, &absolute, &path)?;
         let (source_bom, source) = util::decode_bytes(&bytes);
 
         // Strings that differ only in \r change line endings themselves and
@@ -152,17 +152,21 @@ impl Tool for EditTool {
                     Some(json!({"files": [diff]})),
                 ));
             }
-            let hint = view_for_hint
-                .as_deref()
-                .and_then(|view| closest_context_hint(view, &old_string, &path))
-                .unwrap_or_default();
+            let hint = if let Some(view) = view_for_hint.as_deref() {
+                closest_context_hint(view, &old_string, &path)
+            } else {
+                let (fallback_view, _) = lf_view(&source);
+                closest_context_hint(&fallback_view, &old_string, &path)
+            }
+            .unwrap_or_default();
             return Err(ToolError::new(format!(
                 "Could not find oldString in {path}. It must match exactly, including whitespace and indentation.{hint}"
             )));
         }
         if matches > 1 && !replace_all {
+            let line_summary = match_line_numbers(&source, &spans);
             return Err(ToolError::new(format!(
-                "Found {matches} matches for oldString, but expected exactly one. {UNAMBIGUOUS_HINT}"
+                "Found {matches} matches for oldString{line_summary}, but expected exactly one. {UNAMBIGUOUS_HINT}"
             )));
         }
 
@@ -481,6 +485,26 @@ fn find_unique_indented_occurrence(
     Some((span, out))
 }
 
+fn match_line_numbers(source: &str, spans: &[Span]) -> String {
+    let mut lines = Vec::new();
+    for span in spans {
+        let offset = span.start.min(source.len());
+        let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<String> = lines.iter().take(10).map(usize::to_string).collect();
+    if lines.len() > 10 {
+        format!(" (lines: {}, +{} more)", shown.join(", "), lines.len() - 10)
+    } else {
+        format!(" (lines: {})", shown.join(", "))
+    }
+}
+
 fn closest_context_hint(view: &str, old_string: &str, path: &str) -> Option<String> {
     let lines = split_view_lines(view);
     if lines.is_empty() {
@@ -492,6 +516,13 @@ fn closest_context_hint(view: &str, old_string: &str, path: &str) -> Option<Stri
         .map(str::trim)
         .filter(|l| l.len() >= 4)
         .collect();
+    if candidates.is_empty() {
+        candidates = old_string
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.len() >= 2)
+            .collect();
+    }
     candidates.sort_by_key(|l| std::cmp::Reverse(l.len()));
 
     let mut anchor_idx = None;
@@ -505,6 +536,9 @@ fn closest_context_hint(view: &str, old_string: &str, path: &str) -> Option<Stri
             anchor_idx = Some(idx);
             break;
         }
+    }
+    if anchor_idx.is_none() {
+        anchor_idx = fuzzy_anchor_line(&lines, old_string);
     }
 
     let idx = anchor_idx?;
@@ -520,4 +554,119 @@ fn closest_context_hint(view: &str, old_string: &str, path: &str) -> Option<Stri
         start + 1,
         end
     ))
+}
+
+fn fuzzy_anchor_line(lines: &[Line<'_>], old_string: &str) -> Option<usize> {
+    let needle_tokens: std::collections::BTreeSet<String> = extract_hint_tokens(old_string);
+    if needle_tokens.is_empty() {
+        return None;
+    }
+    let min_hits = if needle_tokens.len() <= 2 { 1 } else { 2 };
+    let mut best: Option<(usize, usize)> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let line_tokens = extract_hint_tokens(trimmed);
+        let mut hits = 0usize;
+        let mut score = 0usize;
+        for tok in needle_tokens.intersection(&line_tokens) {
+            hits += 1;
+            score += tok.len();
+        }
+        let has_distinctive_match = hits >= min_hits
+            || (hits == 1
+                && needle_tokens
+                    .intersection(&line_tokens)
+                    .any(|tok| tok.len() >= 6));
+        if has_distinctive_match && best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, idx));
+        }
+    }
+    best.map(|(_, idx)| idx)
+}
+
+fn extract_hint_tokens(text: &str) -> std::collections::BTreeSet<String> {
+    util::normalize_text(text)
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|tok| tok.len() >= 3)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn ctx(dir: &std::path::Path) -> ToolContext {
+        ToolContext {
+            session_id: "ses_edit".to_string(),
+            directory: dir.to_path_buf(),
+            cwd: dir.to_path_buf(),
+            cancel: None,
+            whole_read: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_line_numbers_on_multiple_matches_and_fuzzy_hint_on_miss() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("code.rs");
+        fs::write(
+            &file,
+            "fn alpha() {\n    let x = 1;\n}\nfn beta() {\n    let x = 1;\n}\nfn compute_gamma(val: i64) {\n    println!(\"{val}\");\n}\n",
+        )
+        .unwrap();
+
+        let multi = EditTool
+            .execute(
+                &ctx(dir.path()),
+                json!({
+                    "path": "code.rs",
+                    "oldString": "    let x = 1;",
+                    "newString": "    let x = 2;"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(multi.message.contains("lines: 2, 5"), "{}", multi.message);
+
+        let fuzzy = EditTool
+            .execute(
+                &ctx(dir.path()),
+                json!({
+                    "path": "code.rs",
+                    "oldString": "fn compute_gamma(other: usize) {",
+                    "newString": "fn compute_gamma(other: u64) {"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(fuzzy.message.contains("compute_gamma"), "{}", fuzzy.message);
+        assert!(
+            fuzzy.message.contains("Closest matching lines"),
+            "{}",
+            fuzzy.message
+        );
+
+        let endings = EditTool
+            .execute(
+                &ctx(dir.path()),
+                json!({
+                    "path": "code.rs",
+                    "oldString": "fn nonexistent_endings()\n",
+                    "newString": "fn nonexistent_endings()\r\n"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            endings.message.contains("Could not find oldString"),
+            "{}",
+            endings.message
+        );
+    }
 }

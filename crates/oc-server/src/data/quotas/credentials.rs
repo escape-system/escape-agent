@@ -88,6 +88,14 @@ fn find_credential_method<'a>(provider_id: &str, credentials: &'a [Value]) -> Op
     None
 }
 
+pub(crate) fn json_pointer_escape(segment: &str) -> String {
+    if segment.contains('~') || segment.contains('/') {
+        segment.replace('~', "~0").replace('/', "~1")
+    } else {
+        segment.to_owned()
+    }
+}
+
 pub(crate) fn resolve_provider_api_key(
     provider_id: &str,
     catalog: Option<&Catalog>,
@@ -102,10 +110,11 @@ pub(crate) fn resolve_provider_api_key(
     {
         return Some(key);
     }
+    let escaped = json_pointer_escape(provider_id);
     if let Some(key) = config
         .and_then(|cfg| {
             cfg.merged()
-                .pointer(&format!("/providers/{provider_id}/settings/apiKey"))
+                .pointer(&format!("/providers/{escaped}/settings/apiKey"))
         })
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
@@ -126,14 +135,16 @@ pub(crate) fn resolve_provider_api_key(
 
 /// The API key of an **active** credential for `provider_id`.
 ///
-/// A deactivated credential must never be used as a probe key, so there is no
-/// fallback to it: callers get `None` and the provider is simply not probed.
+/// A deactivated credential never answers, and Google consumer OAuth rows
+/// never answer as direct Gemini API keys.
 pub(super) fn credential_key_for(provider_id: &str, credentials: &[Value]) -> Option<String> {
     credentials
         .iter()
         .filter(|entry| {
             entry.get("integrationID").and_then(Value::as_str) == Some(provider_id)
                 && entry.get("active").and_then(Value::as_bool) == Some(true)
+                && !(provider_id.eq_ignore_ascii_case("google")
+                    && entry.pointer("/value/type").and_then(Value::as_str) == Some("oauth"))
         })
         .find_map(|entry| entry.get("value").and_then(extract_credential_secret))
 }
@@ -185,18 +196,19 @@ pub(super) fn extract_credential_secret(value: &Value) -> Option<String> {
     .map(str::to_owned)
 }
 
-pub(crate) fn resolve_provider_base_url(
+pub(crate) fn resolve_custom_provider_base_url(
     provider_id: &str,
     catalog: Option<&Catalog>,
     config: Option<&ConfigService>,
 ) -> Option<String> {
+    let escaped = json_pointer_escape(provider_id);
     if let Some(url) = config
         .and_then(|cfg| {
             cfg.merged()
-                .pointer(&format!("/providers/{provider_id}/settings/baseURL"))
+                .pointer(&format!("/providers/{escaped}/settings/baseURL"))
                 .or_else(|| {
                     cfg.merged()
-                        .pointer(&format!("/providers/{provider_id}/options/baseURL"))
+                        .pointer(&format!("/providers/{escaped}/options/baseURL"))
                 })
         })
         .and_then(Value::as_str)
@@ -206,14 +218,45 @@ pub(crate) fn resolve_provider_base_url(
         return Some(url.to_owned());
     }
     if let Some(cat) = catalog {
-        for model in cat.models() {
-            if model.provider_id == provider_id
-                && let Ok(resolved) = cat.resolve(&format!("{provider_id}/{}", model.id))
-                && !resolved.base_url.trim().is_empty()
-            {
-                return Some(resolved.base_url);
-            }
+        if let Some(url) = cat
+            .provider(provider_id)
+            .and_then(|p| p.settings.as_ref())
+            .and_then(|s| s.get("baseURL"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(url.to_owned());
         }
+        if let Some(url) = cat.provider_models(provider_id).find_map(|model| {
+            model
+                .settings
+                .as_ref()
+                .and_then(|s| s.get("baseURL"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        }) {
+            return Some(url.to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_provider_base_url(
+    provider_id: &str,
+    catalog: Option<&Catalog>,
+    config: Option<&ConfigService>,
+) -> Option<String> {
+    if let Some(custom) = resolve_custom_provider_base_url(provider_id, catalog, config) {
+        return Some(custom);
+    }
+    if let Some(cat) = catalog
+        && let Some(model) = cat.provider_models(provider_id).next()
+        && let Ok(resolved) = cat.resolve(&format!("{provider_id}/{}", model.id))
+        && !resolved.base_url.trim().is_empty()
+    {
+        return Some(resolved.base_url);
     }
     None
 }

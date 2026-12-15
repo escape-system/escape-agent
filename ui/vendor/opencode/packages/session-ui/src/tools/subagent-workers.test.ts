@@ -66,6 +66,8 @@ describe("selectCoordinatedWorkers", () => {
     expect(resolveTaskSessionID("Verify yimalloc", "ses_root", sessions)).toBe("ses_org")
     expect(resolveTaskSessionID("Explore", "ses_root", sessions)).toBe("ses_child")
     expect(resolveTaskSessionID("Verify", "ses_other", sessions)).toBeUndefined()
+    expect(resolveTaskSessionID(undefined, "ses_root", sessions)).toBeUndefined()
+    expect(resolveTaskSessionID("   ", "ses_root", sessions)).toBeUndefined()
   })
 
   test("selectAttachedSubagents returns coordinator-attached children missing an inline tool call", () => {

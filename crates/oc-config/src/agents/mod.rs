@@ -14,7 +14,7 @@ use crate::markdown_agents::MarkdownAgent;
 use crate::permissions::{Effect, PermissionRule, default_rules, expand_home};
 
 use prompts::{
-    PROMPT_ARCHITECT, PROMPT_BUILDER, PROMPT_DOCS, PROMPT_ENGINEER, PROMPT_EXPLORE, PROMPT_HEAVY,
+    PROMPT_ARCHITECT, PROMPT_DOCS, PROMPT_ENGINEER, PROMPT_EXPLORE, PROMPT_FOREMAN, PROMPT_HEAVY,
     PROMPT_ORGANIZER, PROMPT_REVIEW, PROMPT_SUMMARY, PROMPT_TITLE, PROMPT_UI,
 };
 
@@ -202,6 +202,16 @@ fn ask(action: &str, resource: &str) -> PermissionRule {
     PermissionRule::new(action, resource, Effect::Ask)
 }
 
+fn push_shell_search_denies(rules: &mut Vec<PermissionRule>) {
+    for bin in [
+        "rg", "grep", "fgrep", "egrep", "find", "fd", "cat", "bat", "head", "tail", "sed", "awk",
+        "ls", "tree", "nl",
+    ] {
+        rules.push(deny("shell", bin));
+        rules.push(deny("shell", &format!("{bin} *")));
+    }
+}
+
 /// Runtime-level alias for a stored or legacy agent id.
 ///
 /// Trims the input and matches it case-insensitively against the pre-rename
@@ -217,6 +227,8 @@ pub fn normalize_agent_id(id: &str) -> &str {
         "architect"
     } else if trimmed.eq_ignore_ascii_case("reviewer") {
         "review"
+    } else if trimmed.eq_ignore_ascii_case("builder") {
+        "foreman"
     } else {
         trimmed
     }
@@ -225,7 +237,7 @@ pub fn normalize_agent_id(id: &str) -> &str {
 /// The thirteen built-in agents in their canonical order.
 ///
 /// `engineer`, `architect`, `review`, `general`, `explore`, `ui`, `docs`,
-/// `organizer`, `builder`, `heavy`, then the hidden system agents `compaction`,
+/// `organizer`, `foreman`, `heavy`, then the hidden system agents `compaction`,
 /// `title`, `summary`.
 #[must_use]
 pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
@@ -274,6 +286,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     explore.system = Some(PROMPT_EXPLORE.to_owned());
     explore.permissions.push(deny("*", "*"));
     explore.permissions.push(allow("shell", "*"));
+    push_shell_search_denies(&mut explore.permissions);
     explore.permissions.push(allow("grep", "*"));
     explore.permissions.push(allow("glob", "*"));
     explore.permissions.push(allow("webfetch", "*"));
@@ -323,26 +336,25 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
 
     let mut organizer = AgentState::new("organizer", "Organizer", "subagent");
     organizer.description = Some(
-        "Persistent peer broker (`role: coordinator`). Sits beside the main session (`peerID`), inspects `key_health(include_models=true)`, spawns worker and `builder` subagents directly onto the main session while handling completions/retries/`roster`, and reports one synthesis back."
+        "Persistent peer broker (`role: coordinator`). Sits beside the main session (`peerID`), inspects `key_health(include_models=true)`, spawns worker and `foreman` subagents directly onto the main session while handling completions/retries/`roster`, and reports one synthesis back."
             .to_owned(),
     );
     organizer.system = Some(PROMPT_ORGANIZER.to_owned());
-    for action in [
-        "question", "edit", "write", "patch", "shell", "bash", "glob", "grep",
-    ] {
+    for action in ["question", "edit", "write", "patch", "shell", "bash"] {
         organizer.permissions.push(deny(action, "*"));
     }
 
-    let mut builder = AgentState::new("builder", "Builder", "subagent");
-    builder.description = Some(
-        "Dedicated compile, check, lint, fmt-check, test, and benchmark runner. Executes serialized build/test gates via `lane` or `shell` without modifying files."
+    let mut foreman = AgentState::new("foreman", "Foreman", "subagent");
+    foreman.description = Some(
+        "Persistent LLM conveyor-belt supervisor (`role: coordinator`). Manages the `job` belt (status/queue/schedule/hold/release/merge/split/order/cancel/restart), serializes verification gates without modifying source files, and notifies requesters on completion."
             .to_owned(),
     );
-    builder.system = Some(PROMPT_BUILDER.to_owned());
-    for action in ["question", "edit", "write", "patch", "subagent"] {
-        builder.permissions.push(deny(action, "*"));
+    foreman.system = Some(PROMPT_FOREMAN.to_owned());
+    foreman.steps = Some(120);
+    for action in ["question", "edit", "write", "patch"] {
+        foreman.permissions.push(deny(action, "*"));
     }
-    builder.permissions.push(allow("external_directory", "*"));
+    foreman.permissions.push(allow("external_directory", "*"));
 
     let mut heavy = AgentState::new("heavy", "Heavy", "subagent");
     heavy.description = Some(
@@ -353,6 +365,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     heavy.steps = Some(120);
     heavy.permissions.push(deny("question", "*"));
     heavy.permissions.push(allow("external_directory", "*"));
+    push_shell_search_denies(&mut heavy.permissions);
 
     let mut compaction = AgentState::new("compaction", "Compaction", "primary");
     compaction.hidden = true;
@@ -369,7 +382,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     summary.permissions.push(deny("*", "*"));
 
     vec![
-        engineer, architect, review, general, explore, ui, docs, organizer, builder, heavy,
+        engineer, architect, review, general, explore, ui, docs, organizer, foreman, heavy,
         compaction, title, summary,
     ]
 }

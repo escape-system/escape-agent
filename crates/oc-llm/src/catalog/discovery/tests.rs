@@ -49,6 +49,15 @@ fn inference_base_url_normalizes_anthropic_version() {
     );
 }
 
+#[test]
+fn discovery_cache_path_for_isolates_distinct_base_urls() {
+    let a = discovery_cache_path_for("openai", "https://api.openai.com/v1");
+    let b = discovery_cache_path_for("openai", "https://proxy.example.com/v1/");
+    let b_same = discovery_cache_path_for("openai", "https://proxy.example.com/v1");
+    assert_ne!(a, b);
+    assert_eq!(b, b_same);
+}
+
 fn target(api: DiscoveryApi, base_url: &str) -> DiscoveryTarget {
     DiscoveryTarget {
         provider_id: "test".to_owned(),

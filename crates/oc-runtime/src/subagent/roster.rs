@@ -10,7 +10,7 @@ use crate::runtime::Runtime;
 
 use super::tree::{load_node, runtime_error, store_error};
 
-const MAX_ROSTER_WAIT_SECONDS: u64 = 300;
+const MAX_ROSTER_WAIT_SECONDS: u64 = 900;
 const ROSTER_SAFETY_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,10 @@ impl Tool for RosterTool {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Optional list of child session ids to watch when waiting."
+                },
+                "include_completed": {
+                    "type": "boolean",
+                    "description": "When false, omit already-settled completed/archived entries (except newly settledIDs or explicitly listed session_ids) from children/siblings while keeping accurate counts. Defaults to true."
                 }
             },
             "additionalProperties": false
@@ -83,84 +87,144 @@ impl Tool for RosterTool {
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let runtime = &self.runtime;
         let caller = ctx.session_id.clone();
+        let args = parse_roster_args(&input);
         let (wait_outcome, harness_serialized_notice) =
-            resolve_roster_wait(runtime, &caller, &input, ctx.cancel.as_ref()).await?;
-        let store = &runtime.inner.config.store;
-        let node = load_node(runtime, &caller).await?;
-        let children = direct_and_peer_children(store, &caller).await?;
-        let parent = match &node.parent_id {
-            Some(parent) => store
-                .session_node(parent)
-                .await
-                .map_err(|error| store_error(&error))?,
-            None => None,
-        };
-        let siblings = match &node.parent_id {
-            Some(parent) => siblings_of(store, parent, &caller).await?,
-            None => Vec::new(),
-        };
-
-        // Optional JSON fields are omitted, never null (AGENTS.md). A root
-        // caller has no parent, so the key is absent rather than `null`;
-        // `docs/05-subagents.md` documents `parent` as an object.
-        let mut body = Map::new();
-        if let Some(parent) = &parent {
-            body.insert("parent".to_owned(), roster_entry(runtime, parent).await?);
-        }
-        let mut sibling_values = Vec::new();
-        for sibling in &siblings {
-            sibling_values.push(roster_entry(runtime, sibling).await?);
-        }
-        let mut child_values = Vec::new();
-        for child in &children {
-            child_values.push(roster_entry(runtime, child).await?);
-        }
-        body.insert("siblings".to_owned(), Value::Array(sibling_values.clone()));
-        body.insert("children".to_owned(), Value::Array(child_values));
-        body.insert(
-            "counts".to_owned(),
-            roster_summary_counts(
-                runtime,
-                &caller,
-                node.role,
-                &children,
-                &siblings,
-                &sibling_values,
-            ),
-        );
-        body.insert(
-            "wakeReason".to_owned(),
-            Value::String(wait_outcome.reason.as_str().to_owned()),
-        );
-        if !wait_outcome.settled_ids.is_empty() {
-            body.insert(
-                "settledIDs".to_owned(),
-                Value::Array(
-                    wait_outcome
-                        .settled_ids
-                        .into_iter()
-                        .map(Value::String)
-                        .collect(),
-                ),
-            );
-        }
-        if let Ok(caller_inbox) = store.list_inbox(&caller).await {
-            let summary = caller_inbox_summary(&caller_inbox);
-            if !summary.is_empty() {
-                body.insert("callerInbox".to_owned(), Value::Array(summary));
-            }
-        }
-        if harness_serialized_notice {
-            body.insert(
-                "harnessSerializedNotice".to_owned(),
-                Value::String(
-                    "Active child sessions run on a serialized external harness; finish your current turn so queued children can run and wake you automatically.".to_owned(),
-                ),
-            );
-        }
-        let body = Value::Object(body);
+            resolve_roster_wait(runtime, &caller, &args, ctx.cancel.as_ref()).await?;
+        let body = build_roster_body(
+            runtime,
+            &caller,
+            &args,
+            wait_outcome,
+            harness_serialized_notice,
+        )
+        .await?;
         Ok(ToolResult::text(body.to_string()).with_metadata(body))
     }
+}
+
+async fn build_roster_body(
+    runtime: &Runtime,
+    caller: &str,
+    args: &RosterArgs,
+    wait_outcome: WaitOutcome,
+    harness_serialized_notice: bool,
+) -> Result<Value, ToolError> {
+    let store = &runtime.inner.config.store;
+    let node = load_node(runtime, caller).await?;
+    let children = direct_and_peer_children(store, caller).await?;
+    let parent = match &node.parent_id {
+        Some(parent) => store
+            .session_node(parent)
+            .await
+            .map_err(|error| store_error(&error))?,
+        None => None,
+    };
+    let siblings = match &node.parent_id {
+        Some(parent) => siblings_of(store, parent, caller).await?,
+        None => Vec::new(),
+    };
+
+    // Optional JSON fields are omitted, never null (AGENTS.md). A root
+    // caller has no parent, so the key is absent rather than `null`;
+    // `docs/05-subagents.md` documents `parent` as an object.
+    let mut body = Map::new();
+    if let Some(parent) = &parent {
+        body.insert("parent".to_owned(), roster_entry(runtime, parent).await?);
+    }
+    let (sibling_entries, child_values, counts_entries) = collect_roster_entries(
+        runtime,
+        node.role,
+        &children,
+        &siblings,
+        args,
+        &wait_outcome.settled_ids,
+    )
+    .await?;
+    body.insert("siblings".to_owned(), Value::Array(sibling_entries));
+    body.insert("children".to_owned(), Value::Array(child_values));
+    body.insert(
+        "counts".to_owned(),
+        roster_summary_counts(
+            runtime,
+            caller,
+            node.role,
+            &children,
+            &siblings,
+            &counts_entries,
+        ),
+    );
+    body.insert(
+        "wakeReason".to_owned(),
+        Value::String(wait_outcome.reason.as_str().to_owned()),
+    );
+    if !wait_outcome.settled_ids.is_empty() {
+        body.insert(
+            "settledIDs".to_owned(),
+            Value::Array(
+                wait_outcome
+                    .settled_ids
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
+    if let Ok(caller_inbox) = store.list_inbox(caller).await {
+        let summary = caller_inbox_summary(&caller_inbox);
+        if !summary.is_empty() {
+            body.insert("callerInbox".to_owned(), Value::Array(summary));
+        }
+    }
+    if harness_serialized_notice {
+        body.insert(
+            "harnessSerializedNotice".to_owned(),
+            Value::String(
+                "Active child sessions run on a serialized external harness; finish your current turn so queued children can run and wake you automatically.".to_owned(),
+            ),
+        );
+    }
+    Ok(Value::Object(body))
+}
+
+async fn collect_roster_entries(
+    runtime: &Runtime,
+    role: oc_subagents::Role,
+    children: &[SessionNodeRow],
+    siblings: &[SessionNodeRow],
+    args: &RosterArgs,
+    settled_ids: &[String],
+) -> Result<(Vec<Value>, Vec<Value>, Vec<(String, Value)>), ToolError> {
+    let settled_set: HashSet<&str> = settled_ids.iter().map(String::as_str).collect();
+    let should_keep = |id: &str, status: &str| {
+        args.include_completed
+            || !matches!(status, "completed" | "archived")
+            || settled_set.contains(id)
+            || args
+                .target_ids
+                .as_ref()
+                .is_some_and(|wanted| wanted.contains(id))
+    };
+    let mut sibling_entries = Vec::new();
+    let mut counts_entries = Vec::new();
+    for sibling in siblings {
+        let keep = should_keep(&sibling.id, &sibling.status);
+        if keep || role == oc_subagents::Role::Coordinator {
+            let entry = roster_entry(runtime, sibling).await?;
+            if keep {
+                sibling_entries.push(entry.clone());
+            }
+            if role == oc_subagents::Role::Coordinator {
+                counts_entries.push((sibling.id.clone(), entry));
+            }
+        }
+    }
+    let mut child_values = Vec::new();
+    for child in children {
+        if should_keep(&child.id, &child.status) {
+            child_values.push(roster_entry(runtime, child).await?);
+        }
+    }
+    Ok((sibling_entries, child_values, counts_entries))
 }
 
 fn roster_summary_counts(
@@ -169,7 +233,7 @@ fn roster_summary_counts(
     role: oc_subagents::Role,
     children: &[SessionNodeRow],
     siblings: &[SessionNodeRow],
-    sibling_values: &[Value],
+    sibling_entries: &[(String, Value)],
 ) -> Value {
     if role != oc_subagents::Role::Coordinator {
         return children_counts(children);
@@ -177,12 +241,14 @@ fn roster_summary_counts(
     let watched = active_watcher_children(runtime, caller);
     let managed_siblings: Vec<&SessionNodeRow> = siblings
         .iter()
-        .zip(sibling_values.iter())
-        .filter(|(row, entry)| {
+        .filter(|row| {
             watched.contains(&row.id)
-                || entry.get("coordinatorID").and_then(Value::as_str) == Some(caller)
+                || sibling_entries
+                    .iter()
+                    .find(|(id, _)| id == &row.id)
+                    .and_then(|(_, entry)| entry.get("coordinatorID").and_then(Value::as_str))
+                    == Some(caller)
         })
-        .map(|(row, _)| row)
         .collect();
     let mut combined: Vec<&SessionNodeRow> = children.iter().collect();
     combined.extend(managed_siblings);
@@ -441,7 +507,14 @@ fn check_inbox_wake(
     false
 }
 
-fn parse_wait_args(input: &Value) -> (u64, bool, Option<HashSet<String>>) {
+struct RosterArgs {
+    wait_seconds: u64,
+    wait_all: bool,
+    include_completed: bool,
+    target_ids: Option<HashSet<String>>,
+}
+
+fn parse_roster_args(input: &Value) -> RosterArgs {
     let wait_seconds = input
         .get("wait_seconds")
         .and_then(Value::as_u64)
@@ -451,6 +524,10 @@ fn parse_wait_args(input: &Value) -> (u64, bool, Option<HashSet<String>>) {
         .get("wait_all")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let include_completed = input
+        .get("include_completed")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let target_ids = input
         .get("session_ids")
         .and_then(Value::as_array)
@@ -464,7 +541,12 @@ fn parse_wait_args(input: &Value) -> (u64, bool, Option<HashSet<String>>) {
                 .collect::<HashSet<String>>()
         })
         .filter(|set| !set.is_empty());
-    (wait_seconds, wait_all, target_ids)
+    RosterArgs {
+        wait_seconds,
+        wait_all,
+        include_completed,
+        target_ids,
+    }
 }
 
 fn active_watcher_children(runtime: &Runtime, caller: &str) -> HashSet<String> {
@@ -480,10 +562,12 @@ fn active_watcher_children(runtime: &Runtime, caller: &str) -> HashSet<String> {
 async fn resolve_roster_wait(
     runtime: &Runtime,
     caller: &str,
-    input: &Value,
+    args: &RosterArgs,
     cancel: Option<&CancellationToken>,
 ) -> Result<(WaitOutcome, bool), ToolError> {
-    let (wait_seconds, wait_all, target_ids) = parse_wait_args(input);
+    let wait_seconds = args.wait_seconds;
+    let wait_all = args.wait_all;
+    let target_ids = args.target_ids.as_ref();
     if wait_seconds == 0 {
         return Ok((
             WaitOutcome {
@@ -494,7 +578,7 @@ async fn resolve_roster_wait(
         ));
     }
     if runtime.is_harness_session_active(caller)
-        && has_busy_harness_child(runtime, caller, target_ids.as_ref()).await
+        && has_busy_harness_child(runtime, caller, target_ids).await
     {
         return Ok((
             WaitOutcome {
@@ -509,27 +593,39 @@ async fn resolve_roster_wait(
         caller,
         Duration::from_secs(wait_seconds),
         wait_all,
-        target_ids.as_ref(),
+        target_ids,
         cancel,
     )
     .await?;
     Ok((outcome, false))
 }
 
-async fn has_busy_harness_child(
+async fn coordinator_busy_scope(
+    runtime: &Runtime,
+    caller: &str,
+    target_ids: Option<&HashSet<String>>,
+) -> Option<BusyScope> {
+    let caller_node = load_node(runtime, caller).await.ok()?;
+    let coordinator_parent = (caller_node.role == oc_subagents::Role::Coordinator)
+        .then(|| caller_node.parent_id.clone())
+        .flatten();
+    snapshot_busy_scope(runtime, caller, coordinator_parent.as_deref(), target_ids)
+        .await
+        .ok()
+}
+
+pub(super) async fn has_busy_coordinated_child(runtime: &Runtime, caller: &str) -> bool {
+    coordinator_busy_scope(runtime, caller, None)
+        .await
+        .is_some_and(|scope| !scope.all_active.is_empty())
+}
+
+pub(super) async fn has_busy_harness_child(
     runtime: &Runtime,
     caller: &str,
     target_ids: Option<&HashSet<String>>,
 ) -> bool {
-    let Ok(caller_node) = load_node(runtime, caller).await else {
-        return false;
-    };
-    let coordinator_parent = (caller_node.role == oc_subagents::Role::Coordinator)
-        .then(|| caller_node.parent_id.clone())
-        .flatten();
-    let Ok(scope) =
-        snapshot_busy_scope(runtime, caller, coordinator_parent.as_deref(), target_ids).await
-    else {
+    let Some(scope) = coordinator_busy_scope(runtime, caller, target_ids).await else {
         return false;
     };
     let store = &runtime.inner.config.store;

@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -16,6 +16,24 @@ pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GlobTool;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlobSortBy {
+    Path,
+    Mtime,
+}
+
+impl GlobSortBy {
+    fn parse(raw: Option<&str>) -> Result<Self, ToolError> {
+        match raw {
+            None | Some("path") => Ok(Self::Path),
+            Some("mtime") => Ok(Self::Mtime),
+            Some(other) => Err(ToolError::new(format!(
+                "Invalid arguments: unsupported `sort_by` '{other}' (expected 'path' or 'mtime')"
+            ))),
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for GlobTool {
     fn name(&self) -> &str {
@@ -23,7 +41,7 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> &str {
-        "Search file paths using a glob pattern (examples: \"**/*.ts\", \"src/**/*.tsx\")."
+        "Search file and directory paths using a glob pattern (examples: \"**/*.ts\", \"src/**/*.tsx\"). Prefer over running `find` or `ls` in `shell`. Supports `exclude`, `max_depth`, `include_dirs`, `sort_by` ('path' | 'mtime'), and `limit`."
     }
 
     fn schema(&self) -> Value {
@@ -38,9 +56,27 @@ impl Tool for GlobTool {
                     "type": "string",
                     "description": "Directory to search. Defaults to the current working directory."
                 },
+                "exclude": {
+                    "type": "string",
+                    "description": "Glob pattern to exclude matching files or paths."
+                },
                 "hidden": {
                     "type": "boolean",
                     "description": "Include hidden files and directories (default: false)."
+                },
+                "include_dirs": {
+                    "type": "boolean",
+                    "description": "Include matching directories (suffixed with `/`, default: false)."
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Maximum directory depth to traverse from `path` (e.g. 1 lists immediate entries)."
+                },
+                "sort_by": {
+                    "type": "string",
+                    "enum": ["path", "mtime"],
+                    "description": "Sort results alphabetically by 'path' (default) or newest modified first ('mtime')."
                 },
                 "limit": {
                     "type": "integer",
@@ -56,15 +92,25 @@ impl Tool for GlobTool {
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let pattern = util::required_string(&input, "pattern")?;
         let search = util::optional_string(&input, "path")?;
+        let exclude = util::optional_string(&input, "exclude")?;
         let hidden = util::optional_bool(&input, "hidden")?.unwrap_or(false);
+        let include_dirs = util::optional_bool(&input, "include_dirs")?.unwrap_or(false);
+        let max_depth = util::optional_u64(&input, "max_depth")?.map(|d| util::to_usize(d.max(1)));
+        let sort_by = GlobSortBy::parse(util::optional_string(&input, "sort_by")?.as_deref())?;
         let limit = util::optional_u64(&input, "limit")?
             .map_or(DEFAULT_LIMIT, util::to_usize)
             .max(1);
 
         let display = search.clone().unwrap_or_else(|| ".".to_string());
         let root = util::resolve(ctx, search.as_deref().unwrap_or("."));
-        let metadata = fs::metadata(&root)
-            .map_err(|_| ToolError::new(format!("Search path does not exist: {display}")))?;
+        let metadata = fs::metadata(&root).map_err(|_| {
+            ToolError::new(util::missing_path_message(
+                Some(&ctx.directory),
+                &root,
+                &display,
+                "Search path does not exist",
+            ))
+        })?;
         if !metadata.is_dir() {
             return Err(ToolError::new(format!(
                 "Search path is not a directory: {display}"
@@ -73,12 +119,27 @@ impl Tool for GlobTool {
 
         util::PathGlob::new(&pattern)
             .map_err(|error| ToolError::new(format!("Invalid glob pattern: {error}")))?;
+        if let Some(exc) = exclude.as_deref() {
+            util::PathGlob::new(exc).map_err(|error| {
+                ToolError::new(format!("Invalid exclude glob pattern: {error}"))
+            })?;
+        }
 
         let directory = ctx.directory.clone();
         let root_for_task = root.clone();
         let pattern_for_task = pattern.clone();
         let task = tokio::task::spawn_blocking(move || {
-            walk(&root_for_task, &directory, &pattern_for_task, hidden, limit)
+            walk(&WalkOptions {
+                root: &root_for_task,
+                directory: &directory,
+                pattern: &pattern_for_task,
+                exclude: exclude.as_deref(),
+                hidden,
+                include_dirs,
+                max_depth,
+                sort_by,
+                limit,
+            })
         });
 
         let result = tokio::time::timeout(SEARCH_TIMEOUT, task)
@@ -92,7 +153,7 @@ impl Tool for GlobTool {
             .map_err(|error| ToolError::new(format!("Unable to find files matching {pattern}: {error}")))?
             .map_err(|error| ToolError::new(format!("Unable to find files matching {pattern}: {error}")))?;
 
-        let (entries, truncated) = result;
+        let (entries, total, truncated) = result;
         let count = entries.len();
         let mut lines = if entries.is_empty() {
             vec!["No files found".to_string()]
@@ -102,54 +163,87 @@ impl Tool for GlobTool {
         if truncated {
             lines.push(String::new());
             lines.push(format!(
-                "(Results are truncated: showing first {count} results. Consider using a more specific path or pattern.)"
+                "(Results are truncated: showing first {count} of {total} matches. Consider using a more specific path, `max_depth`, or `exclude`.)"
             ));
         }
 
         Ok(ToolResult::new(
             Some(lines.join("\n")),
             None,
-            Some(json!({"count": count, "truncated": truncated})),
+            Some(json!({"count": count, "total": total, "truncated": truncated})),
         ))
     }
 }
 
-fn walk(
-    root: &Path,
-    directory: &Path,
-    pattern: &str,
+struct WalkOptions<'a> {
+    root: &'a Path,
+    directory: &'a Path,
+    pattern: &'a str,
+    exclude: Option<&'a str>,
     hidden: bool,
+    include_dirs: bool,
+    max_depth: Option<usize>,
+    sort_by: GlobSortBy,
     limit: usize,
-) -> Result<(Vec<String>, bool), String> {
-    let matcher = util::PathGlob::new(pattern)?;
-    let mut builder = ignore::WalkBuilder::new(root);
+}
+
+fn walk(opts: &WalkOptions<'_>) -> Result<(Vec<String>, usize, bool), String> {
+    let matcher = util::PathGlob::new(opts.pattern)?;
+    let exclude = opts.exclude.map(util::PathGlob::new).transpose()?;
+    let mut builder = ignore::WalkBuilder::new(opts.root);
     builder
         .standard_filters(true)
-        .hidden(!hidden)
+        .hidden(!opts.hidden)
         .follow_links(false)
+        .max_depth(opts.max_depth)
         .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new(".git"));
 
-    let mut entries = Vec::new();
+    let mut entries: Vec<(SystemTime, String)> = Vec::new();
     for entry in builder.build() {
         let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+        let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+        let is_dir = opts.include_dirs && entry.file_type().is_some_and(|kind| kind.is_dir());
+        if !is_file && !is_dir {
             continue;
         }
         let path = entry.path();
+        let relative_to_root = path.strip_prefix(opts.root).unwrap_or(path);
+        let relative = util::slash(relative_to_root);
+        if relative.is_empty() {
+            continue;
+        }
         if crate::sandbox::is_protected_secret_path(path) {
             continue;
         }
-        let relative_to_root = path.strip_prefix(root).unwrap_or(path);
-        let relative = util::slash(relative_to_root);
-        if !matcher.is_match(&relative) {
+        if !matcher.is_match(&relative)
+            || exclude.as_ref().is_some_and(|exc| exc.is_match(&relative))
+        {
             continue;
         }
-        entries.push(util::relative_display(directory, path));
+        let mut display = util::relative_display(opts.directory, path);
+        if is_dir && !display.ends_with('/') {
+            display.push('/');
+        }
+        let mtime = if opts.sort_by == GlobSortBy::Mtime {
+            entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        } else {
+            SystemTime::UNIX_EPOCH
+        };
+        entries.push((mtime, display));
     }
-    entries.sort();
-    let truncated = entries.len() > limit;
-    entries.truncate(limit);
-    Ok((entries, truncated))
+    match opts.sort_by {
+        GlobSortBy::Path => entries.sort_by(|a, b| a.1.cmp(&b.1)),
+        GlobSortBy::Mtime => entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))),
+    }
+    let total = entries.len();
+    let truncated = total > opts.limit;
+    entries.truncate(opts.limit);
+    let paths = entries.into_iter().map(|(_, p)| p).collect();
+    Ok((paths, total, truncated))
 }
 
 #[cfg(test)]
@@ -198,5 +292,51 @@ mod tests {
         assert!(output.contains("clean.json"), "{output}");
         assert!(!output.contains("acp-profiles.json"), "{output}");
         assert!(!output.contains("antigravity-oauth-token.json"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn glob_supports_exclude_max_depth_dirs_mtime_and_total() {
+        let dir = TempDir::new().unwrap();
+        let sub = dir.path().join("nested");
+        fs::create_dir(&sub).unwrap();
+        fs::write(dir.path().join("top.rs"), "").unwrap();
+        fs::write(dir.path().join("top.test.rs"), "").unwrap();
+        fs::write(sub.join("deep.rs"), "").unwrap();
+
+        let shallow = GlobTool
+            .execute(
+                &ctx(dir.path()),
+                json!({
+                    "pattern": "*",
+                    "max_depth": 1,
+                    "include_dirs": true,
+                    "exclude": "*.test.rs"
+                }),
+            )
+            .await
+            .unwrap();
+        let out = shallow.output.unwrap();
+        assert!(out.contains("nested/"), "{out}");
+        assert!(out.contains("top.rs"), "{out}");
+        assert!(!out.contains("deep.rs"), "{out}");
+        assert!(!out.contains("top.test.rs"), "{out}");
+
+        let limited = GlobTool
+            .execute(
+                &ctx(dir.path()),
+                json!({"pattern": "*.rs", "sort_by": "mtime", "limit": 1}),
+            )
+            .await
+            .unwrap();
+        let lim_meta = limited.metadata.unwrap();
+        assert_eq!(lim_meta["count"], 1);
+        assert_eq!(lim_meta["total"], 3);
+        assert_eq!(lim_meta["truncated"], true);
+
+        let err = GlobTool
+            .execute(&ctx(dir.path()), json!({"pattern": "*", "path": "neste"}))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("nested/"), "{}", err.message);
     }
 }

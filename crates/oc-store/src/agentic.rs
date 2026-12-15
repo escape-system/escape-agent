@@ -13,7 +13,7 @@ use crate::error::StoreError;
 
 const NODE_COLUMNS: &str = "id, parent_id, root_id, depth, role, spawn_allowed, child_count, \
 agent, model, time_busy, time_idle, idle_outcome, time_archived, time_suspended, idle_reason, \
-json_extract(metadata, '$.peerID')";
+json_extract(metadata, '$.peerID'), json_extract(metadata, '$.coordinatorID')";
 const GOAL_COLUMNS: &str = "id, root_id, objective, criteria, status, rounds, stalls, \
 last_progress, evidence, model, time_created, time_updated";
 const OBSERVATION_COLUMNS: &str = "id, root_id, session_id, tool_call_id, tool, why, expect_s, \
@@ -52,6 +52,9 @@ pub struct SessionNodeRow {
     /// Logical peer session (`metadata.peerID`) when placed beside a caller
     /// (`spawn.attach = "peer"`) instead of beneath it.
     pub peer_id: Option<String>,
+    /// Owning coordinator (`metadata.coordinatorID`) when attached to a logical
+    /// parent session (`spawn.attach = "parent"`).
+    pub coordinator_id: Option<String>,
 }
 
 /// A goal to start for a root session.
@@ -685,6 +688,7 @@ fn node_row(row: &Row<'_>) -> Result<SessionNodeRow, StoreError> {
     let suspended: Option<i64> = row.get(13)?;
     let idle_reason: Option<String> = row.get(14)?;
     let peer_id: Option<String> = row.get(15)?;
+    let coordinator_id: Option<String> = row.get(16)?;
     Ok(SessionNodeRow {
         status: node_status(archived, busy, idle, outcome.as_deref(), suspended),
         root_id: root_id.unwrap_or_else(|| id.clone()),
@@ -699,6 +703,9 @@ fn node_row(row: &Row<'_>) -> Result<SessionNodeRow, StoreError> {
         idle_reason: idle_reason
             .filter(|reason| crate::session::keeps_idle_reason(outcome.as_deref(), reason)),
         peer_id: peer_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty()),
+        coordinator_id: coordinator_id
             .map(|id| id.trim().to_owned())
             .filter(|id| !id.is_empty()),
     })

@@ -181,12 +181,31 @@ pub(super) fn child_state(messages: &[Value], durable: Option<&str>) -> Option<&
 /// Messages appended after the prompt marker. The marker is absent until the
 /// child actor promotes the inbox row, so a pre-execution idle can never be
 /// mistaken for completion.
+///
+/// Materialised peer inbox rows (`talk` / `session_write`) write a transcript
+/// row with `metadata.delivered = false` before `begin_execution` starts the
+/// actor; treating `delivered == false` as unstarted prevents a previous turn's
+/// `idle_outcome` (e.g. `failed`) from settling the new wait prematurely.
 pub(super) fn after_prompt<'a>(messages: &'a [Value], prompt_id: &str) -> (bool, &'a [Value]) {
     match messages
         .iter()
         .position(|message| message.get("id").and_then(Value::as_str) == Some(prompt_id))
     {
-        Some(index) => (true, &messages[index + 1..]),
+        Some(index) => {
+            let marker = &messages[index];
+            let tail = &messages[index + 1..];
+            let undelivered_materialized =
+                marker.pointer("/metadata/inboxID").and_then(Value::as_str) == Some(prompt_id)
+                    && marker
+                        .pointer("/metadata/delivered")
+                        .and_then(Value::as_bool)
+                        == Some(false);
+            if undelivered_materialized && tail.is_empty() {
+                (false, &[])
+            } else {
+                (true, tail)
+            }
+        }
         None => (false, &[]),
     }
 }

@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::ConfigService;
-use crate::agents::AgentState;
+use crate::agents::{AgentState, normalize_agent_id};
 use crate::permissions::{Effect, PermissionRule, evaluate_rules};
 
 impl ConfigService {
@@ -48,8 +48,8 @@ impl ConfigService {
     /// document rules apply. No match means `ask`.
     #[must_use]
     pub fn evaluate(&self, agent: Option<&str>, action: &str, resource: &str) -> Effect {
-        if let Some(agent) = agent
-            && let Some(state) = self.agents.iter().find(|state| state.id == agent)
+        if let Some(canonical) = agent.map(normalize_agent_id)
+            && let Some(state) = self.agents.iter().find(|state| state.id == canonical)
         {
             return evaluate_rules(state.permissions.iter(), action, resource);
         }

@@ -111,21 +111,23 @@ export function SessionUIProvider(
     return tabs.state(tab, "turnDiffs", createTurnDiffCache)
   }
 
-  const sessionUIData = createMemo(() => ({
-    provider: providers.ready()
-      ? { all: providers.all(), default: providers.default(), connected: providers.connected().map((item) => item.id) }
-      : undefined,
-    session: data.session.list(),
-    session_status: Object.fromEntries(
-      data.session
-        .list()
-        .map((session) => [
-          session.id,
-          data.session.status(session.id) === "running" ? ({ type: "busy" } as const) : ({ type: "idle" } as const),
-        ]),
-    ),
-    session_diff: {},
-  }))
+  const sessionUIData = createMemo(() => {
+    const sessions = data.session.list()
+    const session_status: Record<string, { type: "busy" } | { type: "idle" }> = {}
+    for (const session of sessions) {
+      session_status[session.id] =
+        data.session.status(session.id) === "running" ? ({ type: "busy" } as const) : ({ type: "idle" } as const)
+    }
+
+    return {
+      provider: providers.ready()
+        ? { all: providers.all(), default: providers.default(), connected: providers.connected().map((item) => item.id) }
+        : undefined,
+      session: sessions,
+      session_status,
+      session_diff: {},
+    }
+  })
 
   return (
     <LocalProvider>

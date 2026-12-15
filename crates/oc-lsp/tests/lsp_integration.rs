@@ -487,3 +487,116 @@ async fn idle_clients_are_swept() {
     );
     assert!(client.is_exited(), "swept child must be reaped");
 }
+
+#[test]
+fn rpc_closed_duplicates_as_rpc_closed_not_invalid_params() {
+    let dup = LspError::Rpc(oc_lsp::RpcError::Closed).duplicate();
+    assert!(
+        matches!(dup, LspError::Rpc(oc_lsp::RpcError::Closed)),
+        "expected RpcError::Closed, got {dup:?}"
+    );
+}
+
+#[tokio::test]
+async fn diagnostics_report_distinguishes_unbacked_files_from_clean_ready_files() {
+    let fixture = Fixture::new("normal");
+    let supervisor = fixture.supervisor();
+
+    let unknown = fixture.root.join("notes.unknown");
+    std::fs::write(&unknown, "hello").unwrap();
+    let missing = supervisor.diagnostics_report(&unknown).await;
+    assert_eq!(missing.server_state, "not_configured");
+    assert_eq!(missing.diagnostics, json!([]));
+    assert!(
+        missing
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("Do NOT treat []"))
+    );
+
+    let ready = supervisor.diagnostics_report(&fixture.file).await;
+    assert_eq!(ready.server_state, "ready");
+    assert!(ready.note.is_none());
+    supervisor.shutdown_all().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deno_builtin_requires_deno_json_before_shadowing_typescript() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let bin_dir = root.join("node_modules/.bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::os::unix::fs::symlink(FAKE_LSP, bin_dir.join("deno")).unwrap();
+    std::os::unix::fs::symlink(FAKE_LSP, bin_dir.join("typescript-language-server")).unwrap();
+
+    let ts_file = root.join("app.ts");
+    std::fs::write(&ts_file, "export const x = 1;\n").unwrap();
+    std::fs::write(root.join("package.json"), "{}").unwrap();
+
+    let mut config = LspConfig::from_config(&json!({"lsp": true, "lsp_install": false}));
+    for srv in &mut config.servers {
+        if srv.id == "deno" || srv.id == "typescript" {
+            srv.env.insert("FAKE_LSP_MODE".into(), "normal".into());
+        }
+    }
+
+    let sup_node = LspSupervisor::with_options(config.clone(), &root, Fixture::options());
+    let _client = sup_node
+        .client_for_file(&ts_file)
+        .await
+        .expect("typescript selected");
+    let statuses = sup_node.statuses().await;
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].id, "typescript");
+    sup_node.shutdown_all().await;
+
+    std::fs::write(root.join("deno.json"), "{}").unwrap();
+    let sup_deno = LspSupervisor::with_options(config, &root, Fixture::options());
+    let _client = sup_deno
+        .client_for_file(&ts_file)
+        .await
+        .expect("deno selected with manifest");
+    let statuses = sup_deno.statuses().await;
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].id, "deno");
+    sup_deno.shutdown_all().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repeated_post_init_crashes_trigger_backoff() {
+    let fixture = Fixture::new("normal");
+    let supervisor = fixture.supervisor();
+
+    let first = supervisor.client_for_file(&fixture.file).await.unwrap();
+    let pid1 = first.pid().expect("live lsp child pid");
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid1.to_string()])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !first.is_exited() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(first.is_exited());
+
+    // First unexpected exit recovers once immediately.
+    let second = supervisor.client_for_file(&fixture.file).await.unwrap();
+    let pid2 = second.pid().expect("live lsp child pid");
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid2.to_string()])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !second.is_exited() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(second.is_exited());
+
+    // Second rapid post-init crash enters backoff.
+    let err = supervisor.client_for_file(&fixture.file).await.unwrap_err();
+    assert!(
+        matches!(err, LspError::Backoff { failures: 2, .. }),
+        "{err:?}"
+    );
+    supervisor.shutdown_all().await;
+}

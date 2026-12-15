@@ -35,6 +35,7 @@ if args and args[0] == "usage":
     sys.exit(0)
 
 selected_model = "gemini-2.5-pro"
+session_seq = 0
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -84,10 +85,11 @@ for line in sys.stdin:
             }
         })
     elif method == "session/new" and mid is not None:
+        session_seq += 1
         send({
             "jsonrpc": "2.0",
             "id": mid,
-            "result": {"sessionId": "sess_chat_1", "configOptions": default_options()}
+            "result": {"sessionId": f"sess_chat_{session_seq}", "configOptions": default_options()}
         })
     elif method == "session/set_config_option" and mid is not None:
         if params.get("configId") == "model" and isinstance(params.get("value"), str):
@@ -1244,9 +1246,60 @@ async fn verify_chat_turn_delegation(app: &Router) {
         updated_ses["data"]["metadata"]["acpSessionID"],
         "sess_chat_1"
     );
+    let sig1 = updated_ses["data"]["metadata"]["acpPolicySignature"]
+        .as_str()
+        .expect("acpPolicySignature recorded");
+    assert!(
+        sig1.contains("agent=engineer") && sig1.contains("complex=false"),
+        "unexpected initial acpPolicySignature: {sig1}"
+    );
     assert_eq!(
         updated_ses["data"]["title"],
         "Inspect Cargo workspace with Hydrogen"
+    );
+    verify_policy_signature_reset(app, &sid).await;
+}
+
+async fn verify_policy_signature_reset(app: &Router, sid: &str) {
+    // Changing SessionFlags (complex level 2) updates acpPolicySignature and opens a fresh ACP session.
+    let (st, fl) = call(
+        app,
+        Method::PUT,
+        &format!("/api/session/{sid}/flags"),
+        Some(json!({ "complex": { "enabled": true, "level": 2 } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{fl:?}");
+
+    let (st, pr2) = call(
+        app,
+        Method::POST,
+        &format!("/api/session/{sid}/prompt"),
+        Some(json!({ "text": "Coordinate under complex level 2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pr2:?}");
+    let (st, w2) = call(
+        app,
+        Method::POST,
+        &format!("/api/experimental/session/{sid}/wait?timeout=10"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{w2:?}");
+
+    let (st, updated_ses2) = call(app, Method::GET, &format!("/api/session/{sid}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        updated_ses2["data"]["metadata"]["acpSessionID"],
+        "sess_chat_2"
+    );
+    let sig2 = updated_ses2["data"]["metadata"]["acpPolicySignature"]
+        .as_str()
+        .expect("updated acpPolicySignature recorded");
+    assert!(
+        sig2.contains("complex=true:2") && sig2.contains("restrict=true"),
+        "unexpected complex acpPolicySignature: {sig2}"
     );
 }
 

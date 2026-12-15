@@ -20,7 +20,18 @@ use super::{McpCallError, McpToolOutput};
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 
 /// Environment variables passed through to `ripwire --mcp`, matching CLI execution.
-const ALLOWED_ENV_VARS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+const ALLOWED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "NO_COLOR",
+];
 
 #[derive(Debug)]
 pub(super) struct McpDaemon {
@@ -60,6 +71,14 @@ impl McpDaemon {
             .kill_on_drop(true);
         for key in ALLOWED_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        for (key, val) in std::env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(|name| name.starts_with("RIPWIRE_"))
+            {
                 cmd.env(key, val);
             }
         }

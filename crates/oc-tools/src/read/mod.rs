@@ -85,7 +85,12 @@ impl Tool for ReadTool {
         let metadata = match fs::metadata(&absolute) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(ToolError::new(format!("File not found: {path}")));
+                return Err(ToolError::new(util::missing_path_message(
+                    Some(&ctx.directory),
+                    &absolute,
+                    &path,
+                    "File not found",
+                )));
             }
             Err(error) => {
                 return Err(ToolError::new(format!("Unable to read {path}: {error}")));
@@ -209,8 +214,8 @@ impl Tool for ReadTool {
             size += line_size;
         }
 
+        let total = lines.len();
         if selected.is_empty() && start != 1 {
-            let total = lines.len();
             return Err(ToolError::new(format!(
                 "Offset {start} is out of range for this file ({total} {})",
                 if total == 1 { "line" } else { "lines" }
@@ -223,7 +228,7 @@ impl Tool for ReadTool {
         } else {
             let _ = write!(
                 output,
-                "Read file {path}, lines {start}-{}",
+                "Read file {path}, lines {start}-{} of {total}",
                 start + selected.len() - 1
             );
             for (index, line) in selected.iter().enumerate() {
@@ -240,7 +245,7 @@ impl Tool for ReadTool {
         Ok(ToolResult::new(
             Some(output),
             None,
-            Some(json!({"truncated": next.is_some()})),
+            Some(json!({"truncated": next.is_some(), "lines": total})),
         ))
     }
 }
@@ -367,8 +372,15 @@ fn list_directory(
             }
         })
         .min(cap);
+    let total = entries.len();
     let selected: Vec<&(String, bool)> = entries.iter().skip(start - 1).take(requested).collect();
-    let truncated = start - 1 + selected.len() < entries.len();
+    if selected.is_empty() && start != 1 {
+        return Err(ToolError::new(format!(
+            "Offset {start} is out of range for this directory ({total} {})",
+            if total == 1 { "entry" } else { "entries" }
+        )));
+    }
+    let truncated = start - 1 + selected.len() < total;
 
     let mut output = String::new();
     if selected.is_empty() {
@@ -387,7 +399,9 @@ fn list_directory(
     if truncated {
         let _ = write!(
             output,
-            "\n[Output truncated. Continue reading with offset: {}]",
+            "\n[Output truncated (showing {}-{} of {total}). Continue reading with offset: {}]",
+            start,
+            start + selected.len() - 1,
             start + selected.len()
         );
     }
@@ -395,6 +409,6 @@ fn list_directory(
     Ok(ToolResult::new(
         Some(output),
         None,
-        Some(json!({"truncated": truncated})),
+        Some(json!({"truncated": truncated, "total": total})),
     ))
 }

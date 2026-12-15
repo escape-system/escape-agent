@@ -107,10 +107,69 @@ pub(super) fn is_auto_allowed(
     {
         return false;
     }
-    runtime.effect(&turn.agent_id, &turn.session_rules, &action, &resource) == ConfigEffect::Allow
+    runtime.action_effect(turn, &action, &resource) == ConfigEffect::Allow
+}
+
+fn stricter_effect(left: ConfigEffect, right: ConfigEffect) -> ConfigEffect {
+    match (left, right) {
+        (ConfigEffect::Deny, _) | (_, ConfigEffect::Deny) => ConfigEffect::Deny,
+        (ConfigEffect::Ask, _) | (_, ConfigEffect::Ask) => ConfigEffect::Ask,
+        _ => ConfigEffect::Allow,
+    }
 }
 
 impl Runtime {
+    pub(super) fn action_effect(
+        &self,
+        turn: &ResolvedTurn,
+        action: &str,
+        resource: &str,
+    ) -> ConfigEffect {
+        let mut effect = self.effect(&turn.agent_id, &turn.session_rules, action, resource);
+        if action != "shell" {
+            return effect;
+        }
+        for segment in crate::turn::verify::split_shell_segments(resource) {
+            let trimmed = segment.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            effect = stricter_effect(
+                effect,
+                self.effect(&turn.agent_id, &turn.session_rules, "shell", trimmed),
+            );
+            let tokens = crate::turn::verify::tokenize_shell(trimmed);
+            let start = crate::turn::verify::strip_command_wrappers(&tokens);
+            if start < tokens.len() {
+                let tail = &tokens[start..];
+                if start > 0 {
+                    let unwrapped = tail.join(" ");
+                    effect = stricter_effect(
+                        effect,
+                        self.effect(&turn.agent_id, &turn.session_rules, "shell", &unwrapped),
+                    );
+                }
+                if let Some(bin) = Path::new(&tail[0]).file_name().and_then(|n| n.to_str())
+                    && bin != tail[0]
+                {
+                    let mut normalized = Vec::with_capacity(tail.len());
+                    normalized.push(bin.to_owned());
+                    normalized.extend(tail[1..].iter().cloned());
+                    effect = stricter_effect(
+                        effect,
+                        self.effect(
+                            &turn.agent_id,
+                            &turn.session_rules,
+                            "shell",
+                            &normalized.join(" "),
+                        ),
+                    );
+                }
+            }
+        }
+        effect
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn authorize(
         &self,
@@ -122,12 +181,21 @@ impl Runtime {
         resource: &str,
         cancel: &Arc<CancelToken>,
     ) -> Result<(), AuthFailure> {
-        match self.effect(&turn.agent_id, &turn.session_rules, action, resource) {
+        match self.action_effect(turn, action, resource) {
             ConfigEffect::Allow => Ok(()),
-            ConfigEffect::Deny => Err(AuthFailure::Denied(StructuredError::new(
-                "PermissionDeniedError",
-                format!("Permission denied for {action} on {resource}."),
-            ))),
+            ConfigEffect::Deny => {
+                let hint = if action == "shell"
+                    && matches!(turn.agent_id.as_str(), "explore" | "heavy")
+                {
+                    " Use structured tools (`read`, `glob`, `grep`, `code_map`) instead of shell file/search commands."
+                } else {
+                    ""
+                };
+                Err(AuthFailure::Denied(StructuredError::new(
+                    "PermissionDeniedError",
+                    format!("Permission denied for {action} on {resource}.{hint}"),
+                )))
+            }
             ConfigEffect::Ask => {
                 let ask = PermissionAsk {
                     session_id: turn.info.id.to_string(),
@@ -163,7 +231,7 @@ impl Runtime {
     }
 }
 
-/// Maps a runtime tool name to the coarse permission rule category (`edit`, `subagent`, `read`, `lane`, ...).
+/// Maps a runtime tool name to the coarse permission rule category (`edit`, `subagent`, `read`, `job`, ...).
 #[must_use]
 pub fn tool_action(name: &str) -> &str {
     match name {
@@ -176,7 +244,7 @@ pub fn tool_action(name: &str) -> &str {
         "box_list" | "box_read" | "box_search" => "box:read",
         "box_write" | "box_edit" | "box_meta" | "box_delete" => "box:write",
         "compact_context" => "compaction",
-        "lane" => "lane",
+        "job" | "lane" => "job",
         other => other,
     }
 }
@@ -236,14 +304,21 @@ pub(super) fn permission_target(
             let id = input.get("id").and_then(Value::as_str).unwrap_or("*");
             (action, id.to_owned(), None)
         }
-        "lane" => {
-            if input.get("action").and_then(Value::as_str) == Some("queue") {
-                let command = input.get("command").and_then(Value::as_str).unwrap_or("*");
+        "job" | "lane" => {
+            if let Some(command) = input
+                .get("command")
+                .and_then(Value::as_str)
+                .filter(|c| !c.trim().is_empty())
+                && matches!(
+                    input.get("action").and_then(Value::as_str),
+                    Some("queue" | "schedule" | "merge")
+                )
+            {
                 ("shell".to_owned(), command.to_owned(), None)
             } else {
                 let resource = input
                     .get("lane")
-                    .or_else(|| input.get("command"))
+                    .or_else(|| input.get("action"))
                     .and_then(Value::as_str)
                     .unwrap_or("*");
                 (action, resource.to_owned(), None)

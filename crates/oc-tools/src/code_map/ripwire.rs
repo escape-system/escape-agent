@@ -324,15 +324,54 @@ pub(super) async fn run_ripwire(
     query: &str,
     max_tokens: usize,
     limit: usize,
+    scip_path: Option<&Path>,
 ) -> Result<RipwireOutput, RipwireFailure> {
     let invocation = RipwireInvocation::new(target, query, max_tokens, limit);
-    run_ripwire_args(binary, &invocation.args).await
+    let mut args = invocation.args;
+    if let Some(scip) = scip_path {
+        args.push(format!("--scip={}", scip.display()));
+    }
+    run_ripwire_args(binary, &args).await
+}
+
+/// Run `ripwire` CLI map with explicit `--rank-by`, optional `--in=REL`, and optional `--scip`.
+pub(super) async fn run_ripwire_rank_by_cli(
+    binary: &Path,
+    root: &Path,
+    rank_mode: &str,
+    rel_scope: Option<&str>,
+    max_tokens: usize,
+    limit: usize,
+    scip_path: Option<&Path>,
+) -> Result<RipwireOutput, RipwireFailure> {
+    let mut args = vec![
+        root.to_string_lossy().into_owned(),
+        format!("--rank-by={rank_mode}"),
+        format!("--max-tokens={max_tokens}"),
+        format!("--top-k={limit}"),
+    ];
+    if let Some(scope) = rel_scope {
+        args.push(format!("--in={scope}"));
+    }
+    if let Some(scip) = scip_path {
+        args.push(format!("--scip={}", scip.display()));
+    }
+    run_ripwire_args(binary, &args).await
 }
 
 /// Run `ripwire` with explicit CLI arguments under [`configured_ripwire_timeout`].
 pub(super) async fn run_ripwire_args<S: AsRef<OsStr>>(
     binary: &Path,
     args: &[S],
+) -> Result<RipwireOutput, RipwireFailure> {
+    run_ripwire_args_with_allowed_exit(binary, args, &[]).await
+}
+
+/// Variant of [`run_ripwire_args`] accepting non-zero informational exit codes (e.g. `--test-gate` exit 4).
+pub(super) async fn run_ripwire_args_with_allowed_exit<S: AsRef<OsStr>>(
+    binary: &Path,
+    args: &[S],
+    allowed_exit_codes: &[i32],
 ) -> Result<RipwireOutput, RipwireFailure> {
     let timeout = configured_ripwire_timeout();
 
@@ -379,7 +418,10 @@ pub(super) async fn run_ripwire_args<S: AsRef<OsStr>>(
 
     let stdout = join_reader(stdout_task).await;
     let stderr = join_reader(stderr_task).await;
-    if status.success() {
+    let allowed_nonzero = status
+        .code()
+        .is_some_and(|code| allowed_exit_codes.contains(&code));
+    if status.success() || allowed_nonzero {
         Ok(RipwireOutput {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr,

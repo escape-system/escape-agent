@@ -46,7 +46,7 @@ design is documented first; code follows the docs.
 | `oc-observer` | 4 | expectations, observer, goals, repair |
 | `oc-memory` | 4 | SQLite+FTS memory, scribe |
 | `oc-subagents` | 4 | session-tree policy: spawn limits, sibling messages, model resolution |
-| `oc-lanes` | 4 | build-lane classifier, priority queues, semaphore concurrency |
+| `oc-jobs` | 4 | job conveyor belt: classifier, timers/cron/deps, merge/split/hold, self-restart, semaphore concurrency |
 | `oc-server` | 1 | axum routes, SSE, auth, static |
 | `oc-cli` | 1 | `opencode serve`, service registration |
 | `oc-pty` | 3 | upstream `process-daemon` port |
@@ -68,16 +68,15 @@ as a peer of the calling session (`parent_id = caller.parent_id`, `depth = calle
 directly onto that main session (`parent_id = peerID`, `metadata.coordinatorID = organizer.id`)
 while mediating completions/retries/`roster` and reporting back to `peerID`, assigns
 healthy keys and verified models, awaits batches cleanly via `roster(wait_all=true)`, and
-delegates builds/tests without holding direct `shell`/edit tools), `builder` (subagent — dedicated compile, lint, check, test,
-and benchmark runner serialized via workspace `lane`/shell, read-only on source files,
-never edits code), `heavy` (subagent — whole-file reader with 120 step budget and untruncated `read` default, gated by `flags.heavy.enabled`), plus the hidden system agents `compaction`, `title`, `summary`.
+delegates builds/tests without holding direct `shell`/edit tools), `foreman` (subagent — persistent `role: "coordinator"` LLM conveyor manager that supervises the `job` belt: inspects queue depth, holds/releases, merges duplicate jobs, splits complex/failing pipelines, schedules timers/deps, executes serialized CI gates via `job`/shell, coordinates safe self-restarts, and never edits source files), `heavy` (subagent — whole-file reader with 120 step budget and untruncated `read` default, gated by `flags.heavy.enabled`), plus the hidden system agents `compaction`, `title`, `summary`.
 
-Execution flags (`SessionFlags` via `GET`/`PUT /api/session/{sid}/flags` and `/complex`, `/basic`, `/heavy` slash commands): `flags.complex.{enabled, level: 0..=4, maxDepth?}` controls graded tree depth (`maxDepth = level + 1`) and Level ≥ 2 strict root tool delegation (disabling `read`/`write`/`edit`/`patch`/`symbol_edit`/`glob`/`grep`/`code_map`/`shell`/`lane` on the root primary session so it opens `organizer`), while `flags.heavy.{enabled, primary}` toggles `heavy` subagent spawning and promotes primary sessions to whole-file untruncated `read` mode when direct tools are active (`Basic` or `Complex Level 1`, and hinting `organizer` to dispatch `heavy` workers under Complex Level ≥ 2).
+Execution flags (`SessionFlags` via `GET`/`PUT /api/session/{sid}/flags` and `/complex`, `/basic`, `/heavy` slash commands): `flags.complex.{enabled, level: 0..=4, maxDepth?}` controls graded tree depth (`maxDepth = level + 1`) and Level ≥ 2 strict root tool delegation (disabling `read`/`write`/`edit`/`patch`/`symbol_edit`/`glob`/`grep`/`code_map`/`shell`/`job`/`lane` on the root primary session so it opens `organizer`), while `flags.heavy.{enabled, primary}` toggles `heavy` subagent spawning and promotes primary sessions to whole-file untruncated `read` mode when direct tools are active (`Basic` or `Complex Level 1`, and hinting `organizer` to dispatch `heavy` workers under Complex Level ≥ 2).
 
 Legacy ids are aliases, normalized at config load and wherever a stored or
 requested agent id is resolved (session rows, spawn targets, observer):
-`build` → `engineer`, `plan` → `architect`, `reviewer` → `review`. `steward` is a
-project template, never a builtin.
+`build` → `engineer`, `plan` → `architect`, `reviewer` → `review`,
+`builder` → `foreman`. Custom project agent templates (for example `.opencode/agent/*.md`)
+always remain optional non-builtin extensions.
 
 Model policy: `models.chain` / `models.chains.<agent>` and `models.fallback` are kept in configuration and `PUT /api/config/models` for compatibility with the Models control-plane UI, while **automatic model fallback is disabled**: turns and compaction execute only their resolved model (same-model multi-key rotation via `KeyPool` stays active, including balanced healthy-key selection for subagents), and subagent spawns never advance across `models.chain` or silently override an explicit `model:` argument (`organizer` is a dedicated coordinator role whose configured model selection resolves `agent.organizer.model` -> `subagents.agents.organizer.model` -> `models.chains.organizer[0]` -> `subagents.default_model` -> parent model without fallback hops). Chat-picker visibility is `!models.hidden[ref] && providerConnected`; the chain and `models.favorites` only reorder picker rows. `PUT /api/config/models` applies to the next spawn/turn without a restart; only an external edit of the config file needs one.
 

@@ -267,7 +267,7 @@ async fn key_health_filters_to_selectable_models_and_keeps_notes_and_favorites()
     let raw = request_tool_result(&requests[1], 0);
     assert!(!raw.contains('\n'), "compact JSON expected: {raw}");
     let kh: Value = serde_json::from_str(&raw).expect("parse json");
-    assert_eq!(kh["agentModels"]["builder"], "test/beta");
+    assert_eq!(kh["agentModels"]["foreman"], "test/beta");
 
     let providers = kh["providers"].as_array().expect("providers");
     let refs_of = |pid: &str| -> Vec<String> {
@@ -785,12 +785,18 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
     .await
     .expect("default talk routes to coordinator");
     let org_inbox = harness.store.list_inbox(&org_id).await.expect("org inbox");
+    let org_msgs_after_talk = session_messages(&harness.store, &org_id).await;
     assert!(
         org_inbox
             .iter()
             .any(|row| row.pointer("/payload/text").and_then(Value::as_str)
-                == Some("progress to leader")),
-        "omitted `to` on coordinated worker delivered to organizer: {org_inbox:?}"
+                == Some("progress to leader"))
+            || org_msgs_after_talk.iter().any(|msg| {
+                msg.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("progress to leader"))
+            }),
+        "omitted `to` on coordinated worker delivered to organizer: inbox={org_inbox:?} msgs={org_msgs_after_talk:?}"
     );
     let direct_root_err = talk
         .execute(
@@ -876,11 +882,16 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         .list_inbox(&harness.session)
         .await
         .expect("root inbox");
+    let root_msgs_after_talk = session_messages(&harness.store, &harness.session).await;
     assert!(
         root_inbox.iter().any(|row| {
             row.pointer("/payload/text").and_then(Value::as_str) == Some("synthesis ready")
+        }) || root_msgs_after_talk.iter().any(|msg| {
+            msg.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.contains("synthesis ready"))
         }),
-        "organizer talk delivered to main session: {root_inbox:?}"
+        "organizer talk delivered to main session: inbox={root_inbox:?} msgs={root_msgs_after_talk:?}"
     );
 
     let root_digest_org = digest
@@ -910,7 +921,7 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         .expect("org idle wave 2");
 
     // 6. Verify organizer & builder permission matrices through ConfigService.
-    for action in ["shell", "bash", "glob", "grep", "edit", "write", "patch"] {
+    for action in ["shell", "bash", "edit", "write", "patch"] {
         assert_eq!(
             harness
                 .config
@@ -920,18 +931,28 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
             "organizer must deny {action}"
         );
     }
-    for action in ["edit", "write", "patch", "subagent"] {
+    for action in ["read", "glob", "grep", "code_map"] {
+        assert_eq!(
+            harness
+                .config
+                .config
+                .evaluate(Some("organizer"), action, "*"),
+            oc_config::Effect::Allow,
+            "organizer keeps read-only {action}"
+        );
+    }
+    for action in ["edit", "write", "patch", "question"] {
         assert_eq!(
             harness.config.config.evaluate(Some("builder"), action, "*"),
             oc_config::Effect::Deny,
-            "builder must deny {action}"
+            "builder->foreman must deny {action}"
         );
     }
-    for action in ["shell", "lane", "read"] {
+    for action in ["shell", "job", "read", "subagent"] {
         assert_eq!(
             harness.config.config.evaluate(Some("builder"), action, "*"),
             oc_config::Effect::Allow,
-            "builder must allow {action}"
+            "builder->foreman must allow {action}"
         );
     }
 
@@ -1146,17 +1167,17 @@ async fn organizer_peer_keeps_tools_and_coordinator_prompt_in_complex_mode_and_r
 async fn organizer_denies_lane_queue_while_allowing_lane_status() {
     #[derive(Debug)]
     struct DummyEvents;
-    impl oc_lanes::LaneEvents for DummyEvents {
-        fn changed(&self, _ticket: &oc_lanes::Ticket) {}
+    impl oc_jobs::JobEvents for DummyEvents {
+        fn changed(&self, _job: &oc_jobs::Job) {}
     }
     #[derive(Debug)]
     struct DummyRunner;
-    impl oc_lanes::LaneRunner for DummyRunner {
+    impl oc_jobs::JobRunner for DummyRunner {
         fn run<'a>(
             &'a self,
-            _ticket: &'a oc_lanes::Ticket,
-        ) -> oc_lanes::BoxFuture<'a, oc_lanes::RunnerResult> {
-            Box::pin(async { oc_lanes::RunnerResult::success() })
+            _job: &'a oc_jobs::Job,
+        ) -> oc_jobs::BoxFuture<'a, oc_jobs::RunnerResult> {
+            Box::pin(async { oc_jobs::RunnerResult::success() })
         }
     }
 
@@ -1168,13 +1189,13 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
                 json!({
                     "agent": "organizer",
                     "description": "coord",
-                    "prompt": "test lane permission",
+                    "prompt": "test job permission",
                     "background": false,
                     "expectation": expectation(),
                 }),
             ),
             named_tool_script(
-                "lane",
+                "job",
                 "call_org_queue",
                 json!({
                     "action": "queue",
@@ -1183,7 +1204,7 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
                 }),
             ),
             named_tool_script(
-                "lane",
+                "job",
                 "call_org_status",
                 json!({
                     "action": "status",
@@ -1198,13 +1219,13 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
         None,
     )
     .await;
-    let lanes = Arc::new(oc_lanes::LaneService::new(
-        oc_lanes::LaneConfig::default(),
+    let jobs = Arc::new(oc_jobs::JobService::new(
+        oc_jobs::JobConfig::default(),
         Arc::new(DummyRunner),
         Arc::new(DummyEvents),
-        Arc::new(oc_lanes::SystemClock),
+        Arc::new(oc_jobs::SystemClock),
     ));
-    let runtime = harness.restart().with_lanes(lanes);
+    let runtime = harness.restart().with_jobs(jobs);
     runtime.start().await.expect("start");
     harness.enqueue("spawn organizer").await;
     runtime.notify(&harness.session).await.expect("notify root");
@@ -1500,4 +1521,557 @@ async fn parent_interrupt_also_interrupts_peer_coordinator_session() {
         .wait_idle(&org_id, IDLE_WAIT)
         .await
         .expect("peer coordinator settled after parent interrupt");
+}
+
+#[tokio::test]
+async fn talk_to_coordinator_wakes_caller_when_coordinator_stops_without_talk() {
+    let harness = Harness::new(
+        vec![
+            text_script("wave 1 done"),
+            text_script("root saw wave 1"),
+            text_script("wave 2 synthesis"),
+            text_script("root resumed after wave 2"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+    let spawn = subagent_tool(&harness, "subagent");
+    let talk = subagent_tool(&harness, "talk");
+
+    let spawned = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "coord wave 1",
+                "prompt": "run wave 1",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn organizer");
+    let org_id = spawned.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+
+    harness
+        .wait_for_events("session.execution.succeeded", 2)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after wave 1");
+
+    // Wave 2 triggered via `talk` instead of `subagent(sessionID=...)`: when
+    // organizer finishes with final text and never calls `talk` back, the
+    // talk-reply watcher must still deliver the synthesis and wake root.
+    talk.execute(
+        &tool_context(&harness, &harness.session),
+        json!({
+            "to": org_id,
+            "kind": "question",
+            "text": "run wave 2",
+        }),
+    )
+    .await
+    .expect("talk wave 2 to organizer");
+
+    harness
+        .wait_for_events("session.execution.succeeded", 4)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after wave 2 delivery");
+
+    let root_msgs = session_messages(&harness.store, &harness.session).await;
+    let wave2_deliveries: Vec<&Value> = root_msgs
+        .iter()
+        .filter(|m| {
+            m.get("type").and_then(Value::as_str) == Some("synthetic")
+                && m.pointer("/metadata/source").and_then(Value::as_str) == Some("subagent")
+                && m.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("wave 2 synthesis"))
+        })
+        .collect();
+    assert_eq!(
+        wave2_deliveries.len(),
+        1,
+        "expected watcher to deliver wave 2 synthesis once: {root_msgs:?}"
+    );
+}
+
+#[tokio::test]
+async fn talk_to_coordinator_does_not_double_deliver_when_coordinator_talks_back() {
+    let harness = Harness::new(
+        vec![
+            text_script("wave 1 done"),
+            text_script("root saw wave 1"),
+            named_tool_script(
+                "talk",
+                "call_org_reply",
+                json!({"kind": "answer", "text": "explicit wave 2 reply"}),
+            ),
+            text_script("wave 2 silent tail"),
+            text_script("root saw explicit reply"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+    let spawn = subagent_tool(&harness, "subagent");
+    let talk = subagent_tool(&harness, "talk");
+
+    let spawned = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "coord wave 1",
+                "prompt": "run wave 1",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn organizer");
+    let org_id = spawned.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+
+    harness
+        .wait_for_events("session.execution.succeeded", 2)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after wave 1");
+
+    talk.execute(
+        &tool_context(&harness, &harness.session),
+        json!({
+            "to": org_id,
+            "kind": "question",
+            "text": "run wave 2",
+        }),
+    )
+    .await
+    .expect("talk wave 2 to organizer");
+
+    harness
+        .wait_for_events("session.execution.succeeded", 4)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after explicit reply");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let root_msgs = session_messages(&harness.store, &harness.session).await;
+    assert!(
+        root_msgs.iter().any(|m| {
+            m.pointer("/metadata/source").and_then(Value::as_str) == Some("peer")
+                && m.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t == "explicit wave 2 reply")
+        }),
+        "expected explicit talk reply on root: {root_msgs:?}"
+    );
+    let subagent_deliveries = root_msgs
+        .iter()
+        .filter(|m| m.pointer("/metadata/source").and_then(Value::as_str) == Some("subagent"))
+        .count();
+    assert_eq!(
+        subagent_deliveries, 1,
+        "watcher must skip duplicate wave 2 envelope when organizer already replied via talk: {root_msgs:?}"
+    );
+}
+
+#[tokio::test]
+async fn subagent_accepts_omitted_description_with_fallback() {
+    let harness = Harness::new(
+        vec![
+            text_script("first ok"),
+            text_script("root ok 1"),
+            text_script("continued ok"),
+            text_script("root ok 2"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+    let spawn = subagent_tool(&harness, "subagent");
+
+    let created = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "prompt": "Inspect codebase structure cleanly",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("subagent without description succeeds");
+    let org_id = created.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+    harness
+        .wait_for_events("session.execution.succeeded", 2)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after first wave");
+
+    spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "sessionID": org_id,
+                "prompt": "Second verification pass",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("subagent continuation without description succeeds");
+    harness
+        .wait_for_events("session.execution.succeeded", 4)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after second wave");
+}
+
+#[tokio::test]
+async fn talk_defaults_omitted_kind_and_accepts_message_alias() {
+    let harness = Harness::new(
+        vec![
+            text_script("first ok"),
+            text_script("root ok 1"),
+            text_script("note 1 ack"),
+            text_script("root note 1 ack"),
+            text_script("note 2 ack"),
+            text_script("root note 2 ack"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+    let spawn = subagent_tool(&harness, "subagent");
+    let talk = subagent_tool(&harness, "talk");
+
+    let created = spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "coord",
+                "prompt": "Start coordinator",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn organizer");
+    let org_id = created.metadata.expect("meta")["sessionID"]
+        .as_str()
+        .expect("org id")
+        .to_owned();
+    harness
+        .wait_for_events("session.execution.succeeded", 2)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle");
+
+    let note1 = talk
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "to": org_id,
+                "message": "ping without kind or text key",
+            }),
+        )
+        .await
+        .expect("talk defaults omitted kind and accepts message alias");
+    assert_eq!(
+        note1.output.as_deref(),
+        Some(format!("note delivered to {org_id}").as_str())
+    );
+    harness
+        .wait_for_events("session.execution.succeeded", 4)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after note 1");
+
+    let note2 = talk
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "to": org_id,
+                "kind": "message",
+                "text": "kind=message alias",
+            }),
+        )
+        .await
+        .expect("talk normalizes kind=message to note");
+    assert_eq!(
+        note2.output.as_deref(),
+        Some(format!("note delivered to {org_id}").as_str())
+    );
+    harness
+        .wait_for_events("session.execution.succeeded", 6)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle after note 2");
+}
+
+#[tokio::test]
+async fn depth_zero_peer_organizer_does_not_receive_project_boxes() {
+    let harness = Harness::new(
+        vec![
+            text_script("organizer peer turn ok"),
+            text_script("root received peer result"),
+        ],
+        Arc::new(AllowAll),
+        json!({
+            "project_boxes": { "enabled": true },
+            "subagents": { "background_default": true }
+        }),
+        None,
+    )
+    .await;
+    let project_id = harness
+        .store
+        .get_session(&harness.session)
+        .await
+        .expect("root session")
+        .and_then(|s| s["projectID"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "prj_runtime_test".to_owned());
+    harness
+        .store
+        .write_box_scoped(
+            oc_store::WriteBox {
+                project_id: Some(project_id),
+                scope: Some("project".to_owned()),
+                key: "architecture-note".to_owned(),
+                description: Some("Shared invariant".to_owned()),
+                content: "important".to_owned(),
+                ..oc_store::WriteBox::default()
+            },
+            false,
+        )
+        .await
+        .expect("seed project box");
+
+    let spawn = subagent_tool(&harness, "subagent");
+    spawn
+        .execute(
+            &tool_context(&harness, &harness.session),
+            json!({
+                "agent": "organizer",
+                "description": "peer organizer check",
+                "prompt": "Report status",
+                "background": true,
+            }),
+        )
+        .await
+        .expect("spawn organizer");
+    harness
+        .wait_for_events("session.execution.succeeded", 2)
+        .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("root idle");
+
+    let reqs = harness.model.requests();
+    assert!(!reqs.is_empty());
+    let org_system = reqs[0].system.join("\n");
+    assert!(
+        !org_system.contains("architecture-note"),
+        "peer organizer must not receive root oc/project-boxes: {org_system}"
+    );
+}
+
+struct CoordinatorAcpHarness {
+    tools: Arc<std::sync::OnceLock<(oc_runtime::Runtime, std::path::PathBuf)>>,
+    organizer_turns: std::sync::atomic::AtomicUsize,
+    prompts: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl oc_runtime::HarnessTurnHook for CoordinatorAcpHarness {
+    fn handles(&self, model: &oc_types::ModelRef) -> bool {
+        model.provider_id == "antigravity-acp"
+    }
+
+    fn resolve_model(
+        &self,
+        catalog: &oc_llm::Catalog,
+        _reference: &str,
+    ) -> Option<oc_llm::ResolvedModel> {
+        let client = oc_llm::SharedLlmClient::new(oc_llm::LlmClient::new().expect("llm client"));
+        let mut resolved = client.resolve_model(catalog, "test/alpha").ok()?;
+        "antigravity-acp".clone_into(&mut resolved.model.provider_id);
+        "gemini-2.5-pro".clone_into(&mut resolved.model.id);
+        "antigravity-acp".clone_into(&mut resolved.provider.id);
+        Some(resolved)
+    }
+
+    async fn run_turn(
+        &self,
+        request: oc_runtime::HarnessTurnRequest,
+        _cancel: oc_runtime::HarnessCancelToken,
+        events: tokio::sync::mpsc::UnboundedSender<oc_runtime::HarnessStreamEvent>,
+    ) -> oc_runtime::HarnessTurnOutcome {
+        self.prompts
+            .lock()
+            .expect("prompts")
+            .push((request.agent_id.clone(), request.prompt_text.clone()));
+
+        let text = if request.agent_id == "organizer" {
+            let turn = self
+                .organizer_turns
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if turn == 0 {
+                let (runtime, workdir) = self.tools.get().expect("runtime set").clone();
+                let spawn = SubagentTools::new(runtime)
+                    .registry()
+                    .get("subagent")
+                    .cloned()
+                    .expect("subagent tool");
+                let ctx = oc_tools::ToolContext {
+                    session_id: request.session_id.clone(),
+                    directory: workdir.clone(),
+                    cwd: workdir,
+                    cancel: None,
+                    whole_read: false,
+                };
+                spawn
+                    .execute(
+                        &ctx,
+                        json!({
+                            "agent": "general",
+                            "description": "acp worker task",
+                            "prompt": "Produce marker FACT_991",
+                            "background": true,
+                            "expectation": expectation(),
+                        }),
+                    )
+                    .await
+                    .expect("organizer spawns worker");
+                "Turn 1 dispatched worker; awaiting peer synthesis.".to_owned()
+            } else {
+                format!("Synthesis complete: {}", request.prompt_text)
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            "Worker result marker: FACT_991".to_owned()
+        };
+
+        let _ = events.send(oc_runtime::HarnessStreamEvent::TextDelta(text));
+        let _ = events.send(oc_runtime::HarnessStreamEvent::TextEnd(String::new()));
+        oc_runtime::HarnessTurnOutcome {
+            acp_session_id: Some(format!("acp_{}", request.session_id)),
+            interrupted: false,
+            finish: oc_types::message::FinishReason::Stop,
+            raw_finish: None,
+            error: None,
+            input_tokens: 100,
+            output_tokens: 40,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cost: 0.0,
+        }
+    }
+}
+
+#[tokio::test]
+async fn acp_coordinator_waits_for_worker_and_turn_two_synthesis_before_completing() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "subagent",
+                "call_org_acp",
+                json!({
+                    "agent": "organizer",
+                    "description": "coordinate acp workers",
+                    "prompt": "Delegate and synthesize FACT_991",
+                    "background": false,
+                    "expectation": expectation(),
+                }),
+            ),
+            text_script("root finished with synthesized answer"),
+        ],
+        Arc::new(AllowAll),
+        json!({
+            "subagents": {
+                "default_model": "antigravity-acp/gemini-2.5-pro",
+                "agents": {
+                    "organizer": { "model": "antigravity-acp/gemini-2.5-pro" }
+                }
+            }
+        }),
+        None,
+    )
+    .await;
+
+    let runtime_cell = Arc::new(std::sync::OnceLock::new());
+    let _ = runtime_cell.set((harness.runtime.clone(), harness.work.clone()));
+    let hook = Arc::new(CoordinatorAcpHarness {
+        tools: Arc::clone(&runtime_cell),
+        organizer_turns: std::sync::atomic::AtomicUsize::new(0),
+        prompts: std::sync::Mutex::new(Vec::new()),
+    });
+    harness
+        .runtime
+        .set_harness_turn_hook(Arc::clone(&hook) as _);
+
+    harness.prompt("Run organizer coordination").await;
+
+    let reqs = harness.model.requests();
+    let seen_prompts = hook.prompts.lock().expect("prompts").clone();
+    assert_eq!(
+        reqs.len(),
+        2,
+        "root should make spawn call then final step; seen_prompts={seen_prompts:?}"
+    );
+    let org_result = reqs[1]
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|p| match p {
+            oc_llm::ContentPart::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("subagent tool result to root");
+    assert!(
+        org_result.contains("Synthesis complete:") && org_result.contains("FACT_991"),
+        "wait_child must hold across Turn-1 organizer yield until Turn-2 synthesis delivers FACT_991: {org_result}\nseen_prompts={seen_prompts:?}"
+    );
 }

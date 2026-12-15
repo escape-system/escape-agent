@@ -9,6 +9,28 @@ use super::index::{
 use crate::{ToolContext, ToolError};
 use std::fmt::Write as _;
 
+const PACK_STOP_WORDS: &[&str] = &[
+    "a", "an", "all", "and", "are", "but", "by", "can", "check", "file", "files", "fix", "for",
+    "from", "how", "in", "into", "is", "it", "not", "of", "on", "or", "that", "the", "this", "to",
+    "use", "via", "was", "what", "when", "where", "why", "with",
+];
+
+fn pack_query_terms(task: &str) -> Vec<String> {
+    let mut terms: Vec<String> = task
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| t.len() >= 2 && !PACK_STOP_WORDS.contains(&t.as_str()))
+        .collect();
+    if terms.is_empty() {
+        terms = task
+            .split_whitespace()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+    }
+    terms
+}
+
 /// Native `pack_task`: budgeted focal signatures + 1-hop graph neighbors + compact bodies.
 pub(in crate::code_map) fn native_pack_task(
     ctx: &ToolContext,
@@ -20,11 +42,7 @@ pub(in crate::code_map) fn native_pack_task(
     let root = tree_root_for(ctx, target_path);
     with_index(ctx, &root, |ws| {
         let scope = relative_scope(&root, target_path);
-        let q_terms: Vec<String> = task
-            .split_whitespace()
-            .map(|t| t.trim().to_lowercase())
-            .filter(|t| !t.is_empty())
-            .collect();
+        let q_terms = pack_query_terms(task);
 
         let mut scored: Vec<(f32, usize)> = Vec::new();
         for sym in &ws.all_symbols {

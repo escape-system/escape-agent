@@ -580,6 +580,39 @@ async fn lsp_tool_adapters_expose_upstream_schemas() {
     let diagnostics = LspDiagnosticsTool::new(supervisor);
     assert_eq!(diagnostics.name(), "lsp_diagnostics");
     assert_eq!(diagnostics.schema()["required"], json!(["path"]));
+
+    // Unconfigured / missing-server diagnostics should include an explicit warning
+    // rather than silently returning bare `[]`.
+    let js_file = workspace.path().join("app.js");
+    std::fs::write(&js_file, "const dup = 1;\n").unwrap();
+    let diag_out = diagnostics
+        .execute(
+            &ToolContext {
+                session_id: "ses_lsp_missing".to_owned(),
+                directory: workspace.path().to_path_buf(),
+                cwd: workspace.path().to_path_buf(),
+                cancel: None,
+                whole_read: false,
+            },
+            json!({"path": "app.js"}),
+        )
+        .await
+        .expect("diagnostics tool succeeds with note");
+    assert!(
+        diag_out
+            .output
+            .as_deref()
+            .is_some_and(|t| t.contains("Note: No active LSP server")),
+        "{diag_out:?}"
+    );
+    let state_str = diag_out.metadata.unwrap()["serverState"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        state_str == "not_configured" || state_str == "binary_missing",
+        "{state_str}"
+    );
 }
 
 #[tokio::test]

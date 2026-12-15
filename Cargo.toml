@@ -10,7 +10,7 @@ members = [
     "crates/oc-tools",
     "crates/oc-observer",
     "crates/oc-subagents",
-    "crates/oc-lanes",
+    "crates/oc-jobs",
     "crates/oc-mcp",
     "crates/oc-lsp",
     "crates/oc-plugin",
@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"

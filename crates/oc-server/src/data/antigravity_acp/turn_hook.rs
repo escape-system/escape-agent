@@ -113,9 +113,11 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         let mut latest_usage = UsageAccumulator::default();
         let max_attempts = self.acp.list_profiles().len().clamp(2, 8);
 
+        let canonical_agent = oc_config::normalize_agent_id(&request.agent_id);
         let policy = AcpSessionPolicy {
             opencode_session_id: Some(request.session_id.clone()),
-            restrict_direct_tools: request.restricts_root_tools || request.agent_id == "organizer",
+            restrict_direct_tools: request.restricts_root_tools,
+            read_only_direct_tools: !request.restricts_root_tools && canonical_agent == "organizer",
             policy_key: Some(request.policy_signature.clone()),
         };
 
@@ -216,8 +218,12 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     existing_session_id = None;
                     continue;
                 }
+                let broken = fail.disposition == oc_antigravity::acp::SessionDisposition::Broken;
+                if broken {
+                    let _ = self.acp.close_session(&prompt_outcome.session_id).await;
+                }
                 return HarnessTurnOutcome {
-                    acp_session_id: Some(prompt_outcome.session_id),
+                    acp_session_id: (!broken).then_some(prompt_outcome.session_id),
                     interrupted: false,
                     finish: FinishReason::Error,
                     raw_finish: Some(prompt_outcome.stop_reason),

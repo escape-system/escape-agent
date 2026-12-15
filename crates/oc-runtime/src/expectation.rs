@@ -61,14 +61,18 @@ impl Expectation {
         // at least the tool's own maximum blocking duration plus grace, so a
         // wait the tool was explicitly allowed to perform never looks overdue.
         let (expect, why) = match tool {
-            "read" | "glob" | "grep" | "lsp" | "lsp_diagnostics" | "code_map" | "digest"
-            | "box_list" | "box_read" | "box_search" => {
+            "read" | "glob" | "grep" | "lsp" | "lsp_diagnostics" | "digest" | "box_list"
+            | "box_read" | "box_search" => {
                 (10, "inspect the workspace and return a compact result")
             }
+            "code_map" => (
+                30,
+                "inspect code structure via code_map and return a compact result",
+            ),
             // Blocking wait-class tools: `roster`'s `wait_seconds` is capped at
-            // MAX_ROSTER_WAIT_SECONDS = 300, so the derived window must cover it.
+            // MAX_ROSTER_WAIT_SECONDS = 900, so the derived window must cover it.
             "roster" => (
-                300,
+                900,
                 "wait for a running child to settle or a peer message before returning",
             ),
             "skill" | "skill_lint" => (10, "inspect a skill and return its content"),
@@ -78,7 +82,7 @@ impl Expectation {
             "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
                 (30, "read or update the session goal state")
             }
-            "lane" => (600, "queue or inspect a build-lane ticket"),
+            "job" | "lane" => (600, "queue, schedule, supervise, or inspect conveyor jobs"),
             "shell" => (300, "run a command and return its result"),
             "subagent" | "talk" | "session_write" => (600, "delegate work and wait for a result"),
             "webfetch" | "websearch" => (30, "fetch external information"),
@@ -314,6 +318,7 @@ mod tests {
     #[test]
     fn derived_table_matches_the_documented_classes() {
         assert_eq!(Expectation::derived("read").expect_seconds, 10);
+        assert_eq!(Expectation::derived("code_map").expect_seconds, 30);
         assert_eq!(Expectation::derived("edit").expect_seconds, 20);
         assert_eq!(Expectation::derived("shell").expect_seconds, 300);
         assert_eq!(Expectation::derived("subagent").expect_seconds, 600);
@@ -323,6 +328,7 @@ mod tests {
         assert_eq!(Expectation::derived("skill").expect_seconds, 10);
         assert_eq!(Expectation::derived("skill_lint").expect_seconds, 10);
         assert_eq!(Expectation::derived("skill_write").expect_seconds, 30);
+        assert_eq!(Expectation::derived("job").expect_seconds, 600);
         assert_eq!(Expectation::derived("lane").expect_seconds, 600);
     }
 
@@ -330,8 +336,8 @@ mod tests {
     #[test]
     fn roster_derived_window_covers_its_maximum_wait() {
         let derived = Expectation::derived("roster");
-        assert_eq!(derived.expect_seconds, 300);
-        assert_eq!(derived.intervene_after_seconds, 302);
+        assert_eq!(derived.expect_seconds, 900);
+        assert_eq!(derived.intervene_after_seconds, 902);
         assert_eq!(
             derived.why,
             "wait for a running child to settle or a peer message before returning"
@@ -344,13 +350,13 @@ mod tests {
     #[test]
     fn wait_style_tools_cover_their_maximum_blocking_duration() {
         // (tool, maximum blocking seconds the tool itself accepts by default)
-        // `roster`: MAX_ROSTER_WAIT_SECONDS = 300.
+        // `roster`: MAX_ROSTER_WAIT_SECONDS = 900.
         // `lane`: DEFAULT_TIMEOUT_MS = 300_000 and the derived class is 600.
         // Deviations, left as-is on purpose: `shell` accepts `timeout: 0`
         // (unbounded) and `subagent` can run 3600 s under `/complex`; while a
         // direct child is busy the observer exempts the strip instead of
         // cancelling it, so those two stay soft bounds.
-        let wait_style = [("roster", 300_u32), ("lane", 300_u32)];
+        let wait_style = [("roster", 900_u32), ("job", 300_u32), ("lane", 300_u32)];
         for (tool, max_blocking) in wait_style {
             let derived = Expectation::derived(tool);
             assert!(

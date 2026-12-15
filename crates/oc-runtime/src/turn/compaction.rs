@@ -795,7 +795,7 @@ impl Runtime {
         // `keepID` tail instead of continuing the pre-compaction upstream state.
         if let Ok(Some(value)) = self.inner.config.store.get_session(session).await
             && let Some(mut meta) = value.get("metadata").and_then(Value::as_object).cloned()
-            && meta.remove("acpSessionID").is_some()
+            && (meta.remove("acpSessionID").is_some() | meta.remove("acpPolicySignature").is_some())
         {
             let metadata = if meta.is_empty() {
                 Value::Null

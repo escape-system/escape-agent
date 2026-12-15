@@ -79,7 +79,7 @@ fn segment_runs_verification(segment: &str) -> bool {
     matches_verification_cmd(cmd, &args)
 }
 
-fn strip_command_wrappers(tokens: &[String]) -> usize {
+pub(super) fn strip_command_wrappers(tokens: &[String]) -> usize {
     let mut idx = skip_env_assignments(tokens, 0);
     while idx < tokens.len() {
         let lower = tokens[idx].to_ascii_lowercase();
@@ -235,7 +235,7 @@ fn skip_env_assignments(tokens: &[String], mut idx: usize) -> usize {
     idx
 }
 
-fn split_shell_segments(command: &str) -> Vec<String> {
+pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let mut chars = command.chars().peekable();
@@ -297,7 +297,7 @@ fn split_shell_segments(command: &str) -> Vec<String> {
     segments
 }
 
-fn tokenize_shell(segment: &str) -> Vec<String> {
+pub(super) fn tokenize_shell(segment: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;

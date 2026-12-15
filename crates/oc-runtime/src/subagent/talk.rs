@@ -27,7 +27,7 @@ impl Tool for TalkTool {
     }
 
     fn description(&self) -> &'static str {
-        "Send a peer note, question or answer to a sibling, parent or child session. The target receives a <peer> block."
+        "Send a peer note, question or answer to a sibling, parent, coordinator or child session. The target receives a <peer> block. To launch or continue a full wave of work on an existing child or coordinator with guaranteed result delivery, prefer `subagent(sessionID=...)`."
     }
 
     fn schema(&self) -> Value {
@@ -49,13 +49,17 @@ impl Tool for TalkTool {
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let runtime = &self.runtime;
         let caller = ctx.session_id.clone();
-        let raw_kind = required_str(&input, "kind")?;
-        let text = required_str(&input, "text")?;
-        let kind = match raw_kind.as_str() {
-            "note" | "question" | "answer" => raw_kind,
-            // Models occasionally pass `delivery: "steer"`'s literal as `kind`;
-            // treat it as a peer note rather than failing the turn step.
-            "steer" => "note".to_owned(),
+        let raw_kind = optional_str(&input, "kind");
+        let text = optional_str(&input, "text")
+            .or_else(|| optional_str(&input, "message"))
+            .or_else(|| optional_str(&input, "content"))
+            .ok_or_else(|| ToolError::new("InvalidToolInput: text is required"))?;
+        let kind = match raw_kind.as_deref() {
+            Some("question") => "question".to_owned(),
+            Some("answer") => "answer".to_owned(),
+            // Models frequently omit `kind` or pass `steer` / `message`; map them
+            // to `note` (matching `session_write`) rather than burning a turn step.
+            None | Some("note" | "steer" | "message" | "update") => "note".to_owned(),
             _ => {
                 return Err(ToolError::new(
                     "InvalidToolInput: kind must be note, question or answer",
@@ -151,6 +155,7 @@ impl Tool for TalkTool {
             // never `null` (optional fields are omitted).
             metadata["replyTo"] = json!(reply_to);
         }
+        let enqueued_ms = oc_types::now_millis();
         runtime
             .enqueue_materialized(NewInbox {
                 id: message_id.clone(),
@@ -183,16 +188,43 @@ impl Tool for TalkTool {
                     kind: kind.clone(),
                     text: text.clone(),
                     request_reply,
-                    message_id,
+                    message_id: message_id.clone(),
                 },
             )
             .await
             .map_err(|error| runtime_error(&error))?;
-        if settings.siblings_wake || to_node.parent_id.as_deref() == Some(&caller) {
+        let caller_owns_target = to_node.parent_id.as_deref() == Some(caller.as_str());
+        let coordinator_reports_up = from_node.role == oc_subagents::Role::Coordinator
+            && from_node.parent_id.as_deref() == Some(to.as_str());
+        let should_wake = settings.siblings_wake || caller_owns_target || coordinator_reports_up;
+        if should_wake {
             runtime
                 .notify(&to)
                 .await
                 .map_err(|error| runtime_error(&error))?;
+        }
+        // If a logical parent wakes its coordinator or asks a child/coordinator
+        // for a reply via `talk`, watch the target turn so completion still wakes
+        // the caller if the target finishes with final text instead of `talk`.
+        if should_wake
+            && caller_owns_target
+            && (to_node.role == oc_subagents::Role::Coordinator
+                || kind == "question"
+                || request_reply)
+        {
+            let child_timeout =
+                super::wait::effective_child_timeout(settings.timeout, to_node.role);
+            let description = to_info.title.unwrap_or_else(|| to.clone());
+            super::wait::spawn_talk_reply_watcher(
+                runtime.clone(),
+                caller,
+                to.clone(),
+                to_node.agent,
+                description,
+                message_id,
+                enqueued_ms,
+                child_timeout,
+            );
         }
         Ok(ToolResult::text(format!("{kind} delivered to {to}")))
     }

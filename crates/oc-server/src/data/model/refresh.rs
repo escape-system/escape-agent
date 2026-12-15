@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use axum::Json;
 use axum::extract::State;
 use oc_antigravity::ANTIGRAVITY_PROVIDER_ID;
+use oc_antigravity::acp::ACP_PROVIDER_ID;
 use oc_llm::catalog::refresh;
 use oc_llm::{Catalog, ModelInfo};
 use oc_types::{ApiError, DataEnvelope, EventEnvelope};
@@ -53,6 +54,17 @@ async fn prepare_refreshed_catalog(
     if state.antigravity().is_some() {
         skip.insert(ANTIGRAVITY_PROVIDER_ID.to_owned());
     }
+    if state.antigravity_acp().is_some() {
+        skip.insert(ACP_PROVIDER_ID.to_owned());
+    }
+    let _ = apply_discovery_targets_skipping(
+        &mut catalog,
+        &credentials,
+        state.config().map(std::convert::AsRef::as_ref),
+        true,
+        &skip,
+    )
+    .await;
     let reports = apply_discovery_targets_skipping(
         &mut catalog,
         &credentials,
@@ -80,7 +92,7 @@ async fn prepare_refreshed_catalog(
 }
 
 fn publish_catalog(state: &AppState, cell: &oc_llm::CatalogCell, catalog: Catalog) -> usize {
-    let count = catalog.models().len();
+    let count = catalog.model_count();
     cell.replace(catalog);
     state.publish(EventEnvelope::now("models-dev.refreshed", json!({})));
     count

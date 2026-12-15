@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oc_config::{ConfigService, SessionFlags};
-use oc_llm::{Catalog, ModelInfo, SharedLlmClient};
+use oc_llm::{Activation, Catalog, ModelInfo, SharedLlmClient};
 use oc_subagents::{Limits, ModelDefaults, Role};
 use oc_tools::ToolError;
 use oc_types::ModelRef;
@@ -17,9 +17,9 @@ use crate::runtime::Runtime;
 
 use super::tree::{json_error, optional_str};
 
+pub(crate) use policy::normalize_model_ref;
 use policy::parse_models_policy;
 pub use policy::{FallbackPolicy, ModelsPolicy, models_policy};
-pub(crate) use policy::{model_key, normalize_model_ref};
 pub(crate) use quota::QuotaPolicy;
 
 /// Resolved `subagents` configuration plus the per-agent overrides the tools
@@ -167,11 +167,11 @@ pub(super) fn settings(runtime: &Runtime) -> SubagentSettings {
     load_settings(&runtime.inner.config.config)
 }
 
-/// Resolve [`SubagentSettings`] for `session_id` using session execution flags
-/// (`flags.complex` level/depth and legacy `subagentMode` / `maxDepth`).
-pub(crate) async fn settings_for_session(runtime: &Runtime, session_id: &str) -> SubagentSettings {
-    let mut resolved = settings(runtime);
-    let flags = super::flags::session_flags(runtime, session_id).await;
+pub(crate) fn apply_flags_to_settings(
+    resolved: &mut SubagentSettings,
+    flags: SessionFlags,
+    explicit_mode: Option<&str>,
+) {
     if flags.complex.enabled {
         resolved.limits.max_depth = flags.complex.effective_max_depth();
         if let Some(max_children) = flags.complex.effective_max_children() {
@@ -185,14 +185,18 @@ pub(crate) async fn settings_for_session(runtime: &Runtime, session_id: &str) ->
                 resolved.timeout = floor;
             }
         }
-    } else if flags.complex.max_depth.is_some()
-        || crate::subagent::flags::session_subagent_mode(runtime, session_id)
-            .await
-            .as_deref()
-            == Some("basic")
-    {
+    } else if flags.complex.max_depth.is_some() || explicit_mode == Some("basic") {
         resolved.limits.max_depth = flags.complex.effective_max_depth();
     }
+}
+
+/// Resolve [`SubagentSettings`] for `session_id` using session execution flags
+/// (`flags.complex` level/depth and legacy `subagentMode` / `maxDepth`).
+pub(crate) async fn settings_for_session(runtime: &Runtime, session_id: &str) -> SubagentSettings {
+    let mut resolved = settings(runtime);
+    let (flags, explicit_mode) =
+        super::flags::session_flags_and_mode(runtime, session_id, None, None).await;
+    apply_flags_to_settings(&mut resolved, flags, explicit_mode.as_deref());
     resolved
 }
 
@@ -245,34 +249,115 @@ pub(super) fn primary_only_agents(config: &ConfigService) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn available_models(catalog: &Catalog, client: &SharedLlmClient) -> Vec<String> {
-    let mut all_models = catalog.models();
-    for extra in client.dynamic_models() {
-        if let Some(pos) = all_models
-            .iter()
-            .position(|m| m.provider_id == extra.provider_id && m.id == extra.id)
-        {
-            all_models[pos] = extra;
-        } else {
-            all_models.push(extra);
-        }
-    }
-    available_models_from_slice(&all_models)
-}
-
-fn available_models_from_slice(source: &[ModelInfo]) -> Vec<String> {
-    let mut models = Vec::new();
-    for model in source {
-        let chat = model.kind.as_deref().is_none_or(|kind| kind == "chat");
-        if !chat || !model.enabled {
+pub(super) fn candidate_available_models(
+    candidates: &[String],
+    catalog: &Catalog,
+    client: &SharedLlmClient,
+    harness: Option<&dyn crate::runtime::HarnessTurnHook>,
+) -> Vec<String> {
+    let dynamic = client.dynamic_models();
+    let mut available = Vec::with_capacity(candidates.len());
+    for raw in candidates {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        models.push(format!("{}/{}", model.provider_id, model.id));
-        for variant in &model.variants {
-            models.push(format!("{}/{}#{}", model.provider_id, model.id, variant.id));
+        let Ok(parsed) = oc_llm::catalog::parse_reference(trimmed) else {
+            continue;
+        };
+        if catalog
+            .provider(&parsed.provider)
+            .is_some_and(|p| p.activation == Activation::Disabled)
+        {
+            continue;
+        }
+        let dyn_match = dynamic.iter().find(|m| {
+            m.provider_id == parsed.provider
+                && (m.id == parsed.id
+                    || normalize_model_ref(&m.id) == normalize_model_ref(&parsed.id))
+        });
+        let cat_match = if dyn_match.is_some() {
+            None
+        } else {
+            catalog.model(&parsed.provider, &parsed.id).or_else(|| {
+                let target_norm = normalize_model_ref(&parsed.id);
+                catalog
+                    .provider_models(&parsed.provider)
+                    .find(|m| normalize_model_ref(&m.id) == target_norm)
+            })
+        };
+        if let Some(model) = dyn_match.or(cat_match) {
+            let chat = model.kind.as_deref().is_none_or(|kind| kind == "chat");
+            if !chat || !model.enabled {
+                continue;
+            }
+            push_matched_model(&mut available, model, parsed.variant.as_deref());
+            continue;
+        }
+        if let Some(hook) = harness
+            && let Some(resolved) = hook.resolve_model(catalog, trimmed)
+        {
+            if catalog
+                .provider(&resolved.model.provider_id)
+                .is_some_and(|p| p.activation == Activation::Disabled)
+            {
+                continue;
+            }
+            let chat = resolved
+                .model
+                .kind
+                .as_deref()
+                .is_none_or(|kind| kind == "chat");
+            if !chat || !resolved.model.enabled {
+                continue;
+            }
+            let variant = resolved.variant.as_ref().map(|v| v.id.as_str());
+            push_matched_model(&mut available, &resolved.model, variant);
         }
     }
-    models
+    available
+}
+
+fn push_matched_model(available: &mut Vec<String>, model: &ModelInfo, variant: Option<&str>) {
+    let reference = match variant {
+        Some(v) if !v.eq_ignore_ascii_case("default") => {
+            if !model.variants.iter().any(|existing| existing.id == v) {
+                return;
+            }
+            format!("{}/{}#{v}", model.provider_id, model.id)
+        }
+        _ => format!("{}/{}", model.provider_id, model.id),
+    };
+    if !available.contains(&reference) {
+        available.push(reference);
+    }
+}
+
+pub(crate) fn model_defaults_for_agent(
+    config: &ConfigService,
+    settings: &SubagentSettings,
+    agent: &str,
+) -> ModelDefaults {
+    let canonical = oc_config::normalize_agent_id(agent);
+    let mut defaults = ModelDefaults::new();
+    if let Some(agent_doc) = config.agent(canonical)
+        && let Some(model) = agent_doc.get("model").and_then(crate::prompt::model_ref)
+    {
+        defaults
+            .agent_models
+            .insert(canonical.to_owned(), model.to_reference());
+    }
+    if let Some(over) = settings.overrides.get(canonical)
+        && let Some(model) = &over.model
+    {
+        defaults
+            .policy_models
+            .insert(canonical.to_owned(), model.clone());
+    }
+    if let Some(model) = &settings.limits.default_model {
+        defaults.default_model = Some(model.clone());
+    }
+    defaults
 }
 
 pub(crate) fn model_defaults(config: &ConfigService, settings: &SubagentSettings) -> ModelDefaults {
@@ -298,7 +383,12 @@ pub(crate) fn model_defaults(config: &ConfigService, settings: &SubagentSettings
     defaults
 }
 
-pub(super) fn requested_role(input: &Value, settings: &SubagentSettings, agent: &str) -> Role {
+pub(super) fn requested_role(
+    input: &Value,
+    settings: &SubagentSettings,
+    agent: &str,
+    caller_role: Role,
+) -> Role {
     optional_str(input, "role")
         .or_else(|| {
             settings
@@ -308,7 +398,8 @@ pub(super) fn requested_role(input: &Value, settings: &SubagentSettings, agent: 
         })
         .map_or_else(
             || {
-                if agent == "organizer" {
+                if agent == "organizer" || (agent == "foreman" && caller_role != Role::Coordinator)
+                {
                     Role::Coordinator
                 } else {
                     Role::Subagent
@@ -325,10 +416,20 @@ pub(super) fn model_value(
     reference: &str,
     catalog: &Catalog,
     client: &SharedLlmClient,
+    harness: Option<&dyn crate::runtime::HarnessTurnHook>,
 ) -> Result<Value, ToolError> {
-    let resolved = client
-        .resolve_model(catalog, reference)
-        .map_err(|error| json_error(&error))?;
+    let resolved = match client.resolve_model(catalog, reference) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            if let Some(hook) = harness
+                && let Some(resolved) = hook.resolve_model(catalog, reference)
+            {
+                resolved
+            } else {
+                return Err(json_error(&error));
+            }
+        }
+    };
     let model_ref = ModelRef {
         id: resolved.model.id.clone(),
         provider_id: resolved.model.provider_id.clone(),

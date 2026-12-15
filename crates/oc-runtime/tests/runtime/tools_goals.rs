@@ -704,7 +704,12 @@ async fn runtime_forwards_semantic_oracle_to_code_map() {
     harness.prompt("analyze impact").await;
 
     let requests = harness.model.requests();
-    assert!(requests.len() >= 2);
+    assert!(
+        requests.len() >= 2,
+        "expected >=2 requests, got {} (events={:?})",
+        requests.len(),
+        harness.sink.kinds()
+    );
     let tool_res = request_tool_result(&requests[1], 0);
     assert!(
         tool_res.contains("<lsp_precision") && tool_res.contains("lsp_target"),

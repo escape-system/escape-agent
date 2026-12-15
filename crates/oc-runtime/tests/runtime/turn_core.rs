@@ -21,7 +21,12 @@ async fn text_only_turn_persists_and_publishes() {
     harness.prompt("hi").await;
 
     assert!(harness.sink.has("session.execution.started"));
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert!(harness.sink.has("session.step.started"));
     assert!(harness.sink.has("session.step.streamed"));
     assert!(harness.sink.has("session.step.ended"));
@@ -88,7 +93,14 @@ async fn stored_credentials_reach_the_provider_request() {
         .await
         .expect("delete");
     harness.prompt("again").await;
-    assert_eq!(harness.model.requests()[1].options.api_key, None);
+    let reqs = harness.model.requests();
+    assert!(
+        reqs.len() >= 2,
+        "expected >=2 requests after second prompt, got {} (events={:?})",
+        reqs.len(),
+        harness.sink.kinds()
+    );
+    assert_eq!(reqs[1].options.api_key, None);
 
     harness
         .store
@@ -125,9 +137,24 @@ async fn tool_call_runs_then_second_step_answers() {
     .await;
     harness.prompt("read the file").await;
 
-    assert!(harness.sink.has("session.tool.called"));
-    assert!(harness.sink.has("session.tool.success"));
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.tool.called"),
+        "expected session.tool.called, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
+    assert!(
+        harness.sink.has("session.tool.success"),
+        "expected session.tool.success, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 2);
 
     let requests = harness.model.requests();
@@ -171,7 +198,12 @@ async fn tool_error_continues_to_a_final_answer() {
     harness.prompt("read missing").await;
 
     assert!(harness.sink.has("session.tool.failed"));
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 2);
     let requests = harness.model.requests();
     let result = requests[1]
@@ -208,7 +240,63 @@ async fn permission_deny_becomes_a_tool_error() {
     assert_eq!(failures[0]["error"]["message"], "no tools for you");
     assert_eq!(failures[0]["executed"], false);
     assert!(!harness.sink.has("session.tool.success"));
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
+}
+
+#[tokio::test]
+async fn explore_denies_compound_shell_search_commands_while_allowing_git() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "shell",
+                "call_explore_rg",
+                json!({"command": "cd crates && rg -n missing_fn .", "expectation": expectation()}),
+            ),
+            named_tool_script(
+                "shell",
+                "call_explore_git",
+                json!({"command": "git --version", "expectation": expectation()}),
+            ),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                agent: Some("explore".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch explore agent");
+
+    harness.prompt("inspect").await;
+
+    let failures = harness.sink.data("session.tool.failed");
+    assert_eq!(failures.len(), 1, "only compound `rg` fails: {failures:?}");
+    assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
+    let msg = failures[0]["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("Use structured tools (`read`, `glob`, `grep`, `code_map`)"),
+        "expected helpful hint, got: {msg}"
+    );
+    let successes = harness.sink.data("session.tool.success");
+    assert_eq!(
+        successes.len(),
+        1,
+        "git shell command still succeeds: {successes:?}"
+    );
 }
 
 #[tokio::test]
@@ -294,7 +382,12 @@ async fn max_steps_makes_one_final_tool_less_call() {
     assert_eq!(requests[2].tools, requests[0].tools);
     assert_eq!(requests[2].options.tool_choice.as_deref(), Some("none"));
     assert_eq!(harness.sink.count("session.tool.success"), 2);
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     let step_limit = harness.sink.data("session.execution.step_limit");
     assert_eq!(
         step_limit.len(),
@@ -359,7 +452,12 @@ async fn explicit_ceiling_guards_even_when_auto_is_false() {
         compactions[0]["reason"], "auto",
         "the wire reason stays `auto` for the internal `guard` path"
     );
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -478,7 +576,12 @@ async fn step_limit_emits_a_durable_qualifier() {
     harness.prompt("keep going").await;
 
     assert_eq!(harness.model.calls(), 3);
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 
     let logged = harness
         .store
@@ -578,7 +681,12 @@ async fn a_model_that_stops_on_its_own_emits_no_step_limit_event() {
     harness.prompt("read once").await;
 
     assert_eq!(harness.model.calls(), 2);
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert!(
         !harness.sink.has("session.execution.step_limit"),
         "a voluntary stop publishes no qualifier"
@@ -617,7 +725,12 @@ async fn a_model_that_stops_on_its_own_records_no_step_limit_reason() {
     harness.prompt("read once").await;
 
     assert_eq!(harness.model.calls(), 2, "the budget was never exhausted");
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert!(
         !harness.sink.has("session.execution.step_limit"),
         "a voluntary stop publishes no qualifier"
@@ -750,7 +863,14 @@ async fn a_step_limited_session_can_run_again() {
         .await
         .expect("session row")
         .expect("session exists");
-    assert_eq!(limited["outcome"], "step_limit");
+    assert_eq!(
+        limited["outcome"],
+        "step_limit",
+        "events={:?} calls={} inbox={:?}",
+        harness.sink.kinds(),
+        harness.model.calls(),
+        harness.inbox().await
+    );
 
     harness.prompt("run again").await;
 
@@ -820,7 +940,12 @@ async fn length_finish_reason_triggers_output_limit_continuation() {
         requests[0].options.cache_key.as_deref(),
         Some(harness.session.as_str())
     );
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -979,7 +1104,12 @@ async fn host_materialized_prompt_is_not_duplicated() {
         .collect();
     assert_eq!(users.len(), 1);
     assert_eq!(users[0]["id"], id);
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -1043,7 +1173,12 @@ async fn oversized_context_compacts_before_the_request() {
         .expect("compaction row");
     assert_eq!(compaction["status"], "completed");
     assert!(compaction["summary"].as_str().unwrap().contains("handoff"));
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -1088,7 +1223,12 @@ async fn auto_false_writes_no_compaction_row() {
         "auto:false must not write a compaction row"
     );
     assert_eq!(harness.model.calls(), 1, "no summary request without auto");
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -1140,7 +1280,12 @@ async fn auto_compaction_records_reason_auto() {
         compaction["keepID"], trigger,
         "the huge triggering prompt is kept verbatim"
     );
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -1211,7 +1356,12 @@ async fn compaction_does_not_keep_oversized_assistant_message_as_keep_id() {
         compaction["keepID"], "msg_huge_assistant",
         "oversized assistant message must not be kept as keepID across compaction"
     );
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -1334,7 +1484,12 @@ async fn small_context_writes_no_compaction_row() {
         0,
         "a small context stays uncompacted"
     );
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -1395,7 +1550,12 @@ async fn crash_recovery_repairs_rows_and_wakes_inbox() {
 
     let interrupted = harness.sink.data("session.execution.interrupted");
     assert_eq!(interrupted[0]["reason"], "shutdown");
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 1);
     assert!(harness.work.join("hello.txt").exists());
 }
@@ -1638,7 +1798,12 @@ async fn malformed_tool_arguments_become_a_tool_error_and_turn_recovers() {
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0]["error"]["type"], "InvalidToolArgumentsError");
     assert_eq!(failures[0]["executed"], false);
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert!(!harness.sink.has("session.execution.failed"));
 }
 
@@ -1678,7 +1843,12 @@ async fn verify_on_stop_nudges_when_code_file_changed_without_test() {
 
     harness.prompt("implement main function").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 4);
 
     let requests = harness.model.requests();
@@ -1726,7 +1896,12 @@ async fn verify_on_stop_stops_after_nudge_cap_if_unverified() {
 
     harness.prompt("implement main function").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 4);
 }
 
@@ -1777,7 +1952,12 @@ async fn verify_on_stop_failed_shell_test_does_not_mark_verified() {
 
     harness.prompt("implement main function").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 6);
 
     let requests = harness.model.requests();
@@ -1834,7 +2014,12 @@ async fn verify_on_stop_enabled_by_default_rejects_echo_spoof_and_can_be_disable
     .await;
 
     harness.prompt("implement main").await;
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 6);
 
     let disabled = Harness::new(
@@ -1891,7 +2076,12 @@ async fn stall_guard_nudges_on_identical_consecutive_calls() {
 
     harness.prompt("investigate hello.txt").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 4);
 
     let requests = harness.model.requests();
@@ -1968,7 +2158,12 @@ async fn stall_guard_records_remaining_calls_after_warning_in_same_batch() {
 
     harness.prompt("investigate hello.txt").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(harness.model.calls(), 3);
 
     let requests = harness.model.requests();
@@ -1986,6 +2181,72 @@ async fn stall_guard_records_remaining_calls_after_warning_in_same_batch() {
             step_idx + 1
         );
     }
+}
+
+#[tokio::test]
+async fn stall_guard_flags_non_consecutive_unmodified_full_reads() {
+    let harness = Harness::new(
+        vec![
+            tool_script(
+                "r1",
+                json!({"path": "hello.txt", "expectation": expectation()}),
+            ),
+            named_tool_script(
+                "grep",
+                "g1",
+                json!({"pattern": "hello", "expectation": expectation()}),
+            ),
+            tool_script(
+                "r2",
+                json!({"path": "hello.txt", "expectation": expectation()}),
+            ),
+            named_tool_script(
+                "glob",
+                "gl1",
+                json!({"pattern": "*.txt", "expectation": expectation()}),
+            ),
+            tool_script(
+                "r3",
+                json!({"path": "hello.txt", "expectation": expectation()}),
+            ),
+            named_tool_script(
+                "grep",
+                "g2",
+                json!({"pattern": "world", "expectation": expectation()}),
+            ),
+            tool_script(
+                "r4",
+                json!({"path": "hello.txt", "expectation": expectation()}),
+            ),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+
+    harness.prompt("check files").await;
+
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
+    assert_eq!(harness.model.calls(), 8);
+    let requests = harness.model.requests();
+    let final_req_has_warning = requests[7].messages.iter().any(|m| {
+        m.role == Role::User
+            && m.content.iter().any(|c| match c {
+                oc_llm::ContentPart::Text { text } => text.contains("without being modified"),
+                _ => false,
+            })
+    });
+    assert!(
+        final_req_has_warning,
+        "fourth unmodified full read across other tools must trigger stall warning"
+    );
 }
 
 #[tokio::test]
@@ -2023,7 +2284,12 @@ async fn repetition_guard_suppresses_length_continuation_on_loop() {
         1,
         "repetition guard must suppress length continuation on degenerate loop"
     );
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
 }
 
 #[tokio::test]
@@ -2053,7 +2319,12 @@ async fn verify_on_stop_skips_penultimate_step_before_hard_limit() {
 
     harness.prompt("edit and finish within 2 steps").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert!(
         !harness.sink.has("session.execution.step_limit"),
         "verify_on_stop must not force a tool-less step_limit on step cap"
@@ -2096,7 +2367,12 @@ async fn verify_on_stop_skips_coordinator_managed_workers() {
 
     harness.prompt("edit worker module only").await;
 
-    assert!(harness.sink.has("session.execution.succeeded"));
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "expected session.execution.succeeded, calls={}, events={:?}",
+        harness.model.calls(),
+        harness.sink.kinds()
+    );
     assert_eq!(
         harness.model.calls(),
         2,
@@ -2233,6 +2509,27 @@ async fn auto_compaction_tracks_post_compaction_estimate_for_second_compaction()
         harness.sink.kinds()
     );
     assert_eq!(harness.model.calls(), 4);
+}
+
+#[tokio::test]
+async fn rapid_sequential_prompts_never_return_early_from_wait_idle() {
+    use std::time::Duration;
+
+    let scripts = (0..5)
+        .map(|i| delayed_text_script(&format!("reply {i}"), Duration::from_millis(10)))
+        .collect();
+    let harness = Harness::new(scripts, Arc::new(AllowAll), json!({}), None).await;
+
+    for i in 0..5 {
+        harness.prompt(&format!("turn {i}")).await;
+        assert_eq!(
+            harness.model.calls(),
+            i + 1,
+            "wait_idle returned before turn {i} completed (events={:?})",
+            harness.sink.kinds()
+        );
+    }
+    assert_eq!(harness.sink.count("session.execution.succeeded"), 5);
 }
 
 // ---------------------------------------------------------------------------

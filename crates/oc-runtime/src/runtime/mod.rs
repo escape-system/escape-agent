@@ -95,7 +95,7 @@ pub(crate) struct Inner {
     pub(crate) semantic_oracle: Mutex<Option<Arc<dyn SemanticPrecisionOracle>>>,
     pub(crate) harness_turn: Mutex<Option<Arc<dyn HarnessTurnHook>>>,
     pub(crate) active_harness_sessions: Mutex<std::collections::HashSet<String>>,
-    pub(crate) lanes: Mutex<Option<Arc<oc_lanes::LaneService>>>,
+    pub(crate) jobs: Mutex<Option<Arc<oc_jobs::JobService>>>,
     pub(crate) subagents: Mutex<crate::subagent::SubagentState>,
     /// Recent model-level provider failures, shared by the spawn chooser (skips)
     /// and control-plane reporting (`docs/05-subagents.md`, contract §4). Turn
@@ -140,7 +140,7 @@ impl Runtime {
                 semantic_oracle: Mutex::new(None),
                 harness_turn: Mutex::new(None),
                 active_harness_sessions: Mutex::new(std::collections::HashSet::new()),
-                lanes: Mutex::new(None),
+                jobs: Mutex::new(None),
                 subagents: Mutex::new(crate::subagent::SubagentState::default()),
                 model_health: oc_llm::ModelHealth::new(),
                 key_pool: oc_llm::KeyPool::new(),
@@ -218,12 +218,17 @@ impl Runtime {
             .collect()
     }
 
-    /// Attach the build-lane scheduler. Lane tools are merged into every
-    /// execution regardless; the service is what actually dispatches tickets.
+    /// Attach the job conveyor scheduler (`job` and conveyor-aware `shell`).
     #[must_use]
-    pub fn with_lanes(self, lanes: Arc<oc_lanes::LaneService>) -> Self {
-        *self.inner.lanes.lock().expect("lanes slot") = Some(lanes);
+    pub fn with_jobs(self, jobs: Arc<oc_jobs::JobService>) -> Self {
+        *self.inner.jobs.lock().expect("jobs slot") = Some(jobs);
         self
+    }
+
+    /// Compat alias for [`Self::with_jobs`].
+    #[must_use]
+    pub fn with_lanes(self, jobs: Arc<oc_jobs::JobService>) -> Self {
+        self.with_jobs(jobs)
     }
 
     /// Attach a host post-edit LSP diagnostics hook.
@@ -323,10 +328,16 @@ impl Runtime {
             .clone()
     }
 
-    /// The attached lane service, when the host configured one.
+    /// The attached job conveyor service, when the host configured one.
     #[must_use]
-    pub fn lanes(&self) -> Option<Arc<oc_lanes::LaneService>> {
-        self.inner.lanes.lock().expect("lanes slot").clone()
+    pub fn jobs(&self) -> Option<Arc<oc_jobs::JobService>> {
+        self.inner.jobs.lock().expect("jobs slot").clone()
+    }
+
+    /// Compat alias for [`Self::jobs`].
+    #[must_use]
+    pub fn lanes(&self) -> Option<Arc<oc_jobs::JobService>> {
+        self.jobs()
     }
 
     pub(crate) fn register_tool_cancel(

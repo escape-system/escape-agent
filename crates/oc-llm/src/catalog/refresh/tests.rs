@@ -61,6 +61,37 @@ fn replace_is_authoritative() {
 }
 
 #[test]
+fn a_live_rename_replaces_an_existing_model_in_place() {
+    let cell = CatalogCell::new(Catalog::from_snapshot(BASE).unwrap());
+    let renamed = r#"{
+      "known": {
+        "id": "known",
+        "name": "Known",
+        "env": [],
+        "npm": "@ai-sdk/openai-compatible",
+        "api": "http://known.invalid/v1",
+        "models": {
+          "existing": {
+            "id": "existing",
+            "name": "Existing 1214",
+            "release_date": "2026-12-14",
+            "tool_call": true,
+            "temperature": true,
+            "cost": {"input": 0, "output": 0},
+            "limit": {"context": 2000, "output": 200}
+          }
+        }
+      }
+    }"#;
+
+    replace_live(&cell, renamed).unwrap();
+
+    let resolved = cell.current().resolve("known/existing").unwrap();
+    assert_eq!(resolved.model.name, "Existing 1214");
+    assert_eq!(resolved.model.limit.context, 2000);
+}
+
+#[test]
 fn a_bad_body_leaves_the_catalog_untouched() {
     let cell = CatalogCell::new(Catalog::from_snapshot(BASE).unwrap());
     let before = cell.models().len();

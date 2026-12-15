@@ -17,7 +17,7 @@ use super::super::protocol::{
 };
 use super::{AUTH_BROWSER_MARKER, AUTH_STDOUT_PREFIX, SessionUpdateEvent};
 
-const EVENT_CAPACITY: usize = 256;
+const EVENT_CAPACITY: usize = 2048;
 
 #[derive(Debug)]
 enum Outgoing {

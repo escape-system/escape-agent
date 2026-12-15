@@ -15,15 +15,15 @@ use super::super::outcome::{
     PromptOutcomeBaseline, SessionDisposition, TurnFailureKind, TurnOutcomeClassification,
 };
 use super::super::profile::{
-    AntigravityProfile, filter_duplicate_mcp_servers, read_profile_mcp_names,
-    wait_for_profile_mcp_servers,
+    AntigravityProfile, filter_duplicate_mcp_servers, has_safe_acp_session_storage,
+    read_profile_mcp_names, wait_for_profile_mcp_servers,
 };
 use super::super::protocol::{
     InitializeResponse, PromptResponse, RequestPermissionOutcome, SessionInfoEntry,
 };
 use super::super::session::{AcpClient, DEFAULT_REQUEST_TIMEOUT};
 use super::attachments::prepare_prompt_blocks;
-use super::handler::{PendingPermissionKind, PendingQuestionKind, SessionEntry};
+use super::handler::{PendingPermissionKind, PendingQuestionKind, SessionEntry, SharedRouterState};
 use super::types::{
     AcpManagerEvent, AcpPromptOutcome, AcpSessionPolicy, AcpSessionSummary, PromptAttachment,
 };
@@ -57,7 +57,9 @@ impl AntigravityAcpManager {
         system_prompt_append: Option<&str>,
         policy: AcpSessionPolicy,
     ) -> Result<AcpSessionSummary> {
-        let abs_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let abs_cwd = tokio::fs::canonicalize(cwd)
+            .await
+            .unwrap_or_else(|_| cwd.to_path_buf());
         let client = self.ensure_connected(&abs_cwd).await?;
         let init = client.initialize_response().clone();
         let mcp_servers = self.build_session_mcp_servers(&abs_cwd, &policy).await;
@@ -95,6 +97,110 @@ impl AntigravityAcpManager {
         Ok(summary)
     }
 
+    pub(super) async fn try_reattach_session(
+        &self,
+        abs_cwd: &Path,
+        session_id: &str,
+        requested_mode: &str,
+        normalized_append: Option<&str>,
+        policy: &AcpSessionPolicy,
+    ) -> Option<AcpSessionSummary> {
+        if policy.policy_key.as_deref() == Some("agent=compaction") {
+            return None;
+        }
+        if !has_safe_acp_session_storage(&self.profile().gemini_home, session_id) {
+            tracing::warn!(
+                session_id = %session_id,
+                "refusing ACP session/load due to unsafe or invalid session storage path"
+            );
+            return None;
+        }
+        let client = self.ensure_connected(abs_cwd).await.ok()?;
+        let can_load = client.capabilities().can_load_session();
+        let can_resume = client.capabilities().can_resume();
+        if !can_load && !can_resume {
+            return None;
+        }
+
+        let mcp_servers = self.build_session_mcp_servers(abs_cwd, policy).await;
+        let meta = AntigravityProfile::session_meta(
+            normalized_append,
+            client.capabilities().can_append_system_prompt(),
+        );
+        let system_prompt_appended = meta.is_some();
+
+        let suppress_guard = SuppressSessionGuard::new(&self.shared, session_id);
+        let load_res = if can_load {
+            let res = client
+                .load_session_with_meta(
+                    session_id,
+                    abs_cwd,
+                    mcp_servers.clone(),
+                    meta.clone(),
+                    CONNECT_TIMEOUT,
+                )
+                .await;
+            match res {
+                Err(AcpError::Unsupported(_)) if can_resume => {
+                    client
+                        .resume_session_with_meta(
+                            session_id,
+                            abs_cwd,
+                            mcp_servers,
+                            meta,
+                            CONNECT_TIMEOUT,
+                        )
+                        .await
+                }
+                other => other,
+            }
+        } else {
+            client
+                .resume_session_with_meta(session_id, abs_cwd, mcp_servers, meta, CONNECT_TIMEOUT)
+                .await
+        };
+        // Wait for the update pump to drop all queued replay events while suppressed before unmasking.
+        self.flush_update_pump().await;
+        drop(suppress_guard);
+
+        let resp = match load_res {
+            Ok(resp) => resp,
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    session_id = %session_id,
+                    "ACP session/load failed; falling back to fresh session"
+                );
+                return None;
+            }
+        };
+
+        Self::apply_wire_mode(
+            &client,
+            session_id,
+            requested_mode,
+            client.initialize_response(),
+        )
+        .await;
+        let config_options = extract_config_options(resp.get("configOptions"));
+        let entry = SessionEntry {
+            cwd: abs_cwd.to_path_buf(),
+            mode_id: requested_mode.to_owned(),
+            system_prompt_append: normalized_append.map(str::to_owned),
+            config_options,
+            broken: false,
+            policy: policy.clone(),
+            system_prompt_appended,
+        };
+        let summary = entry.summary(session_id);
+        self.shared
+            .sessions
+            .write()
+            .await
+            .insert(session_id.to_owned(), entry);
+        Some(summary)
+    }
+
     async fn apply_wire_mode(
         client: &AcpClient,
         session_id: &str,
@@ -119,6 +225,8 @@ impl AntigravityAcpManager {
         let mut args = vec!["mcp".to_owned(), "-C".to_owned(), cwd.display().to_string()];
         if policy.restrict_direct_tools {
             args.push("--no-direct-tools".to_owned());
+        } else if policy.read_only_direct_tools {
+            args.push("--read-only".to_owned());
         }
         if let Some(opencode_sid) = &policy.opencode_session_id {
             args.push("--session".to_owned());
@@ -438,9 +546,23 @@ impl AntigravityAcpManager {
             .ok_or_else(|| {
                 AcpError::InvalidParams(format!("unknown ACP session '{session_id}'"))
             })?;
-        if !entry.broken {
-            let _ = self.ensure_connected(&entry.cwd).await?;
+        let _ = self.ensure_connected(&entry.cwd).await?;
+        let still_live = self.shared.sessions.read().await.contains_key(session_id);
+        if !entry.broken && still_live {
             return Ok((session_id.to_owned(), false));
+        }
+        if !entry.broken
+            && let Some(reattached) = self
+                .try_reattach_session(
+                    &entry.cwd,
+                    session_id,
+                    &entry.mode_id,
+                    entry.system_prompt_append.as_deref(),
+                    &entry.policy,
+                )
+                .await
+        {
+            return Ok((reattached.session_id, false));
         }
         let fresh = self
             .new_session_with_policy(
@@ -472,6 +594,27 @@ struct ActiveTurnGuard<'a>(&'a std::sync::RwLock<Option<String>>);
 impl Drop for ActiveTurnGuard<'_> {
     fn drop(&mut self) {
         *self.0.write().expect("active acp session lock") = None;
+    }
+}
+
+struct SuppressSessionGuard {
+    shared: Arc<SharedRouterState>,
+    session_id: String,
+}
+
+impl SuppressSessionGuard {
+    fn new(shared: &Arc<SharedRouterState>, session_id: &str) -> Self {
+        shared.suppress_session(session_id);
+        Self {
+            shared: Arc::clone(shared),
+            session_id: session_id.to_owned(),
+        }
+    }
+}
+
+impl Drop for SuppressSessionGuard {
+    fn drop(&mut self) {
+        self.shared.unsuppress_session(&self.session_id);
     }
 }
 

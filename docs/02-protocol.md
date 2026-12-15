@@ -400,9 +400,18 @@ unusable ticket.
 | GET/POST `/api/experimental/boxes`, DELETE `/api/experimental/boxes/:id` | project-scoped box query / body | D |
 | GET `/api/experimental/subagent/tree?sessionID=` | — | D | `{root,nodes}` |
 | POST `/api/experimental/subagent/:SID/message` | `{text,delivery?}` | D |
-| GET `/api/experimental/lane` | `lane?` | D | 503 without lane service |
-| POST `/api/experimental/lane/:id/order` | `{priority}` | N |
-| POST `/api/experimental/lane/:id/cancel` | — | N |
+| GET `/api/job` | `lane?, state?, kind?, include_terminal?` | D | Conveyor lanes + jobs (`data`, `jobs`); 503 without job service |
+| POST `/api/job` | enqueue/schedule request | D | Create command/prompt/delayed/cron/dep job (`oc-jobs`, see [33](33-jobs.md)) |
+| POST `/api/job/restart` | `{sessionID?,reason?,resumePrompt?,delayMs?,dependsOn?}` | D | Durable self-restart checkpoint + respawn + boot wakeup |
+| POST `/api/job/merge` | `{jobIDs,command?,separator?,priority?,label?}` | D | Merge compatible queued/held jobs |
+| POST `/api/job/:id/split` | `{commands,sequential?,priority?,reason?}` | D | Split queued/held job into child jobs |
+| POST `/api/job/:id/order` | `{priority}` | N | Reprioritize queued/held/scheduled job |
+| POST `/api/job/:id/hold` | — | D | Pause queued/scheduled job on conveyor belt |
+| POST `/api/job/{id}/release` | — | D | Release held job onto runnable queue |
+| POST `/api/job/:id/cancel` | — | N | Cancel job |
+| GET `/api/experimental/lane` | `lane?` | D | Compat alias backed by `JobService`; 503 without job service |
+| POST `/api/experimental/lane/:id/order` | `{priority}` | N | Compat alias |
+| POST `/api/experimental/lane/:id/cancel` | — | N | Compat alias |
 | GET `/api/experimental/schedule` | `sessionID?` | D | list; 404 unknown session |
 | POST `/api/experimental/schedule` | `{sessionID,name?,when,ends?,prompt}` | D | 404 session; 400 bad trigger/prompt |
 | GET `/api/experimental/schedule/:id` | — | D | 404 `ScheduleNotFoundError` |

@@ -361,15 +361,24 @@ async fn code_map_ripwire_delegation_contract() {
     );
 }
 
-fn build_fake_mcp_script(
-    spawn_log: &Path,
-    legend_log: &Path,
-    for_args_log: &Path,
-    work_dir: &Path,
-) -> String {
+fn fake_mcp_cli_and_init(spawn_log: &Path, legend_log: &Path) -> String {
     format!(
         r#"#!/usr/bin/env python3
 import json, os, sys
+
+if "--mcp" not in sys.argv:
+    joined = " ".join(sys.argv[1:])
+    if "--rank-by=churn-decay" in joined or "--rank-by=churn" in joined:
+        print('<r><f p="server.rs" churn="9"><s t="fn" n="internal_worker"/></f></r>')
+        sys.exit(0)
+    if "--verify=" in joined:
+        print("claim: confirmed (server.rs:8 internal_worker)")
+        sys.exit(0)
+    if "--test-gate" in joined:
+        print("tests_to_run: tests/api_test.rs\nunverified_blast_radius: extra.rs")
+        sys.exit(4)
+    print('<r><f p="cli.rs"><s t="fn" n="cli_fn"/></f></r>')
+    sys.exit(0)
 
 with open({spawn_log:?}, "a") as f:
     f.write("spawn\n")
@@ -391,7 +400,27 @@ for raw in sys.stdin:
     elif method == "tools/call":
         name = msg["params"]["name"]
         args = msg["params"]["arguments"]
-        if name == "analyze":
+"#,
+        spawn_log = spawn_log.to_string_lossy().into_owned(),
+        legend_log = legend_log.to_string_lossy().into_owned(),
+    )
+}
+
+fn build_fake_mcp_script(
+    spawn_log: &Path,
+    legend_log: &Path,
+    for_args_log: &Path,
+    work_dir: &Path,
+) -> String {
+    let mut script = fake_mcp_cli_and_init(spawn_log, legend_log);
+    script.push_str(&fake_mcp_tool_handlers(for_args_log));
+    script.push_str(&fake_mcp_edit_and_graph_handlers(work_dir));
+    script
+}
+
+fn fake_mcp_tool_handlers(for_args_log: &Path) -> String {
+    format!(
+        r#"        if name == "analyze":
             txt = '<r><f p="server.rs"><s t="cls" n="HttpServer"/><s t="method" n="start"/><s t="fn" n="internal_worker"/></f><f p="extra.rs"><s t="fn" n="caller_fn"/></f><!-- files=2 symbols=4 --></r>'
         elif name == "for":
             with open({for_args_log:?}, "a") as f:
@@ -416,9 +445,41 @@ for raw in sys.stdin:
             txt = '<flags><gate file="server.rs" line="1" name="EXPERIMENTAL_TLS"/></flags>'
         elif name == "quality_delta":
             txt = json.dumps({{"regressions":[{{"kind":"complexity","sym":"internal_worker","p":"server.rs:8"}}]}})
+        elif name == "quality_baseline":
+            txt = json.dumps({{"hotspots":[{{"sym":"internal_worker","p":"server.rs:8"}}]}})
+        elif name == "rank_by":
+            rb = args.get("rank_by", "pagerank")
+            if rb in ("churn", "churn-decay"):
+                print(json.dumps({{"jsonrpc":"2.0","id":rid,"error":{{"code":-32602,"message":"churn requires CLI"}}}}), flush=True)
+                continue
+            txt = f'<r rank_by="{{rb}}"><f p="server.rs"><s t="fn" n="internal_worker"/></f></r>'
+        elif name == "exemplar":
+            txt = '<exemplar file="server.rs" line="8" sym="internal_worker">fn internal_worker() {{}}</exemplar>'
+        elif name == "owners":
+            txt = json.dumps({{"owners":[{{"author":"alice","commits":12,"file":"server.rs"}}]}})
+        elif name == "mentions":
+            txt = '<mentions symbol="HttpServer"><hit file="README.md" line="4"/></mentions>'
+        elif name == "whereis":
+            txt = '<whereis symbol="HttpServer"><def p="server.rs:2"/><ref p="extra.rs:1"/></whereis>'
+        elif name == "stray_content":
+            txt = '<stray><item file="server.rs" line="3" kind="todo">TODO</item></stray>'
+        elif name == "path_between":
+            txt = '<path from="caller_fn" to="internal_worker" hops="1"/>'
+        elif name == "find_referencing_symbols":
+            if args.get("symbol") == "RefTarget":
+                txt = json.dumps({{"refs":[{{"file":"extra.rs","line":2,"role":"call","in_id":"caller_fn"}}]}})
+            else:
+                txt = json.dumps({{"refs":[]}})
         elif name == "situational_awareness":
-            txt = json.dumps({{"tests_to_run":["tests/api_test.rs"],"forgotten":[{{"file":"extra.rs"}}],"blast_radius":["extra.rs"]}})
-        elif name == "edit_check":
+            txt = json.dumps({{"tests_to_run":["tests/api_test.rs",{{"test":["tests/unit_a.rs","tests/unit_b.rs"]}}],"forgotten":[{{"file":"extra.rs"}}],"blast_radius":["extra.rs"]}})
+"#,
+        for_args_log = for_args_log.to_string_lossy().into_owned(),
+    )
+}
+
+fn fake_mcp_edit_and_graph_handlers(work_dir: &Path) -> String {
+    format!(
+        r#"        elif name == "edit_check":
             txt = json.dumps({{"status":"ok","symbol":args.get("symbol",""),"callers":1,"preview":bool("new_body" in args)}})
         elif name in ("replace_symbol_body", "insert_before_symbol", "insert_after_symbol"):
             if "post_check" in args and args["post_check"] != "false":
@@ -436,11 +497,16 @@ for raw in sys.stdin:
                 updated = src_text + "\n// after:" + sym + "\n"
             with open(target, "w") as tf:
                 tf.write(updated)
-            txt = json.dumps({{"applied":True,"symbol":sym,"file":args.get("file","server.rs"),"lines":"1..2","edit_check":{{"status":"ok"}},"tests_to_run":["tests/api_test.rs"]}})
+            if sym == "ContractBreak":
+                txt = json.dumps({{"applied":name,"symbol":sym,"file":"server.rs","lines":{{"start":1,"end":3}},"edit_check":{{"status":"contract-change","incompatible":2,"sites":["extra.rs:2"]}},"tests_to_run":[{{"p":"tests/api_test.rs"}}]}})
+            else:
+                txt = json.dumps({{"applied":name,"symbol":sym,"file":args.get("file","server.rs"),"lines":{{"start":1,"end":3}},"edit_check":{{"status":"unchanged","incompatible":0}},"tests_to_run":[{{"p":"tests/api_test.rs"}}]}})
         elif name == "find_symbol":
             sym = args.get("symbol", "")
             if sym == "HttpServer":
                 txt = json.dumps({{"symbol":{{"name":"HttpServer","kind":"cls","file":"server.rs","line":2,"handle":"sym#1234"}},"calledBy":[],"calls":[]}})
+            elif sym == "DefsListTarget":
+                txt = json.dumps({{"defs":[{{"name":"DefsListTarget","kind":"fn","file":"extra.rs","line":1,"handle":"sym#9999"}}]}})
             else:
                 txt = json.dumps({{"symbol":{{"name":"internal_worker","kind":"fn","file":"server.rs","line":8,"handle":"sym#5678"}},"calledBy":[{{"name":"caller_fn"}}],"calls":[]}})
         elif name == "fetch_body":
@@ -463,9 +529,6 @@ for raw in sys.stdin:
             txt = f"ok:{{name}}"
         print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"content":[{{"type":"text","text":txt}}],"isError":False}}}}), flush=True)
 "#,
-        spawn_log = spawn_log.to_string_lossy().into_owned(),
-        legend_log = legend_log.to_string_lossy().into_owned(),
-        for_args_log = for_args_log.to_string_lossy().into_owned(),
         work_dir_str = work_dir.to_string_lossy().into_owned(),
     )
 }
@@ -792,10 +855,30 @@ async fn verify_mcp_deep_ops(context: &ToolContext) -> Result<(), String> {
         json!({ "operation": "doc_drift" }),
         json!({ "operation": "flags" }),
         json!({ "operation": "quality", "query": "delta" }),
+        json!({ "operation": "quality", "query": "baseline" }),
+        json!({ "operation": "map", "rank_by": "authority" }),
+        json!({ "operation": "map", "rank_by": "churn" }),
+        json!({ "operation": "map", "rank_by": "churn_decay" }),
+        json!({ "operation": "exemplar", "query": "fn" }),
+        json!({ "operation": "owners", "query": "HttpServer" }),
+        json!({ "operation": "mentions", "query": "HttpServer" }),
+        json!({ "operation": "whereis", "query": "HttpServer" }),
+        json!({ "operation": "stray" }),
+        json!({ "operation": "awareness", "query": "server.rs" }),
+        json!({ "operation": "path_between", "query": "caller_fn -> internal_worker" }),
+        json!({ "operation": "verify", "query": "internal_worker exists" }),
+        json!({ "operation": "verify", "query": "test_gate:server.rs" }),
+        json!({ "operation": "symbol", "query": "DefsListTarget" }),
+        json!({ "operation": "references", "query": "RefTarget" }),
+        json!({ "operation": "batch", "queries": ["find_symbol:HttpServer", "pack_task:server", "whereis:HttpServer"] }),
     ] {
         let outcome = run_code_map(context, op_payload.clone()).await?;
-        if outcome.output.unwrap_or_default().trim().is_empty() {
-            return Err(format!("empty output for MCP deep op {op_payload}"));
+        let text = outcome.output.unwrap_or_default();
+        if text.trim().is_empty() {
+            return Err(format!("empty output for {op_payload}"));
+        }
+        if op_payload["operation"] == "batch" && text.contains("ok=\"0\"") {
+            return Err(format!("mixed batch emitted ok=0: {text}"));
         }
     }
     Ok(())
@@ -826,17 +909,51 @@ async fn verify_mcp_symbol_edits(context: &ToolContext, directory: &Path) -> Res
             .execute(context, edit_payload.clone())
             .await
             .map_err(|e| e.message)?;
+        let text = outcome.output.unwrap_or_default();
         let meta = outcome.metadata.unwrap_or(Value::Null);
         if meta["files"].as_array().is_none_or(Vec::is_empty) {
             return Err(format!(
                 "symbol_edit missing diff receipt for {edit_payload}"
             ));
         }
+        if meta["tests_to_run"] != json!(["tests/api_test.rs"]) {
+            return Err(format!("tests_to_run receipt mismatch: {meta}"));
+        }
+        if !text.contains("(lines 1-3)") || meta.get("contract_warnings").is_some() {
+            return Err(format!(
+                "ripwire 0.6.8 unchanged receipt mishandled: text={text}, meta={meta}"
+            ));
+        }
+    }
+
+    let breaking = SymbolEditTool
+        .execute(
+            context,
+            json!({ "operation": "replace", "symbol": "ContractBreak", "path": "server.rs", "content": "fn ContractBreak() {}" }),
+        )
+        .await
+        .map_err(|e| e.message)?;
+    let breaking_meta = breaking.metadata.unwrap_or(Value::Null);
+    if breaking_meta["contract_warnings"]
+        .as_array()
+        .is_none_or(|arr| {
+            !arr.iter()
+                .any(|v| v.as_str().unwrap_or("").contains("extra.rs:2"))
+        })
+    {
+        return Err(format!(
+            "contract-change incompatible sites missing: {breaking_meta}"
+        ));
     }
 
     let radar = collect_post_edit_radar(directory, &["server.rs".to_string()], true).await;
     if !radar.is_actionable()
-        || radar.suggested_tests.is_empty()
+        || !radar
+            .suggested_tests
+            .contains(&"tests/unit_a.rs".to_string())
+        || !radar
+            .suggested_tests
+            .contains(&"tests/unit_b.rs".to_string())
         || radar.forgotten_partners.is_empty()
         || radar.regressions.is_empty()
     {
@@ -887,13 +1004,36 @@ async fn run_native_all_ops_scenario(
         json!({ "operation": "doc_drift" }),
         json!({ "operation": "flags" }),
         json!({ "operation": "quality", "query": "delta" }),
+        json!({ "operation": "quality", "query": "baseline" }),
         json!({ "operation": "quality", "query": "hotspots" }),
         json!({ "operation": "quality", "query": "dead_code" }),
+        json!({ "operation": "quality", "query": "seams" }),
+        json!({ "operation": "exemplar", "query": "api_entry" }),
+        json!({ "operation": "owners" }),
+        json!({ "operation": "mentions", "query": "HttpServer" }),
+        json!({ "operation": "whereis", "query": "internal_worker" }),
+        json!({ "operation": "stray" }),
+        json!({ "operation": "awareness", "query": "src/caller.rs" }),
+        json!({ "operation": "path_between", "query": "api_entry -> internal_worker" }),
     ] {
         let outcome = run_code_map(context, payload.clone()).await?;
         if outcome.output.unwrap_or_default().trim().is_empty() {
             return Err(format!("empty output for {payload}"));
         }
+    }
+
+    let cpp_syms = oc_tools::code_map::parse_symbols(
+        "class Engine {\n};\nstatic int helper(int x) {\n return x;\n}\nint main() { return 0; }\n",
+        "cpp",
+    );
+    let cpp_names: Vec<&str> = cpp_syms.iter().map(|s| s.name.as_str()).collect();
+    if !cpp_names.contains(&"Engine")
+        || !cpp_names.contains(&"helper")
+        || !cpp_names.contains(&"main")
+    {
+        return Err(format!(
+            "C/C++ parser missed functions/classes: {cpp_names:?}"
+        ));
     }
 
     let lsp_output = with_semantic_oracle(Some(Arc::new(MockSemanticOracle)), async {

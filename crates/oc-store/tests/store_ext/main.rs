@@ -11,6 +11,7 @@ mod credentials;
 mod forms;
 mod idle_reason;
 mod instructions;
+mod jobs;
 mod lanes;
 mod saved_permissions;
 mod schedule_crud;

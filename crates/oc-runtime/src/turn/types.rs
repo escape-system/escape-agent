@@ -132,6 +132,7 @@ pub(super) struct ResolvedTurn {
     pub(super) context_window: u64,
     pub(super) flags: oc_config::SessionFlags,
     pub(super) heavy_mode: bool,
+    pub(super) tools_built: bool,
 }
 
 /// `session.instructions.updated` (durable, v2).

@@ -32,9 +32,18 @@ pub(in crate::turn) struct SessionPolicyContext {
     pub(in crate::turn) flags: SessionFlags,
     pub(in crate::turn) explicit_mode: Option<String>,
     pub(in crate::turn) is_primary_session: bool,
-    pub(in crate::turn) is_coordinator: bool,
     pub(in crate::turn) root_restricted: bool,
+    pub(in crate::turn) can_spawn: bool,
     pub(in crate::turn) mode_role: crate::subagent::flags::ModeSessionRole,
+}
+
+impl SessionPolicyContext {
+    pub(in crate::turn) fn is_coordinator(&self) -> bool {
+        matches!(
+            self.mode_role,
+            crate::subagent::flags::ModeSessionRole::Coordinator
+        )
+    }
 }
 
 const DEFAULT_STEPS: u64 = 50;
@@ -59,6 +68,15 @@ impl Runtime {
         info: &SessionInfo,
         directory: &str,
     ) -> Result<ResolvedTurn, RuntimeError> {
+        self.resolve_turn_with_tools(info, directory, true)
+    }
+
+    pub(super) fn resolve_turn_with_tools(
+        &self,
+        info: &SessionInfo,
+        directory: &str,
+        build_tools: bool,
+    ) -> Result<ResolvedTurn, RuntimeError> {
         let config = &self.inner.config;
         let (agent_id, agent) = self.resolve_agent(info)?;
 
@@ -75,12 +93,11 @@ impl Runtime {
             .or_else(|| {
                 config
                     .catalog
-                    .models()
-                    .into_iter()
-                    .next()
+                    .current()
+                    .first_model()
                     .map(|model| ModelRef {
-                        id: model.id,
-                        provider_id: model.provider_id,
+                        id: model.id.clone(),
+                        provider_id: model.provider_id.clone(),
                         variant: None,
                         credential_id: None,
                     })
@@ -118,8 +135,11 @@ impl Runtime {
         let is_primary = agent_is_primary(&config.config, &agent_id);
         let heavy_mode = agent_id == "heavy"
             || (is_primary && flags.heavy.primary && !flags.complex.restricts_root_tools());
-        let (registry, tools, tool_names) =
-            self.build_session_tools(info, &agent_id, &session_rules, flags);
+        let (registry, tools, tool_names) = if build_tools {
+            self.build_session_tools(info, &agent_id, &session_rules, flags)
+        } else {
+            (Arc::new(ToolRegistry::new()), Vec::new(), Vec::new())
+        };
 
         let agent_system = agent
             .get("system")
@@ -157,6 +177,7 @@ impl Runtime {
             context_window,
             flags,
             heavy_mode,
+            tools_built: build_tools,
         })
     }
 
@@ -179,7 +200,7 @@ impl Runtime {
         merged.extend(&crate::context_box::BoxTools::new(self.clone()).registry());
         merged.extend(&crate::skill::SkillTools::new(self.clone()).registry());
         merged.register(Arc::new(oc_tools::KeyHealthTool));
-        merged.extend(&crate::lane::LaneTools::new(self.clone()).registry());
+        merged.extend(&crate::job::JobTools::new(self.clone()).registry());
         let registry = Arc::new(merged);
 
         let mut tools = Vec::new();
@@ -214,8 +235,13 @@ impl Runtime {
             .get(session)
             .cloned();
         if let Some(handle) = handle {
-            let info = turn.info.clone();
-            self.refresh_instructions(session, turn, &info, &handle)
+            let latest_info = match self.inner.config.store.get_session(session).await? {
+                Some(row) => Self::parse_session(&row).unwrap_or_else(|_| turn.info.clone()),
+                None => turn.info.clone(),
+            };
+            turn.info = latest_info.clone();
+            turn.session_rules = session_rules(&turn.info);
+            self.refresh_instructions(session, turn, &latest_info, &handle)
                 .await?;
         }
         Ok(())
@@ -271,7 +297,11 @@ impl Runtime {
             self.effect(&turn.agent_id, &turn.session_rules, "box:read", key) != ConfigEffect::Deny
         });
 
-        let project_box_rows = if depth == 0 {
+        let is_primary_root = depth == 0
+            && node
+                .as_ref()
+                .is_none_or(|row| row.peer_id.is_none() && row.role == "primary");
+        let project_box_rows = if is_primary_root {
             let mut rows = self
                 .project_box_index_rows(info.project_id.as_ref())
                 .await
@@ -293,7 +323,7 @@ impl Runtime {
             None
         };
 
-        let live_project_keys: BTreeSet<String> = if depth == 0 {
+        let live_project_keys: BTreeSet<String> = if !fresh_epoch && is_primary_root {
             let keys = self
                 .inner
                 .config
@@ -365,17 +395,16 @@ impl Runtime {
 
         turn.epoch_supplement = supplement;
         let policy = self
-            .resolve_session_policy_context(session, info, &turn.agent_id, node)
+            .resolve_session_policy_context(
+                session,
+                info,
+                &turn.agent_id,
+                &turn.session_rules,
+                node,
+            )
             .await?;
         let flags = policy.flags;
-        if flags != turn.flags {
-            turn.flags = flags;
-            let (registry, tools, tool_names) =
-                self.build_session_tools(info, &turn.agent_id, &turn.session_rules, flags);
-            turn.registry = registry;
-            turn.tools = tools;
-            turn.tool_names = tool_names;
-        }
+        let was_heavy = turn.heavy_mode;
         let root_restricted = policy.root_restricted;
         turn.heavy_mode = turn.agent_id == "heavy"
             || (policy.is_primary_session && flags.heavy.primary && !root_restricted);
@@ -384,6 +413,15 @@ impl Runtime {
         } else {
             turn.base_max_steps
         };
+        if !turn.tools_built || flags != turn.flags || was_heavy != turn.heavy_mode {
+            turn.flags = flags;
+            let (registry, tools, tool_names) =
+                self.build_session_tools(info, &turn.agent_id, &turn.session_rules, flags);
+            turn.registry = registry;
+            turn.tools = tools;
+            turn.tool_names = tool_names;
+            turn.tools_built = true;
+        }
         if root_restricted {
             turn.tools
                 .retain(|tool| !is_root_restricted_tool_for(&tool.name, flags));
@@ -404,6 +442,8 @@ impl Runtime {
                 depth: policy.depth,
                 role: policy.mode_role,
                 is_heavy_agent: turn.agent_id == "heavy",
+                can_spawn: policy.can_spawn,
+                is_harness: false,
             })
         {
             turn.system.push(mode_block);
@@ -422,6 +462,7 @@ impl Runtime {
         session: &str,
         info: &SessionInfo,
         agent_id: &str,
+        session_rules: &[oc_config::PermissionRule],
         preloaded_node: Option<oc_store::SessionNodeRow>,
     ) -> Result<SessionPolicyContext, RuntimeError> {
         let node = match preloaded_node {
@@ -429,7 +470,13 @@ impl Runtime {
             None => self.inner.config.store.session_node(session).await?,
         };
         let depth = node.as_ref().map_or(0, |row| row.depth);
-        let flags = crate::subagent::session_flags(self, session).await;
+        let (flags, explicit_mode) = crate::subagent::flags::session_flags_and_mode(
+            self,
+            session,
+            info.metadata.as_ref(),
+            node.as_ref().map(|row| row.root_id.as_str()),
+        )
+        .await;
         let is_primary = agent_is_primary(&self.inner.config.config, agent_id);
         let is_coordinator = node.as_ref().is_some_and(|n| n.role == "coordinator");
         let has_coordinator = info
@@ -444,7 +491,8 @@ impl Runtime {
                 .as_ref()
                 .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
         let root_restricted = is_primary_root && flags.complex.restricts_root_tools();
-        let explicit_mode = crate::subagent::flags::session_subagent_mode(self, session).await;
+        let can_spawn =
+            self.effect(agent_id, session_rules, "subagent", "*") != oc_config::Effect::Deny;
         let mode_role = if is_primary_root {
             crate::subagent::flags::ModeSessionRole::PrimaryRoot
         } else if is_primary_session {
@@ -462,8 +510,8 @@ impl Runtime {
             flags,
             explicit_mode,
             is_primary_session,
-            is_coordinator,
             root_restricted,
+            can_spawn,
             mode_role,
         })
     }

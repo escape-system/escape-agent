@@ -108,16 +108,18 @@ impl Runtime {
     }
 
     pub(crate) async fn is_idle(&self, session: &str) -> Result<bool, RuntimeError> {
-        let running = {
-            let actors = self.inner.actors.lock().expect("actor map");
-            actors
-                .get(session)
-                .is_some_and(|handle| handle.running.load(Ordering::SeqCst))
-        };
-        if running {
+        if self.is_actor_running(session) {
             return Ok(false);
         }
-        Ok(self.next_deliverable(session).await?.is_none())
+        if self.next_deliverable(session).await?.is_some() {
+            return Ok(false);
+        }
+        // Re-check after awaiting the DB read: the actor may have started, set `running = true`,
+        // and promoted (removed) the inbox row while `next_deliverable` was in flight.
+        if self.is_actor_running(session) {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// Whether a deliverable inbox row may be promoted as the next execution.

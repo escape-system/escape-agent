@@ -1,3 +1,4 @@
+import { createMemo } from "solid-js"
 import type {
   FileDiffInfo,
   SessionInfo,
@@ -74,9 +75,19 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
     /** Whether `experimental.background_compaction` is on for this location; automatic compactions then show quietly. */
     backgroundCompaction?: boolean
   }) => {
+    const sessionById = createMemo(() => {
+      const map = new Map<string, SessionSummary>()
+      for (const item of props.data.session) map.set(item.id, item)
+      return map
+    })
+
     return {
       get store() {
         return props.data
+      },
+      session: (id: string | undefined) => (id ? sessionById().get(id) : undefined),
+      get sessionById() {
+        return sessionById()
       },
       get directory() {
         return props.directory

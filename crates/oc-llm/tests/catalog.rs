@@ -315,6 +315,40 @@ fn embedded_snapshot_exposes_hy4_flash_free() {
     );
 }
 
+/// The `DeepSeek` V4.1 Flash 1214 update (2026-12-14) supersedes the 1017 row on
+/// every provider route it ships on, so the embedded cold-start catalog must
+/// resolve it under those names with the upstream limits and wire routes —
+/// not silently keep serving the stale 1017 metadata before the first fetch.
+#[test]
+fn embedded_snapshot_exposes_deepseek_v41_flash_1214() {
+    let catalog = Catalog::from_snapshot(oc_llm::catalog::EMBEDDED_SNAPSHOT).unwrap();
+
+    let go = catalog.resolve("opencode-go/deepseek-v4.1-flash").unwrap();
+    assert_eq!(go.protocol, Protocol::OpenAiChat);
+    assert_eq!(go.base_url, "https://opencode.ai/inference/go/openai/v1");
+    assert_eq!(go.model.name, "DeepSeek V4.1 Flash 1214");
+    assert_eq!(go.model.limit.context, 1_000_000);
+    assert_eq!(go.model.limit.output, 384_000);
+    assert!(go.model.capabilities.tools);
+    assert_eq!(go.model.cost[0].input, 0.15);
+    assert_eq!(go.model.cost[0].output, 0.6);
+
+    let direct = catalog.resolve("deepseek/deepseek-flash").unwrap();
+    assert_eq!(direct.model.name, "DeepSeek V4.1 Flash 1214");
+    assert_eq!(direct.model.limit.context, 1_048_576);
+    assert_eq!(direct.model.limit.output, 393_216);
+
+    let zen = catalog.resolve("opencode/deepseek-v4.1-flash").unwrap();
+    assert_eq!(zen.model.name, "DeepSeek V4.1 Flash 1214");
+    assert_eq!(zen.base_url, "https://opencode.ai/inference/openai/v1");
+
+    let router = catalog
+        .resolve("openrouter/deepseek/deepseek-v4.1-flash-1214")
+        .unwrap();
+    assert_eq!(router.model.name, "DeepSeek V4.1 Flash 1214");
+    assert_eq!(router.base_url, "https://openrouter.ai/api/v1");
+}
+
 #[test]
 fn hungerg_max_survives_models_dev_and_reasoning_config_overlays() {
     let snapshot = r#"{

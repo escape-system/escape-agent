@@ -69,6 +69,7 @@ pub(super) enum PendingQuestionKind {
 
 pub(super) struct SharedRouterState {
     pub(super) sessions: RwLock<HashMap<String, SessionEntry>>,
+    pub(super) suppressed_sessions: std::sync::RwLock<HashMap<String, usize>>,
     pub(super) active_turn_session_id: std::sync::RwLock<Option<String>>,
     pub(super) pending_permissions: Mutex<HashMap<String, PendingPermissionKind>>,
     pub(super) pending_permission_snapshots: Mutex<HashMap<String, PendingPermissionSnapshot>>,
@@ -96,6 +97,43 @@ impl SharedRouterState {
 
     pub(super) fn emit(&self, event: AcpManagerEvent) {
         let _ = self.events_tx.send(event);
+    }
+
+    pub(super) fn suppress_session(&self, session_id: &str) {
+        let mut suppressed = self
+            .suppressed_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *suppressed.entry(session_id.to_owned()).or_insert(0) += 1;
+    }
+
+    pub(super) fn unsuppress_session(&self, session_id: &str) {
+        let mut suppressed = self
+            .suppressed_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = suppressed.get_mut(session_id) {
+            if *count <= 1 {
+                suppressed.remove(session_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    pub(super) fn is_suppressed(&self, session_id: &str) -> bool {
+        self.suppressed_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .is_some_and(|&count| count > 0)
+    }
+
+    pub(super) fn clear_suppressed(&self) {
+        self.suppressed_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     pub(super) async fn clear_all_pending(&self) {

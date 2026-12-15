@@ -1,5 +1,6 @@
 import { Icon } from "@opencode/ui/icon"
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { useSecondNow } from "@opencode/session-ui/relative-time"
+import { For, Show, createMemo, createSignal } from "solid-js"
 import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
@@ -42,9 +43,8 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     })
   }
 
-  const [now, setNow] = createSignal(Date.now())
-
   const nodes = createMemo(() => (tree.data?.available ? tree.data.value.nodes : []))
+  const now = useSecondNow(() => !collapsed() && nodes().some((node) => node.state === "busy"))
   const rootID = createMemo(() => (tree.data?.available ? tree.data.value.root : undefined))
   const byID = createMemo(() => new Map(nodes().map((node) => [node.id, node])))
   const count = createMemo(() => subagentCount(nodes(), rootID()))
@@ -121,13 +121,6 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     if (selfParent && visualParent(node) === selfParent) return "sibling"
     return "descendant"
   }
-
-  createEffect(() => {
-    if (collapsed() || !nodes().some((node) => node.state === "busy")) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    onCleanup(() => clearInterval(timer))
-  })
 
   const elapsed = (node: SubagentNode) => {
     const info = server.ctx.data.session.get(node.id)

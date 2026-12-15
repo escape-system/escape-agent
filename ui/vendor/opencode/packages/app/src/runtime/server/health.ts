@@ -295,10 +295,23 @@ export function createServerHealth(
     void refresh().finally(() => {
       if (!dead) waiting.splice(0).forEach((resolve) => resolve())
     })
-    const id = setInterval(() => void refresh(), pollMs)
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return
+      void refresh()
+    }
+    const onVisibility = () => {
+      if (!dead && !document.hidden) void refresh()
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility)
+    }
+    const id = setInterval(poll, pollMs)
     onCleanup(() => {
       dead = true
       clearInterval(id)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility)
+      }
     })
   })
 

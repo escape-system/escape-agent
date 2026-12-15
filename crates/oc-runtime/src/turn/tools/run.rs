@@ -210,6 +210,8 @@ pub(super) async fn run_tool(
                     turn.context_window,
                     turn.tool_output.max_bytes,
                 ))
+            } else if matches!(call.name.as_str(), "subagent" | "box_read") {
+                Some(turn.tool_output.max_bytes.unwrap_or(48_000).max(96_000))
             } else {
                 turn.tool_output.max_bytes
             };

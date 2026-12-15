@@ -62,15 +62,33 @@ export type Goal = {
   model?: string
 }
 
-export type LaneStatus = { lane: string; concurrency: number; running: number; queued: number }
+export type LaneStatus = {
+  lane: string
+  concurrency: number
+  running: number
+  queued: number
+  held?: number
+  scheduled?: number
+}
 
 export type LaneTicket = {
   id: string
+  kind?: "command" | "prompt" | "restart"
   lane: string
   command: string
   /** The owning session, from `ownerSession`; `undefined` when the submitter was unknown. */
   owner?: string
-  state: "queued" | "running" | "succeeded" | "failed" | "cancelled"
+  state:
+    | "queued"
+    | "running"
+    | "held"
+    | "scheduled"
+    | "waiting_dep"
+    | "pending_restart"
+    | "succeeded"
+    | "failed"
+    | "cancelled"
+    | "merged"
   queued: number
 }
 
@@ -229,29 +247,40 @@ export function parseLaneStatuses(value: unknown): LaneStatus[] {
  */
 export function parseLaneTicket(value: unknown): LaneTicket | undefined {
   if (!isConfigObject(value)) return undefined
-  const ticket = isConfigObject(value.ticket) ? value.ticket : value
+  const ticket = isConfigObject(value.ticket) ? value.ticket : isConfigObject(value.job) ? value.job : value
   const id = asText(ticket.id)
   const lane = asText(value.lane) ?? asText(ticket.lane)
   if (!id || !lane) return undefined
 
+  const kindText = asText(ticket.kind)
+  const kind = kindText === "command" || kindText === "prompt" || kindText === "restart" ? kindText : undefined
+
   return {
     id,
+    ...(kind ? { kind } : {}),
     lane,
-    command: asText(ticket.command) ?? "",
-    owner: asText(value.sessionID) ?? asText(ticket.ownerSession),
+    command: asText(ticket.command) ?? asText(ticket.prompt) ?? asText(ticket.reason) ?? "",
+    owner: asText(value.sessionID) ?? asText(ticket.ownerSession) ?? asText(ticket.notifySessionId),
     state: ticketState(ticket.state),
     queued: asCount(ticket.queuedMs) ?? 0,
   }
 }
+
+export const parseJob = parseLaneTicket
 
 function ticketState(value: unknown): LaneTicket["state"] {
   const tag = isConfigObject(value) ? asText(value.state) : asText(value)
   switch (tag) {
     case "queued":
     case "running":
+    case "held":
+    case "scheduled":
+    case "waiting_dep":
+    case "pending_restart":
     case "succeeded":
     case "failed":
     case "cancelled":
+    case "merged":
       return tag
     default:
       return "queued"

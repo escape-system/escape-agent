@@ -11,6 +11,8 @@ mod actor_error_terminal;
 mod context_boxes;
 #[path = "runtime/instruction_scope.rs"]
 mod instruction_scope;
+#[path = "runtime/job_conveyor.rs"]
+mod job_conveyor;
 #[path = "runtime/key_pool.rs"]
 mod key_pool;
 #[path = "runtime/lane_subscriber.rs"]

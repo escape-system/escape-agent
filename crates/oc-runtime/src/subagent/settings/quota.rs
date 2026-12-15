@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::policy::{ModelsConfigError, model_key};
+use super::policy::{ModelsConfigError, model_key, normalize_model_ref};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QuotaPolicy {
@@ -20,7 +20,11 @@ impl QuotaPolicy {
     /// Effective budget for `reference`: the per-model entry wins over
     /// `models.quota.default`.
     pub(crate) fn budget_for(&self, reference: &str) -> Option<&ModelBudget> {
-        if let Some(budget) = self.models.get(&model_key(reference)) {
+        if let Some(budget) = self
+            .models
+            .get(&normalize_model_ref(reference))
+            .or_else(|| self.models.get(&model_key(reference)))
+        {
             return Some(budget);
         }
         self.default.is_limited().then_some(&self.default)
@@ -104,7 +108,7 @@ pub(super) fn parse_quota(value: &Value) -> Result<QuotaPolicy, ModelsConfigErro
                 scope: "models".to_owned(),
             })?;
         for (reference, raw) in entries {
-            let key = model_key(reference);
+            let key = normalize_model_ref(reference);
             let scope = format!("models.{reference}");
             models.insert(key, parse_budget(raw, &scope)?);
         }

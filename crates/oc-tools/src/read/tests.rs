@@ -178,3 +178,51 @@ async fn rejects_binary_file_even_on_paged_text_slice() {
         .unwrap_err();
     assert!(error.message.contains("binary"), "{}", error.message);
 }
+
+#[tokio::test]
+async fn paged_read_reports_total_lines_and_missing_file_lists_nearby_entries() {
+    let dir = TempDir::new().unwrap();
+    let sub = dir.path().join("charts");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("barstore.rs"), "1\n2\n3\n4\n5\n").unwrap();
+    fs::write(sub.join("acp-profiles.json"), "{}").unwrap();
+
+    let paged = ReadTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"path": "charts/barstore.rs", "offset": 2, "limit": 2}),
+        )
+        .await
+        .unwrap();
+    let out = paged.output.unwrap();
+    assert!(
+        out.contains("Read file charts/barstore.rs, lines 2-3 of 5"),
+        "{out}"
+    );
+    assert_eq!(paged.metadata.unwrap()["lines"], 5);
+
+    let err = ReadTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"path": "charts/barstore_flags.rs"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("File not found:"), "{}", err.message);
+    assert!(err.message.contains("barstore.rs"), "{}", err.message);
+    assert!(
+        !err.message.contains("acp-profiles.json"),
+        "{}",
+        err.message
+    );
+
+    let dir_oob = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "charts", "offset": 99}))
+        .await
+        .unwrap_err();
+    assert!(
+        dir_oob.message.contains("out of range"),
+        "{}",
+        dir_oob.message
+    );
+}

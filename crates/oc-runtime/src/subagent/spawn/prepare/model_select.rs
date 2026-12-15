@@ -5,7 +5,8 @@ use crate::runtime::Runtime;
 
 use super::super::QuotaSnapshot;
 use crate::subagent::settings::{
-    SubagentSettings, available_models, model_defaults, model_key, model_value,
+    SubagentSettings, candidate_available_models, model_defaults_for_agent, model_value,
+    normalize_model_ref,
 };
 use crate::subagent::state::WarmCallerData;
 use crate::subagent::tree::optional_str;
@@ -54,6 +55,16 @@ fn enforce_coordinator_allowlist(
     Ok(())
 }
 
+fn find_usage_row<'a>(
+    usage: &'a [oc_store::ModelUsageRow],
+    reference: &str,
+) -> Option<&'a oc_store::ModelUsageRow> {
+    let target = normalize_model_ref(reference);
+    usage
+        .iter()
+        .find(|row| target == normalize_model_ref(&format!("{}/{}", row.provider_id, row.model_id)))
+}
+
 fn collect_quota_denials(
     candidates: &[String],
     models: &crate::subagent::settings::ModelsPolicy,
@@ -71,11 +82,7 @@ fn collect_quota_denials(
             let Some(budget) = quota.budget_for(reference) else {
                 continue;
             };
-            let key = crate::subagent::settings::model_key(reference);
-            let normalize = |value: &str| value.to_ascii_lowercase().replace('.', "-");
-            let row = usage.iter().find(|row| {
-                normalize(&key) == normalize(&format!("{}/{}", row.provider_id, row.model_id))
-            });
+            let row = find_usage_row(usage, reference);
             let cost = row.map_or(0.0, |row| row.cost);
             let requests = u64::try_from(row.map_or(0, |row| row.requests)).unwrap_or(0);
             let cost_cap = budget.max_cost_usd.map(|max| max * fraction);
@@ -134,7 +141,10 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
     effective_agent: &str,
     input: &Value,
 ) -> Result<Option<Value>, ToolError> {
-    let call_model = optional_str(input, "model");
+    let effective_agent = oc_config::normalize_agent_id(effective_agent);
+    let call_model = optional_str(input, "model")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let requested_key = optional_str(input, "key").or_else(|| optional_str(input, "credentialID"));
     if call_model.is_none() && requested_key.is_none() {
         return Ok(None);
@@ -147,13 +157,18 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
     }
 
     if let Some(requested) = call_model.as_deref() {
-        let defaults = model_defaults(&runtime.inner.config.config, settings);
+        let defaults =
+            model_defaults_for_agent(&runtime.inner.config.config, settings, effective_agent);
         enforce_coordinator_allowlist(caller_node, effective_agent, requested, models, &defaults)?;
-        let available = available_models(
-            &runtime.inner.config.catalog.current(),
-            &runtime.inner.config.client,
-        );
+        let catalog = runtime.inner.config.catalog.current();
+        let harness = runtime.harness_turn();
         let candidates = vec![requested.to_owned()];
+        let available = candidate_available_models(
+            &candidates,
+            &catalog,
+            &runtime.inner.config.client,
+            harness.as_deref(),
+        );
         let (denied, quota_denials) = collect_quota_denials(
             &candidates,
             models,
@@ -172,16 +187,26 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
         .map_err(|error| format_model_unavailable_error(error, &quota_denials))?;
         let mut mv = model_value(
             &choice.reference,
-            &runtime.inner.config.catalog.current(),
+            &catalog,
             &runtime.inner.config.client,
+            harness.as_deref(),
         )?;
         let chosen_provider = mv
             .get("providerID")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        let same_provider = target_info
+            .model
+            .as_ref()
+            .is_some_and(|existing| existing.provider_id == chosen_provider);
         let chosen_credential = runtime
-            .resolve_spawn_credential(&chosen_provider, requested_key.as_deref(), None, false)
+            .resolve_spawn_credential(
+                &chosen_provider,
+                requested_key.as_deref(),
+                target_info.model.as_ref().filter(|_| same_provider),
+                same_provider,
+            )
             .await
             .map_err(ToolError::new)?;
         if let Some(cid) = chosen_credential
@@ -230,24 +255,25 @@ pub(super) async fn select_child_model(
         parent_info,
         settings,
     } = params;
+    let agent = oc_config::normalize_agent_id(agent);
     let parent_model = caller_node
         .model
         .clone()
         .or_else(|| parent.model.clone())
         .or_else(|| runtime.inner.config.config.model())
         .unwrap_or_default();
-    let defaults = model_defaults(&runtime.inner.config.config, settings);
+    let defaults = model_defaults_for_agent(&runtime.inner.config.config, settings, agent);
     let models = &settings.models;
     if let Some(error) = &models.error {
         // A half-read policy must never pick a child model: refuse before any
         // session row is written, naming the offending field.
         return Err(ToolError::new(format!("ModelsConfigError: {error}")));
     }
-    let available = available_models(
-        &runtime.inner.config.catalog.current(),
-        &runtime.inner.config.client,
-    );
-    let call_model = optional_str(input, "model");
+    let catalog = runtime.inner.config.catalog.current();
+    let harness = runtime.harness_turn();
+    let call_model = optional_str(input, "model")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
 
     if let Some(requested) = call_model.as_deref() {
         enforce_coordinator_allowlist(caller_node, agent, requested, models, &defaults)?;
@@ -313,23 +339,24 @@ pub(super) async fn select_child_model(
         );
     }
     let source_of = |reference: &str| {
-        let key = crate::subagent::settings::model_key(reference);
+        let key = normalize_model_ref(reference);
         ordered
             .iter()
-            .find(|(seen, _)| crate::subagent::settings::model_key(seen) == key)
+            .find(|(seen, _)| normalize_model_ref(seen) == key)
             .map_or(oc_subagents::ModelSource::Parent, |(_, source)| *source)
     };
 
     // Variant-insensitive de-duplication for the quota scan.
     let push_candidate = |list: &mut Vec<String>, reference: &str| {
-        if reference.trim().is_empty() {
+        let trimmed = reference.trim();
+        if trimmed.is_empty() {
             return;
         }
-        let key = model_key(reference);
-        if list.iter().any(|seen| model_key(seen) == key) {
+        let key = normalize_model_ref(trimmed);
+        if list.iter().any(|seen| normalize_model_ref(seen) == key) {
             return;
         }
-        list.push(reference.to_owned());
+        list.push(trimmed.to_owned());
     };
 
     let mut candidates: Vec<String> = Vec::new();
@@ -337,6 +364,13 @@ pub(super) async fn select_child_model(
         push_candidate(&mut candidates, reference);
     }
 
+    let ordered_refs: Vec<String> = ordered.iter().map(|(r, _)| r.clone()).collect();
+    let available = candidate_available_models(
+        &ordered_refs,
+        &catalog,
+        &runtime.inner.config.client,
+        harness.as_deref(),
+    );
     let (denied, quota_denials) =
         collect_quota_denials(&candidates, models, warm.quota_usage.as_deref(), agent);
 
@@ -388,8 +422,9 @@ pub(super) async fn select_child_model(
     };
     let mut model_value = model_value(
         &choice.reference,
-        &runtime.inner.config.catalog.current(),
+        &catalog,
         &runtime.inner.config.client,
+        harness.as_deref(),
     )?;
     let requested_key = optional_str(input, "key").or_else(|| optional_str(input, "credentialID"));
     let chosen_provider = model_value
@@ -421,10 +456,11 @@ pub(super) async fn select_child_model(
     // process-local memory, so this is a snapshot, not a durable fact.
     let key_health: Vec<serde_json::Value> = match &created_model {
         Some(model) => {
+            let now_ms = oc_types::now_millis();
             let provider = model.provider_id.trim().to_ascii_lowercase();
-            runtime
+            let mut entries: Vec<Value> = runtime
                 .key_pool()
-                .entries(oc_types::now_millis())
+                .entries(now_ms)
                 .into_iter()
                 .filter(|entry| entry.provider == provider)
                 .map(|entry| {
@@ -440,7 +476,32 @@ pub(super) async fn select_child_model(
                     }
                     value
                 })
-                .collect()
+                .collect();
+            if let Some(harness) = harness.as_deref() {
+                for hp in harness.pool_health(now_ms) {
+                    if hp.provider_id.trim().eq_ignore_ascii_case(&provider) {
+                        for k in hp.keys {
+                            if k.limited || k.cooldown_until_ms.is_some() {
+                                let mut value = json!({
+                                    "limited": k.limited,
+                                    "failures": k.failures.unwrap_or(1),
+                                });
+                                if let Some(until) = k.cooldown_until_ms {
+                                    value["untilMs"] = json!(until);
+                                }
+                                if let Some(kind) = k.kind {
+                                    value["kind"] = json!(kind);
+                                }
+                                if let Some(credential_id) = k.credential_id {
+                                    value["credentialID"] = json!(credential_id);
+                                }
+                                entries.push(value);
+                            }
+                        }
+                    }
+                }
+            }
+            entries
         }
         None => Vec::new(),
     };
@@ -448,26 +509,30 @@ pub(super) async fn select_child_model(
     // rather than scanning SQLite usage twice per spawn.
     let quota_snapshot = match (&models.quota, warm.quota_usage.as_deref()) {
         (Some(quota), Some(usage)) => {
-            let key = crate::subagent::settings::model_key(&choice.reference);
-            let provider_id = key
+            let provider_id = normalize_model_ref(&choice.reference)
                 .split_once('/')
                 .map_or_else(String::new, |(provider, _)| provider.to_owned());
-            let normalize = |value: &str| value.to_ascii_lowercase().replace('.', "-");
-            let row = usage.iter().find(|row| {
-                normalize(&key) == normalize(&format!("{}/{}", row.provider_id, row.model_id))
-            });
+            let row = find_usage_row(usage, &choice.reference);
             let spend = row.map(|row| row.cost);
-            let remaining_pct = quota.budget_for(&choice.reference).and_then(|budget| {
+            let requests = u64::try_from(row.map_or(0, |row| row.requests)).unwrap_or(0);
+            let paid_percent = 100_u128.saturating_sub(u128::from(quota.reserve_percent));
+            let budget = quota.budget_for(&choice.reference);
+            let remaining_pct = budget.and_then(|budget| {
                 let max = budget.max_cost_usd?;
                 if max <= 0.0 {
                     return Some(0.0);
                 }
                 Some((((max - spend.unwrap_or(0.0)) / max) * 100.0).clamp(0.0, 100.0))
             });
+            let over_requests = budget.is_some_and(|budget| {
+                budget
+                    .max_requests
+                    .is_some_and(|max| u128::from(requests) * 100 >= u128::from(max) * paid_percent)
+            });
             Some(super::super::QuotaSnapshot {
                 provider_id,
                 remaining_pct,
-                limited: remaining_pct.is_some_and(|pct| pct <= 0.0),
+                limited: remaining_pct.is_some_and(|pct| pct <= 0.0) || over_requests,
                 spend_usd: spend,
                 window_hours: quota.window_hours,
             })

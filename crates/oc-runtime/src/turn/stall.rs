@@ -5,13 +5,14 @@
 //! `StallGuard` detects the stagnation and injects a synthetic system warning
 //! to break the loop (`docs/30-tos-safe-harness.md`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 const IDENTICAL_CALL_THRESHOLD: usize = 3;
 const IDENTICAL_FAILURE_THRESHOLD: usize = 3;
+const REPEATED_FULL_READ_THRESHOLD: usize = 4;
 const MAX_CYCLE_PERIOD: usize = 4;
 const MAX_HISTORY: usize = 32;
 
@@ -60,11 +61,56 @@ impl CallSignature {
 pub(super) struct StallGuard {
     history: VecDeque<CallSignature>,
     failure_history: VecDeque<([u8; 32], [u8; 32])>,
+    full_reads: HashMap<String, usize>,
     consecutive_repeats: usize,
     stalls_flagged: usize,
 }
 
+fn unmodified_full_read_path(name: &str, input: &Map<String, Value>) -> Option<String> {
+    if name != "read" {
+        return None;
+    }
+    if input.get("offset").is_some_and(|v| !v.is_null())
+        || input.get("limit").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    input
+        .get("path")
+        .or_else(|| input.get("filePath"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
 impl StallGuard {
+    /// Invalidates tracked read counts when an editing tool mutates a file path,
+    /// so post-edit re-reads never trigger false warnings.
+    pub(super) fn record_mutation(&mut self, name: &str, input: &Map<String, Value>) {
+        match name {
+            "edit" | "write" | "symbol_edit" => {
+                if let Some(path) = input
+                    .get("path")
+                    .or_else(|| input.get("filePath"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                {
+                    self.full_reads.remove(path);
+                }
+            }
+            "patch" => {
+                self.full_reads.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// Resets tracked unmodified reads after compaction clears transcript history.
+    pub(super) fn clear_reads(&mut self) {
+        self.full_reads.clear();
+    }
     /// Records a new tool call and returns a synthetic warning message if a stall is detected.
     pub(super) fn record_and_check(
         &mut self,
@@ -122,6 +168,20 @@ impl StallGuard {
                  ({laps} repetitions) without forward progress. Break this loop immediately: \
                  try a different approach or report the blocker.]"
             ));
+        }
+
+        // Check 3: Non-consecutive repeated full-file read without modifying the file
+        if let Some(path) = unmodified_full_read_path(name, input) {
+            let count = self.full_reads.entry(path.clone()).or_insert(0);
+            *count += 1;
+            if *count >= REPEATED_FULL_READ_THRESHOLD {
+                self.stalls_flagged += 1;
+                return Some(format!(
+                    "[System: Stall Guard Warning: File `{path}` has already been read cleanly \
+                     {count} times in this turn without being modified. Reuse earlier read output \
+                     or pass explicit `offset`/`limit` or `grep` instead of re-reading the full file.]"
+                ));
+            }
         }
 
         None
@@ -292,5 +352,38 @@ mod tests {
         let warn = guard.record_and_check("roster", &polling);
         assert!(warn.is_some_and(|msg| msg.contains("Stall Guard Warning")));
         assert_eq!(guard.stalls_flagged(), 1);
+    }
+
+    #[test]
+    fn detects_non_consecutive_unmodified_full_reads_and_resets_on_edit() {
+        let mut guard = StallGuard::default();
+        let read_a: Map<String, Value> =
+            serde_json::from_value(json!({"path": "crates/app/src/lib.rs"})).unwrap();
+        let grep_other: Map<String, Value> =
+            serde_json::from_value(json!({"pattern": "fn main"})).unwrap();
+        let glob_other: Map<String, Value> =
+            serde_json::from_value(json!({"pattern": "**/*.rs"})).unwrap();
+        let codemap_other: Map<String, Value> =
+            serde_json::from_value(json!({"path": "crates/app/src"})).unwrap();
+        let edit_a: Map<String, Value> =
+            serde_json::from_value(json!({"path": "crates/app/src/lib.rs"})).unwrap();
+
+        assert!(guard.record_and_check("read", &read_a).is_none());
+        assert!(guard.record_and_check("grep", &grep_other).is_none());
+        assert!(guard.record_and_check("read", &read_a).is_none());
+        assert!(guard.record_and_check("glob", &glob_other).is_none());
+        assert!(guard.record_and_check("read", &read_a).is_none());
+        assert!(guard.record_and_check("code_map", &codemap_other).is_none());
+        let warn = guard.record_and_check("read", &read_a);
+        assert!(
+            warn.is_some_and(|msg| msg.contains("without being modified")),
+            "fourth unmodified full read across other tool calls should warn"
+        );
+
+        // Editing the file clears the read counter so post-edit re-read is clean.
+        assert!(guard.record_and_check("edit", &edit_a).is_none());
+        guard.record_mutation("edit", &edit_a);
+        assert!(guard.record_and_check("read", &read_a).is_none());
+        assert!(guard.record_and_check("read", &read_a).is_none());
     }
 }

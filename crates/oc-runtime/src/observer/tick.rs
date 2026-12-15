@@ -194,12 +194,13 @@ impl Runtime {
                     }
                     if let Some(host) = self.observer_host() {
                         let active = host.engine.registry().active(root);
-                        let waiting_on_subagent = active
-                            .iter()
-                            .any(|strip| strip.session_id == target && strip.tool == "subagent")
-                            && !active.iter().any(|strip| {
-                                strip.session_id == target && strip.tool != "subagent"
-                            });
+                        let waiting_on_subagent = active.iter().any(|strip| {
+                            strip.session_id == target
+                                && matches!(strip.tool.as_str(), "subagent" | "roster")
+                        }) && !active.iter().any(|strip| {
+                            strip.session_id == target
+                                && !matches!(strip.tool.as_str(), "subagent" | "roster")
+                        });
                         if waiting_on_subagent {
                             tracing::debug!(
                                 root = %root,

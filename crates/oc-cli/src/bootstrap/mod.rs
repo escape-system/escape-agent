@@ -13,7 +13,7 @@ use oc_server::AppState;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::lane::{BusLaneEvents, StoreLaneTickets, lane_config};
+use crate::job::{BusJobEvents, StoreJobSource, deliver_restart_wakeups, job_config};
 use crate::paths::default_db_path;
 use crate::schedule::spawn_schedule_runner;
 use crate::scribe;
@@ -47,7 +47,7 @@ pub(crate) async fn shutdown_services(
         let _ = std::fs::remove_file(path);
     }
     lsp.shutdown_all().await;
-    extensions.lanes.shutdown().await;
+    extensions.jobs.shutdown().await;
     runtime.shutdown().await;
     pty.shutdown();
     broker.reject_all("The server is shutting down.");
@@ -202,7 +202,8 @@ fn load_initial_catalog_sync(config: &oc_config::ConfigService) -> anyhow::Resul
 
 pub(crate) struct Extensions {
     pub(crate) lsp: Arc<oc_lsp::LspSupervisor>,
-    pub(crate) lanes: Arc<oc_lanes::LaneService>,
+    pub(crate) jobs: Arc<oc_jobs::JobService>,
+    pub(crate) job_events: BusJobEvents,
     pub(crate) antigravity_acp: Arc<oc_antigravity::acp::AntigravityAcpManager>,
     pub(crate) acp_bridge: Option<JoinHandle<()>>,
     pub(crate) mcp_bridge_file: Option<PathBuf>,
@@ -243,7 +244,7 @@ pub(crate) async fn attach_runtime(
                 &extensions.antigravity_acp,
             )),
         ))
-        .with_lanes(Arc::clone(&extensions.lanes))
+        .with_jobs(Arc::clone(&extensions.jobs))
         .with_edit_diagnostics(Arc::new(
             oc_server::data::lsp_tools::LspEditDiagnosticsHook::new(Arc::clone(&extensions.lsp)),
         ))
@@ -279,11 +280,13 @@ pub(crate) async fn attach_runtime(
         });
     }
     let runtime = Arc::new(runtime);
+    extensions.job_events.set_runtime(&runtime);
     runtime.start().await.context("start runtime")?;
     let mut state = state
         .with_runtime(runtime.clone())
         .with_permissions(broker.clone())
         .with_llm(Arc::clone(&client));
+    deliver_restart_wakeups(&state, &extensions.jobs).await;
     if let Some(engine) = observer_engine {
         state = state.with_observer_engine(engine);
     }
@@ -337,42 +340,44 @@ pub(crate) async fn attach_extensions(
 
     state = state.with_plugins(Arc::new(oc_plugin::PluginRegistry::new()));
 
-    let pruned = oc_runtime::cleanup_stale_lane_logs(std::time::Duration::from_secs(24 * 3600));
+    let pruned = oc_runtime::cleanup_stale_job_logs(std::time::Duration::from_secs(24 * 3600));
     if pruned > 0 {
-        tracing::debug!(removed = pruned, "cleaned stale lane log files");
+        tracing::debug!(removed = pruned, "cleaned stale job log files");
     }
 
-    let runner = Arc::new(oc_runtime::ProcessLaneRunner::unbound());
-    let events: Arc<dyn oc_lanes::LaneEvents> = Arc::new(BusLaneEvents::new(
+    let runner = Arc::new(oc_runtime::ProcessJobRunner::unbound());
+    let job_events = BusJobEvents::new(
         state.bus().clone(),
         directory.to_string_lossy().into_owned(),
         Some(Arc::clone(&services.store)),
-    ));
-    let runner_handle: Arc<dyn oc_lanes::LaneRunner> = runner.clone();
-    let clock: Arc<dyn oc_lanes::Clock> = Arc::new(oc_lanes::SystemClock);
-    let lanes = Arc::new(
-        oc_lanes::LaneService::restore(
-            lane_config(services.config.as_ref()),
+    );
+    let events: Arc<dyn oc_jobs::JobEvents> = Arc::new(job_events.clone());
+    let runner_handle: Arc<dyn oc_jobs::JobRunner> = runner.clone();
+    let clock: Arc<dyn oc_jobs::Clock> = Arc::new(oc_jobs::SystemClock);
+    let jobs = Arc::new(
+        oc_jobs::JobService::restore(
+            job_config(services.config.as_ref()),
             runner_handle,
             events,
             clock,
-            Arc::new(StoreLaneTickets::new(Arc::clone(&services.store))),
+            Arc::new(StoreJobSource::new(Arc::clone(&services.store))),
         )
         .await
         .map_err(|error| {
-            tracing::error!(%error, "lane restore failed");
+            tracing::error!(%error, "job conveyor restore failed");
             anyhow::Error::new(error)
         })
-        .context("restore lane service")?,
+        .context("restore job service")?,
     );
-    runner.bind(lanes.as_ref());
-    state = state.with_lanes(Arc::clone(&lanes));
+    runner.bind(jobs.as_ref());
+    state = state.with_jobs(Arc::clone(&jobs));
 
     Ok((
         state,
         Extensions {
             lsp,
-            lanes,
+            jobs,
+            job_events,
             antigravity_acp: Arc::clone(&services.antigravity_acp),
             acp_bridge,
             mcp_bridge_file: None,

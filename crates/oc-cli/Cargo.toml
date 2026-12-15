@@ -21,7 +21,7 @@ futures-util.workspace = true
 oc-alloc.workspace = true
 oc-antigravity.workspace = true
 oc-config.workspace = true
-oc-lanes = { path = "../oc-lanes" }
+oc-jobs = { path = "../oc-jobs" }
 oc-llm.workspace = true
 oc-lsp.workspace = true
 oc-mcp.workspace = true

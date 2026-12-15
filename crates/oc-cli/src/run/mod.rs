@@ -287,7 +287,7 @@ impl TerminalHost {
         }
         self.extensions.antigravity_acp.shutdown().await;
         self.extensions.lsp.shutdown_all().await;
-        self.extensions.lanes.shutdown().await;
+        self.extensions.jobs.shutdown().await;
         self.runtime.shutdown().await;
         self.broker.reject_all("The CLI session is shutting down.");
     }

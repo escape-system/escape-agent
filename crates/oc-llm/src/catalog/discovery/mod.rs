@@ -299,6 +299,20 @@ pub fn discovery_cache_path(provider_id: &str) -> PathBuf {
     refresh::data_cache_path(None, &format!("{slug}-models-cache.json"))
 }
 
+/// Discovery cache path scoped to both `provider_id` and `base_url` so
+/// changing a provider's custom endpoint never reuses models cached from an old URL.
+pub fn discovery_cache_path_for(provider_id: &str, base_url: &str) -> PathBuf {
+    let slug = sanitize_provider_slug(provider_id);
+    let normalized = base_url.trim().trim_end_matches('/');
+    let digest = ring::digest::digest(&ring::digest::SHA256, normalized.as_bytes());
+    let mut hash = String::with_capacity(8);
+    for byte in digest.as_ref().iter().take(4) {
+        use std::fmt::Write as _;
+        let _ = write!(hash, "{byte:02x}");
+    }
+    refresh::data_cache_path(None, &format!("{slug}-{hash}-models-cache.json"))
+}
+
 pub(super) fn sanitize_provider_slug(provider_id: &str) -> String {
     let slug: String = provider_id
         .chars()

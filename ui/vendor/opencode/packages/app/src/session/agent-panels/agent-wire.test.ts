@@ -296,6 +296,33 @@ describe("parseLaneTicket", () => {
     expect(parseLaneTicket(undefined)).toBeUndefined()
     expect(parseLaneTicket([])).toBeUndefined()
   })
+
+  test("unwraps conveyor job envelopes and held/scheduled/restart states", () => {
+    expect(
+      parseLaneTicket({
+        lane: "restart",
+        job: {
+          id: "job_9",
+          kind: "restart",
+          reason: "upgrade binary",
+          notifySessionId: "ses_root",
+          state: { state: "pending_restart" },
+          queuedMs: 9000,
+        },
+      }),
+    ).toEqual({
+      id: "job_9",
+      kind: "restart",
+      lane: "restart",
+      command: "upgrade binary",
+      owner: "ses_root",
+      state: "pending_restart",
+      queued: 9000,
+    })
+    for (const s of ["held", "scheduled", "waiting_dep", "merged"] as const) {
+      expect(parseLaneTicket({ id: "job_2", lane: "cargo:test", state: { state: s } })?.state).toBe(s)
+    }
+  })
 })
 
 describe("parsePeerMessage", () => {

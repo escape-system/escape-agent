@@ -12,6 +12,7 @@ use crate::bootstrap::{
     attach_extensions, attach_runtime, open_services, shutdown_services, start_background_tasks,
 };
 use crate::cli::ServeOptions;
+use crate::job::RestartCoordinator;
 use crate::net::bind_with_fallback;
 use crate::service;
 
@@ -78,9 +79,7 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
         state = state.with_web_dist(web_dist);
     }
 
-    // Extensions own the MCP manager, the LSP supervisor, the plugin registry
-    // and the lane service. They must exist before the runtime so the MCP/LSP
-    // tool providers and the lane handle can be attached to it.
+    // Extensions own MCP, LSP, plugins, ACP, and the job conveyor service.
     let (state, mut extensions) = attach_extensions(state, &services, &directory).await?;
     let (state, runtime, broker) = attach_runtime(state, &services, &extensions).await?;
     extensions.mcp_bridge_file =
@@ -91,16 +90,7 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
 
     let service_id = format!("{}-{:x}", std::process::id(), oc_types::now_millis());
     if service_mode {
-        let registration = service::ServiceRegistration {
-            id: service_id.clone(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            url: url.clone(),
-            pid: std::process::id(),
-            password: password.clone(),
-        };
-        service::write(&registration_path, &registration)
-            .with_context(|| format!("write {}", registration_path.display()))?;
-        println!("service registration: {}", registration_path.display());
+        write_service_registration(&registration_path, &service_id, &url, password.clone())?;
     }
 
     println!("opencode server listening on {url}");
@@ -109,25 +99,74 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
     }
 
     let shutdown = CancellationToken::new();
-    let schedule_runner = start_background_tasks(
-        &state,
-        &shutdown,
-        service_mode.then_some((registration_path.as_path(), service_id.as_str())),
-    );
+    let restart = RestartCoordinator::new(shutdown.clone());
+    extensions.jobs.set_restart_hook(restart.clone());
 
-    tokio::task::yield_now().await;
-    oc_alloc::purge_idle_memory();
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let (result, restart_now) = {
+        let schedule_runner = start_background_tasks(
+            &state,
+            &shutdown,
+            service_mode.then_some((registration_path.as_path(), service_id.as_str())),
+        );
+
+        tokio::task::yield_now().await;
         oc_alloc::purge_idle_memory();
-    });
-    let result = axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
-        .await
-        .context("serve");
-    shutdown_services(schedule_runner, &lsp, &extensions, &runtime, &pty, &broker).await;
-    if service_mode {
-        service::remove_if_owned(&registration_path, &service_id);
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            oc_alloc::purge_idle_memory();
+        });
+        let result = axum::serve(listener, router(state))
+            .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+            .await
+            .context("serve");
+        shutdown_services(schedule_runner, &lsp, &extensions, &runtime, &pty, &broker).await;
+        if service_mode {
+            service::remove_if_owned(&registration_path, &service_id);
+        }
+        drop(services);
+        (result, restart.was_requested())
+    };
+    result?;
+    finish_or_exec_restart(restart_now)
+}
+
+fn write_service_registration(
+    path: &std::path::Path,
+    service_id: &str,
+    url: &str,
+    password: Option<String>,
+) -> anyhow::Result<()> {
+    let registration = service::ServiceRegistration {
+        id: service_id.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        url: url.to_owned(),
+        pid: std::process::id(),
+        password,
+    };
+    service::write(path, &registration).with_context(|| format!("write {}", path.display()))?;
+    println!("service registration: {}", path.display());
+    Ok(())
+}
+
+fn finish_or_exec_restart(restart_now: bool) -> anyhow::Result<()> {
+    if restart_now {
+        let supervised = std::env::var_os("INVOCATION_ID").is_some()
+            || std::env::var_os("NOTIFY_SOCKET").is_some();
+        if supervised {
+            tracing::info!("self-restart requested under supervisor; exiting cleanly for respawn");
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let exe =
+                    std::env::current_exe().context("resolve current binary for self-restart")?;
+                tracing::info!(exe = %exe.display(), "self-restart re-executing opencode serve");
+                let err = std::process::Command::new(exe)
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                return Err(anyhow::Error::new(err).context("re-exec opencode serve"));
+            }
+        }
     }
-    result
+    Ok(())
 }

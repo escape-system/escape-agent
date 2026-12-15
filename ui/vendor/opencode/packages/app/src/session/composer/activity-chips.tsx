@@ -4,6 +4,7 @@ import { Menu } from "@opencode/ui/menu"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import type { ShellOutputInput, ShellOutputOutput } from "@opencode/client/promise"
 import { stripAnsi } from "@opencode/session-ui/tools/ansi"
+import { useSecondNow } from "@opencode/session-ui/relative-time"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
@@ -98,15 +99,8 @@ export function SessionActivityChips(props: {
     },
   })
 
-  // One clock for every row, ticking only while the panel is open.
-  const [now, setNow] = createSignal(Date.now())
-  createEffect(() => {
-    if (!open() || !active()) return
-
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    onCleanup(() => clearInterval(timer))
-  })
+  // One clock for every row, ticking only while the panel is open and visible.
+  const now = useSecondNow(() => open() && active())
 
   const rows = new Map<string, HTMLElement>()
   let content: HTMLElement | undefined

@@ -4,7 +4,7 @@ mod antigravity_cmd;
 mod auth;
 mod bootstrap;
 mod cli;
-mod lane;
+mod job;
 mod mcp_server;
 mod net;
 mod paths;

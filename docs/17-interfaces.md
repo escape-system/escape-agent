@@ -108,8 +108,11 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   (deletes messages and inbox rows at/after `seq` in one transaction).
   `time_viewed` is written only by the `session.viewed` projector
   (`append_event`), which keeps it monotonic.
-- Lane history: `save_lane_ticket(&Value)`, `lane_tickets(limit)`,
-  `lane_tickets_all()` (no page limit, `queued` ascending) for boot restore.
+- Jobs & conveyor history (`oc_store::job`): `save_job(&Value)`, `list_jobs(limit)`,
+  `jobs_all()` (no page limit, `queued` ascending) for boot restore, plus compat
+  migration reading any prior `lane_ticket` rows alongside `job`.
+- Legacy lane history: `save_lane_ticket(&Value)`, `lane_tickets(limit)`,
+  `lane_tickets_all()` kept as table compat during migration to `job`.
 - Projects: `list_projects(archived)`, `get_project`, `update_project`.
 - Credentials: `create_credential(NewCredential)`, `list_credentials()`,
   `get_credential(id)`, `update_credential(id, CredentialPatch)`,
@@ -172,7 +175,8 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
 
 ### `oc-llm`
 - `Catalog::{embedded, from_snapshot, from_snapshot_with_config, apply_config,
-  models, providers, resolve, upsert_provider, upsert_provider_models}`;
+  models, providers, providers_iter, models_iter, first_model, provider_models,
+  model_count, provider_count, resolve, upsert_provider, upsert_provider_models}`;
   embedded upstream snapshot (7.9 MB).
 - `LlmClient::{new, stream, http_client, rate_limits, record_rate_limit,
   with_hook, set_hook, hook, with_retry_policy, with_timeouts}` and
@@ -193,8 +197,8 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `DiscoveryApi`/`DiscoveryAuth`/`DiscoveryTarget`/`DiscoveredModels`/
   `DiscoveryApplied`, `fetch_discovery`, `parse_discovery_body`,
   `apply_discovered_models`, `is_plausible_discovery`, `discovery_cache_path`,
-  `MAX_DISCOVERY_PAGES`, `DEFAULT_ANTHROPIC_PACKAGE`/`DEFAULT_GEMINI_PACKAGE`/
-  `DEFAULT_OPENROUTER_PACKAGE`. Discovery is additive and never prunes; the
+  `discovery_cache_path_for`, `MAX_DISCOVERY_PAGES`, `DEFAULT_ANTHROPIC_PACKAGE`/
+  `DEFAULT_GEMINI_PACKAGE`/`DEFAULT_OPENROUTER_PACKAGE`. Discovery is additive and never prunes; the
   contract is in the `## oc-llm` section below.
 - `LlmEvent`/`LlmMessage`/`ToolDef`/`LlmOptions`/`Usage` in `event.rs`;
   `Protocol::Unsupported` for providers not yet implemented.
@@ -226,6 +230,13 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   orphaning work when the tool future is dropped. Built-ins: `code_map`, `read`,
   `write`, `edit`, `symbol_edit`, `patch`, `glob`, `grep`, `shell`, `todowrite`,
   `webfetch`, `websearch`; no permission/expectation logic (the runtime adds it).
+
+### `oc-lsp`
+- `LspSupervisor::diagnostics(&self, file: &Path)` and
+  `LspSupervisor::diagnostics_report(&self, file: &Path) -> DiagnosticsReport`
+  (`diagnostics`, `server_state`: `"ready"|"not_configured"|"binary_missing"|"backoff"|"disabled"|"error"`,
+  `note: Option<String>`), preserving `RpcError::Closed` and gating `deno` on
+  explicit root markers plus rapid (< 30 s) post-init crash backoff.
 
 ### `oc-mcp`
 - `McpConfig::from_value`, `McpClient::{connect, list_tools, call_tool,
@@ -371,12 +382,11 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `context_box::render_project_box_index(project_id, rows, limit)` render
   key/kind/scope/size/description only (never content); `BOX_INDEX_MAX = 100`,
   `MAX_BOX_WRITE_CHARS = 60_000`, `BOX_READ_CHUNK = 20_000`.
-- `Runtime::with_lanes(Arc<LaneService>)` attaches the scheduler; `lanes()`
-  returns it.
-- `ProcessLaneRunner` implements `LaneRunner`: `new(tokens)`, `unbound()` +
+- `Runtime::with_jobs(Arc<JobService>)` attaches the job conveyor scheduler (`jobs()` returns it; compat `with_lanes` / `lanes()` aliases map to the same service).
+- `ProcessJobRunner` implements `JobRunner`: `new(tokens)`, `unbound()` +
   `bind(&service)`, `for_service(&service)`. It spawns the platform shell in
-  `ticket.cwd`, shares one temp file for stdout+stderr under
-  `<temp>/opencode-lanes`, and returns `RunnerResult::output_path`.
+  `job.cwd`, shares one temp file for stdout+stderr under
+  `<temp>/opencode-jobs`, and returns `RunnerResult::output_path`.
 - Pre-write snapshots: the turn loop calls the crate-private
   `crate::snapshot::capture_before_tool(runtime, session_id, message_id,
   tool_name, tool_call_id, input, directory)` immediately before
@@ -409,52 +419,22 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   worker spawns to `spawn.attach = "parent"` onto that logical parent with
   `metadata.coordinatorID`.
 
-### `oc-lanes`
-- `classify(command,cwd) -> Option<LaneRequest>` for cargo/rustc/node/go/
+### `oc-jobs` (supersedes `oc-lanes`, see [33](33-jobs.md))
+- `classify(command, cwd) -> Option<JobLaneRequest>` for cargo/rustc/node/go/
   pytest/dotnet/gradle/mvn; workspace-aware lane keys.
-- `LaneService::{enqueue,enqueue_detailed,status,ticket,cancel,reorder,wait,
-  shutdown}` with priority FIFO per lane, semaphores, `LaneRunner`/`LaneEvents`/
-  `Clock` traits; `tokens()` exposes the cancellation table for a runner.
-  `enqueue` returns a `TicketId`; `enqueue_detailed` returns
-  `EnqueueResult { id, subscribed }`.
-- `LaneService::unsubscribe(id, session) -> Result<bool, LaneError>` drops one
-  session's interest in a coalesced ticket (clearing the owner slot when it owns
-  the ticket) and returns whether the run is still alive. The run survives while
-  an owner or one subscriber remains, so a coalesced subscriber's timeout never
-  cancels shared work; only when nobody is left is it cancelled like `cancel`.
-  A terminal ticket returns `false` and is never reopened. Runtime-internal, no
-  route exposes it.
-- `LaneService::restore(config, runner, events, clock, source) ->
-  Result<LaneService, RestoreError>` rebuilds the queue through
-  `LaneTicketSource::load() -> BoxFuture<'_, Result<Vec<TicketRecord>,
-  RestoreError>>`. `RestoreError` is boot-only, never on the wire, and separate
-  from `LaneError` (`Source(String)`, `Ticket { id, reason }`); `LaneError` has
-  no restore variant, so every route-level match stays exhaustive.
-  `TicketRecord` is the persisted subset `{id, lane, command, cwd, priority,
-  ownerSession?, state, queuedMs, startedMs?, finishedMs?, outputPath?}`; it
-  carries no `tree_rev` and no `subscribers`.
-- Boot semantics: `Store::lane_tickets_all()` (unbounded, oldest first) feeds
-  restore; queued rows replay in `(queuedMs, id suffix)` order, `running` rows
-  become `Failed { exit: -1 }` with the message `lane runner was interrupted by
-  a restart`, and terminal rows are only read, never re-published, so a boot
-  cannot wipe their `finished`/`outputPath`. The next id is always max seen + 1
-  and a persisted id is never reissued. An empty store is a valid fresh boot; a
-  source failure aborts boot instead of silently starting with an empty queue.
-- Coalescing key `(lane, normalized command, cwd, tree_rev)` requires
-  `tree_rev: Some(non-empty)` and only matches a queued or running ticket: a
-  match returns that id with `subscribed = true` and appends the caller to
-  `Ticket.subscribers` (deduplicated). Terminal tickets are never reused, and
-  a missing `tree_rev` always creates a distinct ticket.
-- `tree_rev` is caller-supplied and opaque; the runtime's producer
-  (`crates/oc-runtime/src/lane/mod.rs`) hashes `git rev-parse --short HEAD`
-  with `git status --porcelain=v2 --untracked-files=no` under a 500 ms budget
-  per probe and returns `None` on any failure, which disables coalescing but
-  never fails a submission. Only `cargo:` lanes compute it.
-- The production runner (`ProcessLaneRunner`) and the SSE event adapter live in
-  `oc-runtime`/`oc-cli`. The store persists ticket history
-  (`save_lane_ticket`/`lane_tickets`), and `lane_tickets_all` feeds restore;
-  coalescing state is in memory only, so `tree_rev`/`subscribers` are never
-  persisted and a restart drops coalescing without dropping a run.
+- `JobService::{enqueue,enqueue_detailed,schedule,status,job,jobs,cancel,hold,
+  release,merge_jobs,split_job,reorder,wait,request_restart,take_restart_wakeups,
+  shutdown}` with priority FIFO per lane, semaphores, timers/cron/dependencies,
+  `JobRunner`/`JobEvents`/`RestartHook`/`Clock` traits; `tokens()` exposes cancellation tokens.
+- `JobKind::{Command, Prompt, Restart}` and `JobState::{Scheduled, WaitingDep, Held,
+  Queued, Running, PendingRestart, Succeeded, Failed, Cancelled, Merged}`.
+- Coalescing key `(lane, normalized command, cwd, tree_rev)` reuses active command jobs;
+  `unsubscribe` cancels only when no owner/subscriber remains.
+- Boot semantics (`JobService::restore`): loads from `Store::jobs_all()` + prior `lane_ticket`
+  rows; `pending_restart` jobs transition to `Succeeded` and enqueue `RestartWakeup`s
+  delivered into `notify_session_id` after `Runtime::start()`; `running` command jobs
+  become `Failed { exit: -1 }` with interruption notice; `scheduled`/`held`/`queued`/`waiting_dep`
+  jobs resume automatically; next id always exceeds all restored numeric suffixes.
 
 ### `oc-antigravity`
 - `AntigravityService::{open, in_memory_for_test, start_oauth, poll_oauth,
@@ -494,7 +474,9 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     → `failed`, `interaction_*`/`ask_question`, pre-edit hunk placement),
     `outcome` & `usage` (read-only `conversations/<id>.db` error classification,
     `agy usage --json`), and `AntigravityAcpManager` (multi-session reuse,
-    permission/question round-trips, `escape-agent mcp` bridge).
+    persisted `session/load`/`session/resume` continuity with replay suppression,
+    `acpPolicySignature` matching, broadcast lag recovery, permission/question
+    round-trips, `escape-agent mcp` bridge).
 
 ### `oc-server` route modules
 Every route group is a module under `crates/oc-server/src/data/` exposing
@@ -546,8 +528,8 @@ entry whose link target is missing (or is not a file/directory) is skipped.
   (`with_llm`/`llm`, the shared `SharedLlmClient` whose HTTP pool and captured
   rate-limit headers feed `/api/quotas`). `quota_cache` is not optional: it is
   an always-present `Arc<RwLock<QuotaCache>>` with a crate-private accessor.
-- `lanes` is the attached `oc_lanes::LaneService`; lane routes answer `503
-  ServiceUnavailableError` when it is absent.
+- `jobs` is the attached `oc_jobs::JobService`; `/api/job/*` and compat
+  `/api/experimental/lane*` routes answer `503 ServiceUnavailableError` when absent.
 - `with_lsp` also bridges the supervisor's diagnostics stream onto the SSE bus.
 - `bus()` is the `broadcast::Sender<Arc<EventEnvelope>>` (capacity 4096);
   `publish` is the only way routes emit events.
@@ -927,12 +909,15 @@ whose `Debug` is redacted. The CLI drives the pass twice
 (`crates/oc-cli/src/bootstrap/`): cache-only inside `open_services` with an
 empty credential slice, so boot never touches the network, and live inside
 `refresh_catalog_once`, which `spawn_catalog_refresh_loop` runs 30 s after boot
-and every 6 h (`refresh::BOOT_DELAY` / `refresh::REFRESH_INTERVAL`); only the
-live pass loads the credential rows. Re-applying the config overlay is not a
-fetch, so a `PUT /api/config/models` never triggers discovery. A failed fetch,
-parse, `401` or `429` skips that provider: the previous catalog keeps being
-served, no new wire event is defined, and only a successful swap publishes
-`models-dev.refreshed`.
+(`refresh::BOOT_DELAY`) and then every 5 min while the catalog endpoint serves
+an `ETag` (`refresh::CONDITIONAL_REFRESH_INTERVAL`), falling back to
+`refresh::REFRESH_INTERVAL` (6 h) for full-body polls when it does not; a full
+refresh still runs every 6 h regardless so provider-side-only discovery is not
+starved; only the live pass loads the credential rows. Re-applying the config
+overlay is not a fetch, so a `PUT /api/config/models` never triggers discovery.
+A failed fetch, parse, `401` or `429` skips that provider: the previous catalog
+keeps being served, no new wire event is defined, and only a successful swap
+publishes `models-dev.refreshed`.
 
 `Session.Metadata` is the only open object on the upstream wire
 (`types.ts:65`, `openapi.json:22808-22809`; `Session.Info` itself is closed at
@@ -1152,16 +1137,16 @@ impl ConfigService {
     pub fn refresh_models_from_disk(&self) -> Result<(), String>;
 }
 /// Legacy agent ids -> canonical ids (build->engineer, plan->architect,
-/// reviewer->review), case-insensitive and trimmed.
+/// reviewer->review, builder->foreman), case-insensitive and trimmed.
 pub fn normalize_agent_id(id: &str) -> &str;
 pub struct PermissionRule { pub action: String, pub resource: String, pub effect: Effect }
 pub enum Effect { Allow, Deny, Ask }
 ```
 
 Must implement: file discovery order, JSONC parse, `{env:}`/`{file:}`, V1
-aliases, agent builtins (engineer/architect/review/general/explore/ui/docs/organizer/builder/heavy
-plus the hidden compaction/title/summary; legacy ids build/plan/reviewer
-normalize to engineer/architect/review), `flags::{SessionFlags, ComplexFlag, HeavyFlag}` (`oc-config/src/flags.rs`),
+aliases, agent builtins (engineer/architect/review/general/explore/ui/docs/organizer/foreman/heavy
+plus the hidden compaction/title/summary; legacy ids build/plan/reviewer/builder
+normalize to engineer/architect/review/foreman), `flags::{SessionFlags, ComplexFlag, HeavyFlag}` (`oc-config/src/flags.rs`),
 last-match-wins glob permissions, agent permission composition. Tests for each.
 No network. `ConfigService::load` must not block on well-known/Console; those
 are out of scope in phase 1.
@@ -1408,11 +1393,21 @@ external harness lock. `subagent` continuation (`continue_child`) accepts
 `model`, `key`/`credentialID`, `agent`, `role`, `lane`, and `group` overrides.
 
 A background loop refreshes the published catalog 30 s after boot (startup stays
-offline, per `docs/15-performance.md`) and every 6 h: `spawn_catalog_refresh_loop`
-runs `refresh_catalog_once`, which fetches the live feed, the `opencode-go` body
-and the `nous` body, then discovery, then the config `providers` overlay and the
-Antigravity overlay, and only then swaps the cell and publishes
-`models-dev.refreshed`; it returns without a swap when no feed produced a payload
+offline, per `docs/15-performance.md`): `spawn_catalog_refresh_loop` runs
+`refresh_catalog_once`. When the catalog endpoint serves an `ETag` (both
+`models.opencode.ai` and `models.dev` do), every poll sends `If-None-Match` with
+the stored validator (`cache_etag_path` next to `models-cache.json`); a `304`
+skips the 12 MB body, and an unchanged `opencode-go`/`nous` body is detected by
+byte comparison with its cache, so a poll with no changes neither swaps the cell
+nor publishes an event. A `200` body, a changed provider feed or the periodic
+full pass (every `REFRESH_INTERVAL`, 6 h, and the first pass after boot) runs the
+layered merge: live feed, the `opencode-go` and `nous` bodies, discovery, the
+config `providers` overlay and the Antigravity overlay, then swaps the cell and
+publishes `models-dev.refreshed`. Generic discovery runs on a full pass or when
+the published catalog changed, so a provider release published upstream becomes
+visible within `CONDITIONAL_REFRESH_INTERVAL` (5 min) without a restart, rebuild
+or manual snapshot edit. When the upstream serves no `ETag`, the loop falls back
+to 6 h full-body polls. It returns without a swap when no feed produced a payload
 and discovery added nothing. The `opencode-go` and `nous` raw bodies are cached in
 `opencode-go-models-cache.json` and `nous-models-cache.json`. At startup the
 cached bodies are applied under the same gates, so an offline restart serves the
@@ -1462,10 +1457,22 @@ impl CatalogCell {
     pub fn model(&self, provider_id: &str, id: &str) -> Option<ModelInfo>;
     pub fn models(&self) -> Vec<ModelInfo>;
     pub fn providers(&self) -> Vec<ProviderInfo>;
+    pub fn first_model(&self) -> Option<ModelInfo>;
+    pub fn model_count(&self) -> usize;
 }
 pub mod catalog::refresh {
+    pub const CONDITIONAL_REFRESH_INTERVAL: std::time::Duration; // 5 min
+    pub enum LiveFetch {
+        NotModified,
+        Modified { body: String, etag: Option<String> },
+    }
     pub fn client() -> reqwest::Client;          // on-demand refreshes without a reqwest dep
     pub async fn fetch_live(client: &reqwest::Client, url: &str) -> Result<String, LlmError>;
+    pub async fn fetch_live_conditional(client: &reqwest::Client, url: &str,
+        etag: Option<&str>) -> Result<LiveFetch, LlmError>;
+    pub fn cache_etag_path(cache: &std::path::Path) -> std::path::PathBuf;
+    pub fn read_cache_etag(cache: &std::path::Path) -> Option<String>;
+    pub fn write_cache_etag(cache: &std::path::Path, etag: Option<&str>) -> Result<(), String>;
     pub async fn refresh_now<F>(client: &reqwest::Client, url: &str,
         cache: &std::path::Path, apply: F) -> Result<(), String>
         where F: Fn(&str) -> Result<(), String>;
@@ -1478,6 +1485,7 @@ pub mod catalog::refresh {
     pub fn cache_path() -> std::path::PathBuf;
     pub fn read_cache(path: &std::path::Path) -> Option<Result<String, String>>;
     pub fn write_cache(path: &std::path::Path, body: &str) -> Result<(), String>;
+    pub async fn write_cache_async(path: &std::path::Path, body: &str) -> Result<(), String>;
 }
 ```
 

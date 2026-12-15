@@ -16,16 +16,21 @@ pub(super) fn parse_ts_js_symbols(content: &str) -> Vec<Symbol> {
             continue;
         }
 
-        let is_export = trimmed.starts_with("export ");
+        let (is_export, rest) = if let Some(after) = trimmed.strip_prefix("export ") {
+            let after = after.trim_start();
+            let after = after
+                .strip_prefix("default")
+                .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+                .map_or(after, str::trim_start);
+            (true, after)
+        } else {
+            (false, trimmed)
+        };
         let vis = if is_export {
             Visibility::Public
         } else {
             Visibility::Private
         };
-        let rest = trimmed
-            .trim_start_matches("export")
-            .trim_start_matches("default")
-            .trim();
 
         if let Some(after) = rest.strip_prefix("function ") {
             let name = extract_ident(after);
@@ -79,8 +84,9 @@ pub(super) fn parse_ts_js_symbols(content: &str) -> Vec<Symbol> {
             });
         } else if is_export && (rest.starts_with("const ") || rest.starts_with("let ")) {
             let after = rest
-                .trim_start_matches("const ")
-                .trim_start_matches("let ")
+                .strip_prefix("const ")
+                .or_else(|| rest.strip_prefix("let "))
+                .unwrap_or(rest)
                 .trim();
             let name = extract_ident(after);
             symbols.push(Symbol {

@@ -541,6 +541,25 @@ CREATE INDEX context_box_project_live_idx
   ON context_box(project_id, deleted, key) WHERE scope = 'project';
 ";
 
+/// Durable conveyor job table (`docs/33-jobs.md`). Stores queryable index
+/// columns alongside canonical wire `payload_json` so optional/extensible fields
+/// survive restarts cleanly without schema drift.
+const JOB: &str = r"
+CREATE TABLE job (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'command',
+  lane TEXT NOT NULL,
+  state_kind TEXT NOT NULL,
+  queued INTEGER NOT NULL,
+  run_at INTEGER,
+  notify_session_id TEXT,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS job_queued_idx ON job(queued DESC, id DESC);
+CREATE INDEX IF NOT EXISTS job_state_idx ON job(state_kind, run_at);
+CREATE INDEX IF NOT EXISTS job_lane_idx ON job(lane, queued DESC);
+";
+
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0001_wire",
@@ -615,6 +634,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0015_context_box_project_and_reset_memory",
         sql: CONTEXT_BOX_PROJECT_RESET_MEMORY,
+        column_guard: None,
+    },
+    Migration {
+        id: "0016_job",
+        sql: JOB,
         column_guard: None,
     },
 ];

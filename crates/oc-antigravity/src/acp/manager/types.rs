@@ -31,6 +31,8 @@ pub struct AcpSessionPolicy {
     pub opencode_session_id: Option<String>,
     /// Disable direct filesystem/shell tools (native & MCP), exposing orchestration tools only.
     pub restrict_direct_tools: bool,
+    /// Expose read-only inspection tools (`read`, `glob`, `grep`, `code_map`) while hiding write/shell tools.
+    pub read_only_direct_tools: bool,
     /// Stable policy fingerprint so flag/agent changes cleanly refresh the ACP session.
     pub policy_key: Option<String>,
 }

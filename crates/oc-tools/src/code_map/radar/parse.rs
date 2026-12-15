@@ -3,30 +3,38 @@ use serde_json::Value;
 use super::EditRadarReport;
 
 pub(super) fn populate_from_situational_awareness(val: &Value, report: &mut EditRadarReport) {
-    if let Some(arr) = val.get("tests_to_run").and_then(Value::as_array) {
-        for item in arr.iter().take(8) {
-            if let Some(file) = extract_path_or_string(item)
-                && !report.suggested_tests.contains(&file)
-            {
-                report.suggested_tests.push(file);
-            }
+    for file in extract_test_paths(val).into_iter().take(8) {
+        if !report.suggested_tests.contains(&file) {
+            report.suggested_tests.push(file);
         }
     }
     if let Some(arr) = val.get("forgotten").and_then(Value::as_array) {
-        for item in arr.iter().take(6) {
-            if let Some(file) = extract_path_or_string(item)
-                && !report.forgotten_partners.contains(&file)
-            {
-                report.forgotten_partners.push(file);
+        for item in arr {
+            for file in extract_paths_from_item(item) {
+                if !report.forgotten_partners.contains(&file) {
+                    report.forgotten_partners.push(file);
+                    if report.forgotten_partners.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            if report.forgotten_partners.len() >= 6 {
+                break;
             }
         }
     }
     if let Some(arr) = val.get("blast_radius").and_then(Value::as_array) {
-        for item in arr.iter().take(5) {
-            if let Some(file) = extract_path_or_string(item)
-                && !report.blast_radius_files.contains(&file)
-            {
-                report.blast_radius_files.push(file);
+        for item in arr {
+            for file in extract_paths_from_item(item) {
+                if !report.blast_radius_files.contains(&file) {
+                    report.blast_radius_files.push(file);
+                    if report.blast_radius_files.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+            if report.blast_radius_files.len() >= 5 {
+                break;
             }
         }
     }
@@ -77,16 +85,52 @@ pub(super) fn populate_from_quality_delta(val: &Value, report: &mut EditRadarRep
     }
 }
 
-fn extract_path_or_string(item: &Value) -> Option<String> {
+/// Extracts test file paths from `situational_awareness` or `symbol_edit` receipts,
+/// handling both plain strings and nested `{"test"|"p"|"file"|"path": str | [str]}` shapes.
+pub(crate) fn extract_test_paths(val: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(arr) = val.get("tests_to_run").and_then(Value::as_array) else {
+        return out;
+    };
+    for item in arr {
+        for path in extract_paths_from_item(item) {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+fn extract_paths_from_item(item: &Value) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some(s) = item.as_str() {
         let trimmed = s.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+        return out;
     }
-    item.get("file")
-        .or_else(|| item.get("path"))
-        .or_else(|| item.get("test"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+    for key in ["file", "path", "p", "test"] {
+        match item.get(key) {
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && !out.contains(&trimmed.to_string()) {
+                    out.push(trimmed.to_string());
+                }
+            }
+            Some(Value::Array(arr)) => {
+                for sub in arr {
+                    if let Some(s) = sub.as_str() {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() && !out.contains(&trimmed.to_string()) {
+                            out.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

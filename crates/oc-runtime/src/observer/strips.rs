@@ -14,21 +14,38 @@ pub(super) async fn build_tree(
     // Fetch a generous recursive window in a single read and preserve exact BFS
     // order/truncation in memory.
     let nodes = store.session_tree(root, MAX_TREE_ROWS * 4).await?;
+    Ok(build_tree_rows(nodes, root, |id| {
+        runtime.is_waiting_permission(id)
+    }))
+}
+
+fn logical_parent(node: &oc_store::SessionNodeRow) -> Option<String> {
+    node.coordinator_id
+        .clone()
+        .or_else(|| node.peer_id.clone())
+        .or_else(|| node.parent_id.clone())
+}
+
+fn build_tree_rows(
+    nodes: Vec<oc_store::SessionNodeRow>,
+    root: &str,
+    is_waiting_permission: impl Fn(&str) -> bool,
+) -> Vec<TreeRow> {
     let mut root_node = None;
     let mut by_parent: HashMap<String, Vec<oc_store::SessionNodeRow>> = HashMap::new();
     for node in nodes {
         if node.id == root {
             root_node = Some(node);
-        } else if let Some(parent) = node.parent_id.clone().or_else(|| node.peer_id.clone()) {
+        } else if let Some(parent) = logical_parent(&node) {
             by_parent.entry(parent).or_default().push(node);
         }
     }
     let Some(root_node) = root_node else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
 
     let row_of = |node: oc_store::SessionNodeRow, parent: Option<String>| {
-        let state = if node.status == "busy" && runtime.is_waiting_permission(&node.id) {
+        let state = if node.status == "busy" && is_waiting_permission(&node.id) {
             "waiting_permission".to_owned()
         } else {
             node.status
@@ -61,12 +78,12 @@ pub(super) async fn build_tree(
                 break;
             }
             let id = child.id.clone();
-            let parent_id = child.parent_id.clone().or_else(|| child.peer_id.clone());
+            let parent_id = logical_parent(&child);
             rows.push(row_of(child, parent_id));
             queue.push_back(id);
         }
     }
-    Ok(rows)
+    rows
 }
 
 /// Map one tool outcome to the settle state and one-line outcome.
@@ -121,6 +138,7 @@ fn retryable_tool(tool: &str) -> bool {
         "read"
             | "glob"
             | "grep"
+            | "code_map"
             | "lsp"
             | "digest"
             | "roster"
@@ -128,4 +146,64 @@ fn retryable_tool(tool: &str) -> bool {
             | "box_read"
             | "box_search"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_tree_rows;
+    use oc_store::SessionNodeRow;
+
+    fn node(
+        id: &str,
+        parent_id: Option<&str>,
+        peer_id: Option<&str>,
+        coordinator_id: Option<&str>,
+        agent: &str,
+        status: &str,
+    ) -> SessionNodeRow {
+        SessionNodeRow {
+            id: id.to_owned(),
+            parent_id: parent_id.map(str::to_owned),
+            root_id: "ses_root".to_owned(),
+            depth: 0,
+            role: if agent == "organizer" {
+                "coordinator".to_owned()
+            } else {
+                "primary".to_owned()
+            },
+            spawn_allowed: true,
+            child_count: 0,
+            agent: agent.to_owned(),
+            model: None,
+            status: status.to_owned(),
+            idle_reason: None,
+            peer_id: peer_id.map(str::to_owned),
+            coordinator_id: coordinator_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn build_tree_rows_parents_coordinated_workers_under_organizer_for_roster_wait() {
+        let rows = build_tree_rows(
+            vec![
+                node("ses_root", None, None, None, "engineer", "idle"),
+                node("ses_org", None, Some("ses_root"), None, "organizer", "busy"),
+                node(
+                    "ses_worker",
+                    Some("ses_root"),
+                    None,
+                    Some("ses_org"),
+                    "general",
+                    "busy",
+                ),
+            ],
+            "ses_root",
+            |_| false,
+        );
+        let worker = rows.iter().find(|r| r.sid == "ses_worker").expect("worker");
+        assert_eq!(worker.parent.as_deref(), Some("ses_org"));
+        assert_eq!(worker.state, "busy");
+        let org = rows.iter().find(|r| r.sid == "ses_org").expect("organizer");
+        assert_eq!(org.parent.as_deref(), Some("ses_root"));
+    }
 }

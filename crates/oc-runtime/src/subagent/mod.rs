@@ -36,7 +36,6 @@ mod tree;
 mod wait;
 mod write;
 
-pub(crate) use flags::session_flags;
 pub(crate) use settings::load_settings;
 pub(crate) use state::SubagentState;
 pub(crate) use wait::deliver_subagent_result;

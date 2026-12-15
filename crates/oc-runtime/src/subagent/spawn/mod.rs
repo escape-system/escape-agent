@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::runtime::Runtime;
 
 use super::settings::{SubagentSettings, available_agents};
-use super::tree::{optional_bool, optional_str, required_str};
+use super::tree::{load_info, optional_bool, optional_str, required_str};
 use super::wait::{finish_foreground, spawn_watcher};
 
 mod continue_child;
@@ -83,7 +83,7 @@ impl Tool for SubagentTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a child session for a subagent, or continue an existing child. Call this before your own exploration when the user asks you to spawn subagents. Depending on `background` (default from configuration) it waits for the final text or returns immediately and delivers the result as a synthetic message. Use it to delegate self-contained work that can run in parallel; `agent` may be omitted to use the configured default. The parent sees only the final text; use digest for transcripts."
+        "Create a child session for a subagent, or continue an existing child. Call this before your own exploration when the user asks you to spawn subagents. Depending on `background` (default from configuration) it waits for the final text or returns immediately and delivers the result as a synthetic message. Use it to delegate self-contained work that can run in parallel; `agent` may be omitted to use the configured default. The parent receives the complete final text directly; use `digest` only to drill down into intermediate steps or specific `tool_call_id` calls."
     }
 
     fn schema(&self) -> Value {
@@ -95,7 +95,7 @@ impl Tool for SubagentTool {
                 "prompt": { "type": "string", "description": "Task text delivered to the child." },
                 "model": { "type": "string", "description": "Optional model override: provider/id or provider/id#variant. Omit to inherit the agent or parent model." },
                 "key": { "type": "string", "description": "Optional credential id, exact/normalized label, 'env', or 'auto' for balanced healthy-key rotation. Omit to automatically load-balance across multiple healthy keys or keep a healthy pinned parent key." },
-                "sessionID": { "type": "string", "description": "Continue an existing direct child or descendant. Omit when spawning a new child." },
+                "sessionID": { "type": "string", "description": "Continue an existing direct child, descendant, or peer coordinator (`organizer`). Preferred over `talk` for dispatching another wave of work so completion wakes you automatically. Omit when spawning a new session." },
                 "background": { "type": "boolean", "description": self.background_description() },
                 "role": { "type": "string", "enum": ["worker", "coordinator"], "description": "Child policy role." },
                 "spawn": {
@@ -139,24 +139,28 @@ impl Tool for SubagentTool {
         let caller = ctx.session_id.clone();
         let warm = runtime.load_warm_caller(&caller).await?;
         let settings = warm.settings.clone();
-        let agent =
+        let raw_agent =
             optional_str(&input, "agent").unwrap_or_else(|| settings.limits.default_agent.clone());
-        let description = required_str(&input, "description")?;
-        let prompt = required_str(&input, "prompt")?;
-        let background = optional_bool(&input, "background").unwrap_or(settings.background_default);
-        let partitions = parse_optional_usize(&input, "partitions")?;
-        let partition_index = parse_optional_usize(&input, "partition_index")?;
-        let partition_count = parse_optional_usize(&input, "partition_count")?;
-
-        if let Some(target) = optional_str(&input, "sessionID")
+        let agent = oc_config::normalize_agent_id(&raw_agent).to_owned();
+        let target = optional_str(&input, "sessionID")
             .or_else(|| optional_str(&input, "session_id"))
             .filter(|s| {
                 !matches!(
                     s.trim().to_ascii_lowercase().as_str(),
                     "" | "none" | "null" | "undefined" | "new"
                 )
-            })
-        {
+            });
+        let prompt = required_str(&input, "prompt")?;
+        let description = match optional_str(&input, "description") {
+            Some(desc) => desc,
+            None => resolve_fallback_description(runtime, &agent, &prompt, target.as_deref()).await,
+        };
+        let background = optional_bool(&input, "background").unwrap_or(settings.background_default);
+        let partitions = parse_optional_usize(&input, "partitions")?;
+        let partition_index = parse_optional_usize(&input, "partition_index")?;
+        let partition_count = parse_optional_usize(&input, "partition_count")?;
+
+        if let Some(target) = target {
             if partitions.is_some() || partition_index.is_some() || partition_count.is_some() {
                 return Err(ToolError::new(
                     "partition parameters cannot be combined with sessionID",
@@ -421,6 +425,33 @@ struct PartitionMeta {
     index: usize,
     count: usize,
     files: Vec<String>,
+}
+
+async fn resolve_fallback_description(
+    runtime: &Runtime,
+    agent: &str,
+    prompt: &str,
+    target: Option<&str>,
+) -> String {
+    if let Some(target_id) = target
+        && let Ok(info) = load_info(runtime, target_id).await
+        && let Some(title) = info.title.filter(|t| !t.trim().is_empty())
+    {
+        return title;
+    }
+    let first_line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let summary: String = first_line.chars().take(48).collect();
+    if summary.is_empty() {
+        format!("Run {agent}")
+    } else if first_line.chars().count() > 48 {
+        format!("{agent}: {summary}...")
+    } else {
+        format!("{agent}: {summary}")
+    }
 }
 
 enum PartitionPlan {

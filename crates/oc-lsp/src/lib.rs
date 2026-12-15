@@ -32,7 +32,7 @@ pub use diagnostics::{CachedDiagnostics, DiagnosticsCache};
 pub use error::LspError;
 pub use position::{Position, offset_to_position, position_to_offset, utf16_len};
 pub use rpc::{RequestId, RpcError, RpcMessage};
-pub use supervisor::{LspStatus, LspSupervisor, ServerKey, SupervisorOptions};
+pub use supervisor::{DiagnosticsReport, LspStatus, LspSupervisor, ServerKey, SupervisorOptions};
 pub use tools::{
     EditDiagnostics, LspOperation, LspToolInput, WORKSPACE_SYMBOL_LIMIT, diagnostics,
     edit_diagnostics, execute, format_errors,

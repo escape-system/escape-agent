@@ -1,7 +1,8 @@
 import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
 import { useQueries, useQueryClient } from "@tanstack/solid-query"
 import { createStore } from "solid-js/store"
-import { createEffect, createMemo, createSignal, onCleanup, startTransition } from "solid-js"
+import { createEffect, createMemo, onCleanup, startTransition } from "solid-js"
+import { useSecondNow } from "@opencode/session-ui/relative-time"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -54,9 +55,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
   const language = useLanguage()
   const queryClient = useQueryClient()
 
-  const [now, setNow] = createSignal(Date.now())
-  const timer = setInterval(() => setNow(Date.now()), 1_000)
-  onCleanup(() => clearInterval(timer))
+  const now = useSecondNow()
 
   const connections = createMemo(() => servers.visible.map((conn) => ({ conn, ctx: global.ensureServerCtx(conn) })))
 

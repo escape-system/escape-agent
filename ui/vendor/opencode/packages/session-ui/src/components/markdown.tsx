@@ -8,13 +8,9 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
-  type Setter,
   splitProps,
 } from "solid-js"
-import { isServer, render } from "solid-js/web"
-import { Icon } from "@opencode/ui/icon"
-import { IconButton } from "@opencode/ui/icon-button"
-import { Tooltip } from "@opencode/ui/tooltip"
+import { isServer } from "solid-js/web"
 import { canReusePendingBlock, completedProjection } from "./markdown-projection"
 import type { Block, Projection } from "./markdown-stream"
 import {
@@ -123,13 +119,23 @@ type CopyLabels = {
   copied: string
 }
 
-type CopyButtonState = {
-  setLabels: Setter<CopyLabels>
-  setCopied: Setter<boolean>
-  dispose: () => void
-}
+const SVG_NS = "http://www.w3.org/2000/svg"
 
-const copyButtonState = new WeakMap<HTMLElement, CopyButtonState>()
+function createSvgIcon(attrName: string, pathData: string) {
+  const svg = document.createElementNS(SVG_NS, "svg")
+  svg.setAttribute("data-slot", "icon-svg")
+  svg.setAttribute(attrName, "")
+  svg.setAttribute("width", "16")
+  svg.setAttribute("height", "16")
+  svg.setAttribute("viewBox", "0 0 16 16")
+  svg.setAttribute("fill", "none")
+  svg.setAttribute("aria-hidden", "true")
+  const path = document.createElementNS(SVG_NS, "path")
+  path.setAttribute("d", pathData)
+  path.setAttribute("stroke", "currentColor")
+  svg.appendChild(path)
+  return svg
+}
 
 const urlPattern = /^https?:\/\/[^\s<>()`"']+$/
 
@@ -151,74 +157,41 @@ function createCopyButton(labels: CopyLabels) {
   const host = document.createElement("div")
   host.setAttribute("data-slot", "markdown-copy-button")
 
-  const state: Partial<CopyButtonState> = {}
-
-  const dispose = render(() => {
-    const [labelState, setLabels] = createSignal(labels, { equals: false })
-    const [copied, setCopied] = createSignal(false)
-    state.setLabels = setLabels
-    state.setCopied = setCopied
-
-    return <MarkdownCopyButton labels={labelState()} copied={copied()} />
-  }, host)
-
-  state.dispose = dispose
-  // SAFETY: `render` runs its function synchronously, so both setters are assigned before this line.
-  copyButtonState.set(host, state as CopyButtonState)
+  const button = document.createElement("button")
+  button.type = "button"
+  button.setAttribute("data-component", "icon-button")
+  button.setAttribute("data-size", "normal")
+  button.setAttribute("data-variant", "ghost-muted")
+  button.setAttribute("aria-label", labels.copy)
+  button.setAttribute("title", labels.copy)
+  button.appendChild(
+    createSvgIcon("data-copy-icon", "M9.5 3.5V1.5H1.5V10.5H4.5M6.5 14.5V5.5H14.5V14.5H6.5Z"),
+  )
+  button.appendChild(
+    createSvgIcon("data-check-icon", "M3.53613 8.17857L6.39328 11.75L12.4647 4.25"),
+  )
+  host.appendChild(button)
 
   return host
 }
 
-function MarkdownCopyButton(props: { labels: CopyLabels; copied: boolean }) {
-  const label = () => (props.copied ? props.labels.copied : props.labels.copy)
-
-  return (
-    <Tooltip placement="top" value={label()}>
-      <IconButton
-        type="button"
-        size="normal"
-        variant="ghost-muted"
-        aria-label={label()}
-        icon={
-          <>
-            <Icon name="outline-copy" data-copy-icon />
-            <Icon name="check" data-check-icon />
-          </>
-        }
-      />
-    </Tooltip>
-  )
-}
-
 function setCopyState(host: HTMLElement, labels: CopyLabels, copied: boolean) {
-  const state = copyButtonState.get(host)
-  state?.setLabels(labels)
-  state?.setCopied(copied)
+  const label = copied ? labels.copied : labels.copy
+  const button = host.querySelector("button")
+  if (button) {
+    button.setAttribute("aria-label", label)
+    button.setAttribute("title", label)
+  }
 
   if (copied) {
     host.setAttribute("data-copied", "true")
-
     return
   }
 
   host.removeAttribute("data-copied")
 }
 
-function disposeCopyButton(host: HTMLElement) {
-  copyButtonState.get(host)?.dispose()
-  copyButtonState.delete(host)
-}
-
-function disposeCopyButtons(root: Element) {
-  const hosts = [
-    ...(root instanceof HTMLElement && root.getAttribute("data-slot") === "markdown-copy-button" ? [root] : []),
-    ...Array.from(root.querySelectorAll('[data-slot="markdown-copy-button"]')).filter(
-      (el): el is HTMLElement => el instanceof HTMLElement,
-    ),
-  ]
-
-  hosts.forEach(disposeCopyButton)
-}
+function disposeCopyButtons(_root: Element) {}
 
 function disposeRenderedMarkdown(root: Element) {
   const blocks = [

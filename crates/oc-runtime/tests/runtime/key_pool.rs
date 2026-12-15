@@ -63,8 +63,11 @@ async fn quota_on_the_active_key_rotates_to_the_backup_key() {
 
     assert!(
         harness.sink.has("session.execution.succeeded"),
-        "{:?}",
-        harness.sink.kinds()
+        "events={:?} calls={} inbox={:?} msgs={:?}",
+        harness.sink.kinds(),
+        harness.model.calls(),
+        harness.inbox().await,
+        harness.messages().await
     );
     assert_eq!(harness.model.calls(), 2, "one attempt per usable key");
 
@@ -169,8 +172,11 @@ async fn auth_failure_rotates_without_chain_advance() {
 
     assert!(
         harness.sink.has("session.execution.succeeded"),
-        "{:?}",
-        harness.sink.kinds()
+        "events={:?} calls={} inbox={:?} msgs={:?}",
+        harness.sink.kinds(),
+        harness.model.calls(),
+        harness.inbox().await,
+        harness.messages().await
     );
     assert_eq!(harness.model.calls(), 2, "the revoked key was retried once");
     assert_eq!(
@@ -279,8 +285,11 @@ async fn stream_closed_before_completion_rotates_and_retries_single_key() {
     harness.prompt("recover stream").await;
     assert!(
         harness.sink.has("session.execution.succeeded"),
-        "{:?}",
-        harness.sink.kinds()
+        "events={:?} calls={} inbox={:?} msgs={:?}",
+        harness.sink.kinds(),
+        harness.model.calls(),
+        harness.inbox().await,
+        harness.messages().await
     );
     assert_eq!(harness.model.calls(), 3);
     let messages = harness.messages().await;

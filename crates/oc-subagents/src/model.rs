@@ -354,6 +354,9 @@ fn lookup_available(reference: &str, available: &[String]) -> Option<String> {
 
 fn normalize_model_ref(reference: &str) -> String {
     match reference.split_once('#') {
+        Some((base, variant)) if variant.eq_ignore_ascii_case("default") => {
+            base.to_ascii_lowercase().replace('.', "-")
+        }
         Some((base, variant)) => format!(
             "{}#{}",
             base.to_ascii_lowercase().replace('.', "-"),
@@ -703,5 +706,19 @@ mod tests {
                 "anthropic/claude-sonnet-4-5",
             ]
         );
+    }
+
+    #[test]
+    fn explicit_default_variant_suffix_resolves_to_base_model() {
+        let available = catalog();
+        let choice = resolve_model(
+            Some("test/alpha#default"),
+            None,
+            ModelDefaults::new(),
+            "",
+            &available,
+        )
+        .expect("#default resolves to base model");
+        assert_eq!(choice.reference, "test/alpha");
     }
 }

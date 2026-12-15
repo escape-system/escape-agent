@@ -659,6 +659,11 @@ async fn prestart_compaction_failure_consumes_inbox_and_records_failed_row_and_e
     let rows = harness
         .wait_compaction_settled(Duration::from_secs(10))
         .await;
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("idle");
     assert_eq!(rows.len(), 1, "expected durable failed row: {rows:?}");
     assert_eq!(rows[0]["status"], "failed", "{rows:?}");
     assert_eq!(rows[0]["inboxID"], inbox_id, "{rows:?}");

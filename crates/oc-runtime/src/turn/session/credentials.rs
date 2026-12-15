@@ -306,6 +306,17 @@ impl Runtime {
                 }
                 return Ok(None);
             }
+            let is_harness_provider = self.harness_turn().is_some_and(|harness| {
+                harness
+                    .pool_health(now_ms)
+                    .iter()
+                    .any(|p| p.provider_id.eq_ignore_ascii_case(provider))
+            });
+            if is_harness_provider {
+                return Err(format!(
+                    "InvalidKeyError: provider `{provider}` manages isolated harness profile rotation automatically; omit `key` or pass `key=\"auto\"`"
+                ));
+            }
             if let Some(matched) = match_credential_key(provider, raw, &pool_rows, has_env)? {
                 return Ok(Some(matched));
             }
