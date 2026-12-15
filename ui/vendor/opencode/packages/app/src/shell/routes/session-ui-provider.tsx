@@ -12,6 +12,9 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useTabs, type Tab } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useExtText } from "@/runtime/i18n/extensions"
+import { sessionParentID } from "@/shell/routes/session"
+import type { SessionStatus } from "@opencode/client/promise"
 import { showToast } from "@/shell/notifications/toast"
 import { createTurnDiffCache } from "@/session/timeline/turn-diffs"
 import { useSettings } from "@/settings/model"
@@ -28,6 +31,7 @@ export function SessionUIProvider(
   const serverSDK = useServerSDK()
   const tabs = useTabs()
   const language = useLanguage()
+  const ext = useExtText()
   const settings = useSettings()
   const directory = () => props.directory
 
@@ -113,10 +117,22 @@ export function SessionUIProvider(
 
   const sessionUIData = createMemo(() => {
     const sessions = data.session.list()
-    const session_status: Record<string, { type: "busy" } | { type: "idle" }> = {}
+    const session_status: Record<string, SessionStatus> = {}
     for (const session of sessions) {
-      session_status[session.id] =
-        data.session.status(session.id) === "running" ? ({ type: "busy" } as const) : ({ type: "idle" } as const)
+      const retry = data.session.retry(session.id)
+      if (retry) {
+        session_status[session.id] = {
+          type: "retry",
+          attempt: retry.attempt,
+          message: retry.message,
+          next: retry.at,
+        }
+        continue
+      }
+      const running = !sessionParentID(session)
+        ? data.session.treeStatus(session.id) === "running"
+        : data.session.status(session.id) === "running"
+      session_status[session.id] = running ? ({ type: "busy" } as const) : ({ type: "idle" } as const)
     }
 
     return {
@@ -128,6 +144,34 @@ export function SessionUIProvider(
       session_diff: {},
     }
   })
+
+  const retryNow = (sessionID?: string) => {
+    const id = sessionID ?? params.id
+    if (!id) return
+    const target = data.session.retry(id) ? id : (data.session.treeRetry(id)?.sessionID ?? id)
+    data.session.releaseStop(target)
+    void serverSDK.api.session
+      .synthetic({
+        sessionID: target,
+        text: "[Retry Now] User requested immediate continuation from current state.",
+        metadata: { source: "retry_now" },
+        delivery: "steer",
+      })
+      .catch((error) => {
+        showToast({ title: error instanceof Error ? error.message : String(error) })
+      })
+  }
+
+  const retryStop = (sessionID?: string) => {
+    const id = sessionID ?? params.id
+    if (!id) return
+    const members = data.session.treeIDs(id)
+    data.session.requestStop(members)
+    void serverSDK.api.session.interrupt({ sessionID: id, resume: false }).catch((error) => {
+      for (const member of members) data.session.releaseStop(member)
+      showToast({ title: error instanceof Error ? error.message : String(error) })
+    })
+  }
 
   return (
     <LocalProvider>
@@ -146,6 +190,9 @@ export function SessionUIProvider(
         }}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
+        onRetryNow={retryNow}
+        onRetryStop={retryStop}
+        retryNowLabel={ext("session.retry.now")}
         backgroundCompaction={backgroundCompaction()}
       >
         <MarkdownProvider readImage={readImage()} openSession={openReferencedSession} sessionTitle={sessionTitle}>

@@ -39,6 +39,24 @@ pub fn judge_prompt(goal: &GoalSnapshot, recent_outcomes: &[RecentOutcome]) -> S
     if !goal.evidence.is_empty() {
         let _ = writeln!(out, "Evidence so far: {}", goal.evidence.join(", "));
     }
+    if !goal.jobs.is_empty() {
+        out.push_str("Linked conveyor jobs:\n");
+        for job in &goal.jobs {
+            let exit_note = job.exit.map_or(String::new(), |c| format!(" exit={c}"));
+            let _ = writeln!(
+                out,
+                "- {} [{}|{}{exit_note}]: {}",
+                job.id, job.lane, job.state, job.command
+            );
+        }
+    }
+    if !goal.unverified_mutations.is_empty() {
+        let _ = writeln!(
+            out,
+            "Unverified tree items (blocks `done` until verified): {}",
+            goal.unverified_mutations.join(", ")
+        );
+    }
     out.push_str("</goal>\n\nRecent outcomes:\n");
     if recent_outcomes.is_empty() {
         out.push_str("(none)\n");
@@ -144,7 +162,15 @@ pub fn apply_verdict(goal: &GoalSnapshot, verdict: &GoalVerdict, now: i64) -> Go
     let mut reason = verdict.reason.clone();
     match verdict.verdict.unwrap_or(GoalVerdictKind::Continue) {
         GoalVerdictKind::Done => {
-            if !apply_done(&mut next, goal, verdict) {
+            if !goal.unverified_mutations.is_empty() {
+                applied = false;
+                next.rounds = next.rounds.saturating_add(1);
+                next.stalls = next.stalls.saturating_add(1);
+                reason = format!(
+                    "done verdict rejected: unverified code changes or failed checks remain ({})",
+                    goal.unverified_mutations.join(", ")
+                );
+            } else if !apply_done(&mut next, goal, verdict) {
                 applied = false;
                 "done verdict rejected: evidence must reference recent tool or message ids"
                     .clone_into(&mut reason);

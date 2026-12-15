@@ -109,8 +109,9 @@ pub use prompt::{
 pub use runtime::{
     EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
     HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
-    ModelClient, PermissionAsk, PermissionDecision, PermissionHandler, PostEditDiagnostics,
-    Runtime, RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, ToolProvider,
+    ModelClient, PendingRetryView, PermissionAsk, PermissionDecision, PermissionHandler,
+    PostEditDiagnostics, Runtime, RuntimeConfig, RuntimeError, ScribeError, ScribeFuture,
+    ScribeModel, ToolProvider, TreeRuntimeSnapshot,
 };
 pub use skill::SkillTools;
 pub use subagent::SubagentTools;

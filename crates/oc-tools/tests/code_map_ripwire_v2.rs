@@ -184,9 +184,14 @@ fn v2_cli_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["--field-affinity=Foo"],
         ),
         (
-            "code_map",
+            "code_intel",
             json!({ "operation": "overview", "query": "mermaid" }),
             vec!["--mermaid"],
+        ),
+        (
+            "code_intel",
+            json!({ "operation": "overview", "query": "tree", "limit": 25 }),
+            vec!["--tree"],
         ),
     ]
 }
@@ -267,6 +272,12 @@ done
         let res = run_in_child(work.path(), tool, &input, Some(&bin), Some(""));
         assert!(res["ok"].as_bool().unwrap(), "case failed: {res}");
         let text = res["output"].as_str().unwrap();
+        if input["operation"] == "overview" && input["query"] == "tree" {
+            assert!(
+                !text.contains("--top-k="),
+                "overview(tree) must not pass --top-k to ripwire: {text}"
+            );
+        }
         for needle in needles {
             assert!(
                 text.contains(needle),
@@ -395,7 +406,7 @@ async fn code_map_ripwire_v2_child_runner() {
     let input: Value = serde_json::from_str(&std::env::var("V2_INPUT").unwrap()).unwrap();
     let ctx = make_ctx(Path::new(&work));
     let res = match tool.as_str() {
-        "code_map" => CodeMapTool.execute(&ctx, input).await,
+        "code_map" | "code_intel" => CodeMapTool.execute(&ctx, input).await,
         "symbol_edit" => SymbolEditTool.execute(&ctx, input).await,
         other => panic!("unknown tool {other}"),
     };

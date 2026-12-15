@@ -132,6 +132,8 @@ fn snapshot_from_value(value: &Value, policy: GoalPolicy) -> GoalSnapshot {
             .and_then(Value::as_i64)
             .unwrap_or_default(),
         known_ids: Vec::new(),
+        jobs: Vec::new(),
+        unverified_mutations: Vec::new(),
         policy,
     }
 }

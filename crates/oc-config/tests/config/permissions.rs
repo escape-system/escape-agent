@@ -88,9 +88,14 @@ fn explore_toolset_allows_read_only_code_map_and_still_denies_edits() {
     let service = fixture.load(&project);
 
     assert_eq!(
+        service.evaluate(Some("explore"), "code_intel", "*"),
+        Effect::Allow,
+        "explore must see code_intel: its action is the tool name"
+    );
+    assert_eq!(
         service.evaluate(Some("explore"), "code_map", "*"),
         Effect::Allow,
-        "explore must see code_map: its action is the tool name"
+        "legacy code_map action alias normalizes to code_intel"
     );
     assert_eq!(
         service.evaluate(Some("explore"), "skill", "*"),
@@ -102,9 +107,9 @@ fn explore_toolset_allows_read_only_code_map_and_still_denies_edits() {
         Effect::Deny,
         "explore must not write skills"
     );
-    // `build` composes the default `* * allow`, so code_map stays visible.
+    // `build` composes the default `* * allow`, so code_intel stays visible.
     assert_eq!(
-        service.evaluate(Some("engineer"), "code_map", "*"),
+        service.evaluate(Some("engineer"), "code_intel", "*"),
         Effect::Allow
     );
     for action in ["read", "grep", "glob", "webfetch", "websearch", "shell"] {

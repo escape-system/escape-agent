@@ -1545,7 +1545,13 @@ export function createSessionTimelineRowRenderer(input: {
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-            <SessionRetry status={status()} show={input.projection.activeMessageID() === current().userMessageID} />
+            <SessionRetry
+              status={status()}
+              show={input.projection.activeMessageID() === current().userMessageID}
+              retryNowLabel={data.retryNowLabel}
+              onRetryNow={data.retryNow ? () => data.retryNow?.(input.sessionID()) : undefined}
+              onStop={data.retryStop ? () => data.retryStop?.(input.sessionID()) : undefined}
+            />
           </div>
         </Frame>
       )

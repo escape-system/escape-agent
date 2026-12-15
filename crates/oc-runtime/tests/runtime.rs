@@ -29,6 +29,8 @@ mod observer_advice;
 mod project_boxes;
 #[path = "runtime/recovery.rs"]
 mod recovery;
+#[path = "runtime/reliability.rs"]
+mod reliability;
 #[path = "runtime/request_envelope.rs"]
 mod request_envelope;
 #[path = "runtime/session_title_and_config.rs"]

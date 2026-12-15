@@ -234,6 +234,13 @@ impl Tool for GoalUpdateTool {
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::new("stored goal has no id"))?
             .to_owned();
+        let (_, unverified) = self.runtime.collect_tree_goal_linkage(&root).await;
+        if !unverified.is_empty() {
+            return Err(ToolError::new(format!(
+                "VerificationRequiredError: cannot complete goal `{id}` while unverified code changes or failed checks remain: {}. Run passing tests/checks (or delegate via `foreman`/`job`) before calling `goal_complete`.",
+                unverified.join(", ")
+            )));
+        }
 
         let patch = GoalPatch {
             last_progress: progress.as_ref().map(|_| now_millis()),
@@ -320,6 +327,13 @@ impl Tool for GoalCompleteTool {
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::new("stored goal has no id"))?
             .to_owned();
+        let (_, unverified) = self.runtime.collect_tree_goal_linkage(&root).await;
+        if !unverified.is_empty() {
+            return Err(ToolError::new(format!(
+                "VerificationRequiredError: cannot complete goal `{id}` while unverified code changes or failed checks remain: {}. Run passing tests/checks (or delegate via `foreman`/`job`) before calling `goal_complete`.",
+                unverified.join(", ")
+            )));
+        }
         let rounds = goal
             .get("rounds")
             .and_then(Value::as_u64)
@@ -387,7 +401,7 @@ impl Tool for GoalStatusTool {
 
     async fn execute(&self, ctx: &ToolContext, _input: Value) -> Result<ToolResult, ToolError> {
         let root = session_root(&self.runtime, &ctx.session_id).await?;
-        let Some(goal) = self
+        let Some(mut goal) = self
             .runtime
             .inner
             .config
@@ -400,6 +414,15 @@ impl Tool for GoalStatusTool {
                 "No goal is set for root session {root}."
             )));
         };
+        let (jobs, unverified) = self.runtime.collect_tree_goal_linkage(&root).await;
+        if let Some(obj) = goal.as_object_mut() {
+            if !jobs.is_empty() {
+                obj.insert("linkedJobs".to_owned(), json!(jobs));
+            }
+            if !unverified.is_empty() {
+                obj.insert("unverifiedMutations".to_owned(), json!(unverified));
+            }
+        }
         Ok(ToolResult::text(pretty(&goal)))
     }
 }

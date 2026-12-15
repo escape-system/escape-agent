@@ -744,7 +744,8 @@ export namespace Timeline {
 
       if (lastStep?.type !== "assistant") return
 
-      if (isActive && lastAssistant?.retry) rows.push(new TimelineRow.Retry({ userMessageID: turnID }))
+      if (isActive && (lastAssistant?.retry || status.type === "retry"))
+        rows.push(new TimelineRow.Retry({ userMessageID: turnID }))
       else if (lastAssistant?.error && !isInterrupted(lastAssistant.error))
         rows.push(
           new TimelineRow.Error({

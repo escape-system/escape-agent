@@ -593,22 +593,37 @@ impl Runtime {
                 && !is_coordinated_worker(&turn.info)
                 && can_run_tool_step_next(step_number, cap, &grants, turn.max_steps, &policy)
             {
-                let needs_verification = !stats.changed_code_files.is_empty()
+                let needs_local_verification = !stats.changed_code_files.is_empty()
                     && match (stats.last_verification_step, stats.last_code_mutation_step) {
                         (Some(v), Some(m)) => v < m,
                         (None, Some(_)) => true,
                         _ => false,
                     };
-                if needs_verification && stats.verify_nudges < 2 {
+                let tree_unverified = if !needs_local_verification
+                    && turn.info.parent_id.is_none()
+                    && !self.has_active_tree_delegates(session).await
+                {
+                    self.tree_unverified_items_for_session(session).await
+                } else {
+                    Vec::new()
+                };
+                if (needs_local_verification || !tree_unverified.is_empty())
+                    && stats.verify_nudges < 2
+                {
                     stats.verify_nudges += 1;
+                    let verify_files: Vec<String> = if stats.changed_code_files.is_empty() {
+                        tree_unverified
+                    } else {
+                        stats.changed_code_files.clone()
+                    };
                     let radar = oc_tools::code_map::collect_post_edit_radar(
                         std::path::Path::new(&turn.directory),
-                        &stats.changed_code_files,
+                        &verify_files,
                         true,
                     )
                     .await;
                     pending_verify_nudge = Some(verify::build_verification_nudge_with_radar(
-                        &stats.changed_code_files,
+                        &verify_files,
                         Some(&radar),
                     ));
                     step_number += 1;
@@ -617,6 +632,7 @@ impl Runtime {
                 }
             }
             if final_call || step.calls.is_empty() {
+                self.note_step_progress_clear_retry(session);
                 if final_call && step_number > 0 {
                     // Any eligible automatic or observer extension already ran at the
                     // top of this step before `final_call` disabled tools; reaching

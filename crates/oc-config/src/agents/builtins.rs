@@ -66,7 +66,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     explore.permissions.push(allow("webfetch", "*"));
     explore.permissions.push(allow("websearch", "*"));
     explore.permissions.push(allow("read", "*"));
-    explore.permissions.push(allow("code_map", "*"));
+    explore.permissions.push(allow("code_intel", "*"));
     explore.permissions.push(allow("key_health", "*"));
     explore.permissions.push(allow("box:read", "*"));
     explore.permissions.push(allow("skill", "*"));

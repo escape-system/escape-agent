@@ -1029,3 +1029,189 @@ async fn subagent_tree_includes_peer_coordinator() {
     assert_eq!(org["depth"], 0);
     assert_eq!(org["role"], "coordinator");
 }
+
+async fn runtime_app(root: &str) -> (tempfile::TempDir, axum::Router) {
+    use oc_config::{ConfigService, LoadOptions};
+    use oc_llm::{Catalog, LlmClient, SharedLlmClient};
+    use oc_runtime::{Runtime, RuntimeConfig};
+    use oc_server::{BusSink, PermissionBroker};
+    use oc_tools::ToolRegistry;
+
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(db.path().join("data.sqlite")).await.unwrap());
+    store
+        .create_session(NewSession {
+            id: root.to_owned(),
+            parent_id: None,
+            project_id: "prj_reopen".to_owned(),
+            directory: db.path().to_string_lossy().into_owned(),
+            title: Some("HTTP Reopen".to_owned()),
+            agent: Some("engineer".to_owned()),
+            model: Some(json!({"providerID": "test", "id": "alpha"})),
+            metadata: None,
+            permissions: None,
+            time_created: now_millis(),
+        })
+        .await
+        .unwrap();
+
+    let home = db.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = Arc::new(
+        ConfigService::load(
+            LoadOptions::new(db.path())
+                .with_env("HOME", home.to_string_lossy().into_owned())
+                .with_env("USERPROFILE", home.to_string_lossy().into_owned())
+                .with_env(
+                    "XDG_CONFIG_HOME",
+                    db.path().join("config").to_string_lossy().into_owned(),
+                )
+                .with_env(
+                    "ProgramData",
+                    db.path().join("programdata").to_string_lossy().into_owned(),
+                )
+                .with_env(
+                    "OPENCODE_CONFIG",
+                    db.path()
+                        .join("missing.json")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+                .with_env("OPENCODE_CONFIG_CONTENT", "{}"),
+        )
+        .expect("config loads"),
+    );
+    let catalog = Arc::new(Catalog::from_snapshot("{}").expect("catalog"));
+    let state = AppState::new(
+        ServerInfo {
+            version: "0.0.0-test".to_owned(),
+            pid: 4242,
+            hostname: None,
+            urls: vec![],
+            paths: ServerPaths {
+                tmp: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            capabilities: None,
+        },
+        None,
+        db.path().to_path_buf(),
+    )
+    .with_store(Arc::clone(&store))
+    .with_config(Arc::clone(&config))
+    .with_catalog(Arc::clone(&catalog));
+
+    let broker = Arc::new(PermissionBroker::from_state(&state));
+    let sink = Arc::new(BusSink::from_state(&state));
+    let runtime = Arc::new(Runtime::new_with_model_client(
+        RuntimeConfig {
+            store: Arc::clone(&store),
+            config: Arc::clone(&config),
+            catalog: Arc::new(oc_llm::CatalogCell::from_arc(Arc::clone(&catalog))),
+            client: Arc::new(SharedLlmClient::new(LlmClient::new().expect("client"))),
+            tools: Arc::new(ToolRegistry::with_defaults()),
+            sink,
+            permissions: broker.clone(),
+        },
+        Arc::new(NoopModel),
+    ));
+    let app = router(
+        state
+            .with_runtime(Arc::clone(&runtime))
+            .with_permissions(broker),
+    );
+    (db, app)
+}
+
+#[tokio::test]
+async fn subagent_tree_reports_runtime_fields_and_followup_prompt_reopens_done_goal() {
+    let root = "ses_http_reopen";
+    let (_db, app) = runtime_app(root).await;
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/experimental/subagent/tree?sessionID={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree failed: {body:?}");
+    let tree = data(body);
+    assert!(tree.get("treeBusy").is_none());
+    assert!(tree.get("waitingUser").is_none());
+    assert!(tree.get("retries").is_none());
+    assert!(tree.get("jobs").is_none());
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/experimental/goal",
+        Some(json!({
+            "sessionID": root,
+            "objective": "Finish full verification",
+            "criteria": ["gates pass"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create goal failed: {body:?}");
+    let first_goal = data(body)["id"].as_str().unwrap().to_owned();
+
+    let (status, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/experimental/goal/{first_goal}"),
+        Some(json!({ "status": "blocked" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "block goal failed: {body:?}");
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/experimental/subagent/tree?sessionID={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree waitingUser failed: {body:?}");
+    assert_eq!(data(body)["waitingUser"], json!(true));
+
+    let (status, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/experimental/goal/{first_goal}"),
+        Some(json!({ "status": "done" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "complete goal failed: {body:?}");
+
+    // Explicit reactivation via PATCH remains rejected with 409 Conflict.
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/experimental/goal/{first_goal}"),
+        Some(json!({ "status": "active" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Continuation user prompt automatically opens a new active goal epoch.
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{root}/prompt"),
+        Some(json!({ "text": "Devam et lütfen" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/experimental/goal?sessionID={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "get reopened goal failed: {body:?}");
+    let reopened = data(body);
+    assert_eq!(reopened["status"], "active");
+    assert_ne!(reopened["id"], first_goal);
+}

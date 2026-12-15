@@ -80,7 +80,7 @@ impl ObserverEngine {
             goal_id: transition.goal.id.clone(),
             status: transition.goal.status,
             reason: transition.reason.clone(),
-            goal: transition.goal.clone(),
+            goal: Box::new(transition.goal.clone()),
         });
         Some(transition)
     }
@@ -181,7 +181,7 @@ impl ObserverEngine {
             goal_id: transition.goal.id.clone(),
             status: transition.goal.status,
             reason: transition.reason.clone(),
-            goal: transition.goal.clone(),
+            goal: Box::new(transition.goal.clone()),
         });
         ObserverRun::Verdict {
             verdict: verdict.clone(),

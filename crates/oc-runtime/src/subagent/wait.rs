@@ -303,6 +303,30 @@ pub(super) fn spawn_watcher(
     );
 }
 
+/// Like [`spawn_watcher`], for `Role::Coordinator` spawns/resumes: skips the
+/// fallback `<subagent state="completed">` wake if the coordinator already
+/// delivered a `talk(kind="answer"|"note")` reply to `parent` since launch.
+pub(super) fn spawn_coordinator_watcher(
+    runtime: Runtime,
+    parent: String,
+    child: String,
+    agent: String,
+    description: String,
+    prompt_id: String,
+    timeout: Duration,
+) {
+    spawn_watcher_inner(
+        runtime,
+        parent,
+        child,
+        agent,
+        description,
+        prompt_id,
+        timeout,
+        Some(oc_types::now_millis()),
+    );
+}
+
 /// Watch a child/coordinator turn woken via `talk`, delivering its final output
 /// if it finishes without sending an explicit `talk` reply back to `parent`.
 #[allow(clippy::too_many_arguments)]
@@ -335,22 +359,45 @@ async fn has_peer_reply_since(
     since_ms: i64,
     prompt_id: &str,
 ) -> bool {
-    let Ok(messages) = runtime.list_all_messages(parent).await else {
-        return false;
+    let matches_reply = |source: Option<&str>, from: Option<&str>, kind: Option<&str>| {
+        source == Some("peer") && from == Some(child) && kind != Some("question")
     };
-    messages.iter().rev().any(|msg| {
-        let created = msg
-            .pointer("/time/created")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        if created < since_ms {
-            return false;
-        }
-        msg.get("id").and_then(Value::as_str) != Some(prompt_id)
-            && msg.pointer("/metadata/source").and_then(Value::as_str) == Some("peer")
-            && msg.pointer("/metadata/from").and_then(Value::as_str) == Some(child)
-            && msg.pointer("/metadata/kind").and_then(Value::as_str) != Some("question")
-    })
+    if let Ok(messages) = runtime.list_all_messages(parent).await
+        && messages.iter().rev().any(|msg| {
+            let created = msg
+                .pointer("/time/created")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            created >= since_ms
+                && msg.get("id").and_then(Value::as_str) != Some(prompt_id)
+                && matches_reply(
+                    msg.pointer("/metadata/source").and_then(Value::as_str),
+                    msg.pointer("/metadata/from").and_then(Value::as_str),
+                    msg.pointer("/metadata/kind").and_then(Value::as_str),
+                )
+        })
+    {
+        return true;
+    }
+    runtime
+        .inner
+        .config
+        .store
+        .list_inbox(parent)
+        .await
+        .is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                row.get("type").and_then(Value::as_str) == Some("peer")
+                    && row
+                        .pointer("/payload/metadata/from")
+                        .and_then(Value::as_str)
+                        == Some(child)
+                    && row
+                        .pointer("/payload/metadata/kind")
+                        .and_then(Value::as_str)
+                        != Some("question")
+            })
+        })
 }
 
 #[allow(clippy::too_many_arguments)]

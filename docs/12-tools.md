@@ -22,7 +22,7 @@ namespace exists. `execute` is reserved for Code Mode.
 
 | id | Params | Semantics | Limits |
 |---|---|---|---|
-| `code_map` | `operation`, `path?`, `query?`, `limit?`, `max_tokens?`, `rank_by?`, `start_line?`, `end_line?`, `compress?`, `adaptive?`, `with_graph?`, `sections?`, `queries?`, `partitions?`, `and?`, `not?`, `grep_in?`, `context_lines?`, `var?`, `flow?`, `depth?`, `precision?` | Structural & call-graph code intelligence (`pack_task` with optional `adaptive`/`with_graph`/`sections`/`partitions`, `recall`, `overview` (`report`\|`tree`\|`external_surface`\|`mermaid`\|`lint`\|`doctor`\|`notes`\|`skipped`), `pattern` (`$X` AST / `match:` / `regex:` / `grep:` + `and`/`not`/`grep_in`/`context_lines`), `map` (`centrality`\|`authority`\|`churn`\|`churn_decay`\|`coupling`\|`risk`), `communities`, `outline`, `symbol`, `expand`, `impact`, `references`, `safe_delete`, `exercises`, `layout` (`<SYM>`\|`affinity[:SYM]`), `connect` (2..16 endpoints + `depth` radius 1..12), `path_between`, `affected`, `awareness`, `pr_context`, `plan_lanes` (partition/brief conflict prediction & `merge:<refs>`), `trace`, `batch`, `exemplar`, `owners`, `mentions`, `whereis`, `stray`, `verify`, `lego`, `slice`, `cochange`, `doc_drift`, `flags`, `quality`). Optional `precision` (`fast`\|`scip`\|`lsp`\|`hybrid`) overlays `index.scip` and/or `oc-lsp`. Pools `ripwire --mcp` daemons with CLI (`ripwire 0.6.8+`) and pure-Rust fallbacks. | 50 default `limit`; 1200-token default budget; 16 batch items; 2..16 partitions; 30 s ripwire timeout (`OPENCODE_RIPWIRE_TIMEOUT_MS`) |
+| `code_intel` | `operation`, `path?`, `query?`, `limit?`, `max_tokens?`, `rank_by?`, `start_line?`, `end_line?`, `compress?`, `adaptive?`, `with_graph?`, `sections?`, `queries?`, `partitions?`, `and?`, `not?`, `grep_in?`, `context_lines?`, `var?`, `flow?`, `depth?`, `precision?` | Structural & call-graph code intelligence + read-only repo inspection + AI next-step recommendations (`recommend`, `pack_task` with optional `adaptive`/`with_graph`/`sections`/`partitions`, `recall`, `overview` (`report`\|`tree`\|`external_surface`\|`mermaid`\|`lint`\|`doctor`\|`notes`\|`skipped`), `git` (`status`\|`log`\|`diff`\|`show`), `pattern` (`$X` AST / `match:` / `regex:` / `grep:` + `and`/`not`/`grep_in`/`context_lines`), `map` (`centrality`\|`authority`\|`churn`\|`churn_decay`\|`coupling`\|`risk`), `communities`, `outline`, `symbol`, `expand`, `impact`, `references`, `safe_delete`, `exercises`, `layout` (`<SYM>`\|`affinity[:SYM]`), `connect` (2..16 endpoints + `depth` radius 1..12), `path_between`, `affected`, `awareness`, `pr_context`, `plan_lanes` (partition/brief conflict prediction & `merge:<refs>`), `trace`, `batch`, `exemplar`, `owners`, `mentions`, `whereis`, `stray`, `verify`, `lego`, `slice`, `cochange`, `doc_drift`, `flags`, `quality`). Emits concise `<ai_advice>` hints when results are empty, unindexed, or suggest follow-ups. Optional `precision` (`fast`\|`scip`\|`lsp`\|`hybrid`) overlays `index.scip` and/or `oc-lsp`. Pools `ripwire --mcp` daemons with CLI (`ripwire 0.6.8+`) and pure-Rust fallbacks. | 50 default `limit`; 1200-token default budget; 16 batch items; 2..16 partitions; 30 s ripwire timeout (`OPENCODE_RIPWIRE_TIMEOUT_MS`) |
 | `read` | `path`, `offset?`, `limit?` | File (numbered lines) or directory listing; images/PDF as media | 2000 lines, 50 KiB, 2000 chars/line, media ≤ 20 MiB |
 | `write` | `path`, `content` | Overwrite/create, parent dirs, BOM preserved, formatter run | — |
 | `edit` | `path`, `oldString`, `newString`, `replaceAll?` | Three-tier replace (exact → Unicode-normalized → line-trimmed) | 0 matches/ambiguous ⇒ error |
@@ -50,7 +50,7 @@ Code Mode (when enabled): `execute {code}` with a JS sandbox and a catalog of
 tool; Code Mode is a tool transport, not an extra loop.
 
 Our additions: `talk`, `roster`, `session_write`, `digest`, `box_*`,
-`goal_*`, `job`, `skill_write`, `skill_lint`, `code_map`, `symbol_edit` — see their docs ([33](33-jobs.md)).
+`goal_*`, `job`, `skill_write`, `skill_lint`, `code_intel` (alias `code_map`), `symbol_edit` — see their docs ([33](33-jobs.md)).
 
 ## Input repair and validation
 
@@ -188,11 +188,12 @@ in-flight request is never mutated.
 
 ## Permission actions
 
-`read, edit, glob, grep, shell, subagent, skill, webfetch, websearch,
+`read, edit, glob, grep, shell, code_intel, subagent, skill, webfetch, websearch,
 todowrite, question, image_generate, external_directory, list_mcp_resources,
 read_mcp_resource, lsp, box:read, box:write, goal, lane, skill:write`, plus the full
-MCP tool name. V1 aliases (`bash→shell`, `task→subagent`,
-`write|patch|symbol_edit→edit`) are accepted in config and never emitted. (`symbol_edit` preview uses `read`.)
+MCP tool name. Legacy/V1 aliases (`bash→shell`, `task→subagent`,
+`write|patch|symbol_edit→edit`, `code_map→code_intel`) are accepted in config and never emitted. (`symbol_edit` preview uses `read`.)
+Pipe-target output-shaping filters (`head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`) with no file/path operands following an already-permitted upstream shell segment (such as `git log ... | head -n 50`) are exempt from `push_shell_search_denies` on read-only workers, while standalone search/file commands (`rg`, `grep`, `find`, `cat`, `head <file>`, `ls`) remain denied.
 
 Every file tool asserts `external_directory` before its own action when the
 path escapes the location.

@@ -81,6 +81,17 @@ contains them, and `build.sh`/`build.ps1` do not apply them.
   `subagent` agent titles on tool error cards, and fixes the Turkish
   `ui.messagePart.tools.used.{one,other}` translation (`İkinci el ...` →
   `... kullanıldı`).
+- `0012-tree-busy-retry-controls.patch` — tree-wide busy/retry projection and
+  action controls (`packages/client/src/solid/data.ts` `treeIDs`, `treeStatus`,
+  `retry`, `treeRetry` spanning root, `peerID`, and `coordinatorID` plus retry
+  reconciliation guard; `packages/session-ui` `SessionRetry` `[Retry now]` and
+  `[Stop]` callbacks + `Retry` row fallback on `status.type === "retry"`; and
+  `packages/app` root `working`/`status`, tree Stop propagation without
+  blocking immediate root `"steer"` prompts, `notification.tsx` full-tree active
+  child check, `session-request-tree.ts` coordinator traversal, header/timeline
+  delegate working + live retry status indicators, `en`/`tr` strings, and
+  `solid-stop-request.test.ts` coverage). Applies cleanly against `HEAD` via
+  `git apply --check -p1`.
 
 Rules:
 

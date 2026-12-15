@@ -33,14 +33,14 @@ fn skill_write_guidance_appears_with_tool() {
 }
 
 #[test]
-fn code_map_guidance_appears_only_with_the_code_map_tool() {
-    let with = default_system_prompt(&["read".to_owned(), "code_map".to_owned()], "/work");
-    assert!(with.contains("`code_map`"), "{with}");
+fn code_intel_guidance_appears_only_with_the_code_intel_tool() {
+    let with = default_system_prompt(&["read".to_owned(), "code_intel".to_owned()], "/work");
+    assert!(with.contains("`code_intel`"), "{with}");
     assert!(with.contains("pack_task"), "{with}");
     assert!(with.contains("impact"), "{with}");
     assert!(with.contains("batch"), "{with}");
     let without = default_system_prompt(&["read".to_owned()], "/work");
-    assert!(!without.contains("`code_map`"), "{without}");
+    assert!(!without.contains("`code_intel`"), "{without}");
     assert!(!without.contains("pack_task"), "{without}");
 }
 
@@ -58,7 +58,7 @@ fn system_prefix_injects_dynamic_capability_routing_for_custom_agent_prompts() {
         "read".to_owned(),
         "box_write".to_owned(),
         "job".to_owned(),
-        "code_map".to_owned(),
+        "code_intel".to_owned(),
         "compact_context".to_owned(),
     ];
     let parts = system_prefix(Some("Custom engineer prompt."), &tools, "/work", true, "");
@@ -66,13 +66,13 @@ fn system_prefix_injects_dynamic_capability_routing_for_custom_agent_prompts() {
     let sys = &parts[0];
     assert!(sys.contains("Custom engineer prompt."), "{sys}");
     assert!(
-        sys.contains("Available tools: read, box_write, job, code_map, compact_context"),
+        sys.contains("Available tools: read, box_write, job, code_intel, compact_context"),
         "{sys}"
     );
     assert!(sys.contains("box_*"), "{sys}");
     assert!(sys.contains("<boxes scope=\"project\">"), "{sys}");
     assert!(sys.contains("`job`"), "{sys}");
-    assert!(sys.contains("`code_map`"), "{sys}");
+    assert!(sys.contains("`code_intel`"), "{sys}");
     assert!(sys.contains("`compact_context`"), "{sys}");
     // Absent tools are never advertised.
     assert!(!sys.contains("`subagent`"), "{sys}");

@@ -654,6 +654,14 @@ async fn switch_model_without_any_configured_model_changes_nothing() {
         reply: None,
     });
     wait_for_model(&harness.store, OTHER, "beta").await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while harness.sink.count("session.model.selected") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for session.model.selected"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     let root = harness
         .store

@@ -931,7 +931,7 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
             "organizer must deny {action}"
         );
     }
-    for action in ["read", "glob", "grep", "code_map"] {
+    for action in ["read", "glob", "grep", "code_intel"] {
         assert_eq!(
             harness
                 .config

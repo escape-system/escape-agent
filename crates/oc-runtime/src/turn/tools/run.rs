@@ -224,6 +224,15 @@ pub(super) async fn run_tool(
                 &call.input,
                 &mut tool_parts,
                 &mut tool_metadata,
+                &context.session_id,
+            )
+            .await;
+            record_tree_verification_for_tool(
+                &runtime,
+                &context.session_id,
+                &call.name,
+                &call.input,
+                tool_metadata.as_ref(),
             )
             .await;
             ToolOutcome::Completed {
@@ -324,12 +333,14 @@ async fn maybe_attach_post_edit_intelligence(
     input: &Map<String, Value>,
     parts: &mut Vec<ToolContent>,
     metadata: &mut Option<Map<String, Value>>,
+    session_id: &str,
 ) {
     let root = Path::new(directory);
     let changed = collect_mutated_code_files(root, tool_name, input, metadata.as_ref());
     if changed.is_empty() {
         return;
     }
+    runtime.record_session_mutation(session_id, &changed).await;
 
     let hook = runtime.edit_diagnostics();
     let lsp_fut = async {
@@ -435,6 +446,67 @@ fn push_unique_code_file(root: &Path, raw: &str, out: &mut Vec<String>) {
         && !out.iter().any(|existing| existing == &normalized)
     {
         out.push(normalized);
+    }
+}
+
+async fn record_tree_verification_for_tool(
+    runtime: &Runtime,
+    session_id: &str,
+    tool_name: &str,
+    input: &Map<String, Value>,
+    metadata: Option<&Map<String, Value>>,
+) {
+    match tool_name {
+        "shell" => {
+            let Some(command) = input.get("command").and_then(Value::as_str) else {
+                return;
+            };
+            if !crate::turn::verify::is_verification_command(command) {
+                return;
+            }
+            let failure = crate::turn::verify::shell_failure_reason(metadata);
+            let exit = metadata
+                .and_then(|m| m.get("exit"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok());
+            runtime
+                .record_session_verification(session_id, command, failure.is_none(), exit)
+                .await;
+        }
+        "job" | "lane" => {
+            let Some(job) = metadata.and_then(|m| m.get("job").or_else(|| m.get("ticket"))) else {
+                return;
+            };
+            let Some(command) = job.get("command").and_then(Value::as_str) else {
+                return;
+            };
+            if !crate::turn::verify::is_verification_command(command) {
+                return;
+            }
+            let state = job
+                .get("state")
+                .and_then(|s| s.get("state"))
+                .and_then(Value::as_str);
+            let exit = job
+                .get("state")
+                .and_then(|s| s.get("exit"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok());
+            match state {
+                Some("succeeded") => {
+                    runtime
+                        .record_session_verification(session_id, command, true, exit.or(Some(0)))
+                        .await;
+                }
+                Some("failed") => {
+                    runtime
+                        .record_session_verification(session_id, command, false, exit.or(Some(1)))
+                        .await;
+                }
+                _ => {}
+            }
+        }
+        _ => {}
     }
 }
 

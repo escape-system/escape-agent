@@ -202,7 +202,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
         "symbol_edit",
         "glob",
         "grep",
-        "code_map",
+        "code_intel",
         "shell",
         "job",
     ] {
@@ -293,7 +293,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     );
 
     // Spawning `organizer` in L4 + `heavy.primary = true` carries the heavy preference hint
-    // and keeps `read` + `code_map` open on `organizer`.
+    // and keeps `read` + `code_intel` open on `organizer`.
     let org_out = spawn_l4
         .execute(
             &tool_context(&l4_harness, &l4_harness.session),
@@ -322,8 +322,8 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     );
     assert!(
         org_req.tools.iter().any(|t| t.name == "read")
-            && org_req.tools.iter().any(|t| t.name == "code_map"),
-        "organizer retains read & code_map in Complex L4"
+            && org_req.tools.iter().any(|t| t.name == "code_intel"),
+        "organizer retains read & code_intel in Complex L4"
     );
 
     // When `organizer` dispatches `heavy`, the worker gets coordinated heavy discipline

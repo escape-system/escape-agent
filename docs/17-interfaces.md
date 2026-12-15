@@ -1541,7 +1541,7 @@ pub struct ToolError { pub message: String, pub metadata: Option<Value> }  // th
 and merged into every execution by the runtime (`turn/session.rs`). The tool owns
 no state: `oc_tools::key_health::with_key_health_source` binds a
 `KeyHealthSource` in task-local storage for one call, the same pattern
-`code_map` uses for its semantic oracle (`turn/tools/run.rs`). The runtime's
+`code_intel` (compat config alias `code_map`) uses for its semantic oracle (`turn/tools/run.rs`). The runtime's
 implementation (`oc-runtime/src/key_health.rs`) joins
 `Store::credential_pool` with `oc_llm::KeyPool::entries`.
 
@@ -1557,16 +1557,22 @@ implementation (`oc-runtime/src/key_health.rs`) joins
   unknown `provider` filter yields an empty `providers` array, not an error.
 - Without a bound source the tool returns a typed `ToolError` (no fake success).
 
-Landed built-ins: `code_map`, `read`, `write`, `edit`, `symbol_edit`, `patch`,
+Landed built-ins: `code_intel` (struct `CodeMapTool`, legacy config/permission alias `code_map`), `read`, `write`, `edit`, `symbol_edit`, `patch`,
 `glob`, `grep`, `shell`, `todowrite`, `webfetch`, `websearch`, `key_health`. Exact
 schemas/limits/error strings per `docs/12-tools.md`; tests cover edit
 three-tier matching, CRLF, atomic symbol editing, patch grammar, glob/grep
-limits, shell timeout/kill, webfetch SSRF guards. No `expectation` injection
+limits, shell timeout/kill, webfetch SSRF guards, pipe-aware search-deny exemptions (`permissions.rs`), `code_intel` (`recommend`, `git`, `overview(tree)` fix, AI hints). No `expectation` injection
 here; the runtime adds it. Hosts may attach a semantic oracle
 (`oc_tools::code_map::SemanticPrecisionOracle`) and an
 `oc_runtime::EditDiagnosticsHook` (implemented over `LspSupervisor` in
 `oc-server::data::lsp_tools`) for post-edit radar and `lsp`/`hybrid` precision
 resolution.
+
+### Added Wire & Runtime Contracts (Rework)
+- **`oc_types::SessionRetryScheduled`**: matches `types.ts` `session.retry.scheduled` (`sessionID`, `assistantMessageID`, `attempt`, `at`, `error`); emitted alongside `SessionStatusUpdated { status: SessionStatus::Retry { .. } }` when recoverable `503`/`429`/transport failures schedule an `oc-jobs` `JobKind::Prompt` retry (cancelled immediately on user Stop or immediate prompt).
+- **`oc_observer::GoalSnapshot`**: extended additively (`#[serde(default)]`) with `jobs: Vec<GoalJobSummary>` and `unverified_mutations: Vec<String>` so `check_goal` & `apply_goal` verify real `oc-jobs` / tree verification state before allowing `GoalStatus::Done`.
+- **`oc_runtime::Runtime`**: exposes tree-wide mutation/verification tracking (`record_tree_mutation`, `record_tree_verification`, `tree_unverified_files`), `is_tree_busy`, `active_tree_retry`, `reopen_goal_for_prompt`, `schedule_boot_recovery_resumes` (bounded by crash-loop cap and `idle_reason != "user"`), and coordinator peer-reply deduplication in `subagent::wait`.
+- **`GET /api/experimental/subagent/tree`**: additively enriches node/tree JSON with `busy`, `retry?`, `waitingUser?`, and `jobs?` when active (omitting unset optional keys).
 
 Note the `&str` return type is deliberate: dynamic tool names (MCP) need to be
 backed by an owned `String`. Do not change it back to `&'static str`.

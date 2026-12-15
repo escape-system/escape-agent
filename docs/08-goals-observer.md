@@ -294,10 +294,17 @@ Tools:
   `repair.request_budget_extension`. The deterministic budget policy
   (`docs/24`) still makes the final grant decision.
 - `goal_complete {evidence[]}` — asks the observer to judge; does not mark done
-  directly.
-- `goal_status` — returns status, rounds, stalls, evidence.
+  directly. Rejected with actionable feedback when the tree has unverified code
+  mutations or a failed verification `job` recorded after the last edit.
+- `goal_status` — returns status, rounds, stalls, evidence, and linked tree jobs.
 
 Statuses: `active | paused | blocked | done | failed | cancelled`.
+
+### Goal ↔ `oc-jobs` linkage, Reopen & `waiting_user` vs Early Stop
+
+- **Job-backed verification gate**: Code mutations across any session in the tree (`root`, workers, coordinators) advance a per-root `mutation_seq`, and passing verification `shell`/`job` runs (`exit == 0` on `cargo test/check/clippy`, `vitest`, `pytest`, etc.) advance `verified_seq`. Both `verify_on_stop` (turn settle) and `goal_complete` / `check_goal` consult this tree state plus linked `oc-jobs` records on `GoalSnapshot`; `goal_done` is blocked when unverified code changes or failed verification jobs remain.
+- **Auto-reopen on follow-up prompt**: External `PATCH /api/experimental/goal/:id` keeps returning `409` on terminal goals (`done`/`failed`/`cancelled`), while a user follow-up prompt (`POST /api/session/:sid/prompt`) clears `user_stopped` and re-opens `blocked`/`paused` goals directly to `active` (`stalls = 0`). If the latest goal is `done`/`failed`/`cancelled` and the follow-up resumes work (explicit continuation phrase or subsequent `subagent`/`job`/code mutation without a fresh `goal_set`), the runtime opens a linked new `active` goal epoch automatically.
+- **`waiting_user` vs premature pause**: Explicit `question` tool calls, `PermissionAsk`, or `goal_update(blocked_reason=...)` mark `blocked` / `waiting_user` so the observer waits calmly for human input instead of nagging; when a session settles cleanly under an `active` goal with no running children/jobs and not `waiting_user` (nor `idle_reason == "user"`), the runtime immediately calls `request_goal_check(&root)` to evaluate completion or nudge recovery without waiting a full polling cycle.
 
 The goal object served by `GET/POST/PATCH /api/experimental/goal` and its
 `/history` route, and the `goal` object in a `goal.updated` event, both carry

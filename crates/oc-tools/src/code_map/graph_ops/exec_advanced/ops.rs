@@ -227,10 +227,7 @@ impl CodeMapTool {
         if let Some(binary) = find_ripwire_binary() {
             let mut args = vec![OsString::from(root.as_os_str())];
             match mode {
-                "tree" => {
-                    args.push(OsString::from("--tree"));
-                    args.push(OsString::from(format!("--top-k={limit}")));
-                }
+                "tree" => args.push(OsString::from("--tree")),
                 "external" | "external_surface" => {
                     args.push(OsString::from("--external-surface"));
                     args.push(OsString::from(format!("--limit={limit}")));

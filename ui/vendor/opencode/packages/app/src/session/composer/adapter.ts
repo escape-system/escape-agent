@@ -28,7 +28,7 @@ export function createActiveComposerAdapter(input: {
     state,
     ready: prompt.ready,
     controls: input.controls,
-    working: () => data.session.status(id) === "running",
+    working: () => data.session.treeStatus(id) === "running",
     submitted: input.submitted,
     setEditor: input.setEditor,
     session: () => ({
@@ -41,8 +41,10 @@ export function createActiveComposerAdapter(input: {
         session: {
           prompt: data.session.prompt,
           setStatus: data.session.setStatus,
-          requestStop: data.session.requestStop,
-          releaseStop: data.session.releaseStop,
+          requestStop: (ids) => data.session.requestStop([...new Set(ids.flatMap((sid) => data.session.treeIDs(sid)))]),
+          releaseStop: (sid) => {
+            for (const member of data.session.treeIDs(sid)) data.session.releaseStop(member)
+          },
         },
       },
       current: () => data.session.get(id),

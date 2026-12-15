@@ -91,9 +91,12 @@ impl Runtime {
             .load(root_id)
             .await
             .map_err(|error| RuntimeError::Task(format!("goal check load failed: {error}")))?;
-        if let Some(current) = goal.as_ref()
+        if let Some(ref mut current) = goal
             && !current.status.is_terminal()
         {
+            let (jobs, unverified) = self.collect_tree_goal_linkage(root_id).await;
+            current.jobs = jobs;
+            current.unverified_mutations = unverified;
             let recent = host.engine.recent_outcomes(root_id, 12);
             let mut known = self.recent_message_ids(root_id).await;
             for row in &tree {
@@ -164,13 +167,20 @@ impl Runtime {
             .iter()
             .any(|row| row.state == "busy" || row.state == "waiting_permission");
         let any_active_strips = !host.engine.registry().active(root).is_empty();
-        let goal: Option<GoalSnapshot> = match host.goals.load(root).await {
+        let mut goal: Option<GoalSnapshot> = match host.goals.load(root).await {
             Ok(goal) => goal,
             Err(error) => {
                 tracing::warn!(root = %root, error = %error, "observer tick: goal load failed");
                 None
             }
         };
+        if let Some(ref mut current) = goal
+            && !current.status.is_terminal()
+        {
+            let (jobs, unverified) = self.collect_tree_goal_linkage(root).await;
+            current.jobs = jobs;
+            current.unverified_mutations = unverified;
+        }
         let run = host.engine.tick(root, tree, goal).await;
         let had_run = run.is_some();
         self.apply_observer_run(root, run).await;

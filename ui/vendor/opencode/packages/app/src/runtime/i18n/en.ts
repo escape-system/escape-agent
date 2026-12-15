@@ -1651,8 +1651,6 @@ export const dict = {
   "settings.quotas.antigravity.disabled": "Disabled",
   "settings.quotas.antigravity.revoked": "Revoked",
   "settings.quotas.antigravity.verify": "Verification needed",
-  "settings.quotas.keys.title": "Keys",
-  "settings.quotas.keys.primary": "Primary",
   "settings.quotas.keys.limited": "Limited",
   "settings.quotas.keys.limitedWithKind": "Limited · {{kind}}",
   "settings.quotas.keys.resetsIn": "Resets in {{duration}}",

@@ -72,6 +72,9 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
     peekMedia?: PeekMediaUrlFn
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
+    onRetryNow?: (sessionID?: string) => void
+    onRetryStop?: (sessionID?: string) => void
+    retryNowLabel?: string
     /** Whether `experimental.background_compaction` is on for this location; automatic compactions then show quietly. */
     backgroundCompaction?: boolean
   }) => {
@@ -103,6 +106,11 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       },
       navigateToSession: props.onNavigateToSession,
       sessionHref: props.onSessionHref,
+      retryNow: props.onRetryNow,
+      retryStop: props.onRetryStop,
+      get retryNowLabel() {
+        return props.retryNowLabel
+      },
       shellRunning: props.shellRunning,
       shellOutput: props.shellOutput,
       turnDiff: props.turnDiff,

@@ -99,15 +99,24 @@ fn expand_resource(resource: &str, home: &str) -> String {
     }
 }
 
+fn normalize_tool_action(action: &str) -> &str {
+    match action {
+        "code_map" => "code_intel",
+        other => other,
+    }
+}
+
 /// Evaluate ordered rules; the last matching rule wins, no match means `ask`.
 #[must_use]
 pub fn evaluate_rules<'a, I>(rules: I, action: &str, resource: &str) -> Effect
 where
     I: IntoIterator<Item = &'a PermissionRule>,
 {
+    let target = normalize_tool_action(action);
     let mut effect = Effect::Ask;
     for rule in rules {
-        if wildcard_match(action, &rule.action) && wildcard_match(resource, &rule.resource) {
+        let rule_action = normalize_tool_action(&rule.action);
+        if wildcard_match(target, rule_action) && wildcard_match(resource, &rule.resource) {
             effect = rule.effect;
         }
     }

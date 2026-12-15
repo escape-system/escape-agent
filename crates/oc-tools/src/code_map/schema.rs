@@ -9,6 +9,7 @@ fn core_schema_properties() -> Map<String, Value> {
         json!({
             "type": "string",
             "enum": [
+                "recommend", "git",
                 "pack_task", "recall", "map", "communities", "outline", "symbol", "expand",
                 "pattern", "impact", "references", "connect", "path_between", "affected",
                 "awareness", "pr_context", "safe_delete", "exercises", "plan_lanes",
@@ -16,7 +17,9 @@ fn core_schema_properties() -> Map<String, Value> {
                 "verify", "lego", "slice", "cochange", "doc_drift", "flags", "quality",
                 "layout", "overview"
             ],
-            "description": "Operation: 'pack_task' (budgeted context bundle; optional `partitions`, `adaptive`, `with_graph`, `sections`), \
+            "description": "Operation: 'recommend' (ask AI advisor + ripwire which `code_intel` call to run for your task), \
+                            'git' (read-only repo inspection: 'status' | 'log[:N]' | 'diff[:ref]' | 'show:<rev>' | 'branch' without shell pipe denials), \
+                            'pack_task' (budgeted context bundle; optional `partitions`, `adaptive`, `with_graph`, `sections`), \
                             'recall' (search Markdown docs/plans in full under budget), \
                             'map' (ranked map), 'communities' (module clusters), 'outline' (file/dir signatures), \
                             'symbol' (def + handle + 1-hop edges), 'expand' (symbol body), \
@@ -45,7 +48,7 @@ fn core_schema_properties() -> Map<String, Value> {
     );
     map.insert(
         "query".into(),
-        json!({ "type": "string", "description": "Symbol/type name, file:symbol, @file:line, handle, code pattern (`foo($X, ...)`), task/doc query, claim (`verify`), `kind|task` (`exemplar`), `A -> B` or CSV (`connect`/`path_between`), git base ref (`pr_context`), test path (`exercises`), `merge:ref1,ref2` (`plan_lanes`), or mode (`quality`/`overview`/`layout`)." }),
+        json!({ "type": "string", "description": "Task description ('recommend'/'pack_task'), git subcommand ('status'|'log[:N]'|'diff[:ref]'|'show:<rev>'|'branch'), symbol/type name, file:symbol, @file:line, handle, code pattern (`foo($X, ...)`), claim (`verify`), `kind|task` (`exemplar`), `A -> B` or CSV (`connect`/`path_between`), git base ref (`pr_context`), test path (`exercises`), `merge:ref1,ref2` (`plan_lanes`), or mode (`quality`/`overview`/`layout`)." }),
     );
     map.insert(
         "limit".into(),

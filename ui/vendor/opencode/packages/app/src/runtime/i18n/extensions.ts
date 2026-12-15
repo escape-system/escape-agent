@@ -50,6 +50,8 @@ const EN = {
   "acp.provider.setupNoticeTitle": "Official `agy` CLI Installation & Isolation",
   "acp.provider.setupNoticeBody": "Connecting installs and launches the official `agy` CLI inside an isolated directory. Each account keeps its own sandboxed `agy acp` profile instead of proxying consumer OAuth tokens.",
   "acp.provider.installAndConnect": "Install agy & Connect",
+  "session.retry.now": "Retry now",
+  "session.working.delegates": "Delegates working",
 } as const
 
 const TR: Partial<Record<keyof typeof EN, string>> = {
@@ -102,6 +104,8 @@ const TR: Partial<Record<keyof typeof EN, string>> = {
   "acp.provider.setupNoticeTitle": "Resmi `agy` CLI Kurulumu ve Yalıtım",
   "acp.provider.setupNoticeBody": "Bu sağlayıcıyı bağlamak cihazınıza resmi `agy` CLI çalışma zamanını indirip kuracaktır. Tüketici OAuth proxy'si yerine her hesap kendi yalıtılmış `agy acp` profil dizininde çalıştırılır (ToS uyumlu).",
   "acp.provider.installAndConnect": "agy Kur ve Bağlan",
+  "session.retry.now": "Şimdi dene",
+  "session.working.delegates": "Alt ajanlar çalışıyor",
 }
 
 export type ExtKey = keyof typeof EN

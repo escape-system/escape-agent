@@ -142,7 +142,7 @@ async fn goal_publishes_snapshot() {
         goal_id: "gol_1".to_owned(),
         status: GoalStatus::Done,
         reason: "criteria met".to_owned(),
-        goal,
+        goal: Box::new(goal),
     });
     let event = next_event(&mut rx).await;
     assert_eq!(event.kind, "goal.updated");
@@ -183,7 +183,7 @@ async fn goal_transition_persists_then_publishes() {
         goal_id: "gol_1".to_owned(),
         status: GoalStatus::Done,
         reason: "criteria met".to_owned(),
-        goal,
+        goal: Box::new(goal),
     });
 
     // The event is published after the update, so the row must already
@@ -232,7 +232,7 @@ async fn goal_transition_without_row_publishes_nothing() {
         goal_id: "gol_missing".to_owned(),
         status: GoalStatus::Done,
         reason: "criteria met".to_owned(),
-        goal,
+        goal: Box::new(goal),
     });
     assert!(
         tokio::time::timeout(Duration::from_millis(250), rx.recv())

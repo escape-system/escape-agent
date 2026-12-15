@@ -1,0 +1,766 @@
+diff --git a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/en.ts
+index d751520..d122939 100644
+--- a/packages/app/src/runtime/i18n/en.ts
++++ b/packages/app/src/runtime/i18n/en.ts
+@@ -1651,8 +1651,6 @@ export const dict = {
+   "settings.quotas.antigravity.disabled": "Disabled",
+   "settings.quotas.antigravity.revoked": "Revoked",
+   "settings.quotas.antigravity.verify": "Verification needed",
+-  "settings.quotas.keys.title": "Keys",
+-  "settings.quotas.keys.primary": "Primary",
+   "settings.quotas.keys.limited": "Limited",
+   "settings.quotas.keys.limitedWithKind": "Limited · {{kind}}",
+   "settings.quotas.keys.resetsIn": "Resets in {{duration}}",
+diff --git a/packages/app/src/runtime/i18n/extensions.ts b/packages/app/src/runtime/i18n/extensions.ts
+index 50f28d1..939346a 100644
+--- a/packages/app/src/runtime/i18n/extensions.ts
++++ b/packages/app/src/runtime/i18n/extensions.ts
+@@ -50,6 +50,8 @@ const EN = {
+   "acp.provider.setupNoticeTitle": "Official `agy` CLI Installation & Isolation",
+   "acp.provider.setupNoticeBody": "Connecting installs and launches the official `agy` CLI inside an isolated directory. Each account keeps its own sandboxed `agy acp` profile instead of proxying consumer OAuth tokens.",
+   "acp.provider.installAndConnect": "Install agy & Connect",
++  "session.retry.now": "Retry now",
++  "session.working.delegates": "Delegates working",
+ } as const
+ 
+ const TR: Partial<Record<keyof typeof EN, string>> = {
+@@ -102,6 +104,8 @@ const TR: Partial<Record<keyof typeof EN, string>> = {
+   "acp.provider.setupNoticeTitle": "Resmi `agy` CLI Kurulumu ve Yalıtım",
+   "acp.provider.setupNoticeBody": "Bu sağlayıcıyı bağlamak cihazınıza resmi `agy` CLI çalışma zamanını indirip kuracaktır. Tüketici OAuth proxy'si yerine her hesap kendi yalıtılmış `agy acp` profil dizininde çalıştırılır (ToS uyumlu).",
+   "acp.provider.installAndConnect": "agy Kur ve Bağlan",
++  "session.retry.now": "Şimdi dene",
++  "session.working.delegates": "Alt ajanlar çalışıyor",
+ }
+ 
+ export type ExtKey = keyof typeof EN
+diff --git a/packages/app/src/session/composer/adapter.ts b/packages/app/src/session/composer/adapter.ts
+index 4e7a92a..ab2a3a6 100644
+--- a/packages/app/src/session/composer/adapter.ts
++++ b/packages/app/src/session/composer/adapter.ts
+@@ -28,7 +28,7 @@ export function createActiveComposerAdapter(input: {
+     state,
+     ready: prompt.ready,
+     controls: input.controls,
+-    working: () => data.session.status(id) === "running",
++    working: () => data.session.treeStatus(id) === "running",
+     submitted: input.submitted,
+     setEditor: input.setEditor,
+     session: () => ({
+@@ -41,8 +41,10 @@ export function createActiveComposerAdapter(input: {
+         session: {
+           prompt: data.session.prompt,
+           setStatus: data.session.setStatus,
+-          requestStop: data.session.requestStop,
+-          releaseStop: data.session.releaseStop,
++          requestStop: (ids) => data.session.requestStop([...new Set(ids.flatMap((sid) => data.session.treeIDs(sid)))]),
++          releaseStop: (sid) => {
++            for (const member of data.session.treeIDs(sid)) data.session.releaseStop(member)
++          },
+         },
+       },
+       current: () => data.session.get(id),
+diff --git a/packages/app/src/session/composer/controller.ts b/packages/app/src/session/composer/controller.ts
+index 3160b8e..f540969 100644
+--- a/packages/app/src/session/composer/controller.ts
++++ b/packages/app/src/session/composer/controller.ts
+@@ -5,6 +5,7 @@ import { setCursorPosition } from "@/composer/editor/dom"
+ import { promptLength } from "@/composer/prompt-parts"
+ import { createComposerModel } from "@/composer/model"
+ import { useSettings } from "@/settings/model"
++import { useData } from "@/runtime/server/current"
+ import { createActiveComposerAdapter } from "./adapter"
+ import { createSessionQueue } from "./queue"
+ import { createSessionComposerRegionController } from "./session-composer-region-controller"
+@@ -16,6 +17,7 @@ export function createSessionComposerController(input: {
+   dock: Parameters<typeof createSessionComposerRegionController>[0]
+ }) {
+   const settings = useSettings()
++  const data = useData()
+   const dialog = useDialog()
+   const region = createSessionComposerRegionController(input.dock)
+   let editor: HTMLDivElement | undefined
+@@ -37,7 +39,8 @@ export function createSessionComposerController(input: {
+   const queue = createSessionQueue({
+     sessionID: input.sessionID,
+     draft: adapter.state,
+-    working: adapter.working,
++    // Steer immediately wakes an idle root even while child delegates keep running in the tree.
++    working: () => data.session.status(input.sessionID) === "running",
+     behavior: settings.general.followUpBehavior,
+     background,
+     restoreFocus: (cursor) => {
+diff --git a/packages/app/src/session/header/session-working-indicator.tsx b/packages/app/src/session/header/session-working-indicator.tsx
+index 61f02de..fa1ccbc 100644
+--- a/packages/app/src/session/header/session-working-indicator.tsx
++++ b/packages/app/src/session/header/session-working-indicator.tsx
+@@ -4,7 +4,6 @@ import { createStore } from "solid-js/store"
+ import { createAnimatedPresence } from "@/runtime/animated-presence"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { useServer } from "@/runtime/server/current"
+-import { sessionParentID } from "@/shell/routes/session"
+ 
+ export function SessionWorkingIndicator(props: { sessionID?: string }) {
+   const language = useLanguage()
+@@ -15,7 +14,7 @@ export function SessionWorkingIndicator(props: { sessionID?: string }) {
+     () => {
+       const id = props.sessionID
+ 
+-      return id && sessionParentID(server.ctx.data.session.get(id)) && server.ctx.data.session.status(id) === "running"
++      return id && server.ctx.data.session.treeStatus(id) === "running"
+         ? true
+         : undefined
+     },
+diff --git a/packages/app/src/session/model.ts b/packages/app/src/session/model.ts
+index 07ff4e8..2e22e0f 100644
+--- a/packages/app/src/session/model.ts
++++ b/packages/app/src/session/model.ts
+@@ -59,8 +59,14 @@ export function useSessionModel() {
+ 
+   const status = createMemo(() => {
+     const id = sessionID()
++    if (!id) return idle
+ 
+-    return id && data.session.status(id) === "running" ? { type: "busy" as const } : idle
++    const retry = data.session.retry(id)
++    if (retry) {
++      return { type: "retry" as const, attempt: retry.attempt, message: retry.message, next: retry.at }
++    }
++
++    return data.session.treeStatus(id) === "running" ? { type: "busy" as const } : idle
+   })
+ 
+   const messages = createMemo(() => {
+@@ -100,11 +106,21 @@ export function useSessionModel() {
+       parentID,
+       isChild: createMemo(() => !!parentID()),
+       status,
+-      working: createMemo(() => {
++      directWorking: createMemo(() => {
+         const id = sessionID()
+ 
+         return id ? data.session.status(id) === "running" : false
+       }),
++      working: createMemo(() => {
++        const id = sessionID()
++
++        return id ? data.session.treeStatus(id) === "running" : false
++      }),
++      treeRetry: createMemo(() => {
++        const id = sessionID()
++
++        return id ? data.session.treeRetry(id) : undefined
++      }),
+       revertMessageID,
+     },
+     history: {
+diff --git a/packages/app/src/session/requests/session-request-tree.ts b/packages/app/src/session/requests/session-request-tree.ts
+index 2c96a74..a12cf48 100644
+--- a/packages/app/src/session/requests/session-request-tree.ts
++++ b/packages/app/src/session/requests/session-request-tree.ts
+@@ -21,17 +21,24 @@ function sessionTreeRequest<T>(
+ export function sessionTreeIDs(session: SessionInfo[], sessionID?: string) {
+   if (!sessionID) return []
+ 
+-  const map = session.reduce((acc, item) => {
+-    const parentID = sessionParentID(item)
+-    if (!parentID) return acc
+-    const list = acc.get(parentID)
+-
+-    if (list) list.push(item.id)
+-
+-    if (!list) acc.set(parentID, [item.id])
++  const map = new Map<string, string[]>()
++  const pushEdge = (parentID: string | undefined, childID: string) => {
++    if (!parentID || parentID === childID) return
++    const list = map.get(parentID)
++    if (list) list.push(childID)
++    else map.set(parentID, [childID])
++  }
+ 
+-    return acc
+-  }, new Map<string, string[]>())
++  for (const item of session) {
++    pushEdge(sessionParentID(item), item.id)
++    const coord =
++      item.metadata && typeof item.metadata === "object"
++        ? (item.metadata as { coordinatorID?: unknown }).coordinatorID
++        : undefined
++    if (typeof coord === "string" && coord.trim()) {
++      pushEdge(coord.trim(), item.id)
++    }
++  }
+ 
+   const seen = new Set([sessionID])
+   const ids = [sessionID]
+diff --git a/packages/app/src/session/timeline/message-timeline.tsx b/packages/app/src/session/timeline/message-timeline.tsx
+index d1fc9cd..c0a7c83 100644
+--- a/packages/app/src/session/timeline/message-timeline.tsx
++++ b/packages/app/src/session/timeline/message-timeline.tsx
+@@ -39,6 +39,7 @@ import {
+ import { SessionHeaderSpacer } from "@/session/header/session-header"
+ import { SessionHeaderGap } from "@/session/header/drag-area"
+ import { SessionWorkingIndicator } from "@/session/header/session-working-indicator"
++import { useExtText } from "@/runtime/i18n/extensions"
+ import { SessionAgentPanels } from "@/session/agent-panels/agent-panels"
+ 
+ type BlockingTask = { type: "shell" | "subagent"; partID: string; id?: string; label?: string }
+@@ -138,6 +139,7 @@ function MessageTimelineView(
+   },
+ ) {
+   const language = useLanguage()
++  const ext = useExtText()
+   const command = useCommand()
+   const pluginScoped = usePluginScoped()
+   const server = useServer()
+@@ -395,6 +397,28 @@ function MessageTimelineView(
+     1000,
+   )
+ 
++  const secondNow = useSecondNow(() => {
++    const id = sessionID()
++    const retry = id ? data.session.treeRetry(id) : undefined
++    return !!retry && retry.sessionID !== id
++  })
++
++  const workingLabel = createMemo(() => {
++    const id = sessionID()
++    if (!id) return language.t("session.timeline.working")
++    const treeRetry = data.session.treeRetry(id)
++    if (treeRetry && treeRetry.sessionID !== id) {
++      const waitSec = Math.max(0, Math.round((treeRetry.at - secondNow()) / 1000))
++      return waitSec > 0
++        ? `${ext("session.working.delegates")} · ${language.plural("ui.sessionTurn.retry.attemptWaiting", waitSec, { attempt: treeRetry.attempt })}`
++        : `${ext("session.working.delegates")} · ${language.t("ui.sessionTurn.retry.attemptRetryingNow", { attempt: treeRetry.attempt })}`
++    }
++    if (data.session.status(id) !== "running" && data.session.treeStatus(id) === "running") {
++      return ext("session.working.delegates")
++    }
++    return language.t("session.timeline.working")
++  })
++
+   const showWorking = createMemo(() => {
+     const id = sessionID()
+ 
+@@ -499,7 +523,7 @@ function MessageTimelineView(
+       <div class={`flex h-9 items-center gap-2 pt-3 text-[13px] font-[530] leading-text-compact ${turnPadding()}`}>
+         <Show when={live() && showWorking()}>
+           <div data-component="session-working" role="status">
+-            <TextShimmer text={language.t("session.timeline.working")} active />
++            <TextShimmer text={workingLabel()} active />
+           </div>
+         </Show>
+         <Show when={live() && liveSpeed()}>
+@@ -637,14 +661,17 @@ function MessageTimelineView(
+                 <Show
+                   when={title.editing}
+                   fallback={
+-                    <h1
+-                      data-slot="session-title-child"
+-                      class="truncate text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-base w-fit rounded-[6px] px-1 py-1.5 hover:bg-v2-overlay-simple-overlay-hover"
+-                      classList={{ "max-w-[45%] shrink-0": !!parentID() }}
+-                      onClick={openTitleEditor}
+-                    >
+-                      {childTitle()}
+-                    </h1>
++                    <>
++                      <SessionWorkingIndicator sessionID={sessionID()} />
++                      <h1
++                        data-slot="session-title-child"
++                        class="truncate text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-base w-fit rounded-[6px] px-1 py-1.5 hover:bg-v2-overlay-simple-overlay-hover"
++                        classList={{ "max-w-[45%] shrink-0": !!parentID() }}
++                        onClick={openTitleEditor}
++                      >
++                        {childTitle()}
++                      </h1>
++                    </>
+                   }
+                 >
+                   <InlineInput
+diff --git a/packages/app/src/shell/notifications/notification.tsx b/packages/app/src/shell/notifications/notification.tsx
+index 71f69c7..065514e 100644
+--- a/packages/app/src/shell/notifications/notification.tsx
++++ b/packages/app/src/shell/notifications/notification.tsx
+@@ -26,17 +26,11 @@ export function openNotificationSession(tabs: NotificationTabs, server: ServerCo
+   tabs.select(tab)
+ }
+ 
+-// Only direct children: a grandchild reports to its own parent, so waiting on it could mean no sound at all. Running
+-// shells don't count, or a session with a dev server running would never play one.
++// Suppress premature completion alerts while any peer coordinator, child worker, or grandchild is still active.
+ function hasRunningChild(data: Data, sessionID: string) {
+   return data.session
+-    .family(sessionID)
+-    .some(
+-      (child) =>
+-        child !== sessionID &&
+-        sessionParentID(data.session.get(child)) === sessionID &&
+-        data.session.status(child) === "running",
+-    )
++    .treeIDs(sessionID)
++    .some((child) => child !== sessionID && data.session.status(child) === "running")
+ }
+ 
+ /** A session is unread when its latest terminal execution is newer than the last one any client viewed. */
+diff --git a/packages/app/src/shell/routes/session-ui-provider.tsx b/packages/app/src/shell/routes/session-ui-provider.tsx
+index 8836074..fd09f75 100644
+--- a/packages/app/src/shell/routes/session-ui-provider.tsx
++++ b/packages/app/src/shell/routes/session-ui-provider.tsx
+@@ -12,6 +12,9 @@ import { useServerSDK } from "@/runtime/server/client"
+ import { useTabs, type Tab } from "@/shell/tabs/tabs"
+ import { readLocalImage } from "@/runtime/server/image"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { useExtText } from "@/runtime/i18n/extensions"
++import { sessionParentID } from "@/shell/routes/session"
++import type { SessionStatus } from "@opencode/client/promise"
+ import { showToast } from "@/shell/notifications/toast"
+ import { createTurnDiffCache } from "@/session/timeline/turn-diffs"
+ import { useSettings } from "@/settings/model"
+@@ -28,6 +31,7 @@ export function SessionUIProvider(
+   const serverSDK = useServerSDK()
+   const tabs = useTabs()
+   const language = useLanguage()
++  const ext = useExtText()
+   const settings = useSettings()
+   const directory = () => props.directory
+ 
+@@ -113,10 +117,22 @@ export function SessionUIProvider(
+ 
+   const sessionUIData = createMemo(() => {
+     const sessions = data.session.list()
+-    const session_status: Record<string, { type: "busy" } | { type: "idle" }> = {}
++    const session_status: Record<string, SessionStatus> = {}
+     for (const session of sessions) {
+-      session_status[session.id] =
+-        data.session.status(session.id) === "running" ? ({ type: "busy" } as const) : ({ type: "idle" } as const)
++      const retry = data.session.retry(session.id)
++      if (retry) {
++        session_status[session.id] = {
++          type: "retry",
++          attempt: retry.attempt,
++          message: retry.message,
++          next: retry.at,
++        }
++        continue
++      }
++      const running = !sessionParentID(session)
++        ? data.session.treeStatus(session.id) === "running"
++        : data.session.status(session.id) === "running"
++      session_status[session.id] = running ? ({ type: "busy" } as const) : ({ type: "idle" } as const)
+     }
+ 
+     return {
+@@ -129,6 +145,34 @@ export function SessionUIProvider(
+     }
+   })
+ 
++  const retryNow = (sessionID?: string) => {
++    const id = sessionID ?? params.id
++    if (!id) return
++    const target = data.session.retry(id) ? id : (data.session.treeRetry(id)?.sessionID ?? id)
++    data.session.releaseStop(target)
++    void serverSDK.api.session
++      .synthetic({
++        sessionID: target,
++        text: "[Retry Now] User requested immediate continuation from current state.",
++        metadata: { source: "retry_now" },
++        delivery: "steer",
++      })
++      .catch((error) => {
++        showToast({ title: error instanceof Error ? error.message : String(error) })
++      })
++  }
++
++  const retryStop = (sessionID?: string) => {
++    const id = sessionID ?? params.id
++    if (!id) return
++    const members = data.session.treeIDs(id)
++    data.session.requestStop(members)
++    void serverSDK.api.session.interrupt({ sessionID: id, resume: false }).catch((error) => {
++      for (const member of members) data.session.releaseStop(member)
++      showToast({ title: error instanceof Error ? error.message : String(error) })
++    })
++  }
++
+   return (
+     <LocalProvider>
+       <DataProvider
+@@ -146,6 +190,9 @@ export function SessionUIProvider(
+         }}
+         onNavigateToSession={navigateToSession}
+         onSessionHref={href}
++        onRetryNow={retryNow}
++        onRetryStop={retryStop}
++        retryNowLabel={ext("session.retry.now")}
+         backgroundCompaction={backgroundCompaction()}
+       >
+         <MarkdownProvider readImage={readImage()} openSession={openReferencedSession} sessionTitle={sessionTitle}>
+diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
+index 89e0575..873926d 100644
+--- a/packages/client/src/solid/data.ts
++++ b/packages/client/src/solid/data.ts
+@@ -56,6 +56,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox"
+ import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+ 
+ export type DataSessionStatus = "idle" | "running"
++export type DataSessionRetry = { attempt: number; at: number; message: string }
+ /**
+  * Where a pending user prompt stands relative to the runner: `starting` is promoted at the next idle boundary,
+  * `steering` waits for the next step boundary of an execution that already delivered input, `stranded` outlived an
+@@ -129,6 +130,7 @@ type Store = {
+     // session ID in that family, including the key itself once its info arrives.
+     family: Record<string, string[]>
+     active: Record<string, DataSessionStatus>
++    retry: Record<string, DataSessionRetry | undefined>
+     message: Record<string, SessionMessageInfo[]>
+     messageCursor: Record<string, string | undefined>
+     messageLoading: Record<string, boolean>
+@@ -156,7 +158,7 @@ function locationQuery(ref: LocationRef) {
+  * `inboxID` names the pending inbox row; `inputID` names the compaction message. Older servers sent
+  * only `inputID`, and the two differ whenever admission coalesced onto an earlier proposal.
+  */
+-function compactionInboxID(data: { inboxID?: string }): string | undefined {
++function compactionInboxID(data: { inboxID?: string; inputID?: string }): string | undefined {
+   return typeof data.inboxID === "string" && data.inboxID ? data.inboxID : undefined
+ }
+ 
+@@ -301,6 +303,7 @@ export function createData(config: CreateDataInput) {
+       lastStep: {},
+       family: {},
+       active: {},
++      retry: {},
+       message: {},
+       messageCursor: {},
+       messageLoading: {},
+@@ -357,10 +360,35 @@ export function createData(config: CreateDataInput) {
+     return typeof peer === "string" && peer.trim() ? peer.trim() : undefined
+   }
+ 
++  function sessionCoordinatorID(metadata: unknown): string | undefined {
++    if (!metadata || typeof metadata !== "object") return undefined
++    const coord = (metadata as { coordinatorID?: unknown }).coordinatorID
++    return typeof coord === "string" && coord.trim() ? coord.trim() : undefined
++  }
++
+   function effectiveParentID(session: { parentID?: string; metadata?: unknown } | undefined): string | undefined {
+     return session?.parentID ?? sessionPeerID(session?.metadata)
+   }
+ 
++  function subtreeIDs(sessionID: string): string[] {
++    const root = resolveRoot(sessionID)
++    const candidates = new Set([sessionID, ...(store.session.family[root] ?? [])])
++    const seen = new Set([sessionID])
++    const queue = [sessionID]
++    while (queue.length > 0) {
++      const parent = queue.shift()!
++      for (const candidate of candidates) {
++        if (seen.has(candidate)) continue
++        const info = store.session.info[candidate]
++        if (effectiveParentID(info) === parent || sessionCoordinatorID(info?.metadata) === parent) {
++          seen.add(candidate)
++          queue.push(candidate)
++        }
++      }
++    }
++    return [...seen]
++  }
++
+   function isSettledSessionInfo(session: SessionInfo | undefined): boolean {
+     if (!session) return false
+     if (session.time?.archived !== undefined) return true
+@@ -384,6 +412,7 @@ export function createData(config: CreateDataInput) {
+       if (!session?.id) continue
+       if (effectiveParentID(session)) knownChildren.add(session.id)
+       if (!isSettledSessionInfo(session)) continue
++      if (store.session.retry[session.id]) continue
+       if (activeUpdates && activeUpdates.get(session.id) === "running") continue
+       if (store.session.active[session.id] === "running") setSessionActive(session.id, "idle")
+     }
+@@ -1409,23 +1438,42 @@ export function createData(config: CreateDataInput) {
+         })
+         return
+       case "session.retry.scheduled":
++        setStore("session", "retry", event.data.sessionID, {
++          attempt: event.data.attempt,
++          at: event.data.at,
++          message: event.data.error.message,
++        })
++        setSessionActive(event.data.sessionID, "running")
+         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+           assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
+         })
+         return
+       case "session.status": {
+         const nextStatus: DataSessionStatus = event.data.status.type === "idle" ? "idle" : "running"
+-        if (nextStatus === "idle") clearStopRequested(event.data.sessionID)
++        if (nextStatus === "idle") {
++          clearStopRequested(event.data.sessionID)
++          setStore("session", "retry", event.data.sessionID, undefined)
++        } else if (event.data.status.type === "retry") {
++          setStore("session", "retry", event.data.sessionID, {
++            attempt: event.data.status.attempt,
++            at: event.data.status.next,
++            message: event.data.status.message,
++          })
++        } else {
++          setStore("session", "retry", event.data.sessionID, undefined)
++        }
+         setSessionActive(event.data.sessionID, nextStatus)
+         return
+       }
+       case "session.idle":
+         clearStopRequested(event.data.sessionID)
++        setStore("session", "retry", event.data.sessionID, undefined)
+         setSessionActive(event.data.sessionID, "idle")
+         return
+       case "session.execution.started":
+         // The server owns the state again: a requested stop that this execution outlived no longer applies.
+         clearStopRequested(event.data.sessionID)
++        setStore("session", "retry", event.data.sessionID, undefined)
+         setSessionActive(event.data.sessionID, "running")
+         // Revalidate so `time.busy` follows the projected execution start.
+         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) {
+@@ -1464,6 +1512,7 @@ export function createData(config: CreateDataInput) {
+       case "session.execution.interrupted":
+         // A terminal boundary settles any pending stop request, whichever side confirmed it.
+         clearStopRequested(event.data.sessionID)
++        setStore("session", "retry", event.data.sessionID, undefined)
+         setSessionActive(event.data.sessionID, "idle")
+         message.update(event.data.sessionID, (draft) => {
+           const currentAssistant = message.activeAssistant(draft)
+@@ -1851,6 +1900,28 @@ export function createData(config: CreateDataInput) {
+         if (hasStopRequest(sessionID)) return "idle"
+         return store.session.active[sessionID] ?? "idle"
+       },
++      retry(sessionID: string) {
++        if (hasStopRequest(sessionID)) return undefined
++        return store.session.retry[sessionID]
++      },
++      treeIDs(sessionID: string) {
++        return subtreeIDs(sessionID)
++      },
++      treeStatus(sessionID: string): DataSessionStatus {
++        return subtreeIDs(sessionID).some(
++          (id) => !hasStopRequest(id) && (store.session.active[id] === "running" || !!store.session.retry[id]),
++        )
++          ? "running"
++          : "idle"
++      },
++      treeRetry(sessionID: string): ({ sessionID: string } & DataSessionRetry) | undefined {
++        for (const id of subtreeIDs(sessionID)) {
++          if (hasStopRequest(id)) continue
++          const entry = store.session.retry[id]
++          if (entry) return { sessionID: id, ...entry }
++        }
++        return undefined
++      },
+       active() {
+         return Object.entries(store.session.active).flatMap(([sessionID, status]) =>
+           status === "running" && !hasStopRequest(sessionID) ? [sessionID] : [],
+diff --git a/packages/client/test/solid-data.test.ts b/packages/client/test/solid-data.test.ts
+index e1bff42..9b8b2bc 100644
+--- a/packages/client/test/solid-data.test.ts
++++ b/packages/client/test/solid-data.test.ts
+@@ -92,8 +92,8 @@ test("counts every subagent page in a root session's cost", async () => {
+     expect(setup.data.session.cost("ses_root")).toBe(250.5)
+     expect(requests.toSorted()).toEqual([
+       "/api/session/ses_root?",
+-      "/api/session?limit=200&cursor=page_2",
+       "/api/session?limit=200&order=desc&parentID=ses_root",
++      "/api/session?limit=200&order=desc&parentID=ses_root&cursor=page_2",
+     ])
+   } finally {
+     setup.dispose()
+diff --git a/packages/client/test/solid-stop-request.test.ts b/packages/client/test/solid-stop-request.test.ts
+index 617f7ff..d5f1bb9 100644
+--- a/packages/client/test/solid-stop-request.test.ts
++++ b/packages/client/test/solid-stop-request.test.ts
+@@ -110,3 +110,82 @@ test("a terminal event clears the stop request", () => {
+     setup.dispose()
+   }
+ })
++
++test("treeStatus and treeRetry span root, peer coordinator, and workers across retry states", () => {
++  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
++  const api = OpenCode.make({
++    baseUrl: "http://opencode.local",
++    fetch: async () => Response.json({ data: [] }),
++  })
++  const root: SessionInfo = { ...info, id: "ses_root" }
++  const organizer: SessionInfo = {
++    ...info,
++    id: "ses_org",
++    metadata: { peerID: "ses_root" },
++  }
++  const worker: SessionInfo = {
++    ...info,
++    id: "ses_worker",
++    parentID: "ses_root",
++    metadata: { coordinatorID: "ses_org" },
++  }
++  let seq = 0
++  const emit = (type: string, sid: string, payload: Record<string, unknown> = {}) => {
++    seq++
++    const event = {
++      id: `evt_${seq}`,
++      type,
++      created: seq,
++      durable: { aggregateID: sid, seq, version: 1 },
++      data: { sessionID: sid, ...payload },
++    } as OpenCodeEvent
++    listeners.forEach((listener) => listener({ name: event.type, details: event }))
++  }
++
++  const setup = createRoot((dispose) => {
++    const data = createData({
++      api: () => api,
++      directory: "/project",
++      event: {
++        on: () => () => {},
++        listen(handler) {
++          listeners.add(handler)
++          return () => listeners.delete(handler)
++        },
++      },
++    })
++    return { data, dispose }
++  })
++
++  try {
++    setup.data.session.remember(root)
++    setup.data.session.remember(organizer)
++    setup.data.session.remember(worker)
++
++    expect(setup.data.session.treeIDs("ses_root")).toEqual(expect.arrayContaining(["ses_root", "ses_org", "ses_worker"]))
++    expect(setup.data.session.treeIDs("ses_org")).toEqual(expect.arrayContaining(["ses_org", "ses_worker"]))
++    expect(setup.data.session.treeStatus("ses_root")).toBe("idle")
++
++    // Peer coordinator starts asynchronously while root itself stays idle.
++    emit("session.execution.started", "ses_org")
++    expect(setup.data.session.status("ses_root")).toBe("idle")
++    expect(setup.data.session.treeStatus("ses_root")).toBe("running")
++
++    // Worker enters retry backoff; retry state keeps tree busy and surfaces treeRetry.
++    emit("session.status", "ses_org", { status: { type: "idle" } })
++    emit("session.status", "ses_worker", {
++      status: { type: "retry", attempt: 2, message: "503 Service Unavailable", next: Date.now() + 25_000 },
++    })
++    expect(setup.data.session.treeStatus("ses_root")).toBe("running")
++    expect(setup.data.session.treeStatus("ses_org")).toBe("running")
++    expect(setup.data.session.treeRetry("ses_root")?.sessionID).toBe("ses_worker")
++    expect(setup.data.session.treeRetry("ses_root")?.attempt).toBe(2)
++
++    // Optimistic stop across treeIDs clears both treeStatus and treeRetry immediately.
++    setup.data.session.requestStop(setup.data.session.treeIDs("ses_root"))
++    expect(setup.data.session.treeStatus("ses_root")).toBe("idle")
++    expect(setup.data.session.treeRetry("ses_root")).toBeUndefined()
++  } finally {
++    setup.dispose()
++  }
++})
+diff --git a/packages/session-ui/src/components/session-retry.tsx b/packages/session-ui/src/components/session-retry.tsx
+index 399e7c6..341f478 100644
+--- a/packages/session-ui/src/components/session-retry.tsx
++++ b/packages/session-ui/src/components/session-retry.tsx
+@@ -1,13 +1,21 @@
+ import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
+ import type { SessionStatus } from "@opencode/client/promise"
+ import { useI18n } from "@opencode/ui/context/i18n"
++import { Button } from "@opencode/ui/button"
+ import { Card } from "@opencode/ui/card"
+ import { Icon } from "@opencode/ui/icon"
+ import { TextShimmer } from "@opencode/ui/text-shimmer"
+ import { Tooltip } from "@opencode/ui/tooltip"
+ import { SessionErrorMessage } from "./session-error"
+ 
+-export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
++export function SessionRetry(props: {
++  status: SessionStatus
++  show?: boolean
++  onRetryNow?: () => void
++  onStop?: () => void
++  retryNowLabel?: string
++  stopLabel?: string
++}) {
+   const i18n = useI18n()
+ 
+   const retry = createMemo(() => {
+@@ -84,6 +92,20 @@ export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
+                 )}
+               </Show>
+             </div>
++            <Show when={props.onRetryNow || props.onStop}>
++              <div class="flex shrink-0 items-center gap-1">
++                <Show when={props.onRetryNow}>
++                  <Button size="small" variant="neutral" data-action="retry-now" onClick={() => props.onRetryNow?.()}>
++                    {props.retryNowLabel ?? i18n.t("ui.sessionTurn.retry.retrying")}
++                  </Button>
++                </Show>
++                <Show when={props.onStop}>
++                  <Button size="small" variant="ghost" data-action="retry-stop" onClick={() => props.onStop?.()}>
++                    {props.stopLabel ?? i18n.t("ui.promptInput.stop")}
++                  </Button>
++                </Show>
++              </div>
++            </Show>
+           </div>
+         </Card>
+       </div>
+diff --git a/packages/session-ui/src/context/data.tsx b/packages/session-ui/src/context/data.tsx
+index 5f88688..a2815a5 100644
+--- a/packages/session-ui/src/context/data.tsx
++++ b/packages/session-ui/src/context/data.tsx
+@@ -72,6 +72,9 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
+     peekMedia?: PeekMediaUrlFn
+     onNavigateToSession?: NavigateToSessionFn
+     onSessionHref?: SessionHrefFn
++    onRetryNow?: (sessionID?: string) => void
++    onRetryStop?: (sessionID?: string) => void
++    retryNowLabel?: string
+     /** Whether `experimental.background_compaction` is on for this location; automatic compactions then show quietly. */
+     backgroundCompaction?: boolean
+   }) => {
+@@ -103,6 +106,11 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
+       },
+       navigateToSession: props.onNavigateToSession,
+       sessionHref: props.onSessionHref,
++      retryNow: props.onRetryNow,
++      retryStop: props.onRetryStop,
++      get retryNowLabel() {
++        return props.retryNowLabel
++      },
+       shellRunning: props.shellRunning,
+       shellOutput: props.shellOutput,
+       turnDiff: props.turnDiff,
+diff --git a/packages/session-ui/src/timeline/projection.ts b/packages/session-ui/src/timeline/projection.ts
+index d02ed53..de3f15d 100644
+--- a/packages/session-ui/src/timeline/projection.ts
++++ b/packages/session-ui/src/timeline/projection.ts
+@@ -744,7 +744,8 @@ export namespace Timeline {
+ 
+       if (lastStep?.type !== "assistant") return
+ 
+-      if (isActive && lastAssistant?.retry) rows.push(new TimelineRow.Retry({ userMessageID: turnID }))
++      if (isActive && (lastAssistant?.retry || status.type === "retry"))
++        rows.push(new TimelineRow.Retry({ userMessageID: turnID }))
+       else if (lastAssistant?.error && !isInterrupted(lastAssistant.error))
+         rows.push(
+           new TimelineRow.Error({
+diff --git a/packages/session-ui/src/timeline/session-timeline-row.tsx b/packages/session-ui/src/timeline/session-timeline-row.tsx
+index 20e8ead..92de489 100644
+--- a/packages/session-ui/src/timeline/session-timeline-row.tsx
++++ b/packages/session-ui/src/timeline/session-timeline-row.tsx
+@@ -1545,7 +1545,13 @@ export function createSessionTimelineRowRenderer(input: {
+       return (
+         <Frame row={current()}>
+           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
+-            <SessionRetry status={status()} show={input.projection.activeMessageID() === current().userMessageID} />
++            <SessionRetry
++              status={status()}
++              show={input.projection.activeMessageID() === current().userMessageID}
++              retryNowLabel={data.retryNowLabel}
++              onRetryNow={data.retryNow ? () => data.retryNow?.(input.sessionID()) : undefined}
++              onStop={data.retryStop ? () => data.retryStop?.(input.sessionID()) : undefined}
++            />
+           </div>
+         </Frame>
+       )

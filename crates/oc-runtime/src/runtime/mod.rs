@@ -13,10 +13,12 @@ use tokio::sync::Notify;
 
 mod actor;
 mod interrupt;
+pub(crate) mod reliability;
 mod state;
 mod traits;
 
 pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
+pub use reliability::{PendingRetryView, TreeRuntimeSnapshot};
 pub use traits::{
     EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
     HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
@@ -109,6 +111,7 @@ pub(crate) struct Inner {
     pub(crate) pending_permissions: Mutex<HashMap<String, usize>>,
     /// Last `observer.advised` enqueue time per session (`observer/advice.rs`).
     pub(crate) observer_advised: Mutex<HashMap<String, i64>>,
+    pub(crate) reliability: Mutex<reliability::ReliabilityState>,
     pub(crate) shutdown: CancelToken,
     pub(crate) idle: Notify,
     pub(crate) roster_wake: Notify,
@@ -147,6 +150,7 @@ impl Runtime {
                 tool_cancels: Mutex::new(HashMap::new()),
                 pending_permissions: Mutex::new(HashMap::new()),
                 observer_advised: Mutex::new(HashMap::new()),
+                reliability: Mutex::new(reliability::ReliabilityState::default()),
                 shutdown: CancelToken::new(),
                 idle: Notify::new(),
                 roster_wake: Notify::new(),
@@ -423,13 +427,18 @@ impl Runtime {
         if self.inner.started.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        let result = self.recover().await;
-        if result.is_err() {
-            self.inner.started.store(false, Ordering::SeqCst);
-        } else {
-            self.start_observer_worker();
+        let recovered = self.recover().await;
+        match recovered {
+            Ok(interrupted) => {
+                self.start_observer_worker();
+                self.schedule_boot_recovery_resumes(interrupted).await;
+                Ok(())
+            }
+            Err(error) => {
+                self.inner.started.store(false, Ordering::SeqCst);
+                Err(error)
+            }
         }
-        result
     }
 
     /// Ensure the session has an actor and wake it. Admission belongs to the

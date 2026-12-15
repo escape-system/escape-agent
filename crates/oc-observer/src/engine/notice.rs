@@ -91,7 +91,7 @@ pub enum ObserverNotice {
         /// Transition explanation.
         reason: String,
         /// Full post-verdict snapshot for the `GoalStore`.
-        goal: GoalSnapshot,
+        goal: Box<GoalSnapshot>,
     },
 }
 

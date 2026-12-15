@@ -92,8 +92,8 @@ test("counts every subagent page in a root session's cost", async () => {
     expect(setup.data.session.cost("ses_root")).toBe(250.5)
     expect(requests.toSorted()).toEqual([
       "/api/session/ses_root?",
-      "/api/session?limit=200&cursor=page_2",
       "/api/session?limit=200&order=desc&parentID=ses_root",
+      "/api/session?limit=200&order=desc&parentID=ses_root&cursor=page_2",
     ])
   } finally {
     setup.dispose()

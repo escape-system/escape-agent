@@ -45,8 +45,8 @@ pub use engine::{
 };
 pub use error::ObserverError;
 pub use goal::{
-    GoalPolicy, GoalSnapshot, GoalStatus, GoalTransition, GoalVerdict, GoalVerdictKind,
-    RecentOutcome, apply_verdict, judge_prompt, parse_goal_verdict,
+    GoalJobSummary, GoalPolicy, GoalSnapshot, GoalStatus, GoalTransition, GoalVerdict,
+    GoalVerdictKind, RecentOutcome, apply_verdict, judge_prompt, parse_goal_verdict,
 };
 pub use input::{
     ActiveStrip, GoalInput, ObserverInput, RecentStrip, RootContext, RootInput, TreeRow, render,

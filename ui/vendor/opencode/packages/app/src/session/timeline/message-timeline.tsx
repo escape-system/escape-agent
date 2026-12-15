@@ -39,6 +39,7 @@ import {
 import { SessionHeaderSpacer } from "@/session/header/session-header"
 import { SessionHeaderGap } from "@/session/header/drag-area"
 import { SessionWorkingIndicator } from "@/session/header/session-working-indicator"
+import { useExtText } from "@/runtime/i18n/extensions"
 import { SessionAgentPanels } from "@/session/agent-panels/agent-panels"
 
 type BlockingTask = { type: "shell" | "subagent"; partID: string; id?: string; label?: string }
@@ -138,6 +139,7 @@ function MessageTimelineView(
   },
 ) {
   const language = useLanguage()
+  const ext = useExtText()
   const command = useCommand()
   const pluginScoped = usePluginScoped()
   const server = useServer()
@@ -395,6 +397,28 @@ function MessageTimelineView(
     1000,
   )
 
+  const secondNow = useSecondNow(() => {
+    const id = sessionID()
+    const retry = id ? data.session.treeRetry(id) : undefined
+    return !!retry && retry.sessionID !== id
+  })
+
+  const workingLabel = createMemo(() => {
+    const id = sessionID()
+    if (!id) return language.t("session.timeline.working")
+    const treeRetry = data.session.treeRetry(id)
+    if (treeRetry && treeRetry.sessionID !== id) {
+      const waitSec = Math.max(0, Math.round((treeRetry.at - secondNow()) / 1000))
+      return waitSec > 0
+        ? `${ext("session.working.delegates")} · ${language.plural("ui.sessionTurn.retry.attemptWaiting", waitSec, { attempt: treeRetry.attempt })}`
+        : `${ext("session.working.delegates")} · ${language.t("ui.sessionTurn.retry.attemptRetryingNow", { attempt: treeRetry.attempt })}`
+    }
+    if (data.session.status(id) !== "running" && data.session.treeStatus(id) === "running") {
+      return ext("session.working.delegates")
+    }
+    return language.t("session.timeline.working")
+  })
+
   const showWorking = createMemo(() => {
     const id = sessionID()
 
@@ -499,7 +523,7 @@ function MessageTimelineView(
       <div class={`flex h-9 items-center gap-2 pt-3 text-[13px] font-[530] leading-text-compact ${turnPadding()}`}>
         <Show when={live() && showWorking()}>
           <div data-component="session-working" role="status">
-            <TextShimmer text={language.t("session.timeline.working")} active />
+            <TextShimmer text={workingLabel()} active />
           </div>
         </Show>
         <Show when={live() && liveSpeed()}>
@@ -637,14 +661,17 @@ function MessageTimelineView(
                 <Show
                   when={title.editing}
                   fallback={
-                    <h1
-                      data-slot="session-title-child"
-                      class="truncate text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-base w-fit rounded-[6px] px-1 py-1.5 hover:bg-v2-overlay-simple-overlay-hover"
-                      classList={{ "max-w-[45%] shrink-0": !!parentID() }}
-                      onClick={openTitleEditor}
-                    >
-                      {childTitle()}
-                    </h1>
+                    <>
+                      <SessionWorkingIndicator sessionID={sessionID()} />
+                      <h1
+                        data-slot="session-title-child"
+                        class="truncate text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-base w-fit rounded-[6px] px-1 py-1.5 hover:bg-v2-overlay-simple-overlay-hover"
+                        classList={{ "max-w-[45%] shrink-0": !!parentID() }}
+                        onClick={openTitleEditor}
+                      >
+                        {childTitle()}
+                      </h1>
+                    </>
                   }
                 >
                   <InlineInput

@@ -110,3 +110,82 @@ test("a terminal event clears the stop request", () => {
     setup.dispose()
   }
 })
+
+test("treeStatus and treeRetry span root, peer coordinator, and workers across retry states", () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () => Response.json({ data: [] }),
+  })
+  const root: SessionInfo = { ...info, id: "ses_root" }
+  const organizer: SessionInfo = {
+    ...info,
+    id: "ses_org",
+    metadata: { peerID: "ses_root" },
+  }
+  const worker: SessionInfo = {
+    ...info,
+    id: "ses_worker",
+    parentID: "ses_root",
+    metadata: { coordinatorID: "ses_org" },
+  }
+  let seq = 0
+  const emit = (type: string, sid: string, payload: Record<string, unknown> = {}) => {
+    seq++
+    const event = {
+      id: `evt_${seq}`,
+      type,
+      created: seq,
+      durable: { aggregateID: sid, seq, version: 1 },
+      data: { sessionID: sid, ...payload },
+    } as OpenCodeEvent
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+  }
+
+  const setup = createRoot((dispose) => {
+    const data = createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    })
+    return { data, dispose }
+  })
+
+  try {
+    setup.data.session.remember(root)
+    setup.data.session.remember(organizer)
+    setup.data.session.remember(worker)
+
+    expect(setup.data.session.treeIDs("ses_root")).toEqual(expect.arrayContaining(["ses_root", "ses_org", "ses_worker"]))
+    expect(setup.data.session.treeIDs("ses_org")).toEqual(expect.arrayContaining(["ses_org", "ses_worker"]))
+    expect(setup.data.session.treeStatus("ses_root")).toBe("idle")
+
+    // Peer coordinator starts asynchronously while root itself stays idle.
+    emit("session.execution.started", "ses_org")
+    expect(setup.data.session.status("ses_root")).toBe("idle")
+    expect(setup.data.session.treeStatus("ses_root")).toBe("running")
+
+    // Worker enters retry backoff; retry state keeps tree busy and surfaces treeRetry.
+    emit("session.status", "ses_org", { status: { type: "idle" } })
+    emit("session.status", "ses_worker", {
+      status: { type: "retry", attempt: 2, message: "503 Service Unavailable", next: Date.now() + 25_000 },
+    })
+    expect(setup.data.session.treeStatus("ses_root")).toBe("running")
+    expect(setup.data.session.treeStatus("ses_org")).toBe("running")
+    expect(setup.data.session.treeRetry("ses_root")?.sessionID).toBe("ses_worker")
+    expect(setup.data.session.treeRetry("ses_root")?.attempt).toBe(2)
+
+    // Optimistic stop across treeIDs clears both treeStatus and treeRetry immediately.
+    setup.data.session.requestStop(setup.data.session.treeIDs("ses_root"))
+    expect(setup.data.session.treeStatus("ses_root")).toBe("idle")
+    expect(setup.data.session.treeRetry("ses_root")).toBeUndefined()
+  } finally {
+    setup.dispose()
+  }
+})

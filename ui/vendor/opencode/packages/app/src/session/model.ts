@@ -59,8 +59,14 @@ export function useSessionModel() {
 
   const status = createMemo(() => {
     const id = sessionID()
+    if (!id) return idle
 
-    return id && data.session.status(id) === "running" ? { type: "busy" as const } : idle
+    const retry = data.session.retry(id)
+    if (retry) {
+      return { type: "retry" as const, attempt: retry.attempt, message: retry.message, next: retry.at }
+    }
+
+    return data.session.treeStatus(id) === "running" ? { type: "busy" as const } : idle
   })
 
   const messages = createMemo(() => {
@@ -100,10 +106,20 @@ export function useSessionModel() {
       parentID,
       isChild: createMemo(() => !!parentID()),
       status,
-      working: createMemo(() => {
+      directWorking: createMemo(() => {
         const id = sessionID()
 
         return id ? data.session.status(id) === "running" : false
+      }),
+      working: createMemo(() => {
+        const id = sessionID()
+
+        return id ? data.session.treeStatus(id) === "running" : false
+      }),
+      treeRetry: createMemo(() => {
+        const id = sessionID()
+
+        return id ? data.session.treeRetry(id) : undefined
       }),
       revertMessageID,
     },

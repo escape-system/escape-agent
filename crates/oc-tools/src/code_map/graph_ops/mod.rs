@@ -11,6 +11,7 @@ mod exec_discovery;
 mod exec_query;
 mod mcp;
 
+pub(in crate::code_map) use self::exec_advanced::attach_ai_advice;
 pub(in crate::code_map) use self::exec_batch::extract_xml_attr;
 pub(crate) use self::mcp::parse_mcp_json_text;
 pub(in crate::code_map) use self::mcp::{

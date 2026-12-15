@@ -21,17 +21,24 @@ function sessionTreeRequest<T>(
 export function sessionTreeIDs(session: SessionInfo[], sessionID?: string) {
   if (!sessionID) return []
 
-  const map = session.reduce((acc, item) => {
-    const parentID = sessionParentID(item)
-    if (!parentID) return acc
-    const list = acc.get(parentID)
+  const map = new Map<string, string[]>()
+  const pushEdge = (parentID: string | undefined, childID: string) => {
+    if (!parentID || parentID === childID) return
+    const list = map.get(parentID)
+    if (list) list.push(childID)
+    else map.set(parentID, [childID])
+  }
 
-    if (list) list.push(item.id)
-
-    if (!list) acc.set(parentID, [item.id])
-
-    return acc
-  }, new Map<string, string[]>())
+  for (const item of session) {
+    pushEdge(sessionParentID(item), item.id)
+    const coord =
+      item.metadata && typeof item.metadata === "object"
+        ? (item.metadata as { coordinatorID?: unknown }).coordinatorID
+        : undefined
+    if (typeof coord === "string" && coord.trim()) {
+      pushEdge(coord.trim(), item.id)
+    }
+  }
 
   const seen = new Set([sessionID])
   const ids = [sessionID]

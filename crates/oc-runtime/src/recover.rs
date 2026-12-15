@@ -18,17 +18,28 @@ use crate::runtime::{Runtime, RuntimeError};
 
 impl Runtime {
     #[allow(clippy::too_many_lines)] // boot repair: rows + terminals + settle + wake
-    pub(crate) async fn recover(&self) -> Result<(), RuntimeError> {
+    pub(crate) async fn recover(&self) -> Result<Vec<(String, Option<String>)>, RuntimeError> {
         let mut sessions = self.list_all_sessions().await?;
         // Repair descendants before ancestors so a parent inspecting
         // `recovered_child_outcome` sees its crashed child's settled outcome
         // rather than `None`.
         order_children_first(&mut sessions);
         let mut repaired = Vec::new();
+        let mut resume_candidates: Vec<(String, Option<String>)> = Vec::new();
         for session in &sessions {
             let Some(id) = session.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            let idle_reason = session
+                .get("idleReason")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let was_busy = is_session_busy(session);
+            if was_busy {
+                resume_candidates.push((id.to_owned(), idle_reason));
+            } else if session.get("idleReason").and_then(Value::as_str) == Some("retry") {
+                resume_candidates.push((id.to_owned(), Some("retry".to_owned())));
+            }
             let directory = session
                 .get("location")
                 .and_then(|location| location.get("directory"))
@@ -183,7 +194,7 @@ impl Runtime {
                 }
             }
         }
-        Ok(())
+        Ok(resume_candidates)
     }
 
     /// Delivers one failed `<subagent>` envelope to the parent of a child whose

@@ -32,7 +32,7 @@ mod stream;
 mod title;
 mod tools;
 mod types;
-mod verify;
+pub(crate) mod verify;
 
 pub use permissions::tool_action;
 pub(crate) use pressure::ContextPressure;
@@ -225,6 +225,7 @@ pub(crate) async fn run_execution(
     if !begin_execution(runtime, session, &directory, inbox_id, handle).await? {
         return Ok(());
     }
+    runtime.mark_retry_attempt_executing(session);
     runtime
         .inner
         .subagents

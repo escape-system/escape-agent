@@ -9,7 +9,9 @@ use super::super::state::WarmCallerData;
 use super::super::tree::{
     load_info, load_node, load_tree, optional_str, runtime_error, store_error, write_error,
 };
-use super::super::wait::{enqueue_prompt, finish_foreground, spawn_watcher};
+use super::super::wait::{
+    enqueue_prompt, finish_foreground, spawn_coordinator_watcher, spawn_watcher,
+};
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) async fn continue_child(
@@ -134,6 +136,7 @@ pub(super) async fn continue_child(
         .and_then(|meta| meta.get("coordinatorID"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let _ = runtime.cancel_pending_retry(target).await;
     let prompt_id =
         enqueue_prompt(runtime, target, prompt, caller, coordinator_ref.as_deref()).await?;
     runtime
@@ -144,15 +147,27 @@ pub(super) async fn continue_child(
         super::super::wait::effective_child_timeout(settings.timeout, target_node.role);
     let report_target = coordinator_ref.unwrap_or_else(|| caller.to_owned());
     if background {
-        spawn_watcher(
-            runtime.clone(),
-            report_target,
-            target.to_owned(),
-            effective_agent,
-            description.to_owned(),
-            prompt_id,
-            child_timeout,
-        );
+        if target_node.role == oc_subagents::Role::Coordinator {
+            spawn_coordinator_watcher(
+                runtime.clone(),
+                report_target,
+                target.to_owned(),
+                effective_agent,
+                description.to_owned(),
+                prompt_id,
+                child_timeout,
+            );
+        } else {
+            spawn_watcher(
+                runtime.clone(),
+                report_target,
+                target.to_owned(),
+                effective_agent,
+                description.to_owned(),
+                prompt_id,
+                child_timeout,
+            );
+        }
         let mut meta = serde_json::Map::new();
         meta.insert("sessionID".to_owned(), Value::String(target.to_owned()));
         meta.insert("status".to_owned(), Value::String("running".to_owned()));

@@ -172,4 +172,64 @@ class AppController:
     let py_sym_text = py_sym_res.output.unwrap();
     assert!(py_sym_text.contains("app.py"));
     assert!(py_sym_text.contains("[method]"));
+
+    assert_eq!(tool.name(), "code_intel");
+}
+
+#[tokio::test]
+async fn code_intel_recommend_and_git_inspection() {
+    let dir = TempDir::new().unwrap();
+    let sub = dir.path().join("src");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("client.ts"), "export class ApiClient {}\n").unwrap();
+    let tool = CodeMapTool;
+
+    // Recommend gives AI actionable code_intel steps even without ripwire binary.
+    let rec_res = tool
+        .execute(
+            &ctx(dir.path()),
+            json!({
+                "operation": "recommend",
+                "query": "check recent git changes and find blast radius before editing"
+            }),
+        )
+        .await
+        .unwrap();
+    let rec_text = rec_res.output.unwrap();
+    assert!(rec_text.contains("<recommendation"), "{rec_text}");
+    assert!(rec_text.contains("code_intel("), "{rec_text}");
+    assert!(
+        rec_text.contains("git") && rec_text.contains("impact"),
+        "{rec_text}"
+    );
+
+    // Read-only git operation works safely on a git repo and blocks mutating verbs.
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let git_status = tool
+        .execute(
+            &ctx(dir.path()),
+            json!({ "operation": "git", "query": "status" }),
+        )
+        .await
+        .unwrap();
+    let git_text = git_status.output.unwrap();
+    assert!(
+        git_text.contains("<git subcommand=\"status\""),
+        "{git_text}"
+    );
+    assert!(git_text.contains("src/"), "{git_text}");
+
+    let err = tool
+        .execute(
+            &ctx(dir.path()),
+            json!({ "operation": "git", "query": "push origin main" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Unsupported read-only git query"));
 }

@@ -118,8 +118,32 @@ pub struct GoalSnapshot {
     /// supplied by the host on this tick. Evidence not in this list is
     /// rejected.
     pub known_ids: Vec<String>,
+    /// Linked conveyor-belt jobs for the session tree, supplied by the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<GoalJobSummary>,
+    /// Unverified code mutations or unrecovered failed verification runs in the
+    /// session tree; non-empty blocks `goal_done` until verified.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_mutations: Vec<String>,
     /// Limits applied by [`apply_verdict`].
     pub policy: GoalPolicy,
+}
+
+/// Compact summary of a linked `oc-jobs` record shown to the goal judge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoalJobSummary {
+    /// Job id (`job_…`).
+    pub id: String,
+    /// Lane (`cargo:…`, `prompt`, etc.).
+    pub lane: String,
+    /// Command or prompt label.
+    pub command: String,
+    /// Lifecycle label (`queued`, `running`, `scheduled`, `succeeded`, `failed`, ...).
+    pub state: String,
+    /// Optional terminal exit code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
 }
 
 impl GoalSnapshot {

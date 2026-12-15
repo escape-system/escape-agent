@@ -15,6 +15,8 @@ fn goal(policy: GoalPolicy) -> GoalSnapshot {
         wait_started_ms: None,
         last_progress_ms: 0,
         known_ids: vec!["tc_1".to_owned(), "msg_2".to_owned()],
+        jobs: Vec::new(),
+        unverified_mutations: Vec::new(),
         policy,
     }
 }
@@ -122,4 +124,26 @@ fn judge_prompt_lists_criteria_and_outcomes() {
     assert!(prompt.contains("no warnings"));
     assert!(prompt.contains("tc_1 [shell]: exit 1"));
     assert!(prompt.contains("\"verdict\""));
+}
+
+#[test]
+fn done_rejects_unverified_mutations_even_with_valid_evidence() {
+    let mut g = goal(GoalPolicy::default());
+    g.jobs.push(GoalJobSummary {
+        id: "job_9".to_owned(),
+        lane: "cargo:test".to_owned(),
+        command: "cargo test -p oc-runtime".to_owned(),
+        state: "failed".to_owned(),
+        exit: Some(101),
+    });
+    g.unverified_mutations = vec!["crates/oc-runtime/src/lib.rs".to_owned()];
+
+    let prompt = judge_prompt(&g, &[]);
+    assert!(prompt.contains("job_9 [cargo:test|failed exit=101]"));
+    assert!(prompt.contains("crates/oc-runtime/src/lib.rs"));
+
+    let rejected = apply_verdict(&g, &verdict(GoalVerdictKind::Done, &["tc_1"]), 1_000);
+    assert!(!rejected.applied);
+    assert_eq!(rejected.goal.status, GoalStatus::Active);
+    assert!(rejected.reason.contains("unverified code changes"));
 }

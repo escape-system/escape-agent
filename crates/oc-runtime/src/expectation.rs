@@ -65,9 +65,9 @@ impl Expectation {
             | "box_read" | "box_search" => {
                 (10, "inspect the workspace and return a compact result")
             }
-            "code_map" => (
+            "code_intel" | "code_map" => (
                 30,
-                "inspect code structure via code_map and return a compact result",
+                "inspect code structure via code_intel and return a compact result",
             ),
             // Blocking wait-class tools: `roster`'s `wait_seconds` is capped at
             // MAX_ROSTER_WAIT_SECONDS = 900, so the derived window must cover it.
@@ -318,6 +318,7 @@ mod tests {
     #[test]
     fn derived_table_matches_the_documented_classes() {
         assert_eq!(Expectation::derived("read").expect_seconds, 10);
+        assert_eq!(Expectation::derived("code_intel").expect_seconds, 30);
         assert_eq!(Expectation::derived("code_map").expect_seconds, 30);
         assert_eq!(Expectation::derived("edit").expect_seconds, 20);
         assert_eq!(Expectation::derived("shell").expect_seconds, 300);

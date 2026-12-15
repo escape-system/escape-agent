@@ -288,7 +288,7 @@ async fn explore_denies_compound_shell_search_commands_while_allowing_git() {
     assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
     let msg = failures[0]["error"]["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("Use structured tools (`read`, `glob`, `grep`, `code_map`)"),
+        msg.contains("Use structured tools (`read`, `glob`, `grep`, `code_intel`)"),
         "expected helpful hint, got: {msg}"
     );
     let successes = harness.sink.data("session.tool.success");
@@ -297,6 +297,56 @@ async fn explore_denies_compound_shell_search_commands_while_allowing_git() {
         1,
         "git shell command still succeeds: {successes:?}"
     );
+}
+
+#[tokio::test]
+async fn explore_allows_piped_stream_shapers_after_git_while_blocking_file_args() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "shell",
+                "call_explore_git_head",
+                json!({"command": "git log --oneline -20; echo ---STATUS---; git status --short | head -n 100", "expectation": expectation()}),
+            ),
+            named_tool_script(
+                "shell",
+                "call_explore_head_file",
+                json!({"command": "git status | head -n 20 Cargo.toml", "expectation": expectation()}),
+            ),
+            text_script("done"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                agent: Some("explore".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch explore agent");
+
+    harness.prompt("inspect git with head filter").await;
+
+    let successes = harness.sink.data("session.tool.success");
+    assert_eq!(
+        successes.len(),
+        1,
+        "git piped through `head -n 100` succeeds: {successes:?}"
+    );
+    let failures = harness.sink.data("session.tool.failed");
+    assert_eq!(
+        failures.len(),
+        1,
+        "piped `head` with file arg still denied: {failures:?}"
+    );
+    assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
 }
 
 #[tokio::test]

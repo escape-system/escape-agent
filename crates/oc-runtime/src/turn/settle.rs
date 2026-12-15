@@ -29,10 +29,33 @@ impl Runtime {
         outcome: ExecutionOutcome,
         terminal: &TerminalState,
     ) -> Result<(), RuntimeError> {
+        let should_check_goal = matches!(
+            outcome,
+            ExecutionOutcome::Succeeded | ExecutionOutcome::StepLimited { .. }
+        );
         match &outcome {
-            ExecutionOutcome::Failed(_) => self.note_observer_execution(session, true).await,
-            ExecutionOutcome::Interrupted(_) => self.note_observer_execution(session, false).await,
-            ExecutionOutcome::Succeeded | ExecutionOutcome::StepLimited { .. } => {}
+            ExecutionOutcome::Failed(error) => {
+                self.note_observer_execution(session, true).await;
+                if !terminal.outcome_published()
+                    && !terminal.idle_published()
+                    && self
+                        .maybe_schedule_transient_retry(session, directory, error)
+                        .await
+                        .is_some()
+                {
+                    terminal.mark_idle();
+                    terminal.mark_outcome();
+                    return Ok(());
+                }
+                self.clear_retry_state(session);
+            }
+            ExecutionOutcome::Interrupted(_) => {
+                self.clear_retry_state(session);
+                self.note_observer_execution(session, false).await;
+            }
+            ExecutionOutcome::Succeeded | ExecutionOutcome::StepLimited { .. } => {
+                self.clear_retry_state(session);
+            }
         }
         let now = oc_types::now_millis();
         // The *stored* outcome is the honest internal literal `step_limit`
@@ -110,6 +133,9 @@ impl Runtime {
             // records this as an interruption. A granted turn never gets here:
             // a grant continues the loop instead of returning `StepLimited`.
             self.note_observer_execution(session, false).await;
+        }
+        if should_check_goal {
+            self.spawn_post_settle_goal_check(session);
         }
         Ok(())
     }

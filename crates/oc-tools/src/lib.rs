@@ -1,4 +1,4 @@
-//! Built-in tools: `read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`,
+//! Built-in tools: `code_intel` (formerly `code_map`), `read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`,
 //! `todowrite`, `webfetch` and `key_health`.
 //!
 //! The tool layer never performs permission checks. Paths may be absolute or
@@ -41,7 +41,7 @@ pub mod webfetch;
 pub mod websearch;
 pub mod write;
 
-pub use code_map::CodeMapTool;
+pub use code_map::{CodeMapTool, CodeMapTool as CodeIntelTool};
 pub use edit::EditTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;

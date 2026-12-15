@@ -962,11 +962,11 @@ async fn lsp_edit_diagnostics_hook_and_semantic_oracle_bridge() {
             .await
     })
     .await
-    .expect("code_map impact with live LspSemanticOracle");
+    .expect("code_intel impact with live LspSemanticOracle");
     let text = out.output.expect("output");
     assert!(
         text.contains("<lsp_precision") && text.contains("lsp_live_caller"),
-        "expected LSP incoming call in code_map output: {text}"
+        "expected LSP incoming call in code_intel output: {text}"
     );
     assert!(
         text.contains("unresolved name `broken_sym`"),

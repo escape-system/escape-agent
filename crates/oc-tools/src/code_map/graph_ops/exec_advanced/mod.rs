@@ -1,7 +1,10 @@
 //! Advanced `ripwire` 0.6.8 operations: `recall`, `pattern`, `safe_delete`,
 //! `pr_context`, `plan_lanes`, `exercises`, `layout`, and `overview`.
 
+mod advisor;
 mod ops;
+
+pub(in crate::code_map) use advisor::attach_ai_advice;
 
 use std::ffi::OsString;
 use std::path::Path;

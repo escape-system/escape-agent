@@ -677,7 +677,7 @@ async fn runtime_forwards_semantic_oracle_to_code_map() {
     let harness = Harness::new_with_setup(
         vec![
             named_tool_script(
-                "code_map",
+                "code_intel",
                 "call_cm_lsp",
                 json!({
                     "operation": "impact",
@@ -713,7 +713,7 @@ async fn runtime_forwards_semantic_oracle_to_code_map() {
     let tool_res = request_tool_result(&requests[1], 0);
     assert!(
         tool_res.contains("<lsp_precision") && tool_res.contains("lsp_target"),
-        "expected forwarded semantic oracle in code_map result: {tool_res}"
+        "expected forwarded semantic oracle in code_intel result: {tool_res}"
     );
 }
 

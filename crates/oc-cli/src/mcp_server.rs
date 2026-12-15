@@ -24,12 +24,12 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::McpOptions;
 
-const READ_ONLY_TOOLS: &[&str] = &["read", "glob", "grep", "code_map"];
+const READ_ONLY_TOOLS: &[&str] = &["read", "glob", "grep", "code_intel"];
 const READ_WRITE_TOOLS: &[&str] = &[
     "read",
     "glob",
     "grep",
-    "code_map",
+    "code_intel",
     "edit",
     "patch",
     "symbol_edit",
@@ -521,7 +521,7 @@ impl ServerHandler for OpencodeMcpServer {
             ))
             .with_instructions(format!(
                 "Escape Agent workspace and runtime tools over stdio MCP ({mode}, workspace: {}). \
-                 Prefer `code_map` (`pack_task`, `recall`, `overview`, `pattern`, `symbol`, `impact`, `safe_delete`, `pr_context`, `plan_lanes`, `verify`) before broad greps or full-file reads, and prefer `symbol_edit` (`preview`, `replace`, `plan`) for symbol-anchored edits when write access is active.",
+                 Prefer `code_intel` (`recommend`, `git`, `pack_task`, `recall`, `overview`, `pattern`, `symbol`, `impact`, `safe_delete`, `pr_context`, `plan_lanes`, `verify`) before broad greps or full-file reads, and prefer `symbol_edit` (`preview`, `replace`, `plan`) for symbol-anchored edits when write access is active.",
                 self.workspace_root.display()
             ))
     }
@@ -613,7 +613,7 @@ mod tests {
             .into_iter()
             .map(|t| t.name.into_owned())
             .collect();
-        assert_eq!(names, vec!["code_map", "glob", "grep", "read"]);
+        assert_eq!(names, vec!["code_intel", "glob", "grep", "read"]);
         assert!(server.get_tool("write").is_none());
         assert!(server.get_tool("shell").is_none());
         assert!(server.get_tool("key_health").is_none());

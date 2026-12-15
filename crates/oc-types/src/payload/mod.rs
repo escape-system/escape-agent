@@ -99,7 +99,7 @@ pub use message::{
 };
 pub use meta::{
     SessionAgentSelected, SessionMetadataUpdated, SessionModelFallback, SessionModelSelected,
-    SessionPermissions, SessionSynthetic,
+    SessionPermissions, SessionRetryScheduled, SessionSynthetic,
 };
 pub use request::{
     RequestInjection, SessionRequestEnvelope, canonical_message, digest, digest_sequence,
@@ -239,6 +239,7 @@ mod tests {
         check!(SessionModelFallback, "session.model.fallback", true);
         check!(SessionMetadataUpdated, "session.metadata.updated", true);
         check!(SessionPermissions, "session.permissions", true);
+        check!(SessionRetryScheduled, "session.retry.scheduled", true);
         check!(SessionArchived, "session.archived", true);
         check!(SessionUnarchived, "session.unarchived", true);
         check!(SessionMoved, "session.moved", true);
@@ -315,6 +316,25 @@ mod tests {
         });
         let parsed: SessionStatusUpdated = serde_json::from_value(fixture.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), fixture);
+    }
+
+    #[test]
+    fn retry_scheduled_payload_matches_wire_shape() {
+        let payload = SessionRetryScheduled {
+            session_id: SessionId::from_wire("ses_0123456789abABCDEFGHIJKLMN"),
+            assistant_message_id: MessageId::from_wire("msg_0123456789abABCDEFGHIJKLMN"),
+            attempt: 2,
+            at: 1_700_000_005_000,
+            error: crate::message::StructuredError::new("ProviderTransportError", "HTTP 503"),
+        };
+        let data = payload.data();
+        assert_eq!(data["sessionID"], "ses_0123456789abABCDEFGHIJKLMN");
+        assert_eq!(data["assistantMessageID"], "msg_0123456789abABCDEFGHIJKLMN");
+        assert_eq!(data["attempt"], 2);
+        assert_eq!(data["at"], 1_700_000_005_000_i64);
+        assert_eq!(data["error"]["message"], "HTTP 503");
+        let parsed: SessionRetryScheduled = serde_json::from_value(data).unwrap();
+        assert_eq!(parsed, payload);
     }
 
     #[test]

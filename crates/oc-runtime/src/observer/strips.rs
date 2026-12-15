@@ -138,6 +138,7 @@ fn retryable_tool(tool: &str) -> bool {
         "read"
             | "glob"
             | "grep"
+            | "code_intel"
             | "code_map"
             | "lsp"
             | "digest"

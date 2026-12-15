@@ -98,7 +98,7 @@ fn acp_harness_orchestration_instructions(
         let level = policy.flags.complex.level;
         return Some(format!(
             "[Antigravity ACP Runtime Tool Policy — Complex Level {level}]\n\
-             - Direct filesystem, search, read, edit, and shell tools (including native `run_command`, `command_status`, `view_file`, `client_view_file`, `list_dir`, `find_by_name`, `grep_search`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, and MCP `read`/`glob`/`grep`/`code_map`/`edit`/`patch`/`symbol_edit`/`write`/`shell`/`job`) are POLICY-DISABLED on this root session and will be rejected.\n\
+             - Direct filesystem, search, read, edit, and shell tools (including native `run_command`, `command_status`, `view_file`, `client_view_file`, `list_dir`, `find_by_name`, `grep_search`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, and MCP `read`/`glob`/`grep`/`code_intel`/`edit`/`patch`/`symbol_edit`/`write`/`shell`/`job`) are POLICY-DISABLED on this root session and will be rejected.\n\
              - Escape Agent orchestration tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `compact_context`) ARE exposed directly on your `escape-agent-orchestrator` MCP server as tools (NOT MCP resources — never call `list_resources`).\n\
              - Exact call contracts: open a coordinator with `subagent({{\"agent\":\"organizer\",\"description\":\"...\",\"prompt\":\"...\",\"background\":true}})`; continue an existing `organizer` wave with `subagent({{\"sessionID\":\"ses_...\",\"description\":\"...\",\"prompt\":\"...\",\"background\":true}})`; send short peer questions/notes with `talk({{\"to\":\"ses_...\",\"kind\":\"question\",\"text\":\"...\"}})`.\n\
              - Begin immediately with your orchestration tool calls; do NOT call `run_command` or direct file/search tools first. Always keep `background: true` (or omit `background`) on `subagent`, and end your turn cleanly once `organizer` / workers are running so completion wakes you automatically."
@@ -115,7 +115,7 @@ fn acp_harness_orchestration_instructions(
     if policy.is_coordinator() || turn.agent_id == "organizer" {
         return Some(
             "[Antigravity ACP Coordinator Tool Policy]\n\
-             - Direct shell execution and file edits are disabled on `organizer`; coordinate through `escape-agent` MCP tools (`key_health`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `box_*`, `goal_*`) and reserve read-only inspection (`read`, `glob`, `grep`, `code_map`) strictly for tiny verification spot-checks (delegate verification/conveyor/restart gates to `foreman`).\n\
+             - Direct shell execution and file edits are disabled on `organizer`; coordinate through `escape-agent` MCP tools (`key_health`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `box_*`, `goal_*`) and reserve read-only inspection (`read`, `glob`, `grep`, `code_intel`) strictly for tiny verification spot-checks (delegate verification/conveyor/restart gates to `foreman`).\n\
              - When spawning workers that run on `antigravity-acp/*`, always keep `background: true` and finish your turn cleanly so queued ACP turns execute sequentially and your Turn-2 consolidated synthesis is delivered automatically once workers settle; do not block inside `roster(wait_all=true)` while waiting on serialized ACP workers."
                 .to_owned(),
         );
@@ -140,14 +140,14 @@ fn acp_structural_tools_instructions(
     }
     if policy.is_coordinator() || turn.agent_id == "organizer" {
         return Some(
-            "[Structural Verification Shortcuts (`code_map`)]\n\
-             - For quick coordinator spot-checks (file/ownership verification, partition/conflict scouting via `plan_lanes`, PR blast radius via `pr_context`, or gate verification), prefer `code_map` (`pack_task`, `plan_lanes`, `owners`, `impact`, `pr_context`, `awareness`, `verify`, `quality`) over whole-file `read`."
+            "[Structural Verification Shortcuts (`code_intel`)]\n\
+             - For quick coordinator spot-checks (file/ownership verification, partition/conflict scouting via `plan_lanes`, PR blast radius via `pr_context`, or gate verification), prefer `code_intel` (`recommend`, `git`, `pack_task`, `plan_lanes`, `owners`, `impact`, `pr_context`, `awareness`, `verify`, `quality`) over whole-file `read`."
                 .to_owned(),
         );
     }
     Some(
-        "[Structural Code Intelligence (`code_map` & `symbol_edit` via `escape-agent` MCP)]\n\
-         - Orient with `code_map(operation=\"pack_task\", query=...)` (`adaptive`/`with_graph`/`sections`, optional `partitions=2..16`), `recall`, `overview`, `communities`, `map` (`rank_by=centrality|authority|churn|churn_decay|coupling|risk`), `owners`, and `exemplar` before broad greps/reads.\n\
+        "[Structural Code Intelligence (`code_intel` & `symbol_edit` via `escape-agent` MCP)]\n\
+         - Orient with `code_intel(operation=\"pack_task\", query=...)` (`adaptive`/`with_graph`/`sections`, optional `partitions=2..16`), `recommend` (when unsure which op), `git` (`status`|`log`|`diff`|`show`), `recall`, `overview`, `communities`, `map` (`rank_by=centrality|authority|churn|churn_decay|coupling|risk`), `owners`, and `exemplar` before broad greps/reads.\n\
          - Target & inspect with `symbol`/`whereis` (gives handles) -> `expand(compress=true)`, `pattern` (AST `$X` or compound grep), `references`, `impact`, `safe_delete`, `exercises`, `layout`, `connect`/`path_between`, `lego`, `slice`, `cochange`, `trace`, and `batch` (up to 16 queries). Pass `precision=\"scip\"|\"lsp\"|\"hybrid\"` when needed.\n\
          - For whole-symbol edits, prefer `symbol_edit` (`preview` -> `replace`/`insert_before`/`insert_after`, or transactional `plan` with `dry_run=true|false`) and inspect `pr_context`, `awareness`, `quality(delta)`, and `verify(test_gate)`."
             .to_owned(),

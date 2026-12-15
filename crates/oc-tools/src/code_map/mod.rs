@@ -102,21 +102,18 @@ pub struct Symbol {
 #[async_trait]
 impl Tool for CodeMapTool {
     fn name(&self) -> &str {
-        "code_map"
+        "code_intel"
     }
 
     fn description(&self) -> &str {
-        "Graph-backed structural code intelligence and token-budgeted context packing powered by \
-         `ripwire` (+ SCIP/LSP precision & pure-Rust fallback). \
-         Prefer over repeated `grep` + whole-file `read` calls: use `recall` for docs/plans in full, \
-         `pack_task` (with optional `partitions`, `adaptive`, `with_graph`, `sections`) for focal signatures + callers + bodies, \
-         `pattern` for AST code-shape searches (`foo($X, ...)`, `match:<sexp>`, or boolean `grep:` with `and`/`not`), \
-         `map` (`centrality` | `authority` | `churn` | `churn_decay` | `coupling` | `risk`), \
-         `communities`, `outline`/`symbol`/`expand`, `impact`/`references`/`connect`/`path_between`, \
-         `affected`/`awareness`/`pr_context`/`safe_delete`/`exercises`/`plan_lanes`, \
-         `trace`, `batch` (up to 16 mixed sub-queries), `exemplar`, `owners`, `mentions`, `whereis`, `stray`, \
-         `verify` (`claim` | `test_gate[:csv]` | `edit_check:SYM`), `lego`, `slice`, `cochange`, `doc_drift`, \
-         `flags`, `quality`, `layout`, and `overview` (`report`|`tree`|`external`|`mermaid`|`lint`|`doctor`)."
+        "AI-guided structural code intelligence, call-graph navigation, read-only `git` inspection, \
+         and token-budgeted context packing powered by `ripwire` (+ SCIP/LSP & pure-Rust fallback). \
+         ALWAYS prefer `code_intel` BEFORE repeated `grep`, `shell` pipes, or whole-file `read` calls:\n\
+         - Unsure which op to use? Start with `recommend(query=\"what you need\")`.\n\
+         - Read-only git check? Use `git(query=\"status\"|\"log\"|\"diff\"|\"show\")` directly here (never hits shell pipe denials).\n\
+         - Orient & Plan: `pack_task` (`adaptive`/`with_graph`/`sections`/`partitions`), `recall` (docs/plans), `overview` (`report`|`tree`|`external`|`mermaid`|`lint`|`doctor`|`notes`|`skipped`), `communities`, `map` (`centrality`|`authority`|`churn`|`churn_decay`|`coupling`|`risk`), `plan_lanes`, `exemplar`, `owners`.\n\
+         - Locate & Trace: `symbol`/`whereis`/`outline`, `expand(compress=true)`, `pattern` (`foo($X)` AST / `match:` / `grep:`+`and`/`not` / `regex:`), `references`, `impact`, `safe_delete`, `exercises`, `layout`, `connect`/`path_between`, `slice`, `lego`, `trace`, `batch` (up to 16).\n\
+         - Review & Verify: `pr_context`, `awareness`, `affected`, `cochange`, `doc_drift`, `mentions`, `flags`, `stray`, `quality`, `verify` (`claim`|`test_gate`|`edit_check:SYM`)."
     }
 
     fn schema(&self) -> Value {

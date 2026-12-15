@@ -106,7 +106,7 @@ pub(super) fn normalize_rules(value: &Value, ctx: &mut Ctx, base: &str) -> Vec<V
             .and_then(crate::permissions::Effect::parse);
         match (action, resource, effect) {
             (Some(action), Some(resource), Some(effect)) => {
-                result.push(rule(action, resource, effect.as_str()));
+                result.push(rule(&normalize_action(action), resource, effect.as_str()));
             }
             _ => ctx.invalid(&path),
         }
@@ -127,6 +127,7 @@ pub(super) fn normalize_action(action: &str) -> String {
         "write" | "patch" | "apply_patch" | "symbol_edit" => "edit".to_owned(),
         "task" => "subagent".to_owned(),
         "bash" => "shell".to_owned(),
+        "code_map" => "code_intel".to_owned(),
         other => other.to_owned(),
     }
 }

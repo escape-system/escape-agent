@@ -373,7 +373,11 @@ mod tests {
         assert!(guard.record_and_check("read", &read_a).is_none());
         assert!(guard.record_and_check("glob", &glob_other).is_none());
         assert!(guard.record_and_check("read", &read_a).is_none());
-        assert!(guard.record_and_check("code_map", &codemap_other).is_none());
+        assert!(
+            guard
+                .record_and_check("code_intel", &codemap_other)
+                .is_none()
+        );
         let warn = guard.record_and_check("read", &read_a);
         assert!(
             warn.is_some_and(|msg| msg.contains("without being modified")),

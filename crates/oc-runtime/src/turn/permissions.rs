@@ -129,23 +129,27 @@ impl Runtime {
         if action != "shell" {
             return effect;
         }
-        for segment in crate::turn::verify::split_shell_segments(resource) {
-            let trimmed = segment.trim();
+        let mut prev_pipeline_ok = true;
+        for segment in crate::turn::verify::split_shell_pipeline_segments(resource) {
+            let trimmed = segment.text.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            effect = stricter_effect(
-                effect,
-                self.effect(&turn.agent_id, &turn.session_rules, "shell", trimmed),
-            );
+            if segment.piped_from_prev
+                && prev_pipeline_ok
+                && crate::turn::verify::is_piped_stream_shaper(trimmed)
+            {
+                continue;
+            }
+            let mut seg_effect = self.effect(&turn.agent_id, &turn.session_rules, "shell", trimmed);
             let tokens = crate::turn::verify::tokenize_shell(trimmed);
             let start = crate::turn::verify::strip_command_wrappers(&tokens);
             if start < tokens.len() {
                 let tail = &tokens[start..];
                 if start > 0 {
                     let unwrapped = tail.join(" ");
-                    effect = stricter_effect(
-                        effect,
+                    seg_effect = stricter_effect(
+                        seg_effect,
                         self.effect(&turn.agent_id, &turn.session_rules, "shell", &unwrapped),
                     );
                 }
@@ -155,8 +159,8 @@ impl Runtime {
                     let mut normalized = Vec::with_capacity(tail.len());
                     normalized.push(bin.to_owned());
                     normalized.extend(tail[1..].iter().cloned());
-                    effect = stricter_effect(
-                        effect,
+                    seg_effect = stricter_effect(
+                        seg_effect,
                         self.effect(
                             &turn.agent_id,
                             &turn.session_rules,
@@ -166,6 +170,8 @@ impl Runtime {
                     );
                 }
             }
+            prev_pipeline_ok = seg_effect == ConfigEffect::Allow;
+            effect = stricter_effect(effect, seg_effect);
         }
         effect
     }
@@ -187,7 +193,7 @@ impl Runtime {
                 let hint = if action == "shell"
                     && matches!(turn.agent_id.as_str(), "explore" | "heavy")
                 {
-                    " Use structured tools (`read`, `glob`, `grep`, `code_map`) instead of shell file/search commands."
+                    " Use structured tools (`read`, `glob`, `grep`, `code_intel`) instead of shell file/search commands (use `code_intel(operation=\"git\")` for read-only git checks)."
                 } else {
                     ""
                 };

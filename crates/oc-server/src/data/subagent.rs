@@ -58,6 +58,12 @@ pub async fn tree(
         return Err(session_not_found(&session_id).into());
     };
 
+    let tree_snap = if let Some(rt) = state.runtime() {
+        Some(rt.tree_runtime_snapshot(&root).await)
+    } else {
+        None
+    };
+
     let mut nodes = Vec::new();
     let mut stack: Vec<SessionNodeRow> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -71,7 +77,14 @@ pub async fn tree(
         // directly beneath the root instead of behind a long worker wave.
         let mut children = store.peers(&node.id).await?;
         children.extend(store.children(&node.id).await?);
-        nodes.push(node_value(&node));
+        let mut nv = node_value(&node);
+        if let Some(ref snap) = tree_snap
+            && let Some(obj) = nv.as_object_mut()
+            && snap.busy_sessions.iter().any(|s| s == &node.id)
+        {
+            obj.insert("busy".to_owned(), json!(true));
+        }
+        nodes.push(nv);
         for child in children.into_iter().rev() {
             if !seen.insert(child.id.clone()) {
                 continue;
@@ -82,12 +95,36 @@ pub async fn tree(
             stack.push(child);
         }
     }
-    Ok(Json(json!({
-        "data": {
-            "root": root,
-            "nodes": nodes,
+    let mut data = Map::new();
+    data.insert("root".to_owned(), Value::String(root));
+    data.insert("nodes".to_owned(), Value::Array(nodes));
+    if let Some(snap) = tree_snap {
+        if !snap.busy_sessions.is_empty() {
+            data.insert("treeBusy".to_owned(), json!(true));
         }
-    })))
+        if snap.waiting_user {
+            data.insert("waitingUser".to_owned(), json!(true));
+        }
+        if !snap.retries.is_empty() {
+            let retries: Vec<Value> = snap
+                .retries
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "sessionID": r.session_id,
+                        "attempt": r.attempt,
+                        "at": r.at_ms,
+                        "message": r.message,
+                    })
+                })
+                .collect();
+            data.insert("retries".to_owned(), Value::Array(retries));
+        }
+        if !snap.jobs.is_empty() {
+            data.insert("jobs".to_owned(), json!(snap.jobs));
+        }
+    }
+    Ok(Json(json!({ "data": data })))
 }
 
 /// `POST /api/experimental/subagent/:sid/message`

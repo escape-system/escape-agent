@@ -7,13 +7,29 @@ impl CodeMapRequest {
         self,
         ctx: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        let p = &self.target_path;
-        match self.operation.as_str() {
+        let op = self.operation.clone();
+        let query = self.query.clone();
+        let p = self.target_path.clone();
+        let result = match self.operation.as_str() {
+            "recommend" => {
+                let q = require_query(self.query, "recommend")?;
+                CodeMapTool::execute_recommend(ctx, &p, &q).await?
+            }
+            "git" => {
+                CodeMapTool::execute_git(
+                    ctx,
+                    &p,
+                    self.query.as_deref(),
+                    self.limit,
+                    self.max_tokens,
+                )
+                .await?
+            }
             "pack_task" => {
                 let q = require_query(self.query, "pack_task")?;
                 CodeMapTool::execute_pack_task(
                     ctx,
-                    p,
+                    &p,
                     &q,
                     self.max_tokens,
                     self.limit,
@@ -23,45 +39,60 @@ impl CodeMapRequest {
                     self.pack.sections,
                     self.precision,
                 )
-                .await
+                .await?
             }
             "recall" => {
                 let q = require_query(self.query, "recall")?;
-                CodeMapTool::execute_recall(ctx, p, &q, self.max_tokens, self.limit).await
+                CodeMapTool::execute_recall(ctx, &p, &q, self.max_tokens, self.limit).await?
             }
             "map" => {
                 let q = self.query.as_deref().unwrap_or_default();
                 CodeMapTool::execute_map(
                     ctx,
-                    p,
+                    &p,
                     q,
                     self.rank_by.as_deref(),
                     self.max_tokens,
                     self.limit,
                     self.precision,
                 )
-                .await
+                .await?
             }
             "communities" => {
                 CodeMapTool::execute_communities(
                     ctx,
-                    p,
+                    &p,
                     self.query.as_deref(),
                     self.max_tokens,
                     self.limit,
                 )
-                .await
+                .await?
             }
-            "outline" => CodeMapTool::execute_outline(ctx, p, self.limit),
+            "outline" => CodeMapTool::execute_outline(ctx, &p, self.limit)?,
+            "symbol" | "expand" | "pattern" | "impact" | "references" | "connect" => {
+                self.dispatch_graph_links(ctx).await?
+            }
+            _ => self.dispatch_batch_and_deep(ctx).await?,
+        };
+        Ok(super::super::graph_ops::attach_ai_advice(
+            &op,
+            query.as_deref(),
+            result,
+        ))
+    }
+
+    async fn dispatch_graph_links(self, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+        let p = self.target_path;
+        match self.operation.as_str() {
             "symbol" => {
                 let q = require_query(self.query, "symbol")?;
-                CodeMapTool::execute_symbol(ctx, p, &q, self.limit, self.precision).await
+                CodeMapTool::execute_symbol(ctx, &p, &q, self.limit, self.precision).await
             }
             "expand" => {
                 let q = require_query(self.query, "expand")?;
                 CodeMapTool::execute_expand(
                     ctx,
-                    p,
+                    &p,
                     &q,
                     self.start_line,
                     self.end_line,
@@ -74,7 +105,7 @@ impl CodeMapRequest {
                 let q = require_query(self.query, "pattern")?;
                 CodeMapTool::execute_pattern(
                     ctx,
-                    p,
+                    &p,
                     &q,
                     self.and.as_deref(),
                     self.not.as_deref(),
@@ -87,17 +118,17 @@ impl CodeMapRequest {
             }
             "impact" => {
                 let q = require_query(self.query, "impact")?;
-                CodeMapTool::execute_impact(ctx, p, &q, self.limit, self.precision).await
+                CodeMapTool::execute_impact(ctx, &p, &q, self.limit, self.precision).await
             }
             "references" => {
                 let q = require_query(self.query, "references")?;
-                CodeMapTool::execute_references(ctx, p, &q, self.limit, self.precision).await
+                CodeMapTool::execute_references(ctx, &p, &q, self.limit, self.precision).await
             }
             "connect" => {
                 let q = require_query(self.query, "connect")?;
-                CodeMapTool::execute_connect(ctx, p, &q, self.depth, self.precision).await
+                CodeMapTool::execute_connect(ctx, &p, &q, self.depth, self.precision).await
             }
-            _ => self.dispatch_batch_and_deep(ctx).await,
+            _ => unreachable!("checked by caller"),
         }
     }
 
@@ -326,7 +357,7 @@ impl CodeMapRequest {
                 .await
             }
             other => Err(ToolError::new(format!(
-                "Unsupported operation '{other}'. Expected one of: pack_task, recall, map, communities, outline, symbol, expand, pattern, impact, references, connect, path_between, affected, awareness, pr_context, safe_delete, exercises, plan_lanes, trace, batch, exemplar, owners, mentions, whereis, stray, verify, lego, slice, cochange, doc_drift, flags, quality, layout, overview."
+                "Unsupported operation '{other}'. Expected one of: recommend, git, pack_task, recall, map, communities, outline, symbol, expand, pattern, impact, references, connect, path_between, affected, awareness, pr_context, safe_delete, exercises, plan_lanes, trace, batch, exemplar, owners, mentions, whereis, stray, verify, lego, slice, cochange, doc_drift, flags, quality, layout, overview."
             ))),
         }
     }

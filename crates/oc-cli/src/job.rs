@@ -227,20 +227,37 @@ impl oc_jobs::JobEvents for BusJobEvents {
             return;
         };
         let job_id = job.id.clone();
+        let label = job.label.clone();
         let bus = self.bus.clone();
         let dir = self.directory.clone();
         let runtime = self.runtime();
         tokio::spawn(async move {
             let msg_id = format!("msg_{job_id}_{run_number}");
-            let text = format!("[Scheduled Job `{job_id}` (run #{run_number})]\n{prompt}");
-            deliver_session_message(
+            let is_runtime_wakeup = label.as_deref().is_some_and(|l| l.starts_with("runtime:"));
+            let (kind, text, metadata) = if is_runtime_wakeup {
+                let source = label.as_deref().unwrap_or("runtime:wakeup");
+                (
+                    "synthetic",
+                    prompt,
+                    Some(json!({ "source": source, "jobID": job_id, "runNumber": run_number })),
+                )
+            } else {
+                (
+                    "user",
+                    format!("[Scheduled Job `{job_id}` (run #{run_number})]\n{prompt}"),
+                    None,
+                )
+            };
+            deliver_session_message_with_kind(
                 &store,
                 &bus,
                 &dir,
                 runtime.as_ref(),
                 &sid,
                 &msg_id,
+                kind,
                 &text,
+                metadata,
                 due_ms,
             )
             .await;
@@ -322,6 +339,25 @@ async fn deliver_session_message(
     text: &str,
     created_ms: i64,
 ) {
+    deliver_session_message_with_kind(
+        store, bus, dir, runtime, session_id, message_id, "user", text, None, created_ms,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deliver_session_message_with_kind(
+    store: &Store,
+    bus: &tokio::sync::broadcast::Sender<Arc<EventEnvelope>>,
+    dir: &str,
+    runtime: Option<&Arc<oc_runtime::Runtime>>,
+    session_id: &str,
+    message_id: &str,
+    kind: &str,
+    text: &str,
+    metadata: Option<Value>,
+    created_ms: i64,
+) {
     let Ok(Some(session)) = store.get_session(session_id).await else {
         return;
     };
@@ -331,12 +367,18 @@ async fn deliver_session_message(
     {
         return;
     }
-    let payload = json!({ "text": text, "time": { "created": created_ms } });
+    let mut payload = serde_json::Map::new();
+    payload.insert("text".to_owned(), Value::String(text.to_owned()));
+    payload.insert("time".to_owned(), json!({ "created": created_ms }));
+    if let Some(meta) = metadata {
+        payload.insert("metadata".to_owned(), meta);
+    }
+    let payload = Value::Object(payload);
     match store
         .enqueue(NewInbox {
             id: message_id.to_owned(),
             session_id: session_id.to_owned(),
-            kind: "user".to_owned(),
+            kind: kind.to_owned(),
             payload,
             delivery: Delivery::Queue,
         })

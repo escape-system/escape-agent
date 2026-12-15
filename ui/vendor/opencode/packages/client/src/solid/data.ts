@@ -56,6 +56,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
 export type DataSessionStatus = "idle" | "running"
+export type DataSessionRetry = { attempt: number; at: number; message: string }
 /**
  * Where a pending user prompt stands relative to the runner: `starting` is promoted at the next idle boundary,
  * `steering` waits for the next step boundary of an execution that already delivered input, `stranded` outlived an
@@ -129,6 +130,7 @@ type Store = {
     // session ID in that family, including the key itself once its info arrives.
     family: Record<string, string[]>
     active: Record<string, DataSessionStatus>
+    retry: Record<string, DataSessionRetry | undefined>
     message: Record<string, SessionMessageInfo[]>
     messageCursor: Record<string, string | undefined>
     messageLoading: Record<string, boolean>
@@ -156,7 +158,7 @@ function locationQuery(ref: LocationRef) {
  * `inboxID` names the pending inbox row; `inputID` names the compaction message. Older servers sent
  * only `inputID`, and the two differ whenever admission coalesced onto an earlier proposal.
  */
-function compactionInboxID(data: { inboxID?: string }): string | undefined {
+function compactionInboxID(data: { inboxID?: string; inputID?: string }): string | undefined {
   return typeof data.inboxID === "string" && data.inboxID ? data.inboxID : undefined
 }
 
@@ -301,6 +303,7 @@ export function createData(config: CreateDataInput) {
       lastStep: {},
       family: {},
       active: {},
+      retry: {},
       message: {},
       messageCursor: {},
       messageLoading: {},
@@ -357,8 +360,33 @@ export function createData(config: CreateDataInput) {
     return typeof peer === "string" && peer.trim() ? peer.trim() : undefined
   }
 
+  function sessionCoordinatorID(metadata: unknown): string | undefined {
+    if (!metadata || typeof metadata !== "object") return undefined
+    const coord = (metadata as { coordinatorID?: unknown }).coordinatorID
+    return typeof coord === "string" && coord.trim() ? coord.trim() : undefined
+  }
+
   function effectiveParentID(session: { parentID?: string; metadata?: unknown } | undefined): string | undefined {
     return session?.parentID ?? sessionPeerID(session?.metadata)
+  }
+
+  function subtreeIDs(sessionID: string): string[] {
+    const root = resolveRoot(sessionID)
+    const candidates = new Set([sessionID, ...(store.session.family[root] ?? [])])
+    const seen = new Set([sessionID])
+    const queue = [sessionID]
+    while (queue.length > 0) {
+      const parent = queue.shift()!
+      for (const candidate of candidates) {
+        if (seen.has(candidate)) continue
+        const info = store.session.info[candidate]
+        if (effectiveParentID(info) === parent || sessionCoordinatorID(info?.metadata) === parent) {
+          seen.add(candidate)
+          queue.push(candidate)
+        }
+      }
+    }
+    return [...seen]
   }
 
   function isSettledSessionInfo(session: SessionInfo | undefined): boolean {
@@ -384,6 +412,7 @@ export function createData(config: CreateDataInput) {
       if (!session?.id) continue
       if (effectiveParentID(session)) knownChildren.add(session.id)
       if (!isSettledSessionInfo(session)) continue
+      if (store.session.retry[session.id]) continue
       if (activeUpdates && activeUpdates.get(session.id) === "running") continue
       if (store.session.active[session.id] === "running") setSessionActive(session.id, "idle")
     }
@@ -1409,23 +1438,42 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.retry.scheduled":
+        setStore("session", "retry", event.data.sessionID, {
+          attempt: event.data.attempt,
+          at: event.data.at,
+          message: event.data.error.message,
+        })
+        setSessionActive(event.data.sessionID, "running")
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
         })
         return
       case "session.status": {
         const nextStatus: DataSessionStatus = event.data.status.type === "idle" ? "idle" : "running"
-        if (nextStatus === "idle") clearStopRequested(event.data.sessionID)
+        if (nextStatus === "idle") {
+          clearStopRequested(event.data.sessionID)
+          setStore("session", "retry", event.data.sessionID, undefined)
+        } else if (event.data.status.type === "retry") {
+          setStore("session", "retry", event.data.sessionID, {
+            attempt: event.data.status.attempt,
+            at: event.data.status.next,
+            message: event.data.status.message,
+          })
+        } else {
+          setStore("session", "retry", event.data.sessionID, undefined)
+        }
         setSessionActive(event.data.sessionID, nextStatus)
         return
       }
       case "session.idle":
         clearStopRequested(event.data.sessionID)
+        setStore("session", "retry", event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "idle")
         return
       case "session.execution.started":
         // The server owns the state again: a requested stop that this execution outlived no longer applies.
         clearStopRequested(event.data.sessionID)
+        setStore("session", "retry", event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) {
@@ -1464,6 +1512,7 @@ export function createData(config: CreateDataInput) {
       case "session.execution.interrupted":
         // A terminal boundary settles any pending stop request, whichever side confirmed it.
         clearStopRequested(event.data.sessionID)
+        setStore("session", "retry", event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "idle")
         message.update(event.data.sessionID, (draft) => {
           const currentAssistant = message.activeAssistant(draft)
@@ -1850,6 +1899,28 @@ export function createData(config: CreateDataInput) {
         // A pending stop reads as idle even if the projected state still says running: the click is what the user saw.
         if (hasStopRequest(sessionID)) return "idle"
         return store.session.active[sessionID] ?? "idle"
+      },
+      retry(sessionID: string) {
+        if (hasStopRequest(sessionID)) return undefined
+        return store.session.retry[sessionID]
+      },
+      treeIDs(sessionID: string) {
+        return subtreeIDs(sessionID)
+      },
+      treeStatus(sessionID: string): DataSessionStatus {
+        return subtreeIDs(sessionID).some(
+          (id) => !hasStopRequest(id) && (store.session.active[id] === "running" || !!store.session.retry[id]),
+        )
+          ? "running"
+          : "idle"
+      },
+      treeRetry(sessionID: string): ({ sessionID: string } & DataSessionRetry) | undefined {
+        for (const id of subtreeIDs(sessionID)) {
+          if (hasStopRequest(id)) continue
+          const entry = store.session.retry[id]
+          if (entry) return { sessionID: id, ...entry }
+        }
+        return undefined
       },
       active() {
         return Object.entries(store.session.active).flatMap(([sessionID, status]) =>

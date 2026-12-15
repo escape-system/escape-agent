@@ -1,13 +1,21 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 import type { SessionStatus } from "@opencode/client/promise"
 import { useI18n } from "@opencode/ui/context/i18n"
+import { Button } from "@opencode/ui/button"
 import { Card } from "@opencode/ui/card"
 import { Icon } from "@opencode/ui/icon"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { SessionErrorMessage } from "./session-error"
 
-export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
+export function SessionRetry(props: {
+  status: SessionStatus
+  show?: boolean
+  onRetryNow?: () => void
+  onStop?: () => void
+  retryNowLabel?: string
+  stopLabel?: string
+}) {
   const i18n = useI18n()
 
   const retry = createMemo(() => {
@@ -84,6 +92,20 @@ export function SessionRetry(props: { status: SessionStatus; show?: boolean }) {
                 )}
               </Show>
             </div>
+            <Show when={props.onRetryNow || props.onStop}>
+              <div class="flex shrink-0 items-center gap-1">
+                <Show when={props.onRetryNow}>
+                  <Button size="small" variant="neutral" data-action="retry-now" onClick={() => props.onRetryNow?.()}>
+                    {props.retryNowLabel ?? i18n.t("ui.sessionTurn.retry.retrying")}
+                  </Button>
+                </Show>
+                <Show when={props.onStop}>
+                  <Button size="small" variant="ghost" data-action="retry-stop" onClick={() => props.onStop?.()}>
+                    {props.stopLabel ?? i18n.t("ui.promptInput.stop")}
+                  </Button>
+                </Show>
+              </div>
+            </Show>
           </div>
         </Card>
       </div>

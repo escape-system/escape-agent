@@ -14,6 +14,7 @@ pub fn is_complex_root_restricted_tool(name: &str) -> bool {
             | "symbol_edit"
             | "glob"
             | "grep"
+            | "code_intel"
             | "code_map"
             | "shell"
             | "job"

@@ -26,17 +26,11 @@ export function openNotificationSession(tabs: NotificationTabs, server: ServerCo
   tabs.select(tab)
 }
 
-// Only direct children: a grandchild reports to its own parent, so waiting on it could mean no sound at all. Running
-// shells don't count, or a session with a dev server running would never play one.
+// Suppress premature completion alerts while any peer coordinator, child worker, or grandchild is still active.
 function hasRunningChild(data: Data, sessionID: string) {
   return data.session
-    .family(sessionID)
-    .some(
-      (child) =>
-        child !== sessionID &&
-        sessionParentID(data.session.get(child)) === sessionID &&
-        data.session.status(child) === "running",
-    )
+    .treeIDs(sessionID)
+    .some((child) => child !== sessionID && data.session.status(child) === "running")
 }
 
 /** A session is unread when its latest terminal execution is newer than the last one any client viewed. */

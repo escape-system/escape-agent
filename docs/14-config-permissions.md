@@ -314,12 +314,12 @@ Execution flags resolve config defaults (`flags`) merged with session/root metad
 - `flags.complex.{enabled, level: 0..=4, maxDepth?}` grades orchestration depth
   (`maxDepth = level + 1`, overrideable explicitly via `maxDepth`) and children
   budget; Level ≥ 2 enforces strict root orchestrator discipline (`read`,
-  `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_map`, `shell`,
+  `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_intel` (`code_map` alias), `shell`,
   and `lane` disabled on root so the root opens `organizer` rather than running
   direct tools/commands itself).
 - `flags.heavy.{enabled, primary}` controls spawning the `heavy` whole-file
   worker (120 steps, `whole = true` default on `read`, inspecting via `read`/
-  `code_map`/`glob`/`grep` and delegating verification to `builder`) and
+  `code_intel`/`glob`/`grep` and delegating verification to `foreman`) and
   optionally promotes unrestricted primary sessions (`Basic` or `Complex
   Level 1`) into whole-file mode (untruncated `read` outputs past 48 KiB and
   120-step floor); under Complex Level ≥ 2 root stays strictly orchestrated and
@@ -367,8 +367,8 @@ full tools), `architect` primary (denies `edit`/`write`/`patch` except
 `docs/**`), `review` primary (denies `edit`/`write`/`patch` entirely), `general`
 subagent (denies `question`; spawning is governed by `subagents.*`, not by a
 permission rule), `explore` subagent (deny-all then allows
-shell/grep/glob/webfetch/websearch/read/code_map/box:read (env ask) +
-`external_directory`, denies `subagent`), `ui` subagent (denies
+shell/grep/glob/webfetch/websearch/read/code_intel/box:read (env ask) +
+`external_directory`, denies `subagent`, and allows piped output-shaping filters without file args after permitted commands while blocking standalone `rg`/`grep`/`find`/`cat`/`head`/`tail`/`ls`; config alias `code_map` normalizes to `code_intel`), `ui` subagent (denies
 `edit`/`write`/`patch` outside `ui/**`/`web/**`), `docs` subagent (denies
 `edit`/`write`/`patch` outside `docs/**`, `README.md`, `AGENTS.md`); hidden
 `compaction`, `title`, `summary` deny all. Legacy ids are aliases normalized at

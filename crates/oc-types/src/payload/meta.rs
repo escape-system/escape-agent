@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::SessionId;
-use crate::message::Native;
+use crate::id::{MessageId, SessionId};
+use crate::message::{Native, StructuredError};
 use crate::permission::PermissionRule;
 use crate::session::ModelRef;
 
@@ -89,3 +89,18 @@ pub struct SessionSynthetic {
 }
 
 impl_event_payload!(SessionSynthetic, "session.synthetic", true, 1);
+
+/// `session.retry.scheduled`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRetryScheduled {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionId,
+    #[serde(rename = "assistantMessageID")]
+    pub assistant_message_id: MessageId,
+    pub attempt: u32,
+    pub at: i64,
+    pub error: StructuredError,
+}
+
+impl_event_payload!(SessionRetryScheduled, "session.retry.scheduled", true, 1);

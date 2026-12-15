@@ -201,7 +201,7 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
             "organizer must delegate edits/questions/shell: {action}"
         );
     }
-    for action in ["read", "glob", "grep", "code_map", "subagent"] {
+    for action in ["read", "glob", "grep", "code_intel", "subagent"] {
         assert_eq!(
             service.evaluate(Some("organizer"), action, "*"),
             Effect::Allow,
@@ -244,7 +244,13 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
         );
     }
     for action in [
-        "job", "shell", "read", "glob", "grep", "code_map", "subagent",
+        "job",
+        "shell",
+        "read",
+        "glob",
+        "grep",
+        "code_intel",
+        "subagent",
     ] {
         assert_eq!(
             service.evaluate(Some("foreman"), action, "*"),

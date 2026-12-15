@@ -8,7 +8,7 @@ use crate::runtime::Runtime;
 
 use super::settings::{SubagentSettings, available_agents};
 use super::tree::{load_info, optional_bool, optional_str, required_str};
-use super::wait::{finish_foreground, spawn_watcher};
+use super::wait::{finish_foreground, spawn_coordinator_watcher, spawn_watcher};
 
 mod continue_child;
 mod partition;
@@ -235,15 +235,27 @@ impl Tool for SubagentTool {
         let child_timeout = super::wait::effective_child_timeout(settings.timeout, ctx_spawn.role);
 
         if background {
-            spawn_watcher(
-                runtime.clone(),
-                report_target,
-                child.session_id.clone(),
-                agent,
-                description,
-                child.prompt_id,
-                child_timeout,
-            );
+            if ctx_spawn.role == oc_subagents::Role::Coordinator {
+                spawn_coordinator_watcher(
+                    runtime.clone(),
+                    report_target,
+                    child.session_id.clone(),
+                    agent,
+                    description,
+                    child.prompt_id,
+                    child_timeout,
+                );
+            } else {
+                spawn_watcher(
+                    runtime.clone(),
+                    report_target,
+                    child.session_id.clone(),
+                    agent,
+                    description,
+                    child.prompt_id,
+                    child_timeout,
+                );
+            }
             let payload = ctx_spawn.result_metadata(&child.session_id, "running");
             return Ok(ToolResult::text(payload.to_string()).with_metadata(payload));
         }

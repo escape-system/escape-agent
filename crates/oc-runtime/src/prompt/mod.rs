@@ -129,7 +129,7 @@ fn append_coordination_and_box_routing(
              self-contained parallel work with `subagent` instead of doing everything yourself; omit \
              `agent` to use the configured default, use `explore` for read-only searches, and use \
              `foreman` for conveyor-supervised compile/lint/test/schedule/restart workflows. Pass \
-             `partitions` (2..16) to auto-split cross-module tasks using `code_map` graph partitioning \
+             `partitions` (2..16) to auto-split cross-module tasks using `code_intel` graph partitioning \
              so parallel workers stay disjoint with minimal `<shared_core>` overhead. For multi-worker \
              tasks that need `key_health` inspection, model/key routing across providers, retries, and \
              single-report consolidation, delegate to persistent coordinator `agent: \"organizer\"` \
@@ -201,9 +201,10 @@ fn append_coordination_and_box_routing(
 }
 
 fn append_workspace_and_workflow_routing(prompt: &mut String, tool_names: &[String]) {
-    if has_tool(tool_names, "code_map") {
+    if has_tool(tool_names, "code_intel") || has_tool(tool_names, "code_map") {
         prompt.push_str(
-            "- Prefer `code_map` FIRST before repeated `grep` or whole-file `read` calls:\n  \
+            "- Prefer `code_intel` FIRST before repeated `grep`, `shell` pipes, or whole-file `read` calls:\n  \
+               - **Unsure / Git**: use `recommend(query=\"what you need\")` to pick the optimal operation, and `git(query=\"status\"|\"log[:N]\"|\"diff[:ref]\"|\"show:<rev>\")` for read-only git inspection without shell pipe denials.\n  \
                - **Orient & Plan**: use `pack_task` (`adaptive=true`/`with_graph=true`/`sections=true`, or `partitions=2..16` for parallel multi-agent slices), `recall` for Markdown/docs/memory search, `overview` (`report` | `tree` | `external_surface` | `mermaid` | `lint` | `doctor` | `notes`), `communities`, `map` (`rank_by`: `centrality` | `authority` | `churn` | `churn_decay` | `coupling` | `risk`), `owners`, `plan_lanes` (predict worker conflicts / `merge:<ref1>..<ref2>`), and `exemplar` BEFORE writing new abstractions so new code matches repo style.\n  \
                - **Locate & Pattern-Search**: use `symbol` / `whereis` to find definitions + edges + edit handles (`sym#...` / `@FILE:LINE`), `pattern` for structural `$X` patterns / `grep:` + `and` + `not` + `grep_in=code|any` / `match:` S-exprs / `regex:`, `expand(compress=true)` to read exact bodies without loading whole files, `references`, `impact`, `safe_delete` before removing symbols, `exercises` to map tests -> target symbols, `connect` / `path_between`, `trace`, and `batch` (up to 16 mixed lookups).\n  \
                - **Deep & Pre-Stop Checks**: use `lego` (trait/interface impls), `slice` (`var` + `flow: back|fwd|both`), `layout` (`<SYM>` | `affinity[:SYM]`), `cochange`, `mentions` + `doc_drift`, `flags`, `stray`, `pr_context`, `affected` / `awareness`, `quality` (`delta` | `baseline` | `dead_code` | `clones` | `hotspots` | `deps` | `seams`), and `verify` (`claim` | `test_gate[:csv]` | `edit_check:SYM`). Pass `precision: \"scip\" | \"lsp\" | \"hybrid\"` when compiler-exact typing is needed.\n",

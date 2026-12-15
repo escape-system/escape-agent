@@ -108,7 +108,7 @@ pub(crate) struct McpOptions {
     /// Workspace root directory to serve (defaults to current working directory).
     #[arg(short = 'C', long)]
     pub(crate) directory: Option<PathBuf>,
-    /// Expose read-only workspace inspection tools only (`read`, `glob`, `grep`, `code_map`).
+    /// Expose read-only workspace inspection tools only (`read`, `glob`, `grep`, `code_intel`).
     #[arg(long)]
     pub(crate) read_only: bool,
     /// Disable direct workspace tools (`read`, `edit`, `shell`, ...) and expose runtime orchestration tools only.

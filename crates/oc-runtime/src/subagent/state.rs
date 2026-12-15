@@ -35,7 +35,7 @@ pub(crate) struct SubagentState {
     pub(super) writes: std::collections::HashMap<String, WriteBudget>,
     pub(super) digests: DigestCache,
     pub(super) digest_rate: std::collections::HashMap<String, VecDeque<i64>>,
-    pub(super) active_watchers: HashMap<(String, String), (u64, String)>,
+    pub(crate) active_watchers: HashMap<(String, String), (u64, String)>,
     pub(super) next_watcher_id: u64,
     pub(super) seen_queue_inbox_ids: std::collections::HashMap<String, HashSet<String>>,
     pub(super) warm_callers: std::collections::HashMap<String, WarmCallerSlot>,

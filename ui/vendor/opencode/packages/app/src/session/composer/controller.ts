@@ -5,6 +5,7 @@ import { setCursorPosition } from "@/composer/editor/dom"
 import { promptLength } from "@/composer/prompt-parts"
 import { createComposerModel } from "@/composer/model"
 import { useSettings } from "@/settings/model"
+import { useData } from "@/runtime/server/current"
 import { createActiveComposerAdapter } from "./adapter"
 import { createSessionQueue } from "./queue"
 import { createSessionComposerRegionController } from "./session-composer-region-controller"
@@ -16,6 +17,7 @@ export function createSessionComposerController(input: {
   dock: Parameters<typeof createSessionComposerRegionController>[0]
 }) {
   const settings = useSettings()
+  const data = useData()
   const dialog = useDialog()
   const region = createSessionComposerRegionController(input.dock)
   let editor: HTMLDivElement | undefined
@@ -37,7 +39,8 @@ export function createSessionComposerController(input: {
   const queue = createSessionQueue({
     sessionID: input.sessionID,
     draft: adapter.state,
-    working: adapter.working,
+    // Steer immediately wakes an idle root even while child delegates keep running in the tree.
+    working: () => data.session.status(input.sessionID) === "running",
     behavior: settings.general.followUpBehavior,
     background,
     restoreFocus: (cursor) => {

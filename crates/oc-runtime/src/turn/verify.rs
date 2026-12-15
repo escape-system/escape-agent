@@ -235,13 +235,20 @@ fn skip_env_assignments(tokens: &[String], mut idx: usize) -> usize {
     idx
 }
 
-pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ShellSegment {
+    pub(super) text: String,
+    pub(super) piped_from_prev: bool,
+}
+
+pub(super) fn split_shell_pipeline_segments(command: &str) -> Vec<ShellSegment> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let mut chars = command.chars().peekable();
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    let mut piped_from_prev = false;
 
     while let Some(ch) = chars.next() {
         if escaped {
@@ -268,7 +275,11 @@ pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
             if ch == '#' && (current.is_empty() || current.ends_with(char::is_whitespace)) {
                 for next in chars.by_ref() {
                     if next == '\n' {
-                        segments.push(std::mem::take(&mut current));
+                        segments.push(ShellSegment {
+                            text: std::mem::take(&mut current),
+                            piped_from_prev,
+                        });
+                        piped_from_prev = false;
                         break;
                     }
                 }
@@ -276,14 +287,34 @@ pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
             }
             match ch {
                 ';' | '\n' => {
-                    segments.push(std::mem::take(&mut current));
+                    segments.push(ShellSegment {
+                        text: std::mem::take(&mut current),
+                        piped_from_prev,
+                    });
+                    piped_from_prev = false;
                     continue;
                 }
-                '&' | '|' => {
-                    if chars.peek() == Some(&ch) {
+                '&' => {
+                    if chars.peek() == Some(&'&') {
                         let _ = chars.next();
                     }
-                    segments.push(std::mem::take(&mut current));
+                    segments.push(ShellSegment {
+                        text: std::mem::take(&mut current),
+                        piped_from_prev,
+                    });
+                    piped_from_prev = false;
+                    continue;
+                }
+                '|' => {
+                    let is_or = chars.peek() == Some(&'|');
+                    if is_or {
+                        let _ = chars.next();
+                    }
+                    segments.push(ShellSegment {
+                        text: std::mem::take(&mut current),
+                        piped_from_prev,
+                    });
+                    piped_from_prev = !is_or;
                     continue;
                 }
                 _ => {}
@@ -292,9 +323,69 @@ pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
         current.push(ch);
     }
     if !current.trim().is_empty() {
-        segments.push(current);
+        segments.push(ShellSegment {
+            text: current,
+            piped_from_prev,
+        });
     }
     segments
+}
+
+/// Returns true when a piped downstream segment only shapes/truncates stdin stream
+/// output (`head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`) without touching
+/// file operands or shell redirections.
+pub(super) fn is_piped_stream_shaper(segment: &str) -> bool {
+    if segment.contains('>')
+        || segment.contains('<')
+        || segment.contains("$(")
+        || segment.contains('`')
+    {
+        return false;
+    }
+    let tokens = tokenize_shell(segment);
+    let idx = strip_command_wrappers(&tokens);
+    let Some(cmd_token) = tokens.get(idx) else {
+        return false;
+    };
+    let raw_cmd = cmd_token.to_ascii_lowercase();
+    let cmd = Path::new(&raw_cmd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&raw_cmd);
+    if !matches!(cmd, "head" | "tail" | "wc" | "sort" | "uniq" | "cut" | "tr") {
+        return false;
+    }
+    let args = &tokens[idx + 1..];
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(
+            arg,
+            "-n" | "-c" | "-k" | "-t" | "-d" | "-f" | "-s" | "-l" | "-w"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        // `cut`/`tr` take delimiter/set strings rather than paths, whereas `head`/`tail`/`wc`/`sort`/`uniq`
+        // should never take positional file operands in an exempted stdin pipe filter.
+        if matches!(cmd, "tr" | "cut") && !arg.contains('/') && !Path::new(arg).exists() {
+            i += 1;
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
+    split_shell_pipeline_segments(command)
+        .into_iter()
+        .map(|s| s.text)
+        .collect()
 }
 
 pub(super) fn tokenize_shell(segment: &str) -> Vec<String> {

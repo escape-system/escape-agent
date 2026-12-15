@@ -228,6 +228,7 @@ pub(super) async fn admit(
     }
 
     let mut payload = Map::new();
+    let reopen_text = text.clone();
     payload.insert("text".to_owned(), Value::String(text));
     payload.extend(extra);
     let payload = Value::Object(payload);
@@ -261,6 +262,11 @@ pub(super) async fn admit(
             .await?
     };
 
+    if let Some(runtime) = state.runtime() {
+        runtime
+            .prepare_goal_for_user_prompt(session_id, &reopen_text)
+            .await;
+    }
     publish_enqueued(state, session_id, &id, &item).await?;
     notify(state, session_id).await?;
     Ok(item)
@@ -315,6 +321,9 @@ pub async fn synthetic(
             delivery,
         })
         .await?;
+    if let Some(runtime) = state.runtime() {
+        runtime.cancel_session_retry(&session_id).await;
+    }
     publish_enqueued(&state, &session_id, &id, &item).await?;
     notify(&state, &session_id).await?;
     Ok(Json(json!({ "data": item })))
