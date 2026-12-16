@@ -585,17 +585,6 @@ function MessageTimelineView(
             <TextShimmer text={workingLabel()} active />
           </div>
         </Show>
-        <Show when={live() && liveSpeed()}>
-          {(speed) => (
-            <span
-              data-slot="session-working-speed"
-              class="text-[12px] font-normal text-v2-text-text-faint tabular-nums"
-              title={speed().tooltip}
-            >
-              {speed().label}
-            </span>
-          )}
-        </Show>
         <Show when={live() && backgroundHintPresence.present()}>
           <div
             ref={setBackgroundHintRef}
@@ -609,6 +598,17 @@ function MessageTimelineView(
           >
             <BackgroundMoveHint onMove={props.background.move} />
           </div>
+        </Show>
+        <Show when={live() && liveSpeed()}>
+          {(speed) => (
+            <span
+              data-slot="session-working-speed"
+              class="ms-auto shrink-0 text-[12px] font-normal text-v2-text-text-faint tabular-nums"
+              title={speed().tooltip}
+            >
+              {speed().label}
+            </span>
+          )}
         </Show>
       </div>
     </div>
