@@ -8,17 +8,13 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderName;
-use axum::http::HeaderValue;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
-use futures_util::stream::BoxStream;
-use futures_util::{StreamExt, stream};
+use axum::response::Response;
+use futures_util::StreamExt;
+use futures_util::stream::{self, BoxStream};
 use oc_types::{ApiError, EventEnvelope};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +24,7 @@ use crate::AppState;
 use crate::data::events::from_stored;
 use crate::data::{query_error, require_store, session_not_found};
 use crate::error::ErrorResponse;
+use crate::sse::{self, Frame};
 
 /// `GET /api/session/:sid/log`
 #[derive(Debug, Default, Deserialize)]
@@ -93,9 +90,9 @@ pub async fn stream(
         }
     }
 
-    let mut frames: Vec<Result<Event, Infallible>> = envelopes
+    let mut frames: Vec<Frame> = envelopes
         .into_iter()
-        .map(|envelope| Ok(Event::default().data(envelope.to_sse_data())))
+        .map(|envelope| Ok(envelope.sse_frame().clone()))
         .collect();
 
     let marker = if cursor == 0 && after == 0 {
@@ -103,9 +100,9 @@ pub async fn stream(
     } else {
         json!({ "type": "log.synced", "aggregateID": session_id, "seq": cursor })
     };
-    frames.push(Ok(Event::default().data(marker.to_string())));
+    frames.push(Ok(sse::data_frame(&marker)));
 
-    let live: BoxStream<'static, Result<Event, Infallible>> = if follow {
+    let live: BoxStream<'static, Frame> = if follow {
         let cursor = Arc::new(AtomicI64::new(cursor));
         let filter_session = session_id.clone();
         Box::pin(BroadcastStream::new(receiver).filter_map(move |item| {
@@ -121,31 +118,12 @@ pub async fn stream(
                     return None;
                 }
                 cursor.store(durable.seq, Ordering::Relaxed);
-                Some(Ok(Event::default().data(event.to_sse_data())))
+                Some(Ok::<Bytes, Infallible>(event.sse_frame().clone()))
             }
         }))
     } else {
         Box::pin(stream::empty())
     };
 
-    let mut response = Sse::new(stream::iter(frames).chain(live))
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("heartbeat"),
-        )
-        .into_response();
-
-    let headers = response.headers_mut();
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
-    );
-    headers.insert(
-        HeaderName::from_static("x-accel-buffering"),
-        HeaderValue::from_static("no"),
-    );
-    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    Ok(response)
+    Ok(sse::response(stream::iter(frames).chain(live)))
 }

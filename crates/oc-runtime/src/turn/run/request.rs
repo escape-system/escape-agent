@@ -74,10 +74,9 @@ impl Runtime {
         let step_number = state.step_number;
         let cap = state.cap;
         let final_call = step_number >= cap;
-        // `base` is the request's pure function of the durable rows; every
-        // splice below is model-visible but not recomputable, so each one is
-        // recorded in `injections` and published with the request envelope.
-        let base = state.context.clone();
+        // `state.context` is the request's pure function of the durable rows;
+        // every splice below is model-visible but not recomputable, so each one
+        // is recorded in `injections` and published with the request envelope.
         let mut injected: Vec<RequestInjection> = Vec::new();
         let mut messages = state.context.clone();
         if let Some(supplement) = &turn.epoch_supplement {
@@ -154,7 +153,7 @@ impl Runtime {
         }
         let envelope = RequestEnvelopeSeed::new(
             u32::try_from(step_number).unwrap_or(u32::MAX),
-            &base,
+            &state.context,
             injected,
         );
         Ok(StepRequest {

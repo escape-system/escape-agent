@@ -178,20 +178,20 @@ async fn publish_inbox_enqueued(
     else {
         return;
     };
-    let envelope = EventEnvelope {
+    let envelope = EventEnvelope::from_parts(
         id,
-        created: Some(created),
-        kind: SessionInboxEnqueued::TYPE.to_owned(),
-        metadata: None,
-        location: Some(EventLocation {
+        Some(created),
+        SessionInboxEnqueued::TYPE.to_owned(),
+        None,
+        Some(EventLocation {
             directory: dir.to_owned(),
         }),
         data,
-        durable: Some(Durable {
+        Some(Durable {
             aggregate_id: session_id.to_owned(),
             seq,
             version: SessionInboxEnqueued::VERSION,
         }),
-    };
+    );
     let _ = bus.send(Arc::new(envelope));
 }

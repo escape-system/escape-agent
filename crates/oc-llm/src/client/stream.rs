@@ -46,13 +46,14 @@ pub(super) fn into_llm_stream(state: StreamState) -> LlmStream {
                     state.finished = true;
                 }
                 Some(bytes) => {
-                    let events = state.parser.push(&bytes);
+                    let events = state.parser.push_reusing(&bytes);
                     for event in events {
-                        state.pending.extend(state.decoder.event(&event));
+                        state.pending.extend(state.decoder.event(event));
                     }
                     if state.decoder.is_finished() {
-                        for event in state.parser.finish() {
-                            state.pending.extend(state.decoder.event(&event));
+                        let events = state.parser.finish_reusing();
+                        for event in events {
+                            state.pending.extend(state.decoder.event(event));
                         }
                         state.pending.extend(state.decoder.finish());
                     }
@@ -64,8 +65,9 @@ pub(super) fn into_llm_stream(state: StreamState) -> LlmStream {
 
 impl StreamState {
     fn close(&mut self) {
-        for event in self.parser.finish() {
-            self.pending.extend(self.decoder.event(&event));
+        let events = self.parser.finish_reusing();
+        for event in events {
+            self.pending.extend(self.decoder.event(event));
         }
         if self.decoder.had_completion() {
             self.pending.extend(self.decoder.finish());

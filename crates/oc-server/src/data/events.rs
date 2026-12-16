@@ -50,19 +50,19 @@ pub async fn publish_durable(
         })
         .await?;
 
-    let envelope = EventEnvelope {
+    let envelope = EventEnvelope::from_parts(
         id,
-        created: Some(created),
-        kind: kind.to_owned(),
-        metadata: None,
-        location: Some(EventLocation { directory }),
+        Some(created),
+        kind.to_owned(),
+        None,
+        Some(EventLocation { directory }),
         data,
-        durable: Some(Durable {
+        Some(Durable {
             aggregate_id: aggregate.to_owned(),
             seq,
             version,
         }),
-    };
+    );
     state.publish(envelope);
     Ok(seq)
 }
@@ -70,19 +70,19 @@ pub async fn publish_durable(
 /// Rebuild the wire envelope for a persisted event.
 #[must_use]
 pub fn from_stored(event: StoredEvent, directory: &str) -> EventEnvelope {
-    EventEnvelope {
-        id: EventId::from_wire(event.id),
-        created: Some(event.created),
-        kind: event.kind,
-        metadata: None,
-        location: Some(EventLocation {
+    EventEnvelope::from_parts(
+        EventId::from_wire(event.id),
+        Some(event.created),
+        event.kind,
+        None,
+        Some(EventLocation {
             directory: directory.to_owned(),
         }),
-        data: event.data,
-        durable: Some(Durable {
+        event.data,
+        Some(Durable {
             aggregate_id: event.aggregate_id,
             seq: event.seq,
             version: event.version,
         }),
-    }
+    )
 }

@@ -52,7 +52,7 @@ impl Runtime {
             None
         };
         let step = match self
-            .stream_step(session, turn, &messages, final_call, cancel, envelope)
+            .stream_step(session, turn, messages, final_call, cancel, envelope)
             .await
         {
             Ok(step) => step,

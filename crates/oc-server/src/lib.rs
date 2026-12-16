@@ -12,6 +12,7 @@ pub mod pairing;
 pub mod permission;
 pub mod router;
 pub mod routes;
+pub mod sse;
 
 pub use router::{bind, catalog_from_config, router, serve};
 pub mod session_token;

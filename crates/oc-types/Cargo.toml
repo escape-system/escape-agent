@@ -9,6 +9,7 @@ authors.workspace = true
 description = "Wire types, IDs, events and errors for the opencode protocol"
 
 [dependencies]
+bytes.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true

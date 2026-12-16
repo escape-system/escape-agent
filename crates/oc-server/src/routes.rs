@@ -3,17 +3,13 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, RawQuery, Request, State};
-use axum::http::header::{
-    ACCEPT, ALLOW, CACHE_CONTROL, LOCATION, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
-};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::http::header::{ACCEPT, ALLOW, CACHE_CONTROL, LOCATION, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use oc_types::{ApiError, EventEnvelope, LocationRef, ServerInfo};
@@ -25,6 +21,7 @@ use crate::data::location;
 use crate::data::query_error;
 use crate::data::session::LocationQuery;
 use crate::error::{ErrorResponse, Respond};
+use crate::sse;
 
 /// `GET /api/info`
 pub async fn info(State(state): State<AppState>) -> Json<ServerInfo> {
@@ -132,7 +129,7 @@ pub async fn events(State(state): State<AppState>, RawQuery(query): RawQuery) ->
     let types = Arc::new(event_types(query.as_deref()));
 
     let first = futures_util::stream::once(async {
-        Ok::<Event, Infallible>(Event::default().data(EventEnvelope::connected().to_sse_data()))
+        Ok::<Bytes, Infallible>(EventEnvelope::connected().sse_frame().clone())
     });
     let live = BroadcastStream::new(receiver)
         // The queue overflowed and events were dropped: end this stream. The
@@ -148,32 +145,11 @@ pub async fn events(State(state): State<AppState>, RawQuery(query): RawQuery) ->
                 if !types.is_empty() && !types.contains(event.kind.as_str()) {
                     return None;
                 }
-                Some(Ok::<Event, Infallible>(
-                    Event::default().data(event.to_sse_data()),
-                ))
+                Some(Ok::<Bytes, Infallible>(event.sse_frame().clone()))
             }
         });
 
-    let stream = first.chain(live);
-    let mut response = Sse::new(stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("heartbeat"),
-        )
-        .into_response();
-
-    let headers = response.headers_mut();
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
-    );
-    headers.insert(
-        HeaderName::from_static("x-accel-buffering"),
-        HeaderValue::from_static("no"),
-    );
-    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    response
+    sse::response(first.chain(live))
 }
 
 /// Parse `?types=a&types=b,c` into the filter set (empty means "all").

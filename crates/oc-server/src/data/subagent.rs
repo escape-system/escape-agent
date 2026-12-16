@@ -170,13 +170,13 @@ pub async fn message(
         .await?;
     let item = row.to_wire();
     publish_enqueued(&state, &session_id, &id, &item).await?;
-    state.publish(EventEnvelope {
-        id: EventId::new(),
-        created: Some(now_millis()),
-        kind: "subagent.peer.message".to_owned(),
-        metadata: None,
-        location: Some(EventLocation { directory }),
-        data: json!({
+    state.publish(EventEnvelope::from_parts(
+        EventId::new(),
+        Some(now_millis()),
+        "subagent.peer.message",
+        None,
+        Some(EventLocation { directory }),
+        json!({
             "sessionID": &session_id,
             "from": "user",
             "agent": "user",
@@ -185,8 +185,8 @@ pub async fn message(
             "requestReply": false,
             "messageID": &id,
         }),
-        durable: None,
-    });
+        None,
+    ));
     notify(&state, &session_id).await?;
     Ok(Json(json!({ "data": item })))
 }

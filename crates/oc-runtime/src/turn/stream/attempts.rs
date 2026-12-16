@@ -21,7 +21,7 @@ impl Runtime {
         &self,
         session: &str,
         turn: &ResolvedTurn,
-        messages: &[LlmMessage],
+        messages: Vec<LlmMessage>,
         final_call: bool,
         cancel: &Arc<CancelToken>,
         envelope: RequestEnvelopeSeed,
@@ -141,7 +141,7 @@ impl Runtime {
         session: &str,
         model: &oc_llm::ResolvedModel,
         model_ref: &ModelRef,
-        messages: &[LlmMessage],
+        messages: Vec<LlmMessage>,
         final_call: bool,
     ) -> LlmRequest {
         let merged = self.inner.config.config.merged();
@@ -167,7 +167,7 @@ impl Runtime {
         LlmRequest {
             model: model.clone(),
             system: turn.system.clone(),
-            messages: messages.to_vec(),
+            messages,
             tools: turn.tools.clone(),
             options: LlmOptions {
                 api_key: None,
@@ -192,7 +192,7 @@ impl Runtime {
         turn: &ResolvedTurn,
         model: &oc_llm::ResolvedModel,
         model_ref: &ModelRef,
-        messages: &[LlmMessage],
+        messages: Vec<LlmMessage>,
         final_call: bool,
         cancel: &Arc<CancelToken>,
         reuse: &mut Option<AssistantState>,

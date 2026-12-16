@@ -1,5 +1,8 @@
 use oc_llm::{ContentPart, LlmMessage, Role};
-use oc_types::message::{AssistantPart, PromptFileAttachment, ToolContent, ToolState, UserMessage};
+use oc_types::message::{
+    AssistantPart, PromptFileAttachment, ToolContent, ToolPart, ToolState, UserMessage,
+};
+use serde::Deserialize;
 use serde_json::Value;
 
 /// Convert stored wire messages into provider messages.
@@ -97,13 +100,14 @@ fn peer_text(message: &Value) -> Option<String> {
     if text.is_empty() {
         return None;
     }
+    let metadata = message.get("metadata");
     let field = |key: &str| {
         message
             .get(key)
             .and_then(Value::as_str)
             .or_else(|| {
-                message
-                    .pointer(&format!("/metadata/{key}"))
+                metadata
+                    .and_then(|meta| meta.get(key))
                     .and_then(Value::as_str)
             })
             .unwrap_or("?")
@@ -111,7 +115,11 @@ fn peer_text(message: &Value) -> Option<String> {
     let kind = message
         .get("kind")
         .and_then(Value::as_str)
-        .or_else(|| message.pointer("/metadata/kind").and_then(Value::as_str))
+        .or_else(|| {
+            metadata
+                .and_then(|meta| meta.get("kind"))
+                .and_then(Value::as_str)
+        })
         .unwrap_or("note");
     Some(format!(
         "<peer from=\"{}\" agent=\"{}\" kind=\"{kind}\">{text}</peer>",
@@ -122,13 +130,13 @@ fn peer_text(message: &Value) -> Option<String> {
 
 fn user_parts(message: &Value) -> Vec<ContentPart> {
     let mut parts: Vec<ContentPart> = Vec::new();
-    if let Ok(user) = serde_json::from_value::<UserMessage>(message.clone()) {
+    if let Ok(user) = UserMessage::deserialize(message) {
         if !user.text.is_empty() {
             parts.push(ContentPart::text(user.text));
         }
         if let Some(files) = user.files {
             for file in files {
-                parts.extend(attachment_parts(&file));
+                parts.extend(attachment_parts(file));
             }
         }
     } else if let Some(text) = message.get("text").and_then(Value::as_str)
@@ -142,24 +150,31 @@ fn user_parts(message: &Value) -> Vec<ContentPart> {
     parts
 }
 
-fn attachment_parts(file: &PromptFileAttachment) -> Vec<ContentPart> {
-    let data = strip_data_url(&file.data);
-    if let Some(image_mime) = oc_llm::resolve_image_mime(&file.mime, &data, file.name.as_deref()) {
+fn attachment_parts(file: PromptFileAttachment) -> Vec<ContentPart> {
+    let PromptFileAttachment {
+        data, mime, name, ..
+    } = file;
+    let data = strip_data_url_owned(data);
+    if let Some(image_mime) = oc_llm::resolve_image_mime(&mime, &data, name.as_deref()) {
         return vec![ContentPart::image(image_mime, data)];
     }
-    if oc_llm::clean_mime(&file.mime) == "application/pdf" {
-        return vec![ContentPart::document(
-            "application/pdf",
-            data,
-            file.name.clone(),
-        )];
+    if oc_llm::clean_mime(&mime) == "application/pdf" {
+        return vec![ContentPart::document("application/pdf", data, name)];
     }
-    let name = file.name.as_deref().unwrap_or("attachment");
+    let name = name.as_deref().unwrap_or("attachment");
     vec![ContentPart::text(format!(
-        "[attached file: {name} ({}), {} bytes]",
-        file.mime,
+        "[attached file: {name} ({mime}), {} bytes]",
         data.len()
     ))]
+}
+
+fn strip_data_url_owned(mut data: String) -> String {
+    if data.starts_with("data:")
+        && let Some(index) = data.find(',')
+    {
+        data.drain(..=index);
+    }
+    data
 }
 
 fn strip_data_url(data: &str) -> String {
@@ -172,11 +187,10 @@ fn strip_data_url(data: &str) -> String {
 }
 
 fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
-    let Some(content) = message.get("content").and_then(Value::as_array) else {
+    let Some(content) = message.get("content") else {
         return;
     };
-    let Ok(parts) = serde_json::from_value::<Vec<AssistantPart>>(Value::Array(content.clone()))
-    else {
+    let Ok(parts) = Vec::<AssistantPart>::deserialize(content) else {
         return;
     };
     let mut calls: Vec<ContentPart> = Vec::new();
@@ -194,59 +208,59 @@ fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
             // providers expect their own `reasoning_content` back, and dropping
             // it makes multi-turn tool loops lose the model's train of thought.
             AssistantPart::Reasoning(part) => reasoning.push_str(&part.text),
-            AssistantPart::Tool(tool) => match &tool.state {
-                ToolState::Completed { input, content, .. } => {
-                    calls.push(ContentPart::tool_call(
-                        tool.id.clone(),
-                        tool.name.clone(),
-                        Value::Object(input.clone()),
-                    ));
-                    results.push(LlmMessage::tool_result(
-                        tool.id.clone(),
-                        Some(tool.name.clone()),
-                        join_content(content),
-                        false,
-                    ));
-                    attachments.extend(tool_attachment_parts(content));
+            AssistantPart::Tool(tool) => {
+                let ToolPart {
+                    id, name, state, ..
+                } = *tool;
+                match state {
+                    ToolState::Completed { input, content, .. } => {
+                        calls.push(ContentPart::tool_call(
+                            id.clone(),
+                            name.clone(),
+                            Value::Object(input),
+                        ));
+                        results.push(LlmMessage::tool_result(
+                            id,
+                            Some(name),
+                            join_content(&content),
+                            false,
+                        ));
+                        attachments.extend(tool_attachment_parts(&content));
+                    }
+                    ToolState::Error {
+                        input,
+                        error,
+                        content,
+                        ..
+                    } => {
+                        calls.push(ContentPart::tool_call(
+                            id.clone(),
+                            name.clone(),
+                            Value::Object(input),
+                        ));
+                        let text = content
+                            .as_deref()
+                            .map(join_content)
+                            .filter(|text| !text.is_empty())
+                            .unwrap_or(error.message);
+                        results.push(LlmMessage::tool_result(id, Some(name), text, true));
+                    }
+                    ToolState::Running { input, .. } => {
+                        calls.push(ContentPart::tool_call(
+                            id.clone(),
+                            name.clone(),
+                            Value::Object(input),
+                        ));
+                        results.push(LlmMessage::tool_result(
+                            id,
+                            Some(name),
+                            "Tool execution is still running.",
+                            false,
+                        ));
+                    }
+                    ToolState::Streaming { .. } => {}
                 }
-                ToolState::Error {
-                    input,
-                    error,
-                    content,
-                    ..
-                } => {
-                    calls.push(ContentPart::tool_call(
-                        tool.id.clone(),
-                        tool.name.clone(),
-                        Value::Object(input.clone()),
-                    ));
-                    let text = content
-                        .as_ref()
-                        .map(|content| join_content(content))
-                        .filter(|text| !text.is_empty())
-                        .unwrap_or_else(|| error.message.clone());
-                    results.push(LlmMessage::tool_result(
-                        tool.id.clone(),
-                        Some(tool.name.clone()),
-                        text,
-                        true,
-                    ));
-                }
-                ToolState::Running { input, .. } => {
-                    calls.push(ContentPart::tool_call(
-                        tool.id.clone(),
-                        tool.name.clone(),
-                        Value::Object(input.clone()),
-                    ));
-                    results.push(LlmMessage::tool_result(
-                        tool.id.clone(),
-                        Some(tool.name.clone()),
-                        "Tool execution is still running.",
-                        false,
-                    ));
-                }
-                ToolState::Streaming { .. } => {}
-            },
+            }
         }
     }
     if !calls.is_empty() {
@@ -259,28 +273,39 @@ fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
 }
 
 fn join_content(content: &[ToolContent]) -> String {
-    content
-        .iter()
-        .map(|part| match part {
-            ToolContent::Text { text } => text.clone(),
+    let mut out = String::new();
+    for (index, part) in content.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        match part {
+            ToolContent::Text { text } => out.push_str(text),
             ToolContent::File { uri, mime, name } => {
-                format_tool_file_summary(uri, mime, name.as_deref())
+                push_tool_file_summary(&mut out, uri, mime, name.as_deref());
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        }
+    }
+    out
 }
 
-fn format_tool_file_summary(uri: &str, mime: &str, name: Option<&str>) -> String {
+fn push_tool_file_summary(out: &mut String, uri: &str, mime: &str, name: Option<&str>) {
+    use std::fmt::Write as _;
+
     if uri.starts_with("data:") {
-        let payload = strip_data_url(uri);
-        let approx_bytes = payload.len() * 3 / 4;
+        let payload_len = uri
+            .split_once(',')
+            .map_or(uri.len(), |(_, rest)| rest.len());
+        let approx_bytes = payload_len * 3 / 4;
         match name.filter(|name| !name.is_empty()) {
-            Some(name) => format!("[file {mime} ({name}): {approx_bytes} bytes]"),
-            None => format!("[file {mime}: {approx_bytes} bytes]"),
+            Some(name) => {
+                let _ = write!(out, "[file {mime} ({name}): {approx_bytes} bytes]");
+            }
+            None => {
+                let _ = write!(out, "[file {mime}: {approx_bytes} bytes]");
+            }
         }
     } else {
-        format!("[file {mime}: {uri}]")
+        let _ = write!(out, "[file {mime}: {uri}]");
     }
 }
 
@@ -466,5 +491,72 @@ mod tests {
         assert_eq!(llm[1].reasoning, None);
         assert_eq!(llm[2].role, Role::Assistant);
         assert_eq!(llm[2].reasoning, None);
+    }
+
+    #[test]
+    fn error_tool_state_joins_content_or_falls_back_to_error_message() {
+        let messages = vec![json!({
+            "type": "assistant",
+            "id": "msg_err",
+            "content": [
+                {
+                    "type": "tool",
+                    "id": "call_err1",
+                    "name": "shell",
+                    "time": { "created": 1 },
+                    "state": {
+                        "status": "error",
+                        "input": {"command": "bad"},
+                        "error": {"type": "ToolError", "message": "fallback"},
+                        "content": [
+                            {"type": "text", "text": "line1"},
+                            {"type": "text", "text": "line2"}
+                        ]
+                    }
+                },
+                {
+                    "type": "tool",
+                    "id": "call_err2",
+                    "name": "read",
+                    "time": { "created": 2 },
+                    "state": {
+                        "status": "error",
+                        "input": {"path": "missing"},
+                        "error": {"type": "ToolError", "message": "fallback-msg"}
+                    }
+                }
+            ]
+        })];
+        let llm = messages_from_store(&messages);
+        assert_eq!(llm.len(), 3);
+        let ContentPart::ToolCall { id, input, .. } = &llm[0].content[0] else {
+            panic!("expected tool call");
+        };
+        assert_eq!(id, "call_err1");
+        assert_eq!(input["command"], "bad");
+        let ContentPart::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+            ..
+        } = &llm[1].content[0]
+        else {
+            panic!("expected tool result");
+        };
+        assert_eq!(tool_call_id, "call_err1");
+        assert_eq!(content, "line1\nline2");
+        assert!(*is_error);
+        let ContentPart::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+            ..
+        } = &llm[2].content[0]
+        else {
+            panic!("expected tool result");
+        };
+        assert_eq!(tool_call_id, "call_err2");
+        assert_eq!(content, "fallback-msg");
+        assert!(*is_error);
     }
 }
