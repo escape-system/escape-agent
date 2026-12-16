@@ -5,6 +5,7 @@ import {
   formatTokensPerSecond,
   requestTokenSpeed,
   rollingTokenSpeed,
+  summarizeRequestSpeeds,
   turnTokenSpeed,
 } from "./token-speed"
 
@@ -87,6 +88,30 @@ test("live rolling rate uses delta samples only and stops when deltas go idle", 
 
   expect(rollingTokenSpeed(samples, 1_200)).toBeUndefined()
   expect(rollingTokenSpeed(samples, 3_000)).toBeUndefined()
+})
+
+test("summarizes weighted average, last request, TTFT and tool time", () => {
+  const first = makeAssistant({
+    id: "msg_1",
+    time: { created: 1_000, streamed: 1_500, streamEnded: 3_500, completed: 8_500 }, // 2s decode, 0.5s ttft, 5s tool
+    tokens: { input: 100, output: 80, reasoning: 20, cache: { read: 0, write: 0 } },
+  })
+  const last = makeAssistant({
+    id: "msg_2",
+    time: { created: 10_000, streamed: 10_400, streamEnded: 12_400, completed: 12_900 }, // 2s decode, 0.4s ttft
+    tokens: { input: 100, output: 120, reasoning: 30, cache: { read: 0, write: 0 } },
+  })
+  const summary = summarizeRequestSpeeds([first, last])
+  expect(summary).toBeDefined()
+  expect(summary!.averageRate).toBeCloseTo(250 / 4, 5)
+  expect(summary!.requests).toBe(2)
+  expect(summary!.tokens).toBe(250)
+  expect(summary!.decodeMs).toBe(4_000)
+  expect(summary!.avgTtftMs).toBe(450)
+  expect(summary!.avgToolMs).toBe(2_750)
+  expect(summary!.last.rate).toBeCloseTo(75, 5)
+  expect(summary!.lastToolMs).toBe(500)
+  expect(summarizeRequestSpeeds([makeAssistant()])).toBeUndefined()
 })
 
 test("formats compact decimals below 100 and whole integers from 100 upward", () => {

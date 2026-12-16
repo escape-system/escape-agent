@@ -10,6 +10,7 @@ import {
   Show,
   Suspense,
   lazy,
+  type Accessor,
   type JSX,
 } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -30,6 +31,7 @@ import { ProgressCircle } from "@opencode/ui/progress-circle"
 import type { Upload } from "../attachments/uploads"
 import { CommentCard, commentCardTarget, quoteTooltip } from "@opencode/session-ui/comment-card"
 import { typeLabel } from "@opencode/session-ui/message-file"
+import { formatTokensPerSecond, type RequestSpeedSummary } from "@opencode/session-ui/token-speed"
 import { getFilename } from "@opencode/util/path"
 import { Skill } from "@opencode/schema/skill"
 import type {
@@ -77,6 +79,7 @@ export type ComposerEditorProps = {
   class?: string
   modelControl?: JSX.Element
   modelControlsVisible?: boolean
+  tps?: Accessor<RequestSpeedSummary | undefined>
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -448,6 +451,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                       />
                     </Show>
                   )}
+                </Show>
+                <Show when={props.tps} keyed>
+                  {(tps) => <ComposerTpsControl summary={tps} />}
                 </Show>
               </Show>
             </div>
@@ -1098,6 +1104,181 @@ function ComposerEditorConfiguredSelect(props: {
       }
       onSelect={props.control.onSelect}
     />
+  )
+}
+
+function ComposerTpsControl(props: { summary: Accessor<RequestSpeedSummary | undefined> }) {
+  const i18n = useI18n()
+  const mobile = createMediaQuery("(max-width: 767px)")
+  const [store, setStore] = createStore({ open: false, loaded: false })
+  const focus = pointerFocusReturn()
+  let trigger: HTMLButtonElement | undefined
+
+  const setOpen = (open: boolean) => {
+    setStore("open", open)
+    if (open) setStore("loaded", true)
+  }
+
+  const label = () => {
+    const summary = props.summary()
+    if (!summary) return i18n.t("ui.composer.tps.emptyShort")
+    return i18n.t("ui.message.tokensPerSecond", {
+      rate: formatTokensPerSecond(summary.averageRate, i18n.locale()),
+    })
+  }
+
+  const content = () => (
+    <>
+      <span class="hidden text-v2-text-text-faint sm:inline">{i18n.t("ui.composer.tps.short")}</span>
+      <span class="tabular-nums">{label()}</span>
+      <span class="-me-1 flex shrink-0">
+        <Icon name="chevron-down" />
+      </span>
+    </>
+  )
+
+  const details = () => <ComposerTpsDetails summary={props.summary} />
+  const aria = () => i18n.t("ui.composer.tps.label")
+
+  return (
+    <Show
+      when={mobile()}
+      fallback={
+        <Menu gutter={6} modal={false} placement="top-end">
+          <Menu.Trigger
+            {...focus.trigger}
+            as={Button}
+            type="button"
+            data-action="composer-tps"
+            variant="ghost-muted"
+            size="normal"
+            style={{ height: "28px" }}
+            class="min-w-[84px] shrink-0 justify-center tabular-nums !font-[440] sm:min-w-[108px]"
+            aria-label={aria()}
+          >
+            {content()}
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Content onCloseAutoFocus={focus.onCloseAutoFocus} class="!p-0">
+              {details()}
+            </Menu.Content>
+          </Menu.Portal>
+        </Menu>
+      }
+    >
+      <Button
+        ref={(element: HTMLButtonElement) => {
+          trigger = element
+        }}
+        type="button"
+        data-action="composer-tps"
+        variant="ghost-muted"
+        size="normal"
+        style={{ height: "28px" }}
+        class="min-w-[84px] shrink-0 justify-center tabular-nums !font-[440] sm:min-w-[108px]"
+        aria-label={aria()}
+        aria-haspopup="dialog"
+        aria-expanded={store.open}
+        onClick={() => setOpen(true)}
+      >
+        {content()}
+      </Button>
+      <Show when={store.loaded}>
+        <Suspense>
+          <MobilePanelDrawer
+            hideHeader
+            title={i18n.t("ui.composer.tps.title")}
+            open={store.open}
+            onOpenChange={setOpen}
+            returnFocus={() => trigger}
+          >
+            <div class="overflow-hidden rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-02">
+              {details()}
+            </div>
+          </MobilePanelDrawer>
+        </Suspense>
+      </Show>
+    </Show>
+  )
+}
+
+function ComposerTpsDetails(props: { summary: Accessor<RequestSpeedSummary | undefined> }) {
+  const i18n = useI18n()
+  const summary = () => props.summary()
+  const numbers = createMemo(() => new Intl.NumberFormat(i18n.locale()))
+  const rate = (value: number | undefined) =>
+    value === undefined
+      ? "—"
+      : i18n.t("ui.message.tokensPerSecond", {
+          rate: formatTokensPerSecond(value, i18n.locale()),
+        })
+  const duration = (value: number | undefined) => {
+    if (value === undefined) return "—"
+    const seconds = value / 1000
+    return i18n.t("ui.message.duration.seconds", {
+      count: seconds < 10 ? seconds.toFixed(2) : seconds.toFixed(1),
+    })
+  }
+  const pair = (average: number | undefined, last: number | undefined) =>
+    average === undefined && last === undefined
+      ? "—"
+      : i18n.t("ui.composer.tps.pair", { avg: duration(average), last: duration(last) })
+  const current = () => {
+    const value = summary()
+    if (!value) return undefined
+    return {
+      averageRate: value.averageRate,
+      lastRate: value.last.rate,
+      ttft: pair(value.avgTtftMs, value.last.ttftMs),
+      decode: pair(value.decodeMs / value.requests, value.last.durationMs),
+      tool: pair(value.avgToolMs, value.lastToolMs),
+      wall: pair(value.avgWallMs, value.lastWallMs),
+      tokens: numbers().format(value.tokens),
+      requests: numbers().format(value.requests),
+    }
+  }
+
+  return (
+    <div data-slot="composer-tps-details" class="flex w-[min(272px,calc(100vw-32px))] flex-col gap-1.5 p-3 text-12-regular">
+      <Show when={current()} fallback={<span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.none")}</span>}>
+        {(value) => (
+          <>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.average")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{rate(value().averageRate)}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.last")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{rate(value().lastRate)}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.ttft")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().ttft}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.decode")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().decode}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.tool")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().tool}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.wall")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().wall}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.tokens")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().tokens}</span>
+            </div>
+            <div class="flex items-baseline justify-between gap-4">
+              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.requests")}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().requests}</span>
+            </div>
+          </>
+        )}
+      </Show>
+    </div>
   )
 }
 

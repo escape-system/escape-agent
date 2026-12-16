@@ -17,6 +17,24 @@ export type TurnTokenSpeed = {
   requests?: number
 }
 
+export type RequestSpeedSummary = {
+  /** Weighted average decode rate across completed model requests. */
+  averageRate: number
+  requests: number
+  tokens: number
+  decodeMs: number
+  ttftMs?: number
+  avgTtftMs?: number
+  toolMs?: number
+  avgToolMs?: number
+  wallMs?: number
+  avgWallMs?: number
+  /** Most recent completed request's true decode speed. */
+  last: TurnTokenSpeed
+  lastToolMs?: number
+  lastWallMs?: number
+}
+
 export type StreamDeltaSample = {
   /** Event creation timestamp (epoch ms). */
   at: number
@@ -152,6 +170,64 @@ export function turnTokenSpeed(
     durationMs: totalDecodeMs,
     ...(ttftKnown ? { ttftMs: totalTtftMs } : {}),
     requests,
+  }
+}
+
+/** Advanced per-session TPS stats over completed model requests. */
+export function summarizeRequestSpeeds(
+  messages: readonly SessionMessageAssistant[],
+): RequestSpeedSummary | undefined {
+  let requests = 0
+  let tokens = 0
+  let decodeMs = 0
+  let ttftTotal = 0
+  let ttftCount = 0
+  let toolTotal = 0
+  let toolCount = 0
+  let wallTotal = 0
+  let wallCount = 0
+  let last: TurnTokenSpeed | undefined
+  let lastToolMs: number | undefined
+  let lastWallMs: number | undefined
+
+  for (const message of messages) {
+    const speed = requestTokenSpeed(message)
+    if (!speed) continue
+    const timing = assistantDecodeTiming(message)
+    requests += 1
+    tokens += speed.tokens
+    decodeMs += speed.durationMs
+    if (timing?.ttftMs !== undefined) {
+      ttftTotal += timing.ttftMs
+      ttftCount += 1
+    }
+    if (timing?.toolMs !== undefined) {
+      toolTotal += timing.toolMs
+      toolCount += 1
+    }
+    if (timing?.wallMs !== undefined) {
+      wallTotal += timing.wallMs
+      wallCount += 1
+    }
+    last = speed
+    lastToolMs = timing?.toolMs
+    lastWallMs = timing?.wallMs
+  }
+
+  if (!last || requests === 0 || tokens <= 0 || decodeMs <= 0) return undefined
+  const averageRate = tokens / (decodeMs / 1000)
+  if (!Number.isFinite(averageRate) || averageRate <= 0) return undefined
+  return {
+    averageRate,
+    requests,
+    tokens,
+    decodeMs,
+    ...(ttftCount > 0 ? { ttftMs: ttftTotal, avgTtftMs: ttftTotal / ttftCount } : {}),
+    ...(toolCount > 0 ? { toolMs: toolTotal, avgToolMs: toolTotal / toolCount } : {}),
+    ...(wallCount > 0 ? { wallMs: wallTotal, avgWallMs: wallTotal / wallCount } : {}),
+    last,
+    ...(lastToolMs !== undefined ? { lastToolMs } : {}),
+    ...(lastWallMs !== undefined ? { lastWallMs } : {}),
   }
 }
 

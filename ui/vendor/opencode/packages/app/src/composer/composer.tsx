@@ -16,6 +16,7 @@ import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
+import type { RequestSpeedSummary } from "@opencode/session-ui/token-speed"
 
 export function Composer(props: {
   class?: string
@@ -23,6 +24,7 @@ export function Composer(props: {
   borderUnderlay?: boolean
   readOnly?: boolean
   suggestionBoundary?: () => HTMLElement | undefined
+  tps?: () => RequestSpeedSummary | undefined
 }) {
   const dialog = useDialog()
   const command = useCommand()
@@ -80,6 +82,7 @@ export function Composer(props: {
         readOnly={props.readOnly}
         class={props.class}
         modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
+        tps={props.tps ?? props.model.tps}
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}

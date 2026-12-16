@@ -2,7 +2,7 @@ import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
-import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { createComponent, createEffect, createMemo, createSignal, on, onCleanup, type Accessor } from "solid-js"
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
 import { createComposerEditor, createComposerEditorState, type ComposerEditorModel } from "./editor/interaction"
@@ -31,9 +31,12 @@ import { createComposerHistory } from "./history/store"
 import { createComposerSubmit } from "./submit"
 import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
+import { summarizeRequestSpeeds, type RequestSpeedSummary } from "@opencode/session-ui/token-speed"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
+  /** Completed-request TPS summary for the active session, when this composer belongs to one. */
+  readonly tps?: Accessor<RequestSpeedSummary | undefined>
 }
 
 const sendFailedTitle = {
@@ -540,6 +543,15 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   })
 
   Object.defineProperty(controller, "model", { get: () => adapter.controls().model })
+  if (adapter.kind === "active-session") {
+    const sessionID = adapter.session().id
+    const tps = createMemo(() =>
+      summarizeRequestSpeeds(
+        data.session.message.list(sessionID).filter((message) => message.type === "assistant"),
+      ),
+    )
+    Object.defineProperty(controller, "tps", { get: () => tps })
+  }
 
   command.register("composer-editor", () => [
     {
