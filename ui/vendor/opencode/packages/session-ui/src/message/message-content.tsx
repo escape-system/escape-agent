@@ -52,7 +52,7 @@ import type {
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { agentLabel } from "./agent-label"
 import { relativeTime, useNow } from "./relative-time"
-import { formatTokensPerSecond, turnTokenSpeed } from "./token-speed"
+import { formatTokensPerSecond, requestTokenSpeed } from "./token-speed"
 import { attached, imageAttachmentPlaceholderStyle, typeLabel } from "../components/message-file"
 
 export async function writeClipboard(text: string): Promise<boolean> {
@@ -1347,18 +1347,38 @@ export function AssistantTextContent(props: {
   })
 
   const tokenSpeed = createMemo(() => {
-    if (!props.showCopy || props.message.time.completed === undefined) return undefined
-    const speed = turnTokenSpeed(props.turnMessages?.length ? props.turnMessages : [props.message])
+    if (!props.showCopy) return undefined
+    // TPS is per LLM request: true decode speed for this assistant message,
+    // never an aggregate dragged down by tool time or earlier turns.
+    const speed = requestTokenSpeed(props.message)
     if (!speed) return undefined
     const rate = formatTokensPerSecond(speed.rate, i18n.locale())
     const durationSec = (speed.durationMs / 1000).toFixed(1)
     const durLabel = i18n.t("ui.message.duration.seconds", { count: durationSec })
+    const ttftMs = speed.ttftMs
+    const ttftLabel =
+      ttftMs !== undefined
+        ? i18n.t("ui.message.duration.seconds", { count: (ttftMs / 1000).toFixed(2) })
+        : "—"
+    const totalMs =
+      props.turnDurationMs !== undefined && props.turnDurationMs !== null
+        ? props.turnDurationMs
+        : props.message.time.completed !== undefined
+          ? props.message.time.completed - props.message.time.created
+          : undefined
+    const totalLabel =
+      totalMs !== undefined && totalMs >= 0
+        ? i18n.t("ui.message.duration.seconds", { count: (totalMs / 1000).toFixed(1) })
+        : "—"
     const key = speed.exact ? "ui.message.tokensPerSecond" : "ui.message.tokensPerSecondApprox"
     return {
       label: i18n.t(key, { rate }),
       tooltip: i18n.t("ui.message.tokensSpeedTooltip", {
         tokens: numfmt().format(speed.tokens),
         duration: durLabel,
+        rate,
+        ttft: ttftLabel,
+        total: totalLabel,
       }),
     }
   })

@@ -15,7 +15,10 @@ export default {
   "duration.label": "TIME",
   "duration.tip": "Time from the prompt that started the latest turn until its response completed.",
   "tps.label": "TPS",
-  "tps.tip": "Output and reasoning tokens per second across the latest turn's model requests, excluding tool time.",
+  "tps.tip":
+    "True per-request decode speed: output and reasoning tokens per second over streamEnded - streamed. Excludes TTFT and tool time.",
+  "ttft.label": "TTFT",
+  "ttft.tip": "Time-to-first-token for the latest model request (streamed - created).",
   "nav.label": "NAV",
   "nav.tip":
     "Last completed route transition touching a session page, measured from router start until the first paint after it settles.",

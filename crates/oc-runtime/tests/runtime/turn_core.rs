@@ -33,6 +33,11 @@ async fn text_only_turn_persists_and_publishes() {
     assert_eq!(harness.sink.count("session.text.delta"), 1);
     assert!(harness.sink.has("session.text.ended"));
     assert!(harness.sink.has("session.usage.updated"));
+    assert_eq!(
+        harness.sink.count("session.step.stream_ended"),
+        1,
+        "one provider stream ended before the step settled"
+    );
 
     let messages = harness.messages().await;
     let assistants = assistants(&messages);
@@ -41,6 +46,19 @@ async fn text_only_turn_persists_and_publishes() {
     assert_eq!(assistants[0]["content"][0]["text"], "Hello from the model");
     assert_eq!(assistants[0]["finish"], "stop");
     assert!(assistants[0]["time"]["completed"].is_i64());
+    let streamed = assistants[0]["time"]["streamed"]
+        .as_i64()
+        .expect("streamed");
+    let stream_ended = assistants[0]["time"]["streamEnded"]
+        .as_i64()
+        .expect("streamEnded");
+    let completed = assistants[0]["time"]["completed"]
+        .as_i64()
+        .expect("completed");
+    assert!(
+        streamed <= stream_ended && stream_ended <= completed,
+        "decode boundary must sit between TTFT and settlement: {streamed} <= {stream_ended} <= {completed}"
+    );
 
     let requests = harness.model.requests();
     assert_eq!(requests.len(), 1);
@@ -54,6 +72,59 @@ async fn text_only_turn_persists_and_publishes() {
         .expect("read tool");
     let required = read.input_schema["required"].as_array().unwrap();
     assert!(required.iter().any(|value| value == "expectation"));
+}
+
+#[tokio::test]
+async fn stream_ended_is_stamped_before_tool_execution() {
+    let harness = Harness::new(
+        vec![
+            tool_script(
+                "call_1",
+                json!({"path": "hello.txt", "expectation": expectation()}),
+            ),
+            text_script("the file says hello"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    harness.prompt("read hello").await;
+
+    assert_eq!(
+        harness.sink.count("session.step.stream_ended"),
+        2,
+        "each model request records its stream end: {:?}",
+        harness.sink.kinds()
+    );
+    let kinds = harness.sink.kinds();
+    let first_stream_end = kinds
+        .iter()
+        .position(|kind| kind == "session.step.stream_ended")
+        .expect("stream ended event");
+    let tool_success = kinds
+        .iter()
+        .position(|kind| kind == "session.tool.success")
+        .expect("tool success event");
+    assert!(
+        first_stream_end < tool_success,
+        "the stream end must be published before the tool executes: {kinds:?}"
+    );
+
+    let messages = harness.messages().await;
+    let assistants = assistants(&messages);
+    assert_eq!(assistants.len(), 2);
+    for assistant in &assistants {
+        let streamed = assistant["time"]["streamed"].as_i64().expect("streamed");
+        let stream_ended = assistant["time"]["streamEnded"]
+            .as_i64()
+            .expect("streamEnded");
+        let completed = assistant["time"]["completed"].as_i64().expect("completed");
+        assert!(
+            streamed <= stream_ended && stream_ended <= completed,
+            "timestamps must be ordered: {assistant}"
+        );
+    }
 }
 
 #[tokio::test]

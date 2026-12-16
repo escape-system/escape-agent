@@ -156,6 +156,7 @@ fn system_prompt(nudge_max_chars: usize) -> String {
            `retry_tool`, `cancel_tool`, `restart_subagent`, `compact_context`, \
            `switch_model`, `repost`, `request_budget_extension` (optional `args: {{\"steps\": 15}}` \
            when a busy session near its stepCap is making real progress instead of thrashing)\n\
+         - `restart_subagent` only targets a child session (`depth > 0`); never use it on the root session.\n\
          - goal_evidence is only for \"goal_done\" (omit for other actions)\n\
          - A session whose latest settled execution was interrupted with reason \"user\" is stopped by the user. \
          Treat it as terminal: do not choose nudge, repost, or restart_subagent for that session or any of its descendants. \

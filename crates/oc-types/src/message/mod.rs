@@ -88,6 +88,8 @@ pub struct AssistantTime {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub streamed: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_ended: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub completed: Option<i64>,
 }
 

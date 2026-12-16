@@ -253,6 +253,13 @@ export default function DebugBar(props: {
     return {
       duration: elapsed ? duration(elapsed) : undefined,
       tps: SessionTurn.tokensPerSecond(messages, messages[index], options),
+      ttft: (() => {
+        const step = messages[index]
+        if (!step || step.type !== "assistant") return undefined
+        if (step.time.streamed === undefined || step.time.created === undefined) return undefined
+        return Math.max(0, step.time.streamed - step.time.created)
+      })(),
+      requestTps: SessionTurn.requestTokensPerSecond(messages[index]),
     }
   })
 
@@ -619,8 +626,15 @@ export default function DebugBar(props: {
         <Cell
           label={ctx.t("tps.label")}
           tip={ctx.t("tps.tip")}
-          value={fixed(turn()?.tps, 1) ?? na()}
-          dim={turn()?.tps === undefined}
+          value={fixed(turn()?.requestTps ?? turn()?.tps, 1) ?? na()}
+          dim={(turn()?.requestTps ?? turn()?.tps) === undefined}
+          inline={props.inline}
+        />
+        <Cell
+          label={ctx.t("ttft.label")}
+          tip={ctx.t("ttft.tip")}
+          value={time(turn()?.ttft) ? `${time(turn()?.ttft)}ms` : na()}
+          dim={turn()?.ttft === undefined}
           inline={props.inline}
         />
         <Show when={props.diagnostics}>

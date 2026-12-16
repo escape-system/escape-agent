@@ -37,6 +37,20 @@ pub struct SessionStepStreamed {
 
 impl_event_payload!(SessionStepStreamed, "session.step.streamed", true, 1);
 
+/// `session.step.stream_ended`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStepStreamEnded {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionId,
+    #[serde(rename = "assistantMessageID")]
+    pub assistant_message_id: MessageId,
+    #[serde(rename = "streamEnded")]
+    pub stream_ended: i64,
+}
+
+impl_event_payload!(SessionStepStreamEnded, "session.step.stream_ended", true, 1);
+
 /// `session.step.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

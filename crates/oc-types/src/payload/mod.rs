@@ -83,10 +83,10 @@ mod step;
 mod trace;
 
 pub use compaction::{
-    CompactionCommandArgs, CompactionLevel, CompactionTrigger, SessionCompactionEnded,
-    SessionCompactionFailed, SessionCompactionStarted, SessionCompactionSuggested,
-    SessionInboxCancelled, SessionInboxDelivered, SessionInboxDeliveryChanged,
-    SessionInboxEnqueued,
+    CompactionCommandArgs, CompactionLevel, CompactionTrigger, SessionCompactionDelta,
+    SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
+    SessionCompactionSuggested, SessionInboxCancelled, SessionInboxDelivered,
+    SessionInboxDeliveryChanged, SessionInboxEnqueued,
 };
 pub use lifecycle::{
     InterruptReason, SessionArchived, SessionCreated, SessionDeleted, SessionExecutionFailed,
@@ -106,7 +106,7 @@ pub use request::{
 };
 pub use step::{
     SessionIdle, SessionStatusUpdated, SessionStepEnded, SessionStepFailed, SessionStepStarted,
-    SessionStepStreamed, SessionUsageUpdated,
+    SessionStepStreamEnded, SessionStepStreamed, SessionUsageUpdated,
 };
 pub use trace::{
     SessionToolCalled, SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded,
@@ -260,6 +260,7 @@ mod tests {
         check!(SessionToolFailed, "session.tool.failed", true);
         check!(SessionStepStarted, "session.step.started", true);
         check!(SessionStepStreamed, "session.step.streamed", true);
+        check!(SessionStepStreamEnded, "session.step.stream_ended", true);
         check!(SessionStepEnded, "session.step.ended", true);
         check!(SessionStepFailed, "session.step.failed", true);
         check!(SessionRequestEnvelope, "session.request.envelope", true);

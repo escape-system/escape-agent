@@ -6,7 +6,10 @@ export default {
   "duration.label": "TIME",
   "duration.tip": "Son turu başlatan istemden yanıtın tamamlanmasına kadar geçen süre.",
   "tps.label": "TPS",
-  "tps.tip": "Son turun model isteklerinde saniye başına çıktı ve akıl yürütme tokeni, araç süresi hariç.",
+  "tps.tip":
+    "İstek başına gerçek çözümleme hızı: streamEnded - streamed aralığında saniye başına çıktı ve akıl yürütme tokeni. TTFT ve araç süresi hariç.",
+  "ttft.label": "TTFT",
+  "ttft.tip": "Son model isteğinin ilk token süresi (streamed - created).",
   "nav.label": "NAV",
   "nav.tip":
     "Yönlendirici başlangıcından yerleşme sonrası ilk boyamaya kadar ölçülen, bir oturum sayfasına dokunan son tamamlanmış rota geçişi.",

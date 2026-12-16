@@ -29,6 +29,7 @@ fn absent_compaction_optionals_are_omitted_not_null() {
     let ended = SessionCompactionEnded {
         session_id: SessionId::from_wire("ses_0123456789abABCDEFGHIJKLMN"),
         reason: "guard".to_owned(),
+        input_id: None,
         model: None,
         native: None,
         text: "summary".to_owned(),
@@ -41,6 +42,7 @@ fn absent_compaction_optionals_are_omitted_not_null() {
     };
     let json = serde_json::to_string(&ended).unwrap();
     assert!(!json.contains("inboxID"), "got {json}");
+    assert!(!json.contains("inputID"), "got {json}");
     assert!(!json.contains("null"), "got {json}");
     assert_eq!(
         serde_json::from_str::<SessionCompactionEnded>(&json).unwrap(),

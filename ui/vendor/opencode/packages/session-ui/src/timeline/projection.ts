@@ -609,7 +609,10 @@ export namespace Timeline {
       pendingAt < 0 ? rows.length : pendingAt,
       0,
       // Live status ends the work the model has seen, so it stays above everything still waiting for delivery.
-      ...(status.type !== "idle" && activeMessageID && (pendingAt >= 0 || compactionRows.length > 0)
+      ...(status.type !== "idle" &&
+      activeMessageID &&
+      liveCompaction?.phase !== "running" &&
+      (pendingAt >= 0 || compactionRows.length > 0)
         ? [new TimelineRow.Activity({ userMessageID: activeMessageID })]
         : []),
       ...compactionRows,

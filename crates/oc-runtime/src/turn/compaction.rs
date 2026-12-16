@@ -6,8 +6,8 @@ use oc_llm::{LlmMessage, LlmOptions, LlmRequest};
 use oc_store::{NewMessage, SessionPatch};
 use oc_types::message::StructuredError;
 use oc_types::payload::{
-    CompactionTrigger, SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
-    SessionInboxDelivered, SessionStatusUpdated, SessionUsageUpdated,
+    CompactionTrigger, SessionCompactionDelta, SessionCompactionEnded, SessionCompactionFailed,
+    SessionCompactionStarted, SessionInboxDelivered, SessionStatusUpdated, SessionUsageUpdated,
 };
 use oc_types::{CompactionLevel, MessageId, ModelRef, SessionStatus};
 use serde_json::{Value, json};
@@ -151,6 +151,7 @@ impl Runtime {
                                 session,
                                 Some(&turn.directory),
                                 request,
+                                compaction_error_kind(&error),
                                 &msg,
                             )
                             .await
@@ -242,6 +243,7 @@ impl Runtime {
                         session,
                         directory_hint.as_deref(),
                         request,
+                        compaction_error_kind(&error),
                         &message,
                     )
                     .await
@@ -272,7 +274,13 @@ impl Runtime {
         {
             let message = compaction_error_message(error);
             if let Err(record_err) = self
-                .record_prestart_compaction_failure(session, Some(&directory), request, &message)
+                .record_prestart_compaction_failure(
+                    session,
+                    Some(&directory),
+                    request,
+                    compaction_error_kind(error),
+                    &message,
+                )
                 .await
             {
                 tracing::warn!(
@@ -606,6 +614,7 @@ impl Runtime {
                     request,
                     &id,
                     created,
+                    compaction_error_kind(&error),
                     &error.to_string(),
                 )
                 .await;
@@ -692,6 +701,7 @@ impl Runtime {
                 messages: &messages,
                 system: &system,
                 cancel,
+                input_id: &id,
             };
             match self.compaction_attempt(&attempt).await {
                 CompactionOutcome::Produced { summary, usage } => {
@@ -706,6 +716,7 @@ impl Runtime {
                         request,
                         &id,
                         created,
+                        "compaction.interrupted",
                         "compaction was cancelled",
                     )
                     .await?;
@@ -735,6 +746,7 @@ impl Runtime {
                         request,
                         &id,
                         created,
+                        "CompactionError",
                         "the summary was empty",
                     )
                     .await?;
@@ -763,6 +775,7 @@ impl Runtime {
                             request,
                             &id,
                             created,
+                            "CompactionError",
                             &failure.message,
                         )
                         .await?;
@@ -785,6 +798,7 @@ impl Runtime {
                 request,
                 &id,
                 created,
+                "CompactionError",
                 "no compaction model candidate could be attempted",
             )
             .await?;
@@ -935,6 +949,7 @@ impl Runtime {
             SessionCompactionEnded {
                 session_id: Runtime::session_id(session),
                 reason: reason.to_owned(),
+                input_id: Some(id.clone()),
                 model: Some(model_ref.clone()),
                 native: None,
                 text: summary,
@@ -1040,7 +1055,16 @@ impl Runtime {
             Ok(opened) => opened,
             Err(outcome) => return *outcome,
         };
-        read_compaction_summary(stream, attempt.cancel, credential).await
+        read_compaction_summary(
+            self,
+            stream,
+            attempt.session,
+            &attempt.turn.directory,
+            attempt.input_id,
+            attempt.cancel,
+            credential,
+        )
+        .await
     }
 
     async fn compaction_harness_attempt(
@@ -1172,6 +1196,7 @@ impl Runtime {
             messages,
             system,
             cancel,
+            input_id: _,
         } = *attempt;
         let preferred_key = (turn.model_ref.provider_id == model.provider.id)
             .then_some(turn.model_ref.credential_id.as_deref())
@@ -1268,6 +1293,7 @@ impl Runtime {
             messages,
             system,
             cancel,
+            input_id: _,
         } = *attempt;
         let instr = messages.last().cloned().unwrap_or_else(|| {
             LlmMessage::user(compaction_summary_instruction(None, "overflow", 0, ""))
@@ -1520,6 +1546,7 @@ impl Runtime {
             .map(str::to_owned))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fail_compaction(
         &self,
         session: &str,
@@ -1527,20 +1554,24 @@ impl Runtime {
         request: CompactionRequest<'_>,
         id: &MessageId,
         created: i64,
+        error_kind: &str,
         message: &str,
     ) -> Result<(), RuntimeError> {
         let CompactionRequest {
             trigger, inbox_id, ..
         } = request;
         let reason = event_reason(trigger);
-        let failed = build_failed_compaction_row(created, reason, trigger, inbox_id, message);
+        let failed =
+            build_failed_compaction_row(created, reason, trigger, inbox_id, error_kind, message);
         self.inner
             .config
             .store
             .update_message(session, id.as_str(), failed)
             .await?;
-        self.emit_compaction_failed(session, directory, reason, trigger, inbox_id, id, message)
-            .await
+        self.emit_compaction_failed(
+            session, directory, reason, trigger, inbox_id, id, error_kind, message,
+        )
+        .await
     }
 
     async fn record_prestart_compaction_failure(
@@ -1548,6 +1579,7 @@ impl Runtime {
         session: &str,
         directory: Option<&str>,
         request: CompactionRequest<'_>,
+        error_kind: &str,
         message: &str,
     ) -> Result<(), RuntimeError> {
         let created = oc_types::now_millis();
@@ -1560,7 +1592,8 @@ impl Runtime {
             trigger, inbox_id, ..
         } = request;
         let reason = event_reason(trigger);
-        let failed = build_failed_compaction_row(created, reason, trigger, inbox_id, message);
+        let failed =
+            build_failed_compaction_row(created, reason, trigger, inbox_id, error_kind, message);
         self.inner
             .config
             .store
@@ -1579,6 +1612,7 @@ impl Runtime {
             trigger,
             inbox_id,
             &id,
+            error_kind,
             message,
         )
         .await
@@ -1593,6 +1627,7 @@ impl Runtime {
         trigger: CompactionTrigger,
         inbox_id: Option<&str>,
         id: &MessageId,
+        error_kind: &str,
         message: &str,
     ) -> Result<(), RuntimeError> {
         self.emit(
@@ -1601,7 +1636,7 @@ impl Runtime {
             SessionCompactionFailed {
                 session_id: Runtime::session_id(session),
                 reason: reason.to_owned(),
-                error: StructuredError::new("CompactionError", message),
+                error: StructuredError::new(error_kind, message),
                 input_id: Some(id.clone()),
                 cost: None,
                 tokens: None,
@@ -1652,6 +1687,13 @@ fn compaction_error_message(error: &RuntimeError) -> String {
     match error {
         RuntimeError::Cancelled => "compaction was cancelled".to_owned(),
         other => other.to_string(),
+    }
+}
+
+fn compaction_error_kind(error: &RuntimeError) -> &'static str {
+    match error {
+        RuntimeError::Cancelled | RuntimeError::Shutdown => "compaction.interrupted",
+        _ => "CompactionError",
     }
 }
 
@@ -1747,6 +1789,7 @@ fn build_failed_compaction_row(
     reason: &str,
     trigger: CompactionTrigger,
     inbox_id: Option<&str>,
+    error_kind: &str,
     message: &str,
 ) -> Value {
     let mut failed = json!({
@@ -1755,7 +1798,7 @@ fn build_failed_compaction_row(
         "reason": reason,
         "trigger": trigger,
         "error": {
-            "type": "CompactionError",
+            "type": error_kind,
             "message": message
         }
     });
@@ -1857,7 +1900,11 @@ fn compaction_summary_instruction_with_options(
 /// provider frame is classified and recorded against the KEY only, because the
 /// request was accepted and the model itself may still be fine.
 async fn read_compaction_summary(
+    runtime: &Runtime,
     mut stream: oc_llm::LlmStream,
+    session: &str,
+    directory: &str,
+    input_id: &MessageId,
     cancel: &Arc<CancelToken>,
     credential: Option<oc_llm::PoolKey>,
 ) -> CompactionOutcome {
@@ -1874,7 +1921,15 @@ async fn read_compaction_summary(
             break;
         };
         match event {
-            oc_llm::LlmEvent::TextDelta { delta } => summary.push_str(&delta),
+            oc_llm::LlmEvent::TextDelta { delta } => {
+                summary.push_str(&delta);
+                emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+            }
+            oc_llm::LlmEvent::ReasoningDelta { delta } => {
+                // Reasoning streams are progress too: forward them as ephemeral deltas so
+                // slow reasoning compactions are visibly alive instead of appearing stalled.
+                emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+            }
             oc_llm::LlmEvent::TextEnd { text } => summary = text,
             oc_llm::LlmEvent::Finish { usage: finish, .. } => usage = Some(finish),
             oc_llm::LlmEvent::ProviderError { message } => {
@@ -1898,6 +1953,36 @@ async fn read_compaction_summary(
         return CompactionOutcome::Empty;
     }
     CompactionOutcome::Produced { summary, usage }
+}
+
+async fn emit_compaction_delta(
+    runtime: &Runtime,
+    session: &str,
+    directory: &str,
+    input_id: &MessageId,
+    delta: &str,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    if let Err(error) = runtime
+        .emit(
+            session,
+            directory,
+            SessionCompactionDelta {
+                session_id: Runtime::session_id(session),
+                input_id: Some(input_id.clone()),
+                text: delta.to_owned(),
+            },
+        )
+        .await
+    {
+        tracing::warn!(
+            session = %session,
+            error = %error,
+            "could not publish session.compaction.delta"
+        );
+    }
 }
 
 /// Classify one failed attempt and keep the provider text verbatim for the row.
@@ -1939,6 +2024,8 @@ struct CompactionAttempt<'a> {
     system: &'a [String],
     /// Cancellation for the stream open and every read.
     cancel: &'a Arc<CancelToken>,
+    /// Durable compaction row id (`msg_…`) named on progress deltas.
+    input_id: &'a MessageId,
 }
 
 /// Maximum model candidates one compaction may attempt (automatic fallback

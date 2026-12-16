@@ -55,7 +55,8 @@ export function createSessionCompaction(input: { sessionID: Accessor<string | un
     const sessionID = text(data.sessionID)
     if (!sessionID) return
 
-    const inboxID = text(data.inboxID) ?? text(data.inputID)
+    const inboxID = text(data.inboxID)
+    const inputID = text(data.inputID)
     const trigger = asTrigger(data.trigger)
     const tokens = () => ({
       ...(asCount(data.estimateTokens) !== undefined ? { estimateTokens: asCount(data.estimateTokens)! } : {}),
@@ -89,7 +90,7 @@ export function createSessionCompaction(input: { sessionID: Accessor<string | un
         append(sessionID, {
           type: "started",
           at: event.created,
-          ...(inboxID ? { inboxID } : {}),
+          ...(inboxID ?? inputID ? { inboxID: (inboxID ?? inputID)! } : {}),
           ...(trigger ? { trigger } : {}),
           ...tokens(),
         })
@@ -143,7 +144,18 @@ export function createSessionCompaction(input: { sessionID: Accessor<string | un
     const view = {
       pending: server.ctx.data.session.pending
         .list(id)
-        .flatMap((item) => (item.type === "compaction" ? [{ id: item.id, type: "compaction", time: item.time }] : [])),
+        .flatMap((item) =>
+          item.type === "compaction"
+            ? [
+                {
+                  id: item.id,
+                  type: "compaction",
+                  time: item.time,
+                  payload: item.payload,
+                },
+              ]
+            : [],
+        ),
       messages: server.ctx.data.session.message.list(id).flatMap((message) =>
         message.type === "compaction"
           ? [
@@ -152,7 +164,13 @@ export function createSessionCompaction(input: { sessionID: Accessor<string | un
                 type: "compaction",
                 status: message.status,
                 time: message.time,
-                ...(message.reason === "manual" ? { trigger: "manual" as const } : {}),
+                trigger: message.trigger,
+                inboxID: message.inboxID,
+                estimateTokens: message.estimateTokens,
+                triggerTokens: message.triggerTokens,
+                ceilingTokens: message.ceilingTokens,
+                beforeTokens: message.beforeTokens,
+                afterTokens: message.afterTokens,
               },
             ]
           : [],

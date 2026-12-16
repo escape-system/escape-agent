@@ -48,19 +48,20 @@ pub use message::{
 };
 pub use payload::{
     CompactionCommandArgs, CompactionLevel, CompactionTrigger, EventPayload, InterruptReason,
-    STEP_LIMIT_PREFIX, SessionAgentSelected, SessionArchived, SessionCompactionEnded,
-    SessionCompactionFailed, SessionCompactionStarted, SessionCompactionSuggested, SessionCreated,
-    SessionDeleted, SessionExecutionFailed, SessionExecutionInterrupted, SessionExecutionStarted,
-    SessionExecutionStepLimit, SessionExecutionSucceeded, SessionIdle, SessionInboxCancelled,
-    SessionInboxDelivered, SessionInboxDeliveryChanged, SessionInboxEnqueued,
-    SessionMetadataUpdated, SessionModelFallback, SessionModelSelected, SessionMoved,
-    SessionPermissions, SessionReasoningDelta, SessionReasoningEnded, SessionReasoningStarted,
-    SessionRenamed, SessionRequestEnvelope, SessionRetryScheduled, SessionStatusUpdated,
-    SessionStepEnded, SessionStepFailed, SessionStepStarted, SessionStepStreamed, SessionSynthetic,
-    SessionTextDelta, SessionTextEnded, SessionTextStarted, SessionToolCalled, SessionToolFailed,
-    SessionToolInputDelta, SessionToolInputEnded, SessionToolInputStarted, SessionToolProgress,
-    SessionToolSuccess, SessionUnarchived, SessionUsageUpdated, SessionViewed, parse_step_limit,
-    step_limit_reason,
+    STEP_LIMIT_PREFIX, SessionAgentSelected, SessionArchived, SessionCompactionDelta,
+    SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
+    SessionCompactionSuggested, SessionCreated, SessionDeleted, SessionExecutionFailed,
+    SessionExecutionInterrupted, SessionExecutionStarted, SessionExecutionStepLimit,
+    SessionExecutionSucceeded, SessionIdle, SessionInboxCancelled, SessionInboxDelivered,
+    SessionInboxDeliveryChanged, SessionInboxEnqueued, SessionMetadataUpdated,
+    SessionModelFallback, SessionModelSelected, SessionMoved, SessionPermissions,
+    SessionReasoningDelta, SessionReasoningEnded, SessionReasoningStarted, SessionRenamed,
+    SessionRequestEnvelope, SessionRetryScheduled, SessionStatusUpdated, SessionStepEnded,
+    SessionStepFailed, SessionStepStarted, SessionStepStreamEnded, SessionStepStreamed,
+    SessionSynthetic, SessionTextDelta, SessionTextEnded, SessionTextStarted, SessionToolCalled,
+    SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded, SessionToolInputStarted,
+    SessionToolProgress, SessionToolSuccess, SessionUnarchived, SessionUsageUpdated, SessionViewed,
+    parse_step_limit, step_limit_reason,
 };
 pub use payload::{RequestInjection, canonical_message, digest, digest_sequence};
 pub use permission::{

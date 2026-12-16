@@ -95,6 +95,8 @@ pub struct SessionCompactionEnded {
     #[serde(rename = "sessionID")]
     pub session_id: SessionId,
     pub reason: String,
+    #[serde(rename = "inputID", skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<MessageId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,6 +125,19 @@ pub struct SessionCompactionEnded {
 }
 
 impl_event_payload!(SessionCompactionEnded, "session.compaction.ended", true, 1);
+
+/// `session.compaction.delta` (ephemeral progress while a compaction stream runs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompactionDelta {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionId,
+    #[serde(rename = "inputID", skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<MessageId>,
+    pub text: String,
+}
+
+impl_event_payload!(SessionCompactionDelta, "session.compaction.delta", false, 1);
 
 /// `session.compaction.failed`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

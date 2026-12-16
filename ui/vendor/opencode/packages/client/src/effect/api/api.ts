@@ -991,6 +991,21 @@ export type ExperimentalSessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.step.stream_ended"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly assistantMessageID: SessionMessage.ID
+            readonly streamEnded: number
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.step.ended"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -1284,6 +1299,11 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly reason: "auto" | "manual"
             readonly inputID?: SessionMessage.ID | undefined
+            readonly inboxID?: SessionMessage.ID | undefined
+            readonly trigger?: "guard" | "overflow" | "manual" | "observer" | "command" | undefined
+            readonly estimateTokens?: number | undefined
+            readonly triggerTokens?: number | undefined
+            readonly ceilingTokens?: number | undefined
           }
         }
       | {
@@ -1298,6 +1318,11 @@ export type ExperimentalSessionLogOutput =
           readonly data: {
             readonly sessionID: Session.ID
             readonly reason: "auto" | "manual"
+            readonly inputID?: SessionMessage.ID | undefined
+            readonly inboxID?: SessionMessage.ID | undefined
+            readonly trigger?: "guard" | "overflow" | "manual" | "observer" | "command" | undefined
+            readonly beforeTokens?: number | undefined
+            readonly afterTokens?: number | undefined
             readonly model?: Model.Ref | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly text: string
@@ -1332,6 +1357,8 @@ export type ExperimentalSessionLogOutput =
               readonly retryAfterMs?: number | undefined
             }
             readonly inputID?: SessionMessage.ID | undefined
+            readonly inboxID?: SessionMessage.ID | undefined
+            readonly trigger?: "guard" | "overflow" | "manual" | "observer" | "command" | undefined
             readonly cost?: Money.USD | undefined
             readonly tokens?:
               | {
@@ -2082,6 +2109,7 @@ export type EventSubscribeInput = {
         | "session.shell.ended"
         | "session.step.started"
         | "session.step.streamed"
+        | "session.step.stream_ended"
         | "session.step.ended"
         | "session.step.failed"
         | "session.text.started"

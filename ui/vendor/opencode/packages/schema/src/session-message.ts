@@ -7,7 +7,7 @@ import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
 import { Attachment, Prompt } from "./prompt.js"
-import { DateTimeUtcFromMillis, PositiveInt, RelativePath, statics } from "./schema.js"
+import { DateTimeUtcFromMillis, NonNegativeInt, PositiveInt, RelativePath, statics } from "./schema.js"
 import { ascending } from "./identifier.js"
 import { Shell as ShellSchema } from "./shell.js"
 import { FinishReason } from "./llm.js"
@@ -239,13 +239,29 @@ export const Assistant = Schema.Struct({
   retry: AssistantRetry.pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
-    /** When the provider response body ended, before tool settlement. */
+    /** When the provider response body started streaming (first token). */
     streamed: DateTimeUtcFromMillis.pipe(optional),
+    /** When the provider stream closed, before any tool executed. */
+    streamEnded: DateTimeUtcFromMillis.pipe(optional),
     completed: DateTimeUtcFromMillis.pipe(optional),
   }),
 }).annotate({ identifier: "Session.Message.Assistant" })
 
 const CompactionBase = { type: Schema.tag("compaction"), ...Base }
+
+const CompactionTrigger = Schema.Literals(["guard", "overflow", "manual", "observer", "command"])
+
+/** Token and cause evidence recorded on the compaction message row and its progress events. */
+const CompactionEvidence = {
+  trigger: CompactionTrigger.pipe(optional),
+  inboxID: ID.pipe(optional),
+  level: Schema.Literals(["light", "standard", "deep", "full"]).pipe(optional),
+  estimateTokens: NonNegativeInt.pipe(optional),
+  triggerTokens: NonNegativeInt.pipe(optional),
+  ceilingTokens: NonNegativeInt.pipe(optional),
+  beforeTokens: NonNegativeInt.pipe(optional),
+  afterTokens: NonNegativeInt.pipe(optional),
+}
 
 /** Usage of the compaction request itself, not the size of the resulting context. */
 const CompactionUsage = {
@@ -256,6 +272,7 @@ const CompactionUsage = {
 export interface CompactionRunning extends Schema.Schema.Type<typeof CompactionRunning> {}
 export const CompactionRunning = Schema.Struct({
   ...CompactionBase,
+  ...CompactionEvidence,
   status: Schema.tag("running"),
   reason: Schema.Literals(["auto", "manual"]),
   summary: Schema.String,
@@ -264,6 +281,7 @@ export const CompactionRunning = Schema.Struct({
 export interface CompactionCompleted extends Schema.Schema.Type<typeof CompactionCompleted> {}
 export const CompactionCompleted = Schema.Struct({
   ...CompactionBase,
+  ...CompactionEvidence,
   status: Schema.tag("completed"),
   reason: Schema.Literals(["auto", "manual"]),
   model: Model.Ref.pipe(optional),
@@ -276,6 +294,7 @@ export const CompactionCompleted = Schema.Struct({
 export interface CompactionFailed extends Schema.Schema.Type<typeof CompactionFailed> {}
 export const CompactionFailed = Schema.Struct({
   ...CompactionBase,
+  ...CompactionEvidence,
   status: Schema.tag("failed"),
   reason: Schema.Literals(["auto", "manual"]),
   error: SessionError.Error,

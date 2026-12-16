@@ -357,6 +357,18 @@ export namespace Step {
   })
   export type Streamed = typeof Streamed.Type
 
+  /** Records the provider stream end before any tool executes. */
+  export const StreamEnded = Event.durable({
+    type: "session.step.stream_ended",
+    ...options,
+    schema: {
+      ...Base,
+      assistantMessageID: SessionMessage.ID,
+      streamEnded: NonNegativeInt,
+    },
+  })
+  export type StreamEnded = typeof StreamEnded.Type
+
   export const Ended = Event.durable({
     type: "session.step.ended",
     ...options,
@@ -592,6 +604,11 @@ export namespace Compaction {
       ...Base,
       reason: Schema.Literals(["auto", "manual"]),
       inputID: SessionMessage.ID.pipe(optional),
+      inboxID: SessionMessage.ID.pipe(optional),
+      trigger: SessionMessage.CompactionRunning.fields.trigger,
+      estimateTokens: SessionMessage.CompactionRunning.fields.estimateTokens,
+      triggerTokens: SessionMessage.CompactionRunning.fields.triggerTokens,
+      ceilingTokens: SessionMessage.CompactionRunning.fields.ceilingTokens,
     },
   })
   export type Started = typeof Started.Type
@@ -600,6 +617,7 @@ export namespace Compaction {
     type: "session.compaction.delta",
     schema: {
       ...Base,
+      inputID: SessionMessage.ID.pipe(optional),
       text: Schema.String,
     },
   })
@@ -611,6 +629,11 @@ export namespace Compaction {
     schema: {
       ...Base,
       reason: Started.data.fields.reason,
+      inputID: SessionMessage.ID.pipe(optional),
+      inboxID: SessionMessage.ID.pipe(optional),
+      trigger: Started.data.fields.trigger,
+      beforeTokens: SessionMessage.CompactionCompleted.fields.beforeTokens,
+      afterTokens: SessionMessage.CompactionCompleted.fields.afterTokens,
       model: SessionMessage.CompactionCompleted.fields.model,
       native: SessionMessage.CompactionCompleted.fields.native,
       text: Schema.String,
@@ -630,6 +653,8 @@ export namespace Compaction {
       reason: Started.data.fields.reason,
       error: SessionError.Error,
       inputID: SessionMessage.ID.pipe(optional),
+      inboxID: SessionMessage.ID.pipe(optional),
+      trigger: Started.data.fields.trigger,
       cost: SessionMessage.CompactionFailed.fields.cost,
       tokens: SessionMessage.CompactionFailed.fields.tokens,
     },
@@ -680,6 +705,7 @@ export const Definitions = Event.inventory(
   Shell.Ended,
   Step.Started,
   Step.Streamed,
+  Step.StreamEnded,
   Step.Ended,
   Step.Failed,
   Text.Started,

@@ -307,7 +307,9 @@ const source = {
   "ui.message.duration.hoursMinutes": "{{hours}}h {{minutes}}m",
   "ui.message.tokensPerSecond": "{{rate}} tok/s",
   "ui.message.tokensPerSecondApprox": "~{{rate}} tok/s",
-  "ui.message.tokensSpeedTooltip": "{{tokens}} output tokens in {{duration}}",
+  "ui.message.tokensSpeedTooltip":
+    "{{tokens}} output tokens · {{rate}} tok/s decode over {{duration}} (TTFT {{ttft}} · turn {{total}})",
+  "ui.message.tokensSpeedTooltipLive": "Live decode rate · {{tokens}} tokens over {{duration}}",
   "ui.message.interrupted": "Interrupted",
   "ui.message.modelVariant": "{{model}} ({{variant}})",
   "ui.message.time.justNow": "Just now",

@@ -539,6 +539,76 @@ async fn failed_manual_compaction_records_reason_manual_and_compaction_error() {
 }
 
 #[tokio::test]
+async fn cancelled_compaction_is_recorded_as_interrupted_not_failed() {
+    let harness = Harness::new(vec![Script::Delayed {
+        events: Vec::new(),
+        delay: Duration::from_secs(30),
+    }])
+    .await;
+    let inbox_id = harness.enqueue_compaction_steered().await;
+    harness
+        .runtime
+        .notify(&harness.session)
+        .await
+        .expect("notify");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let started = harness
+            .sink
+            .events
+            .lock()
+            .expect("events")
+            .iter()
+            .any(|event| {
+                event.kind == "session.compaction.started"
+                    && event.data.get("inboxID").and_then(Value::as_str) == Some(inbox_id.as_str())
+            });
+        if started {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for compaction start"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(
+        harness
+            .runtime
+            .interrupt(&harness.session)
+            .await
+            .expect("interrupt"),
+        "the running compaction must be interrupted"
+    );
+    let rows = harness
+        .wait_compaction_settled(Duration::from_secs(10))
+        .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], "failed", "{rows:?}");
+    assert_eq!(
+        rows[0]["error"]["type"], "compaction.interrupted",
+        "{rows:?}"
+    );
+    assert_eq!(rows[0]["inboxID"], inbox_id, "{rows:?}");
+
+    let events = harness.sink.events.lock().expect("events");
+    let failed = events
+        .iter()
+        .find(|event| event.kind == "session.compaction.failed")
+        .expect("session.compaction.failed published");
+    assert_eq!(failed.data["error"]["type"], "compaction.interrupted");
+    assert_eq!(failed.data["inboxID"], inbox_id.as_str());
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == "session.compaction.ended"),
+        "a cancelled compaction never publishes ended"
+    );
+}
+
+#[tokio::test]
 async fn compaction_keeps_the_active_turn_in_the_next_context() {
     let harness = Harness::new(vec![
         text_script("## Objective\nhandoff summary"),

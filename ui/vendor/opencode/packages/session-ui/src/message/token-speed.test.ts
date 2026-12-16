@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test"
 import type { SessionMessageAssistant } from "@opencode/client/promise"
-import { assistantOutputStats, formatTokensPerSecond, turnTokenSpeed } from "./token-speed"
+import {
+  assistantDecodeTiming,
+  formatTokensPerSecond,
+  requestTokenSpeed,
+  rollingTokenSpeed,
+  turnTokenSpeed,
+} from "./token-speed"
 
 function makeAssistant(overrides: Partial<SessionMessageAssistant> = {}): SessionMessageAssistant {
   return {
@@ -9,26 +15,53 @@ function makeAssistant(overrides: Partial<SessionMessageAssistant> = {}): Sessio
     agent: "engineer",
     model: { id: "claude-sonnet-4", providerID: "anthropic" },
     content: [{ type: "text", text: "hello" }],
-    time: { created: 1_000, completed: 5_000 },
+    time: { created: 1_000, streamed: 1_500, streamEnded: 3_500, completed: 5_000 },
     ...overrides,
   } as SessionMessageAssistant
 }
 
-test("returns undefined when completed message has no token count", () => {
-  const msg = makeAssistant()
-  expect(assistantOutputStats(msg)).toBeUndefined()
-  expect(turnTokenSpeed([msg])).toBeUndefined()
+test("returns undefined when a step has no token count or no decode boundary", () => {
+  expect(requestTokenSpeed(makeAssistant())).toBeUndefined()
+  expect(
+    requestTokenSpeed(
+      makeAssistant({
+        tokens: { input: 100, output: 80, reasoning: 20, cache: { read: 0, write: 0 } },
+        time: { created: 1_000, streamed: 1_500, completed: 5_000 },
+      }),
+    ),
+  ).toBeUndefined()
 })
 
-test("computes exact output+reasoning tokens per second across turn steps", () => {
+test("per-request TPS is output+reasoning over streamEnded-streamed, excluding TTFT and tool time", () => {
+  // 0.5s TTFT, 2.0s decode, 15s tool wall time: the decode speed is 200 / 2s.
+  const step = makeAssistant({
+    time: { created: 1_000, streamed: 1_500, streamEnded: 3_500, completed: 18_500 },
+    tokens: { input: 100, output: 150, reasoning: 50, cache: { read: 0, write: 0 } },
+  })
+  const speed = requestTokenSpeed(step)
+  expect(speed).toBeDefined()
+  expect(speed!.rate).toBeCloseTo(100, 5)
+  expect(speed!.tokens).toBe(200)
+  expect(speed!.durationMs).toBe(2_000)
+  expect(speed!.ttftMs).toBe(500)
+  expect(speed!.requests).toBe(1)
+  expect(assistantDecodeTiming(step)).toEqual({
+    decodeMs: 2_000,
+    ttftMs: 500,
+    toolMs: 15_000,
+    wallMs: 17_500,
+  })
+})
+
+test("aggregates per-request decode durations without counting tool gaps", () => {
   const step1 = makeAssistant({
     id: "msg_1",
-    time: { created: 1_000, streamed: 1_500, completed: 3_500 }, // 2.0s active
+    time: { created: 1_000, streamed: 1_500, streamEnded: 3_500, completed: 15_000 }, // 2.0s decode
     tokens: { input: 100, output: 80, reasoning: 20, cache: { read: 0, write: 0 } },
   })
   const step2 = makeAssistant({
     id: "msg_2",
-    time: { created: 10_000, streamed: 10_200, completed: 12_200 }, // 2.0s active (6.5s tool gap excluded!)
+    time: { created: 20_000, streamed: 20_200, streamEnded: 22_200, completed: 40_000 }, // 2.0s decode
     tokens: { input: 200, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
   })
   const speed = turnTokenSpeed([step1, step2])
@@ -36,19 +69,24 @@ test("computes exact output+reasoning tokens per second across turn steps", () =
   expect(speed!.exact).toBe(true)
   expect(speed!.tokens).toBe(200)
   expect(speed!.durationMs).toBe(4_000)
-  expect(speed!.rate).toBeCloseTo(50.0, 2)
+  expect(speed!.rate).toBeCloseTo(50, 5)
+  expect(speed!.requests).toBe(2)
 })
 
-test("estimates live streaming speed from characters before step finishes", () => {
-  const live = makeAssistant({
-    time: { created: 1_000, streamed: 2_000 },
-    content: [{ type: "text", text: "a".repeat(400) }], // ~100 tokens over 2s = ~50 tok/s
-  })
-  const speed = turnTokenSpeed([live], 4_000)
-  expect(speed).toBeDefined()
-  expect(speed!.exact).toBe(false)
-  expect(speed!.tokens).toBe(100)
-  expect(speed!.rate).toBeCloseTo(50.0, 2)
+test("live rolling rate uses delta samples only and stops when deltas go idle", () => {
+  const samples = [
+    { at: 1_000, tokens: 25 },
+    { at: 1_250, tokens: 25 },
+    { at: 1_500, tokens: 25 },
+  ]
+  const live = rollingTokenSpeed(samples, 1_500)
+  expect(live).toBeDefined()
+  expect(live!.exact).toBe(false)
+  expect(live!.tokens).toBe(75)
+  expect(live!.rate).toBeCloseTo(150, 5)
+
+  expect(rollingTokenSpeed(samples, 1_200)).toBeUndefined()
+  expect(rollingTokenSpeed(samples, 3_000)).toBeUndefined()
 })
 
 test("formats compact decimals below 100 and whole integers from 100 upward", () => {

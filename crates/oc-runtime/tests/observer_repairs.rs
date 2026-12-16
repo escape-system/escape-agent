@@ -609,6 +609,36 @@ async fn restart_subagent_replays_the_child_prompt_with_the_note() {
 }
 
 #[tokio::test]
+async fn restart_subagent_never_restarts_the_root_session() {
+    let harness = Harness::with_receipts(json!({})).await;
+    append_user(&harness, ROOT, "msg_root_prompt", "root task").await;
+
+    let outcome = harness
+        .apply(&repair_verdict(
+            ROOT,
+            oc_observer::RepairKind::RestartSubagent,
+            json!({"note": "stalled"}),
+        ))
+        .await
+        .expect("root refusal is a verdict");
+    assert_refused(&outcome, "root session");
+    assert!(
+        outcome
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("root session")),
+        "refusal must name the root-session restriction: {outcome:?}"
+    );
+    let pending = harness.store.list_inbox(ROOT).await.expect("inbox");
+    assert!(
+        pending
+            .iter()
+            .all(|item| item.get("type").and_then(Value::as_str) != Some("synthetic")),
+        "the root must not receive an observer replay: {pending:?}"
+    );
+}
+
+#[tokio::test]
 async fn switch_model_without_a_model_uses_the_escalation_model() {
     let harness = Harness::new(json!({
         "observer": {"escalation_model": "test/beta"}

@@ -39,6 +39,7 @@ export type CompactionSignal =
   | {
       type: "suggested"
       at: number
+      inboxID?: string
       trigger?: CompactionTrigger
       estimateTokens?: number
       triggerTokens?: number
@@ -72,7 +73,15 @@ export type CompactionSignal =
       beforeTokens?: number
       afterTokens?: number
     }
-  | { type: "failed"; at: number; inboxID?: string; trigger?: CompactionTrigger; error?: string }
+  | {
+      type: "failed"
+      at: number
+      inboxID?: string
+      trigger?: CompactionTrigger
+      beforeTokens?: number
+      afterTokens?: number
+      error?: string
+    }
   | { type: "delivered"; at: number; inboxID?: string }
   | { type: "cancelled"; at: number; inboxID?: string }
 
@@ -186,10 +195,21 @@ export function foldCompaction(previous: CompactionState, signal: CompactionSign
     }
     case "started": {
       if (otherCompaction(state, signal) && !newer) return state
-      if (sameInbox && state.phase === "running") return state
+      if (sameInbox && state.phase === "running") {
+        // A running row from the durable snapshot may predate the live event's
+        // trigger/token evidence; merge it instead of dropping it on the floor.
+        const carried = carryFields(state, signal)
+        return { ...state, ...carried, at: Math.max(state.at, signal.at) }
+      }
       if (!newer && !sameInbox) return state
-      // A stale `started` for a compaction that already reported its end cannot restart it.
-      if (!newer && (state.phase === "done" || state.phase === "failed")) return state
+      // A committed done/failed record is terminal for its compaction. The durable
+      // row keeps the DB start time while a cached start event can sort later, so
+      // never let it resurrect the same (or an unidentified) inbox back to running.
+      if (
+        (state.phase === "done" || state.phase === "failed") &&
+        (sameInbox || !signal.inboxID || !state.inboxID)
+      )
+        return state
 
       return {
         phase: "running",
@@ -253,8 +273,25 @@ export function compactionRowKey(state: CompactionState): string {
 
 /** The parts of the store a compaction is visible in; typed structurally so this module stays UI-only. */
 export type CompactionViewInput = {
-  pending?: readonly { id?: string; type?: string; time?: { created?: number } }[]
-  messages?: readonly { id?: string; type?: string; status?: string; time?: { created?: number } }[]
+  pending?: readonly {
+    id?: string
+    type?: string
+    time?: { created?: number }
+    payload?: { reason?: string; level?: string; note?: string }
+  }[]
+  messages?: readonly {
+    id?: string
+    type?: string
+    status?: string
+    time?: { created?: number }
+    trigger?: CompactionTrigger
+    inboxID?: string
+    estimateTokens?: number
+    triggerTokens?: number
+    ceilingTokens?: number
+    beforeTokens?: number
+    afterTokens?: number
+  }[]
 }
 
 /**
@@ -264,16 +301,40 @@ export type CompactionViewInput = {
  */
 export function compactionViewSignals(input: CompactionViewInput): CompactionSignal[] {
   const signals: CompactionSignal[] = []
+  const asTrigger = (value: unknown): CompactionTrigger | undefined =>
+    value === "guard" || value === "overflow" || value === "manual" || value === "observer" || value === "command"
+      ? value
+      : undefined
   input.pending?.forEach((item) => {
     if (item.type !== "compaction" || !item.id) return
-    signals.push({ type: "queued", at: item.time?.created ?? 0, inboxID: item.id })
+    const trigger = asTrigger(item.payload?.reason)
+    signals.push({
+      type: "queued",
+      at: item.time?.created ?? 0,
+      inboxID: item.id,
+      ...(trigger !== undefined ? { trigger } : {}),
+    })
   })
   input.messages?.forEach((message) => {
     if (message.type !== "compaction" || !message.id) return
     const at = message.time?.created ?? 0
-    if (message.status === "running") signals.push({ type: "started", at, inboxID: message.id })
-    else if (message.status === "completed") signals.push({ type: "ended", at, inboxID: message.id })
-    else if (message.status === "failed") signals.push({ type: "failed", at, inboxID: message.id })
+    const trigger = asTrigger(message.trigger)
+    const evidence = {
+      ...(trigger !== undefined ? { trigger } : {}),
+      ...(message.inboxID !== undefined
+        ? { inboxID: message.inboxID }
+        : message.status === "running"
+          ? { inboxID: message.id }
+          : {}),
+      ...(message.estimateTokens !== undefined ? { estimateTokens: message.estimateTokens } : {}),
+      ...(message.triggerTokens !== undefined ? { triggerTokens: message.triggerTokens } : {}),
+      ...(message.ceilingTokens !== undefined ? { ceilingTokens: message.ceilingTokens } : {}),
+      ...(message.beforeTokens !== undefined ? { beforeTokens: message.beforeTokens } : {}),
+      ...(message.afterTokens !== undefined ? { afterTokens: message.afterTokens } : {}),
+    }
+    if (message.status === "running") signals.push({ type: "started", at, ...evidence })
+    else if (message.status === "completed") signals.push({ type: "ended", at, ...evidence })
+    else if (message.status === "failed") signals.push({ type: "failed", at, ...evidence })
   })
 
   return signals

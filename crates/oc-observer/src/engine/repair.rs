@@ -259,6 +259,20 @@ impl ObserverEngine {
         {
             return Err("session stopped by the user".to_owned());
         }
+        if kind == RepairKind::RestartSubagent {
+            if target == root_id {
+                return Err("restart_subagent cannot target the root session".to_owned());
+            }
+            match tree.iter().find(|row| row.sid == target) {
+                Some(row) if row.depth > 0 => {}
+                Some(_) => return Err("restart_subagent requires a child session".to_owned()),
+                None => {
+                    return Err(format!(
+                        "restart_subagent requires a known child session: {target}"
+                    ));
+                }
+            }
+        }
         match kind {
             RepairKind::RetryTool => {
                 let strip =

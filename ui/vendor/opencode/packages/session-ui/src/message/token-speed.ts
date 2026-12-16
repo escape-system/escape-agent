@@ -9,8 +9,36 @@ export type TurnTokenSpeed = {
   rate: number
   exact: boolean
   tokens: number
+  /** Active model decode time (`streamEnded - streamed`), never TTFT or tool wall time. */
   durationMs: number
+  /** Sum of request TTFTs (`streamed - created`) for the covered requests, when known. */
+  ttftMs?: number
+  /** Number of model requests represented by this rate. */
+  requests?: number
 }
+
+export type StreamDeltaSample = {
+  /** Event creation timestamp (epoch ms). */
+  at: number
+  /** Estimated tokens represented by this delta chunk. */
+  tokens: number
+}
+
+export type DecodeTiming = {
+  /** Time spent receiving model output after the first token. */
+  decodeMs: number
+  /** Time-to-first-token, when the streamed/created stamps are usable. */
+  ttftMs?: number
+  /** Time spent after the stream closed (normally tool execution). */
+  toolMs?: number
+  /** Whole request wall time (`completed - created`), when completed. */
+  wallMs?: number
+}
+
+/** Rolling live-rate window and idle tolerance for model delta chunks. */
+export const LIVE_STREAM_WINDOW_MS = 1_500
+export const LIVE_STREAM_IDLE_MS = 1_000
+const MIN_LIVE_SPAN_MS = 100
 
 function estimateStreamedChars(message: SessionMessageAssistant): number {
   let chars = 0
@@ -51,43 +79,118 @@ export function assistantOutputStats(message: SessionMessageAssistant): Assistan
   return { tokens: estimated, exact: false }
 }
 
-export function turnTokenSpeed(
-  messages: readonly SessionMessageAssistant[],
-  nowMs?: number,
-): TurnTokenSpeed | undefined {
-  let totalTokens = 0
-  let totalRawMs = 0
-  let anyEstimated = false
-  let anyStreaming = false
+/** Split a request into TTFT, active decode, and post-stream tool wall time. */
+export function assistantDecodeTiming(message: Pick<SessionMessageAssistant, "time">): DecodeTiming | undefined {
+  const created = message.time.created
+  const streamed = message.time.streamed
+  const streamEnded = message.time.streamEnded
+  if (streamed === undefined || streamEnded === undefined) return undefined
+  const decodeMs = streamEnded - streamed
+  if (!Number.isFinite(decodeMs) || decodeMs <= 0) return undefined
 
-  for (const message of messages) {
-    const stats = assistantOutputStats(message)
-    if (!stats) continue
-
-    const start = message.time.streamed ?? message.time.created
-    const end = message.time.completed ?? nowMs
-    if (end === undefined || end <= start) continue
-
-    const rawMs = end - start
-    if (rawMs <= 0) continue
-
-    totalTokens += stats.tokens
-    totalRawMs += rawMs
-    if (!stats.exact) anyEstimated = true
-    if (message.time.completed === undefined) anyStreaming = true
+  const completed = message.time.completed
+  const ttftMs = streamed >= created ? streamed - created : undefined
+  const toolMs = completed !== undefined && completed >= streamEnded ? completed - streamEnded : undefined
+  const wallMs = completed !== undefined && completed >= created ? completed - created : undefined
+  return {
+    decodeMs,
+    ...(ttftMs !== undefined ? { ttftMs } : {}),
+    ...(toolMs !== undefined ? { toolMs } : {}),
+    ...(wallMs !== undefined ? { wallMs } : {}),
   }
+}
 
-  if (totalTokens <= 0 || totalRawMs < 100) return undefined
-
-  const denomMs = Math.max(anyStreaming ? 500 : 150, totalRawMs)
-  const rate = totalTokens / (denomMs / 1000)
+/**
+ * True per-request decode speed: `(output + reasoning) / (streamEnded - streamed)`.
+ * TTFT (`streamed - created`) and tool wall time (`completed - streamEnded`) are excluded.
+ */
+export function requestTokenSpeed(message: SessionMessageAssistant): TurnTokenSpeed | undefined {
+  const tokens = (message.tokens?.output ?? 0) + (message.tokens?.reasoning ?? 0)
+  if (tokens <= 0) return undefined
+  const timing = assistantDecodeTiming(message)
+  if (!timing) return undefined
+  const rate = tokens / (timing.decodeMs / 1000)
   if (!Number.isFinite(rate) || rate <= 0) return undefined
-
   return {
     rate,
-    exact: !anyEstimated,
+    exact: true,
+    tokens,
+    durationMs: timing.decodeMs,
+    ...(timing.ttftMs !== undefined ? { ttftMs: timing.ttftMs } : {}),
+    requests: 1,
+  }
+}
+
+/** Aggregate decode speed across completed LLM requests in the supplied sequence. */
+export function turnTokenSpeed(
+  messages: readonly SessionMessageAssistant[],
+  _nowMs?: number,
+): TurnTokenSpeed | undefined {
+  let totalTokens = 0
+  let totalDecodeMs = 0
+  let totalTtftMs = 0
+  let ttftKnown = true
+  let requests = 0
+
+  for (const message of messages) {
+    const speed = requestTokenSpeed(message)
+    if (!speed) continue
+    totalTokens += speed.tokens
+    totalDecodeMs += speed.durationMs
+    if (speed.ttftMs === undefined) ttftKnown = false
+    else totalTtftMs += speed.ttftMs
+    requests += 1
+  }
+
+  if (totalTokens <= 0 || totalDecodeMs <= 0 || requests === 0) return undefined
+  const rate = totalTokens / (totalDecodeMs / 1000)
+  if (!Number.isFinite(rate) || rate <= 0) return undefined
+  return {
+    rate,
+    exact: true,
     tokens: totalTokens,
-    durationMs: totalRawMs,
+    durationMs: totalDecodeMs,
+    ...(ttftKnown ? { ttftMs: totalTtftMs } : {}),
+    requests,
+  }
+}
+
+/**
+ * Live rolling decode rate from model delta chunks only.
+ *
+ * Returns undefined as soon as deltas stop arriving for `idleMs`, so tool execution,
+ * permission waits, retries and compaction never keep counting time against a frozen
+ * token count.
+ */
+export function rollingTokenSpeed(
+  samples: readonly StreamDeltaSample[],
+  nowMs: number,
+  windowMs = LIVE_STREAM_WINDOW_MS,
+  idleMs = LIVE_STREAM_IDLE_MS,
+): TurnTokenSpeed | undefined {
+  if (samples.length === 0) return undefined
+  const eligible = samples.filter((sample) => sample.at <= nowMs)
+  if (eligible.length === 0) return undefined
+  const last = eligible.at(-1)!
+  if (!Number.isFinite(last.at) || nowMs - last.at > idleMs) return undefined
+
+  const active = eligible.filter((sample) => sample.at >= nowMs - windowMs)
+  if (active.length < 2) return undefined
+  const first = active[0]!
+  const final = active.at(-1)!
+  const span = final.at - first.at
+  if (span < MIN_LIVE_SPAN_MS) return undefined
+
+  const tokens = active.reduce((sum, sample) => sum + sample.tokens, 0)
+  const durationMs = Math.max(span, MIN_LIVE_SPAN_MS)
+  const rate = tokens / (durationMs / 1000)
+  if (!Number.isFinite(rate) || rate <= 0) return undefined
+  return {
+    rate,
+    exact: false,
+    tokens,
+    durationMs,
+    requests: 1,
   }
 }
 

@@ -93,7 +93,11 @@ export type SessionInboxDelivery = "steer" | "queue"
 
 export type SessionInboxSyntheticPayload = { text: string; description?: string; metadata?: { [x: string]: JsonValue } }
 
-export type SessionInboxCompactionPayload = {}
+export type SessionInboxCompactionPayload = {
+  reason?: string
+  level?: "light" | "standard" | "deep" | "full"
+  note?: string
+}
 
 export type ShellID = string
 
@@ -431,6 +435,14 @@ export type SessionMessageCompactionRunning = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
   time: { created: number }
+  trigger?: "guard" | "overflow" | "manual" | "observer" | "command"
+  inboxID?: SessionMessageID
+  level?: "light" | "standard" | "deep" | "full"
+  estimateTokens?: number
+  triggerTokens?: number
+  ceilingTokens?: number
+  beforeTokens?: number
+  afterTokens?: number
   status: "running"
   reason: "auto" | "manual"
   summary: string
@@ -557,6 +569,14 @@ export type SessionMessageCompactionFailed = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
   time: { created: number }
+  trigger?: "guard" | "overflow" | "manual" | "observer" | "command"
+  inboxID?: SessionMessageID
+  level?: "light" | "standard" | "deep" | "full"
+  estimateTokens?: number
+  triggerTokens?: number
+  ceilingTokens?: number
+  beforeTokens?: number
+  afterTokens?: number
   status: "failed"
   reason: "auto" | "manual"
   error: SessionStructuredError
@@ -970,6 +990,14 @@ export type SessionMessageCompactionCompleted = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
   time: { created: number }
+  trigger?: "guard" | "overflow" | "manual" | "observer" | "command"
+  inboxID?: SessionMessageID
+  level?: "light" | "standard" | "deep" | "full"
+  estimateTokens?: number
+  triggerTokens?: number
+  ceilingTokens?: number
+  beforeTokens?: number
+  afterTokens?: number
   status: "completed"
   reason: "auto" | "manual"
   model?: ModelRef
@@ -1356,6 +1384,16 @@ export type SessionStepStreamed = {
   data: { sessionID: SessionID; assistantMessageID: SessionMessageID }
 }
 
+export type SessionStepStreamEnded = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.step.stream_ended"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; streamEnded: number }
+}
+
 export type SessionStepEnded = {
   id: EventID
   created: number
@@ -1509,7 +1547,16 @@ export type SessionCompactionStarted = {
   type: "session.compaction.started"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; reason: "auto" | "manual"; inputID?: SessionMessageID }
+  data: {
+    sessionID: SessionID
+    reason: "auto" | "manual"
+    inputID?: SessionMessageID
+    inboxID?: SessionMessageID
+    trigger?: "guard" | "overflow" | "manual" | "observer" | "command"
+    estimateTokens?: number
+    triggerTokens?: number
+    ceilingTokens?: number
+  }
 }
 
 export type SessionCompactionEnded = {
@@ -1522,6 +1569,11 @@ export type SessionCompactionEnded = {
   data: {
     sessionID: SessionID
     reason: "auto" | "manual"
+    inputID?: SessionMessageID
+    inboxID?: SessionMessageID
+    trigger?: "guard" | "overflow" | "manual" | "observer" | "command"
+    beforeTokens?: number
+    afterTokens?: number
     model?: ModelRef
     native?: SessionMessageNative1
     text: string
@@ -1542,6 +1594,8 @@ export type SessionCompactionFailed = {
     reason: "auto" | "manual"
     error: SessionStructuredError
     inputID?: SessionMessageID
+    inboxID?: SessionMessageID
+    trigger?: "guard" | "overflow" | "manual" | "observer" | "command"
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
   }
@@ -1710,7 +1764,7 @@ export type SessionCompactionDelta = {
   metadata?: { [x: string]: any }
   type: "session.compaction.delta"
   location?: LocationRef
-  data: { sessionID: SessionID; text: string }
+  data: { sessionID: SessionID; inputID?: SessionMessageID; text: string }
 }
 
 export type FilesystemChanged = {
@@ -2574,7 +2628,7 @@ export type SessionInboxInfo = SessionInboxUser | SessionInboxSynthetic | Sessio
 export type SessionMessageAssistant = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
-  time: { created: number; streamed?: number; completed?: number }
+  time: { created: number; streamed?: number; streamEnded?: number; completed?: number }
   type: "assistant"
   agent: AgentID
   model: ModelRef
@@ -2707,6 +2761,7 @@ export type SessionEventDurable =
   | SessionShellEnded
   | SessionStepStarted
   | SessionStepStreamed
+  | SessionStepStreamEnded
   | SessionStepEnded
   | SessionStepFailed
   | SessionTextStarted
@@ -2765,6 +2820,7 @@ export type V2Event =
   | SessionShellEnded
   | SessionStepStarted
   | SessionStepStreamed
+  | SessionStepStreamEnded
   | SessionStepEnded
   | SessionStepFailed
   | SessionTextStarted
@@ -3198,12 +3254,7 @@ export type SessionCreateInput = {
   readonly title?: string | null | undefined
   readonly agent?: string | null | undefined
   readonly model?:
-    | {
-        readonly id: string
-        readonly providerID: string
-        readonly variant?: string
-        readonly credentialID?: string
-      }
+    | { readonly id: string; readonly providerID: string; readonly variant?: string; readonly credentialID?: string }
     | null
     | undefined
   readonly location?: { readonly directory: string } | null | undefined
@@ -3813,13 +3864,21 @@ export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo 
 
 export type ExperimentalGenerateTextInput = {
   readonly prompt: string
-  readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly model?:
+    | { readonly id: string; readonly providerID: string; readonly variant?: string; readonly credentialID?: string }
+    | null
+    | undefined
 }
 
 export type ExperimentalGenerateTextOutput = GenerateTextResponse["data"]
 
 export type ExperimentalGenerateImageInput = {
-  readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+  readonly model: {
+    readonly id: string
+    readonly providerID: string
+    readonly variant?: string
+    readonly credentialID?: string
+  }
   readonly prompt: string
   readonly images?: ReadonlyArray<{ readonly data: string; readonly mime: string; readonly name?: string }> | undefined
   readonly n?: number | undefined
@@ -3830,7 +3889,12 @@ export type ExperimentalGenerateImageInput = {
 export type ExperimentalGenerateImageOutput = GenerateImageResponse["data"]
 
 export type ExperimentalGenerateDecisionsInput = {
-  readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+  readonly model: {
+    readonly id: string
+    readonly providerID: string
+    readonly variant?: string
+    readonly credentialID?: string
+  }
   readonly input: ReadonlyArray<
     | { readonly type: "text"; readonly text: string }
     | { readonly type: "json"; readonly value: JsonValue }
@@ -4253,6 +4317,7 @@ export type EventSubscribeInput = {
         | "session.shell.ended"
         | "session.step.started"
         | "session.step.streamed"
+        | "session.step.stream_ended"
         | "session.step.ended"
         | "session.step.failed"
         | "session.text.started"

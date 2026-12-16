@@ -14,6 +14,7 @@ pub(super) struct AssistantState {
     pub(super) created: i64,
     pub(super) content: Vec<AssistantPart>,
     pub(super) streamed: Option<i64>,
+    pub(super) stream_ended: Option<i64>,
     pub(super) completed: Option<i64>,
     pub(super) finish: Option<FinishReason>,
     pub(super) raw_finish: Option<String>,
@@ -33,6 +34,7 @@ impl AssistantState {
             created,
             content: Vec::new(),
             streamed: None,
+            stream_ended: None,
             completed: None,
             finish: None,
             raw_finish: None,
@@ -49,6 +51,9 @@ impl AssistantState {
         time.insert("created".to_owned(), Value::from(self.created));
         if let Some(streamed) = self.streamed {
             time.insert("streamed".to_owned(), Value::from(streamed));
+        }
+        if let Some(stream_ended) = self.stream_ended {
+            time.insert("streamEnded".to_owned(), Value::from(stream_ended));
         }
         if let Some(completed) = self.completed {
             time.insert("completed".to_owned(), Value::from(completed));

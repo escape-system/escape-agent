@@ -1277,6 +1277,7 @@ export function createData(config: CreateDataInput) {
             existing.native = undefined
             existing.time.created = event.data.started
             existing.time.streamed = undefined
+            existing.time.streamEnded = undefined
             existing.time.completed = undefined
             if (event.data.snapshot) existing.snapshot = { ...existing.snapshot, start: event.data.snapshot }
             return
@@ -1302,6 +1303,11 @@ export function createData(config: CreateDataInput) {
       case "session.step.streamed":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.streamed = event.created
+        })
+        return
+      case "session.step.stream_ended":
+        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          assistant.time.streamEnded = event.data.streamEnded ?? event.created
         })
         return
       case "session.step.ended": {
@@ -1497,6 +1503,12 @@ export function createData(config: CreateDataInput) {
           status: "running",
           reason: event.data.reason,
           summary: "",
+          ...(event.data.trigger !== undefined ? { trigger: event.data.trigger } : {}),
+          ...(inboxID ? { inboxID } : {}),
+          ...(event.data.estimateTokens !== undefined ? { estimateTokens: event.data.estimateTokens } : {}),
+          ...(event.data.triggerTokens !== undefined ? { triggerTokens: event.data.triggerTokens } : {}),
+          ...(event.data.ceilingTokens !== undefined ? { ceilingTokens: event.data.ceilingTokens } : {}),
+          metadata: event.metadata,
           time: { created: event.created },
         })
         const observed = compacting.get(event.data.sessionID)?.observed
@@ -1518,6 +1530,20 @@ export function createData(config: CreateDataInput) {
           const currentAssistant = message.activeAssistant(draft)
           if (currentAssistant) currentAssistant.retry = undefined
         })
+        if (
+          store.session.message[event.data.sessionID]?.some(
+            (item) =>
+              (item.type === "assistant" &&
+                item.content.some(
+                  (part) =>
+                    part.type === "tool" && (part.state.status === "streaming" || part.state.status === "running"),
+                )) ||
+              (item.type === "compaction" && item.status === "running"),
+          )
+        ) {
+          sync.invalidate(`session.message:${event.data.sessionID}`)
+          refresh(() => result.session.message.sync(event.data.sessionID))
+        }
         if (event.type === "session.execution.interrupted" && event.data.reason === "shutdown") return
         // Mirror the projected idle marker so turn boundaries match before the next message read.
         message.insert(event.data.sessionID, {
@@ -1532,19 +1558,6 @@ export function createData(config: CreateDataInput) {
           ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
           time: { created: event.created },
         })
-        if (
-          store.session.message[event.data.sessionID]?.some(
-            (item) =>
-              item.type === "assistant" &&
-              item.content.some(
-                (part) =>
-                  part.type === "tool" && (part.state.status === "streaming" || part.state.status === "running"),
-              ),
-          )
-        ) {
-          sync.invalidate(`session.message:${event.data.sessionID}`)
-          refresh(() => result.session.message.sync(event.data.sessionID))
-        }
         // An event can overtake the first read; queue a revalidation when that read is still active.
         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) return
         result.session.invalidate(event.data.sessionID)
@@ -1580,21 +1593,35 @@ export function createData(config: CreateDataInput) {
           for (const item of draft.splice(position)) index.delete(item.id)
         })
         return
-      // `session.compaction.delta` is declared in the protocol but never emitted: docs/02-protocol.md
-      // marks it as not implemented. The handler was dead, so streaming summary text is not applied.
-      // A running compaction's summary arrives whole with `session.compaction.ended`.
       case "session.compaction.delta":
+        if (!store.session.message[event.data.sessionID]) return
+        message.update(event.data.sessionID, (draft) => {
+          const current = message.compaction(draft)
+          if (current?.status === "running") current.summary += event.data.text
+        })
         return
       case "session.compaction.ended":
         // Drop the per-step number so a missed `started` row cannot leave a stale pre-compaction value.
         setStore("session", "lastStep", event.data.sessionID, undefined)
         message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
+          const inputID = event.data.inputID
+          const inboxID = compactionInboxID(event.data)
+          const position = draft.findLastIndex(
+            (item) =>
+              item.type === "compaction" &&
+              item.status === "running" &&
+              (!inputID || item.id === inputID) &&
+              (!inboxID || item.inboxID === undefined || item.inboxID === inboxID),
+          )
           const current = draft[position]
           if (current?.type === "compaction") {
             Object.assign(current, {
               status: "completed",
               reason: event.data.reason,
+              ...(event.data.trigger !== undefined ? { trigger: event.data.trigger } : {}),
+              ...(inboxID ? { inboxID } : {}),
+              ...(event.data.beforeTokens !== undefined ? { beforeTokens: event.data.beforeTokens } : {}),
+              ...(event.data.afterTokens !== undefined ? { afterTokens: event.data.afterTokens } : {}),
               model: event.data.model,
               native: event.data.native,
               summary: event.data.text,
@@ -1608,11 +1635,16 @@ export function createData(config: CreateDataInput) {
             type: "compaction",
             status: "completed",
             reason: event.data.reason,
+            ...(event.data.trigger !== undefined ? { trigger: event.data.trigger } : {}),
+            ...(inboxID ? { inboxID } : {}),
+            ...(event.data.beforeTokens !== undefined ? { beforeTokens: event.data.beforeTokens } : {}),
+            ...(event.data.afterTokens !== undefined ? { afterTokens: event.data.afterTokens } : {}),
             model: event.data.model,
             native: event.data.native,
             summary: event.data.text,
             cost: event.data.cost,
             tokens: event.data.tokens,
+            metadata: event.metadata,
             time: { created: event.created },
           })
         })
@@ -1630,6 +1662,8 @@ export function createData(config: CreateDataInput) {
             type: "compaction",
             status: "failed",
             reason: event.data.reason,
+            ...(event.data.trigger !== undefined ? { trigger: event.data.trigger } : {}),
+            ...(inboxID ? { inboxID } : {}),
             error: event.data.error,
             metadata: current?.type === "compaction" ? current.metadata : event.metadata,
             cost: event.data.cost,

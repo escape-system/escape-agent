@@ -4,7 +4,13 @@ export * as SessionTurn from "./session-turn.js"
 export interface Message {
   readonly id: string
   readonly type: string
-  readonly time: { readonly created: number; readonly streamed?: number; readonly completed?: number }
+  readonly time: {
+    readonly created: number
+    readonly streamed?: number
+    /** Provider stream close, before classification and before any tool executes. */
+    readonly streamEnded?: number
+    readonly completed?: number
+  }
   readonly tokens?: { readonly output: number; readonly reasoning: number }
 }
 
@@ -27,20 +33,38 @@ export function duration(messages: readonly Message[], message: Message, options
   return Math.max(0, message.time.completed - (input?.time.created ?? message.time.created))
 }
 
-/** Output and reasoning tokens per second across the turn's steps up to `message`, or undefined until every step has streamed. */
+/** One LLM request's true decode speed: `(output + reasoning) / (streamEnded - streamed)`. */
+export function requestTokensPerSecond(message: Message) {
+  const streamed = message.time.streamed
+  const streamEnded = message.time.streamEnded
+  if (streamed === undefined || streamEnded === undefined) return
+  const decodeMs = streamEnded - streamed
+  if (!Number.isFinite(decodeMs) || decodeMs <= 0) return
+  const output = (message.tokens?.output ?? 0) + (message.tokens?.reasoning ?? 0)
+  if (output <= 0) return
+  return output / (decodeMs / 1_000)
+}
+
+/**
+ * Aggregate decode speed across the turn's model requests up to `message`.
+ * Each step contributes its own active decode window (`streamEnded - streamed`);
+ * TTFT and post-stream tool time are excluded.
+ */
 export function tokensPerSecond(messages: readonly Message[], message: Message, options: Options = {}) {
   const index = options.index ?? messages.findIndex((item) => item.id === message.id)
   const end = index === -1 ? messages.length : index + 1
   const start = inputIndex(messages, end, options.legacy ?? legacy(messages))
   const steps = messages.slice(start + 1, end).filter((item) => item.type === "assistant")
-  const durations = steps.flatMap((step) =>
-    step.time.streamed === undefined ? [] : [Math.max(0, step.time.streamed - step.time.created)],
-  )
+  const durations = steps.flatMap((step) => {
+    if (step.time.streamed === undefined || step.time.streamEnded === undefined) return []
+    const decodeMs = step.time.streamEnded - step.time.streamed
+    return decodeMs > 0 ? [decodeMs] : []
+  })
   if (steps.length === 0 || durations.length !== steps.length) return
   const output = steps.reduce((total, step) => total + (step.tokens?.output ?? 0) + (step.tokens?.reasoning ?? 0), 0)
   const total = durations.reduce((sum, value) => sum + value, 0)
   if (output <= 0 || total <= 0) return
-  // Aggregate before dividing so each step is weighted by its provider-active duration.
+  // Aggregate before dividing so each step is weighted by its active decode duration.
   return output / (total / 1_000)
 }
 

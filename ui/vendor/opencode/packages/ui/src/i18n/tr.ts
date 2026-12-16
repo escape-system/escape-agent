@@ -236,7 +236,9 @@ export const dict = {
   "ui.message.duration.minutesSeconds": "{{minutes}} dk {{seconds}} sn",
   "ui.message.tokensPerSecond": "{{rate}} tok/s",
   "ui.message.tokensPerSecondApprox": "~{{rate}} tok/s",
-  "ui.message.tokensSpeedTooltip": "{{duration}} içinde {{tokens}} çıktı tokeni",
+  "ui.message.tokensSpeedTooltip":
+    "{{tokens}} çıktı tokeni · {{duration}} çözümlemede {{rate}} tok/s (TTFT {{ttft}} · tur {{total}})",
+  "ui.message.tokensSpeedTooltipLive": "Canlı çözümleme hızı · {{duration}} içinde {{tokens}} token",
   "ui.promptInput.placeholder.followUp": "Takip iletisi ekleyin; komutlar için {{slash}}, bağlam için {{at}}...",
   "ui.promptInput.steer": "Yönlendir",
   "ui.promptInput.queue": "Sıraya al",

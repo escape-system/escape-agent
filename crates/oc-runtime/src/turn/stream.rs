@@ -6,9 +6,9 @@ use oc_store::NewMessage;
 use oc_types::message::{AssistantPart, FinishReason, StructuredError, ToolState};
 use oc_types::payload::{
     SessionRequestEnvelope, SessionStepEnded, SessionStepFailed, SessionStepStarted,
-    SessionStepStreamed, SessionTextDelta, SessionTextEnded, SessionTextStarted, SessionToolCalled,
-    SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded, SessionToolInputStarted,
-    SessionUsageUpdated,
+    SessionStepStreamEnded, SessionStepStreamed, SessionTextDelta, SessionTextEnded,
+    SessionTextStarted, SessionToolCalled, SessionToolFailed, SessionToolInputDelta,
+    SessionToolInputEnded, SessionToolInputStarted, SessionUsageUpdated,
 };
 use oc_types::{MessageId, ModelRef, Tokens};
 
@@ -1208,7 +1208,22 @@ impl Runtime {
         if calls.is_empty() && prewarm_started {
             self.clear_subagent_prewarm(session);
         }
+        // The provider stream is closed before any tool executes. Persist the
+        // boundary first, then publish it, so decode speed (streamEnded -
+        // streamed) never gets mixed with tool wall time (completed - streamEnded).
+        let stream_ended = oc_types::now_millis();
+        state.stream_ended = Some(stream_ended);
         self.persist_assistant(session, &state).await?;
+        self.emit(
+            session,
+            &turn.directory,
+            SessionStepStreamEnded {
+                session_id: Runtime::session_id(session),
+                assistant_message_id: state.id.clone(),
+                stream_ended,
+            },
+        )
+        .await?;
         Ok(StepAttempt::Done(StepRun {
             tokens: state.tokens.clone().unwrap_or_default(),
             cost: state.cost.unwrap_or(0.0),

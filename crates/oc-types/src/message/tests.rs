@@ -193,6 +193,7 @@ fn assistant_non_finite_cost_is_omitted_not_null() {
         time: AssistantTime {
             created: 1,
             streamed: None,
+            stream_ended: None,
             completed: None,
         },
         agent: "engineer".to_owned(),

@@ -265,6 +265,28 @@ async fn roster_strip_without_a_busy_child_still_becomes_overdue() {
 }
 
 #[tokio::test]
+async fn restart_subagent_on_the_root_session_is_rejected() {
+    let root_restart = r#"{"action":"repair","target":"ses_root","reason":"root stalled",
+        "repair":{"kind":"restart_subagent","args":{}}}"#
+        .to_owned();
+    let h = harness(ObserverConfig::default(), vec![Ok(root_restart)]);
+    h.engine.observe_start(strip("tc_1", 0, 10));
+    h.clock.set(20_000);
+
+    let run = h.engine.check_now("ses_root", tree(), None).await;
+    assert!(
+        matches!(run, Some(ObserverRun::Rejected { .. })),
+        "root restart_subagent must be rejected by validation, got {run:?}"
+    );
+    assert!(h.executor.calls.lock().expect("executor").is_empty());
+    assert_eq!(
+        h.engine.budget("ses_root").root_used,
+        0,
+        "a validation rejection reserves no budget"
+    );
+}
+
+#[tokio::test]
 async fn cancel_tool_accepts_session_id_of_running_strip() {
     let verdict = serde_json::json!({
         "action": "repair",

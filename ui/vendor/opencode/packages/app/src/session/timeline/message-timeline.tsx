@@ -20,7 +20,7 @@ import { useWorkspaceLocation } from "@/workspaces/location"
 import { Timeline } from "@opencode/session-ui/timeline/projection"
 import { createSessionTimelineRowRenderer } from "@opencode/session-ui/timeline/row"
 import { useSecondNow } from "@opencode/session-ui/relative-time"
-import { formatTokensPerSecond, turnTokenSpeed } from "@opencode/session-ui/token-speed"
+import { formatTokensPerSecond, rollingTokenSpeed, type StreamDeltaSample } from "@opencode/session-ui/token-speed"
 import { getReadyMarkdown, preloadMarkdown } from "@opencode/session-ui/markdown-cache"
 import { createTimelineController, type TimelineController, type TimelineSessionSource } from "./controller"
 import { createTimelineVirtualizer } from "./virtualizer"
@@ -153,6 +153,34 @@ function MessageTimelineView(
   const childTitle = props.data.childTitle
   const projection = props.data.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
+
+  // Live TPS is a rolling rate over model delta chunks only. Wall time spent in
+  // tools, permissions, retries or compaction never enters the decode window.
+  type LiveDeltaSample = StreamDeltaSample & { messageID: string }
+  const [liveSamples, setLiveSamples] = createSignal<LiveDeltaSample[]>([])
+  const recordDelta = (event: {
+    created: number
+    data: { sessionID: string; assistantMessageID: string; delta: string }
+  }) => {
+    if (!sessionID() || event.data.sessionID !== sessionID() || !event.data.delta) return
+    const tokens = Math.max(1, event.data.delta.length / 4)
+    setLiveSamples((samples) => [
+      ...samples.slice(-63),
+      { at: event.created, tokens, messageID: event.data.assistantMessageID },
+    ])
+  }
+  const resetLiveSamples = (event: { data: { sessionID: string } }) => {
+    if (sessionID() && event.data.sessionID === sessionID()) setLiveSamples([])
+  }
+  onCleanup(data.on("session.text.delta", recordDelta))
+  onCleanup(data.on("session.reasoning.delta", recordDelta))
+  onCleanup(data.on("session.tool.input.delta", recordDelta))
+  onCleanup(data.on("session.step.started", resetLiveSamples))
+  onCleanup(data.on("session.execution.started", resetLiveSamples))
+  createEffect(() => {
+    sessionID()
+    setLiveSamples([])
+  })
 
   const project = createMemo(() => {
     const session = props.session.data.info()
@@ -425,6 +453,12 @@ function MessageTimelineView(
     if (!id || sessionStatus().type !== "busy") return false
 
     if (data.session.permission.list(id)?.length || data.session.form.list(id)?.length) return false
+    if (
+      projection
+        .rows()
+        .some((row) => Predicate.isTagged(row, "CompactionQueued") && row.phase === "running")
+    )
+      return false
     const active = projection.activeMessageID()
 
     if (!active) return false
@@ -492,20 +526,45 @@ function MessageTimelineView(
 
   const liveSpeed = createMemo(() => {
     if (sessionStatus().type === "idle") return undefined
+    const id = sessionID()
+    if (!id) return undefined
+    if (data.session.permission.list(id)?.length || data.session.form.list(id)?.length) return undefined
+    if (data.session.retry(id)) return undefined
+    if (
+      projection
+        .rows()
+        .some(
+          (row) =>
+            Predicate.isTagged(row, "CompactionQueued") && (row.phase === "queued" || row.phase === "running"),
+        )
+    )
+      return undefined
     const active = projection.activeMessageID()
     if (!active) return undefined
     const msgs = projection.assistantMessagesByParent().get(active)
     if (!msgs?.length) return undefined
-    const speed = turnTokenSpeed(msgs, liveNow())
+    const current = msgs.at(-1)!
+    if (current.time.completed !== undefined || current.retry || current.error) return undefined
+    if (
+      current.content.some(
+        (part) => part.type === "tool" && part.state.status === "running",
+      )
+    )
+      return undefined
+    const samples = liveSamples()
+      .filter((sample) => sample.messageID === current.id)
+      .map(({ at, tokens }) => ({ at, tokens }))
+    const speed = rollingTokenSpeed(samples, liveNow())
     if (!speed) return undefined
     const rate = formatTokensPerSecond(speed.rate, language.locale())
-    const key = speed.exact ? "ui.message.tokensPerSecond" : "ui.message.tokensPerSecondApprox"
+    const key = "ui.message.tokensPerSecondApprox"
     const duration = language.t("ui.message.duration.seconds", { count: (speed.durationMs / 1000).toFixed(1) })
     return {
       label: language.t(key, { rate }),
-      tooltip: language.t("ui.message.tokensSpeedTooltip", {
+      tooltip: language.t("ui.message.tokensSpeedTooltipLive", {
         tokens: String(speed.tokens),
         duration,
+        rate,
       }),
     }
   })

@@ -308,6 +308,20 @@ impl Runtime {
         session_id: &str,
         note: &str,
     ) -> Result<RepairOutcome, RuntimeError> {
+        let session_row = self.inner.config.store.session_node(session_id).await?;
+        match session_row {
+            Some(row) if row.depth > 0 && row.parent_id.is_some() => {}
+            Some(_) => {
+                return Ok(refused(format!(
+                    "restart_subagent skipped: {session_id} is a root session"
+                )));
+            }
+            None => {
+                return Ok(refused(format!(
+                    "restart_subagent skipped: session {session_id} was not found"
+                )));
+            }
+        }
         let Some(prompt) = self.session_text(session_id, "user", Order::Asc).await? else {
             tracing::warn!(
                 session = %session_id,

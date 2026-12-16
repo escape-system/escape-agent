@@ -179,6 +179,86 @@ describe("foldCompaction", () => {
     expect(compactionFrom([])).toEqual(emptyCompaction)
     expect(compactionRowKey(emptyCompaction)).toBe("compaction:none")
   })
+
+  test("durable compaction rows keep trigger, inbox id and token pressure", () => {
+    const state = foldCompactionView(emptyCompaction, {
+      messages: [
+        {
+          id: "msg_pressure",
+          type: "compaction",
+          status: "completed",
+          time: { created: 20 },
+          trigger: "guard",
+          inboxID: "inb_pressure",
+          estimateTokens: 175_000,
+          triggerTokens: 150_000,
+          ceilingTokens: 200_000,
+          beforeTokens: 175_000,
+          afterTokens: 18_000,
+        },
+      ],
+    })
+
+    expect(state).toMatchObject({
+      phase: "done",
+      inboxID: "inb_pressure",
+      trigger: "guard",
+      estimateTokens: 175_000,
+      triggerTokens: 150_000,
+      ceilingTokens: 200_000,
+      beforeTokens: 175_000,
+      afterTokens: 18_000,
+    })
+  })
+
+  test("a queued pending row keeps its trigger from the inbox payload", () => {
+    const state = foldCompactionView(emptyCompaction, {
+      pending: [
+        {
+          id: "inb_obs",
+          type: "compaction",
+          time: { created: 5 },
+          payload: { reason: "observer", note: "compact now" },
+        },
+      ],
+    })
+    expect(state).toMatchObject({ phase: "queued", inboxID: "inb_obs", trigger: "observer" })
+  })
+
+  test("a cached started event cannot resurrect a committed done or failed compaction", () => {
+    const done = foldCompactionView(emptyCompaction, {
+      messages: [
+        {
+          id: "msg_done",
+          type: "compaction",
+          status: "completed",
+          time: { created: 1_000 },
+          inboxID: "inb_same",
+        },
+      ],
+    })
+    const stale = foldCompaction(done, {
+      type: "started",
+      at: 2_000,
+      inboxID: "inb_same",
+      trigger: "guard",
+    })
+    expect(stale.phase).toBe("done")
+    expect(stale).toBe(done)
+
+    const failed = foldCompactionView(emptyCompaction, {
+      messages: [
+        {
+          id: "msg_failed",
+          type: "compaction",
+          status: "failed",
+          time: { created: 1_000 },
+          inboxID: "inb_failed",
+        },
+      ],
+    })
+    expect(foldCompaction(failed, { type: "started", at: 2_000, inboxID: "inb_failed" }).phase).toBe("failed")
+  })
 })
 
 describe("CompactionState shape", () => {
