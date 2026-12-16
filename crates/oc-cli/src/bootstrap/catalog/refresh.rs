@@ -1,0 +1,103 @@
+use std::sync::Arc;
+
+use oc_server::AppState;
+use tokio_util::sync::CancellationToken;
+
+use super::sync::{RefreshOutcome, run_catalog_refresh_sync};
+
+pub(in crate::bootstrap) fn spawn_catalog_refresh_loop(
+    cell: Arc<oc_llm::CatalogCell>,
+    state: AppState,
+    shutdown: CancellationToken,
+) {
+    tokio::spawn(async move {
+        let mut first = true;
+        let mut conditional = false;
+        let mut last_full = std::time::Instant::now();
+        loop {
+            let delay = if first {
+                oc_llm::catalog::refresh::BOOT_DELAY
+            } else if conditional {
+                oc_llm::catalog::refresh::CONDITIONAL_REFRESH_INTERVAL
+            } else {
+                oc_llm::catalog::refresh::REFRESH_INTERVAL
+            };
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                () = shutdown.cancelled() => break,
+            }
+            let force_full =
+                first || last_full.elapsed() >= oc_llm::catalog::refresh::REFRESH_INTERVAL;
+            let outcome = refresh_catalog_once(&cell, &state, force_full).await;
+            if force_full {
+                last_full = std::time::Instant::now();
+            }
+            if let Some(value) = outcome.conditional {
+                conditional = value;
+            }
+            first = false;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            oc_alloc::purge_idle_memory();
+        }
+    });
+}
+
+async fn refresh_catalog_once(
+    cell: &Arc<oc_llm::CatalogCell>,
+    state: &AppState,
+    force_full: bool,
+) -> RefreshOutcome {
+    let models_url = oc_llm::catalog::refresh::models_url();
+    let credentials = match state.store() {
+        Some(store) => store.list_credentials().await.unwrap_or_else(|error| {
+            tracing::debug!(%error, "credentials unavailable for provider discovery");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let config = state.config().cloned();
+    let antigravity = state.antigravity().cloned();
+    let antigravity_acp = state.antigravity_acp().cloned();
+    let cell_for_thread = Arc::clone(cell);
+
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let Ok(handle) = std::thread::Builder::new()
+        .name("catalog-refresh".to_owned())
+        .spawn(move || {
+            struct DoneNotify(Option<tokio::sync::oneshot::Sender<()>>);
+            impl Drop for DoneNotify {
+                fn drop(&mut self) {
+                    if let Some(tx) = self.0.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            let _notify = DoneNotify(Some(done_tx));
+            run_catalog_refresh_sync(
+                &cell_for_thread,
+                &models_url,
+                &credentials,
+                config.as_deref(),
+                antigravity.as_deref(),
+                antigravity_acp.as_deref(),
+                force_full,
+            )
+        })
+    else {
+        return RefreshOutcome::default();
+    };
+
+    let _ = done_rx.await;
+    while !handle.is_finished() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let outcome = handle.join().ok().unwrap_or_default();
+    oc_alloc::purge_idle_memory();
+    if outcome.published {
+        state.publish(oc_types::EventEnvelope::now(
+            "models-dev.refreshed",
+            serde_json::json!({}),
+        ));
+    }
+    outcome
+}

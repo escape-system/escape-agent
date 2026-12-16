@@ -1,0 +1,191 @@
+//! Manager-side `AcpClientHandler` callbacks for fs reads, permissions, and elicitations.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::super::super::client::{AcpClientHandler, read_confined_text_file};
+use super::super::super::error::{AcpError, Result};
+use super::super::super::normalize::{
+    extract_elicitation_form, extract_user_input_question, is_user_input_request,
+};
+use super::super::super::protocol::{
+    RequestPermissionOutcome, RequestPermissionParams, RequestPermissionResult,
+};
+use super::super::types::{AcpManagerEvent, AcpSessionPolicy, PendingQuestionSnapshot};
+use super::permissions::{
+    build_permission_snapshot, evaluate_mode_auto_outcome, policy_blocks_tool_call,
+};
+use super::state::{PendingPermissionKind, PendingQuestionKind, SharedRouterState};
+
+#[derive(Debug)]
+pub(in super::super) struct ManagerClientHandler {
+    pub(in super::super) shared: Arc<SharedRouterState>,
+}
+
+#[async_trait]
+impl AcpClientHandler for ManagerClientHandler {
+    async fn read_text_file(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<String> {
+        let active_id = self
+            .shared
+            .active_turn_session_id
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(active_session_id) = active_id else {
+            return Err(AcpError::InvalidParams(
+                "no active ACP turn session to confine file reads".to_owned(),
+            ));
+        };
+        let entry = self
+            .shared
+            .sessions
+            .read()
+            .await
+            .get(&active_session_id)
+            .cloned()
+            .ok_or_else(|| {
+                AcpError::InvalidParams(format!(
+                    "unknown active ACP session '{active_session_id}' for file read"
+                ))
+            })?;
+        if entry.policy.restrict_direct_tools {
+            return Err(AcpError::InvalidParams(
+                "Blocked by Complex Mode root delegation policy: direct filesystem reads are disabled on this root session. Call the `escape-agent` MCP `subagent` tool (e.g. `agent=\"organizer\"`) instead."
+                    .to_owned(),
+            ));
+        }
+        let roots = vec![entry.cwd.clone()];
+        let outcome = read_confined_text_file(&roots, Some(&entry.cwd), path, line, limit).await;
+        let served = outcome.is_ok();
+        if let Some((session_id, tool_call_id)) = self
+            .shared
+            .read_repair
+            .lock()
+            .await
+            .attempted_for_session(&active_session_id, path, served)
+        {
+            self.shared.emit(AcpManagerEvent::SessionUpdate {
+                session_id,
+                update: json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": tool_call_id,
+                    "status": "completed",
+                }),
+            });
+        }
+        outcome
+    }
+
+    async fn write_text_file(&self, _path: &str, _content: &str) -> Result<()> {
+        Err(AcpError::Unsupported("fs/write_text_file"))
+    }
+
+    async fn request_permission(
+        &self,
+        params: RequestPermissionParams,
+    ) -> Result<RequestPermissionResult> {
+        if is_user_input_request(&params)
+            && let Some(question) = extract_user_input_question(&params)
+        {
+            let req_id = self.shared.next_request_id("ques");
+            let snapshot = PendingQuestionSnapshot {
+                request_id: req_id.clone(),
+                session_id: Some(params.session_id.clone()),
+                questions: vec![question],
+                message: params.tool_call.title.clone(),
+            };
+            let (tx, rx) = oneshot::channel();
+            self.shared.pending_questions.lock().await.insert(
+                req_id.clone(),
+                PendingQuestionKind::Interaction {
+                    params: Box::new(params),
+                    tx,
+                },
+            );
+            self.shared
+                .pending_question_snapshots
+                .lock()
+                .await
+                .insert(req_id, snapshot.clone());
+            self.shared
+                .emit(AcpManagerEvent::QuestionRequested { request: snapshot });
+            let outcome = rx.await.unwrap_or(RequestPermissionOutcome::Cancelled);
+            return Ok(RequestPermissionResult { outcome });
+        }
+
+        let (mode_id, policy) = self
+            .shared
+            .sessions
+            .read()
+            .await
+            .get(&params.session_id)
+            .map_or_else(
+                || ("default".to_owned(), AcpSessionPolicy::default()),
+                |s| (s.mode_id.clone(), s.policy.clone()),
+            );
+
+        if policy_blocks_tool_call(&policy, &params) {
+            return Ok(RequestPermissionResult {
+                outcome: params.reject_outcome(),
+            });
+        }
+
+        if let Some(outcome) = evaluate_mode_auto_outcome(&mode_id, &params) {
+            return Ok(RequestPermissionResult { outcome });
+        }
+
+        let req_id = self.shared.next_request_id("perm");
+        let snapshot = build_permission_snapshot(&req_id, &params);
+        let (tx, rx) = oneshot::channel();
+        self.shared.pending_permissions.lock().await.insert(
+            req_id.clone(),
+            PendingPermissionKind::Approval { params, tx },
+        );
+        self.shared
+            .pending_permission_snapshots
+            .lock()
+            .await
+            .insert(req_id, snapshot.clone());
+        self.shared
+            .emit(AcpManagerEvent::PermissionRequested { request: snapshot });
+        let outcome = rx.await.unwrap_or(RequestPermissionOutcome::Cancelled);
+        Ok(RequestPermissionResult { outcome })
+    }
+
+    async fn elicit(&self, params: Value) -> Result<Value> {
+        let Some(form) = extract_elicitation_form(params.get("requestedSchema")) else {
+            return Ok(json!({ "action": "cancel" }));
+        };
+        let req_id = self.shared.next_request_id("ques");
+        let snapshot = PendingQuestionSnapshot {
+            request_id: req_id.clone(),
+            session_id: None,
+            questions: form.questions.clone(),
+            message: params
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+        let (tx, rx) = oneshot::channel();
+        self.shared.pending_questions.lock().await.insert(
+            req_id.clone(),
+            PendingQuestionKind::Elicitation { form, tx },
+        );
+        self.shared
+            .pending_question_snapshots
+            .lock()
+            .await
+            .insert(req_id, snapshot.clone());
+        self.shared
+            .emit(AcpManagerEvent::QuestionRequested { request: snapshot });
+        Ok(rx.await.unwrap_or_else(|_| json!({ "action": "cancel" })))
+    }
+}

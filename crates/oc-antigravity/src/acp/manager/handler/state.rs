@@ -1,0 +1,161 @@
+//! Shared ACP session entries, pending request kinds, and router state.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
+
+use super::super::super::normalize::{
+    NormalizedElicitationForm, ReadRepair, UpdateStepsPlanNormalizer,
+};
+use super::super::super::protocol::{RequestPermissionOutcome, RequestPermissionParams};
+use super::super::types::{
+    AcpManagerEvent, AcpSessionPolicy, AcpSessionSummary, PendingPermissionSnapshot,
+    PendingQuestionSnapshot,
+};
+
+#[derive(Debug, Clone)]
+pub(in super::super) struct SessionEntry {
+    pub(in super::super) cwd: PathBuf,
+    pub(in super::super) mode_id: String,
+    pub(in super::super) system_prompt_append: Option<String>,
+    pub(in super::super) config_options: Vec<Value>,
+    pub(in super::super) broken: bool,
+    pub(in super::super) policy: AcpSessionPolicy,
+    pub(in super::super) system_prompt_appended: bool,
+}
+
+impl SessionEntry {
+    pub(in super::super) fn summary(&self, session_id: &str) -> AcpSessionSummary {
+        AcpSessionSummary {
+            session_id: session_id.to_owned(),
+            cwd: self.cwd.clone(),
+            mode_id: self.mode_id.clone(),
+            config_options: self.config_options.clone(),
+            broken: self.broken,
+            system_prompt_appended: self.system_prompt_appended,
+        }
+    }
+}
+
+pub(in super::super) enum PendingPermissionKind {
+    Approval {
+        params: RequestPermissionParams,
+        tx: oneshot::Sender<RequestPermissionOutcome>,
+    },
+}
+
+pub(in super::super) enum PendingQuestionKind {
+    Interaction {
+        params: Box<RequestPermissionParams>,
+        tx: oneshot::Sender<RequestPermissionOutcome>,
+    },
+    Elicitation {
+        form: NormalizedElicitationForm,
+        tx: oneshot::Sender<Value>,
+    },
+}
+
+pub(in super::super) struct SharedRouterState {
+    pub(in super::super) sessions: RwLock<HashMap<String, SessionEntry>>,
+    pub(in super::super) suppressed_sessions: std::sync::RwLock<HashMap<String, usize>>,
+    pub(in super::super) active_turn_session_id: std::sync::RwLock<Option<String>>,
+    pub(in super::super) pending_permissions: Mutex<HashMap<String, PendingPermissionKind>>,
+    pub(in super::super) pending_permission_snapshots:
+        Mutex<HashMap<String, PendingPermissionSnapshot>>,
+    pub(in super::super) pending_questions: Mutex<HashMap<String, PendingQuestionKind>>,
+    pub(in super::super) pending_question_snapshots:
+        Mutex<HashMap<String, PendingQuestionSnapshot>>,
+    pub(in super::super) read_repair: Mutex<ReadRepair>,
+    pub(in super::super) plan_normalizer: Mutex<UpdateStepsPlanNormalizer>,
+    pub(in super::super) next_id: AtomicU64,
+    pub(in super::super) events_tx: broadcast::Sender<AcpManagerEvent>,
+}
+
+impl std::fmt::Debug for SharedRouterState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedRouterState")
+            .field("next_id", &self.next_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SharedRouterState {
+    pub(in super::super) fn next_request_id(&self, prefix: &str) -> String {
+        let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("{prefix}_{n}")
+    }
+
+    pub(in super::super) fn emit(&self, event: AcpManagerEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
+    pub(in super::super) fn suppress_session(&self, session_id: &str) {
+        let mut suppressed = self
+            .suppressed_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *suppressed.entry(session_id.to_owned()).or_insert(0) += 1;
+    }
+
+    pub(in super::super) fn unsuppress_session(&self, session_id: &str) {
+        let mut suppressed = self
+            .suppressed_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = suppressed.get_mut(session_id) {
+            if *count <= 1 {
+                suppressed.remove(session_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    pub(in super::super) fn is_suppressed(&self, session_id: &str) -> bool {
+        self.suppressed_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .is_some_and(|&count| count > 0)
+    }
+
+    pub(in super::super) fn clear_suppressed(&self) {
+        self.suppressed_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    pub(in super::super) async fn clear_all_pending(&self) {
+        let perms: HashMap<String, PendingPermissionKind> = {
+            let mut lock = self.pending_permissions.lock().await;
+            std::mem::take(&mut *lock)
+        };
+        self.pending_permission_snapshots.lock().await.clear();
+        for (id, entry) in perms {
+            let PendingPermissionKind::Approval { tx, .. } = entry;
+            let _ = tx.send(RequestPermissionOutcome::Cancelled);
+            self.emit(AcpManagerEvent::PermissionResolved { request_id: id });
+        }
+
+        let questions: HashMap<String, PendingQuestionKind> = {
+            let mut lock = self.pending_questions.lock().await;
+            std::mem::take(&mut *lock)
+        };
+        self.pending_question_snapshots.lock().await.clear();
+        for (id, entry) in questions {
+            match entry {
+                PendingQuestionKind::Interaction { tx, .. } => {
+                    let _ = tx.send(RequestPermissionOutcome::Cancelled);
+                }
+                PendingQuestionKind::Elicitation { tx, .. } => {
+                    let _ = tx.send(json!({ "action": "cancel" }));
+                }
+            }
+            self.emit(AcpManagerEvent::QuestionResolved { request_id: id });
+        }
+    }
+}

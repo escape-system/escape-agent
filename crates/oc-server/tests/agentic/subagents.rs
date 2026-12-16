@@ -1,0 +1,384 @@
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use oc_server::{AppState, router};
+use oc_store::{NewSession, Store};
+use oc_types::{ServerInfo, ServerPaths, now_millis};
+use serde_json::json;
+
+use crate::support::{NoopModel, call, data, harness};
+
+#[tokio::test]
+async fn subagent_tree_and_peer_message() {
+    let harness = harness().await;
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        "/api/experimental/subagent/tree?sessionID=ses_child",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree failed: {body:?}");
+    let tree = data(body);
+    assert_eq!(tree["root"], "ses_root");
+    let nodes = tree["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0]["id"], "ses_root");
+    assert!(nodes[0].get("parentID").is_none());
+    assert_eq!(nodes[0]["childCount"], 1);
+    assert_eq!(nodes[1]["id"], "ses_child");
+    assert_eq!(nodes[1]["parentID"], "ses_root");
+    assert_eq!(nodes[1]["depth"], 1);
+    assert_eq!(nodes[1]["agent"], "engineer");
+    assert_eq!(nodes[1]["model"], "test/alpha");
+
+    let (status, _) = call(
+        &harness.app,
+        Method::GET,
+        "/api/experimental/subagent/tree?sessionID=ses_missing",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(
+        &harness.app,
+        Method::POST,
+        "/api/experimental/subagent/ses_child/message",
+        Some(json!({"text": "check the tests", "delivery": "queue"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "message failed: {body:?}");
+    let item = data(body);
+    assert!(item["id"].as_str().unwrap().starts_with("msg_"));
+    assert_eq!(item["sessionID"], "ses_child");
+    assert_eq!(item["type"], "synthetic");
+    assert_eq!(item["payload"]["text"], "check the tests");
+    assert_eq!(item["payload"]["peer"], true);
+    assert_eq!(item["delivery"], "queue");
+
+    let inbox = harness.store.list_inbox(&harness.child).await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0]["id"], item["id"]);
+
+    // The route writes a wire-valid inbox item: `Session.Inbox.Item` only has
+    // user/synthetic/compaction/move, so a client decoder cannot drop it.
+    for queued in &inbox {
+        let kind = queued["type"].as_str().unwrap();
+        assert!(
+            matches!(kind, "user" | "synthetic" | "compaction" | "move"),
+            "off-wire inbox kind {kind:?}: {queued}"
+        );
+    }
+
+    let (status, _) = call(
+        &harness.app,
+        Method::POST,
+        "/api/experimental/subagent/ses_missing/message",
+        Some(json!({"text": "hello"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Steering delivery atomically writes both the inbox row and the synthetic peer transcript row.
+    let (status, body) = call(
+        &harness.app,
+        Method::POST,
+        "/api/experimental/subagent/ses_child/message",
+        Some(json!({"text": "focus on clippy first", "delivery": "steer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "steer message failed: {body:?}");
+    let steered = data(body);
+    let steer_id = steered["id"].as_str().unwrap();
+    assert_eq!(steered["delivery"], "steer");
+    assert_eq!(steered["type"], "synthetic");
+
+    let inbox = harness.store.list_inbox(&harness.child).await.unwrap();
+    assert!(
+        inbox
+            .iter()
+            .any(|row| row["id"] == steer_id && row["delivery"] == "steer")
+    );
+
+    let transcript_row = harness
+        .store
+        .get_message(&harness.child, steer_id)
+        .await
+        .unwrap()
+        .expect("steer message must materialize into child transcript immediately");
+    assert_eq!(transcript_row["type"], "synthetic");
+    assert_eq!(transcript_row["text"], "focus on clippy first");
+    assert_eq!(transcript_row["peer"], true);
+    assert_eq!(transcript_row["metadata"]["source"], "peer");
+    assert_eq!(transcript_row["metadata"]["from"], "user");
+}
+
+#[tokio::test]
+async fn subagent_tree_includes_peer_coordinator() {
+    let harness = harness().await;
+    harness
+        .store
+        .create_session_with_tree(
+            oc_store::NewSession {
+                id: "ses_org".to_owned(),
+                parent_id: None,
+                project_id: "prj_test".to_owned(),
+                directory: "/tmp/one".to_owned(),
+                title: Some("Organizer".to_owned()),
+                agent: Some("organizer".to_owned()),
+                model: Some(json!({"providerID": "test", "id": "alpha"})),
+                metadata: Some(json!({"peerID": harness.root})),
+                permissions: None,
+                time_created: now_millis(),
+            },
+            oc_store::NewSessionTree {
+                root_id: harness.root.clone(),
+                depth: 0,
+                role: "coordinator".to_owned(),
+                spawn_allowed: true,
+            },
+        )
+        .await
+        .expect("peer organizer");
+
+    harness
+        .store
+        .create_session_with_tree(
+            oc_store::NewSession {
+                id: "ses_worker".to_owned(),
+                parent_id: Some(harness.root.clone()),
+                project_id: "prj_test".to_owned(),
+                directory: "/tmp/one".to_owned(),
+                title: Some("Worker".to_owned()),
+                agent: Some("general".to_owned()),
+                model: Some(json!({"providerID": "test", "id": "alpha"})),
+                metadata: Some(json!({"coordinatorID": "ses_org"})),
+                permissions: None,
+                time_created: now_millis() + 10,
+            },
+            oc_store::NewSessionTree {
+                root_id: harness.root.clone(),
+                depth: 1,
+                role: "subagent".to_owned(),
+                spawn_allowed: false,
+            },
+        )
+        .await
+        .expect("worker");
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        "/api/experimental/subagent/tree?sessionID=ses_org",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree failed: {body:?}");
+    let tree = data(body);
+    assert_eq!(tree["root"], harness.root);
+    let nodes = tree["nodes"].as_array().unwrap();
+    let org_idx = nodes
+        .iter()
+        .position(|n| n["id"] == "ses_org")
+        .expect("organizer node in tree");
+    let worker_idx = nodes
+        .iter()
+        .position(|n| n["id"] == "ses_worker")
+        .expect("worker node in tree");
+    assert!(
+        org_idx < worker_idx,
+        "peer organizer should precede child workers beneath root: {nodes:?}"
+    );
+    let org = &nodes[org_idx];
+    assert!(org.get("parentID").is_none());
+    assert_eq!(org["peerID"], harness.root);
+    assert_eq!(org["depth"], 0);
+    assert_eq!(org["role"], "coordinator");
+}
+
+async fn runtime_app(root: &str) -> (tempfile::TempDir, axum::Router) {
+    use oc_config::{ConfigService, LoadOptions};
+    use oc_llm::{Catalog, LlmClient, SharedLlmClient};
+    use oc_runtime::{Runtime, RuntimeConfig};
+    use oc_server::{BusSink, PermissionBroker};
+    use oc_tools::ToolRegistry;
+
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(db.path().join("data.sqlite")).await.unwrap());
+    store
+        .create_session(NewSession {
+            id: root.to_owned(),
+            parent_id: None,
+            project_id: "prj_reopen".to_owned(),
+            directory: db.path().to_string_lossy().into_owned(),
+            title: Some("HTTP Reopen".to_owned()),
+            agent: Some("engineer".to_owned()),
+            model: Some(json!({"providerID": "test", "id": "alpha"})),
+            metadata: None,
+            permissions: None,
+            time_created: now_millis(),
+        })
+        .await
+        .unwrap();
+
+    let home = db.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = Arc::new(
+        ConfigService::load(
+            LoadOptions::new(db.path())
+                .with_env("HOME", home.to_string_lossy().into_owned())
+                .with_env("USERPROFILE", home.to_string_lossy().into_owned())
+                .with_env(
+                    "XDG_CONFIG_HOME",
+                    db.path().join("config").to_string_lossy().into_owned(),
+                )
+                .with_env(
+                    "ProgramData",
+                    db.path().join("programdata").to_string_lossy().into_owned(),
+                )
+                .with_env(
+                    "OPENCODE_CONFIG",
+                    db.path()
+                        .join("missing.json")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+                .with_env("OPENCODE_CONFIG_CONTENT", "{}"),
+        )
+        .expect("config loads"),
+    );
+    let catalog = Arc::new(Catalog::from_snapshot("{}").expect("catalog"));
+    let state = AppState::new(
+        ServerInfo {
+            version: "0.0.0-test".to_owned(),
+            pid: 4242,
+            hostname: None,
+            urls: vec![],
+            paths: ServerPaths {
+                tmp: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            capabilities: None,
+        },
+        None,
+        db.path().to_path_buf(),
+    )
+    .with_store(Arc::clone(&store))
+    .with_config(Arc::clone(&config))
+    .with_catalog(Arc::clone(&catalog));
+
+    let broker = Arc::new(PermissionBroker::from_state(&state));
+    let sink = Arc::new(BusSink::from_state(&state));
+    let runtime = Arc::new(Runtime::new_with_model_client(
+        RuntimeConfig {
+            store: Arc::clone(&store),
+            config: Arc::clone(&config),
+            catalog: Arc::new(oc_llm::CatalogCell::from_arc(Arc::clone(&catalog))),
+            client: Arc::new(SharedLlmClient::new(LlmClient::new().expect("client"))),
+            tools: Arc::new(ToolRegistry::with_defaults()),
+            sink,
+            permissions: broker.clone(),
+        },
+        Arc::new(NoopModel),
+    ));
+    let app = router(
+        state
+            .with_runtime(Arc::clone(&runtime))
+            .with_permissions(broker),
+    );
+    (db, app)
+}
+
+#[tokio::test]
+async fn subagent_tree_reports_runtime_fields_and_followup_prompt_reopens_done_goal() {
+    let root = "ses_http_reopen";
+    let (_db, app) = runtime_app(root).await;
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/experimental/subagent/tree?sessionID={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree failed: {body:?}");
+    let tree = data(body);
+    assert!(tree.get("treeBusy").is_none());
+    assert!(tree.get("waitingUser").is_none());
+    assert!(tree.get("retries").is_none());
+    assert!(tree.get("jobs").is_none());
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/experimental/goal",
+        Some(json!({
+            "sessionID": root,
+            "objective": "Finish full verification",
+            "criteria": ["gates pass"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create goal failed: {body:?}");
+    let first_goal = data(body)["id"].as_str().unwrap().to_owned();
+
+    let (status, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/experimental/goal/{first_goal}"),
+        Some(json!({ "status": "blocked" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "block goal failed: {body:?}");
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/experimental/subagent/tree?sessionID={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tree waitingUser failed: {body:?}");
+    assert_eq!(data(body)["waitingUser"], json!(true));
+
+    let (status, body) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/experimental/goal/{first_goal}"),
+        Some(json!({ "status": "done" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "complete goal failed: {body:?}");
+
+    // Explicit reactivation via PATCH remains rejected with 409 Conflict.
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/experimental/goal/{first_goal}"),
+        Some(json!({ "status": "active" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Continuation user prompt automatically opens a new active goal epoch.
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/session/{root}/prompt"),
+        Some(json!({ "text": "Devam et lütfen" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/experimental/goal?sessionID={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "get reopened goal failed: {body:?}");
+    let reopened = data(body);
+    assert_eq!(reopened["status"], "active");
+    assert_ne!(reopened["id"], first_goal);
+}
