@@ -1192,9 +1192,7 @@ function ComposerTpsControl(props: { summary: Accessor<RequestSpeedSummary | und
             onOpenChange={setOpen}
             returnFocus={() => trigger}
           >
-            <div class="overflow-hidden rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-02">
-              {details()}
-            </div>
+            {details()}
           </MobilePanelDrawer>
         </Suspense>
       </Show>
@@ -1219,61 +1217,37 @@ function ComposerTpsDetails(props: { summary: Accessor<RequestSpeedSummary | und
       count: seconds < 10 ? seconds.toFixed(2) : seconds.toFixed(1),
     })
   }
-  const pair = (average: number | undefined, last: number | undefined) =>
-    average === undefined && last === undefined
-      ? "—"
-      : i18n.t("ui.composer.tps.pair", { avg: duration(average), last: duration(last) })
   const current = () => {
     const value = summary()
     if (!value) return undefined
     return {
-      averageRate: value.averageRate,
-      lastRate: value.last.rate,
-      ttft: pair(value.avgTtftMs, value.last.ttftMs),
-      decode: pair(value.decodeMs / value.requests, value.last.durationMs),
-      tool: pair(value.avgToolMs, value.lastToolMs),
-      wall: pair(value.avgWallMs, value.lastWallMs),
-      tokens: numbers().format(value.tokens),
-      requests: numbers().format(value.requests),
+      average: rate(value.averageRate),
+      last: rate(value.last.rate),
+      ttft: duration(value.avgTtftMs),
+      tokens: `${numbers().format(value.tokens)} / ${numbers().format(value.requests)}`,
     }
   }
 
   return (
-    <div data-slot="composer-tps-details" class="flex w-[min(272px,calc(100vw-32px))] flex-col gap-1.5 p-3 text-12-regular">
+    <div data-slot="composer-tps-details" class="flex w-[min(220px,calc(100vw-32px))] flex-col gap-1.5 p-3 text-12-regular">
       <Show when={current()} fallback={<span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.none")}</span>}>
         {(value) => (
           <>
             <div class="flex items-baseline justify-between gap-4">
               <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.average")}</span>
-              <span class="tabular-nums text-v2-text-text-base">{rate(value().averageRate)}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().average}</span>
             </div>
             <div class="flex items-baseline justify-between gap-4">
               <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.last")}</span>
-              <span class="tabular-nums text-v2-text-text-base">{rate(value().lastRate)}</span>
+              <span class="tabular-nums text-v2-text-text-base">{value().last}</span>
             </div>
             <div class="flex items-baseline justify-between gap-4">
               <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.ttft")}</span>
               <span class="tabular-nums text-v2-text-text-base">{value().ttft}</span>
             </div>
             <div class="flex items-baseline justify-between gap-4">
-              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.decode")}</span>
-              <span class="tabular-nums text-v2-text-text-base">{value().decode}</span>
-            </div>
-            <div class="flex items-baseline justify-between gap-4">
-              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.tool")}</span>
-              <span class="tabular-nums text-v2-text-text-base">{value().tool}</span>
-            </div>
-            <div class="flex items-baseline justify-between gap-4">
-              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.wall")}</span>
-              <span class="tabular-nums text-v2-text-text-base">{value().wall}</span>
-            </div>
-            <div class="flex items-baseline justify-between gap-4">
               <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.tokens")}</span>
               <span class="tabular-nums text-v2-text-text-base">{value().tokens}</span>
-            </div>
-            <div class="flex items-baseline justify-between gap-4">
-              <span class="text-v2-text-text-faint">{i18n.t("ui.composer.tps.requests")}</span>
-              <span class="tabular-nums text-v2-text-text-base">{value().requests}</span>
             </div>
           </>
         )}
