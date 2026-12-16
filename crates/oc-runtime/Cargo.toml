@@ -8,10 +8,17 @@ repository.workspace = true
 authors.workspace = true
 description = "opencode-rust session runtime"
 
+[features]
+default = []
+# Flush the current thread's yimalloc allocation profile at turn settlement.
+# Off by default so default/release builds stay uninstrumented.
+profile = ["oc-alloc/profile"]
+
 [dependencies]
 async-trait.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+oc-alloc.workspace = true
 oc-config.workspace = true
 oc-jobs = { path = "../oc-jobs" }
 oc-llm.workspace = true

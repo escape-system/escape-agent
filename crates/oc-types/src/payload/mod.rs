@@ -102,7 +102,8 @@ pub use meta::{
     SessionPermissions, SessionRetryScheduled, SessionSynthetic,
 };
 pub use request::{
-    RequestInjection, SessionRequestEnvelope, canonical_message, digest, digest_sequence,
+    RequestInjection, SequenceDigest, SessionRequestEnvelope, canonical_message, digest,
+    digest_sequence,
 };
 pub use step::{
     SessionIdle, SessionStatusUpdated, SessionStepEnded, SessionStepFailed, SessionStepStarted,

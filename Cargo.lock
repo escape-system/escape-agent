@@ -1590,6 +1590,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "hex",
+ "oc-alloc",
  "oc-config",
  "oc-jobs",
  "oc-llm",
@@ -3241,9 +3242,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "yimalloc"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8784b07a104159d6622a076bae522d998cce7fa59f245f2cd662b02064820001"
+version = "0.2.1"
 
 [[package]]
 name = "yoke"

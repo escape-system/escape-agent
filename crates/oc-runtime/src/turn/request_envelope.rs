@@ -10,7 +10,7 @@
 //!
 //! The canonical rendering is documented on
 //! [`oc_types::payload::SessionRequestEnvelope`]'s module and implemented by
-//! [`canonical_message_of`]; the two must stay in step. Rendering rules:
+//! `render_message_into`; the two must stay in step. Rendering rules:
 //!
 //! | part | rendering |
 //! |---|---|
@@ -21,9 +21,16 @@
 //! | tool result | `[tool_result <tool_call_id> <name or -> <content> error=<bool>]` |
 //!
 //! The role name is the `Role` wire string (`user`, `assistant`, `tool`).
+//! `render_message_into` writes directly into a pooled scratch buffer and the
+//! digest is folded incrementally through
+//! [`oc_types::payload::SequenceDigest`], so no per-message owned strings or
+//! all-messages rendered vector are allocated.
 
+use std::io::Write;
+
+use oc_alloc::PooledBuf;
 use oc_llm::{ContentPart, LlmMessage, Role};
-use oc_types::payload::RequestInjection;
+use oc_types::payload::{RequestInjection, SequenceDigest};
 
 /// Kind of the mid-epoch boxes/goal supplement splice.
 pub(super) const KIND_EPOCH_SUPPLEMENT: &str = "epoch-supplement";
@@ -60,25 +67,32 @@ pub(super) struct RequestEnvelopeSeed {
 impl RequestEnvelopeSeed {
     /// Digest the base messages of one request.
     pub(super) fn new(step: u32, base: &[LlmMessage], injections: Vec<RequestInjection>) -> Self {
+        let mut digest = SequenceDigest::new();
+        let mut scratch = PooledBuf::with_capacity(256);
+        for message in base {
+            scratch.clear();
+            render_message_into(message, &mut scratch);
+            digest.update(scratch.as_slice());
+        }
         Self {
             step,
             base_messages: u32::try_from(base.len()).unwrap_or(u32::MAX),
-            base_digest: {
-                // `digest_sequence` borrows; the rendered messages are built
-                // first so the borrow lives long enough.
-                let rendered: Vec<String> = base.iter().map(canonical_message_of).collect();
-                oc_types::payload::digest_sequence(rendered.iter().map(String::as_str))
-            },
+            base_digest: digest.finish(),
             injections,
         }
     }
 }
 
-/// Canonical rendering of one provider message, for `base_digest`.
-#[must_use]
-pub(super) fn canonical_message_of(message: &LlmMessage) -> String {
-    let parts: Vec<String> = message.content.iter().map(render_part).collect();
-    oc_types::payload::canonical_message(role_name(message.role), &parts)
+/// Canonical rendering of one provider message, written into `out`.
+fn render_message_into(message: &LlmMessage, out: &mut PooledBuf) {
+    out.extend_from_slice(role_name(message.role).as_bytes());
+    out.push(0x1e);
+    for (index, part) in message.content.iter().enumerate() {
+        if index > 0 {
+            out.push(0x1f);
+        }
+        render_part_into(part, out);
+    }
 }
 
 fn role_name(role: Role) -> &'static str {
@@ -90,35 +104,64 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn render_part(part: &ContentPart) -> String {
+fn render_part_into(part: &ContentPart, out: &mut PooledBuf) {
     match part {
-        ContentPart::Text { text } => text.clone(),
+        ContentPart::Text { text } => out.extend_from_slice(text.as_bytes()),
         ContentPart::Image { media_type, data } => {
-            format!("[image {media_type} {} bytes]", data.len())
+            out.extend_from_slice(b"[image ");
+            out.extend_from_slice(media_type.as_bytes());
+            out.push(b' ');
+            write_usize(out, data.len());
+            out.extend_from_slice(b" bytes]");
         }
         ContentPart::Document {
             media_type,
             data,
             filename,
-        } => format!(
-            "[document {media_type} {} bytes {}]",
-            data.len(),
-            filename.as_deref().unwrap_or("-")
-        ),
-        ContentPart::ToolCall { id, name, input } => format!(
-            "[tool_call {id} {name} {}]",
-            serde_json::to_string(input).unwrap_or_default()
-        ),
+        } => {
+            out.extend_from_slice(b"[document ");
+            out.extend_from_slice(media_type.as_bytes());
+            out.push(b' ');
+            write_usize(out, data.len());
+            out.extend_from_slice(b" bytes ");
+            out.extend_from_slice(filename.as_deref().unwrap_or("-").as_bytes());
+            out.push(b']');
+        }
+        ContentPart::ToolCall { id, name, input } => {
+            out.extend_from_slice(b"[tool_call ");
+            out.extend_from_slice(id.as_bytes());
+            out.push(b' ');
+            out.extend_from_slice(name.as_bytes());
+            out.push(b' ');
+            let start = out.len();
+            if serde_json::to_writer(&mut *out, input).is_err() {
+                out.truncate(start);
+            }
+            out.push(b']');
+        }
         ContentPart::ToolResult {
             tool_call_id,
             name,
             content,
             is_error,
-        } => format!(
-            "[tool_result {tool_call_id} {} {content} error={is_error}]",
-            name.as_deref().unwrap_or("-")
-        ),
+        } => {
+            out.extend_from_slice(b"[tool_result ");
+            out.extend_from_slice(tool_call_id.as_bytes());
+            out.push(b' ');
+            out.extend_from_slice(name.as_deref().unwrap_or("-").as_bytes());
+            out.push(b' ');
+            out.extend_from_slice(content.as_bytes());
+            out.extend_from_slice(if *is_error {
+                b" error=true]"
+            } else {
+                b" error=false]"
+            });
+        }
     }
+}
+
+fn write_usize(out: &mut PooledBuf, value: usize) {
+    write!(&mut *out, "{value}").expect("writing to a pooled byte buffer cannot fail");
 }
 
 #[cfg(test)]
@@ -128,6 +171,12 @@ mod tests {
 
     fn user(text: &str) -> LlmMessage {
         LlmMessage::user(text)
+    }
+
+    fn canonical_message_of(message: &LlmMessage) -> String {
+        let mut out = PooledBuf::new();
+        render_message_into(message, &mut out);
+        String::from_utf8(out.as_slice().to_vec()).expect("canonical rendering is valid UTF-8")
     }
 
     #[test]
@@ -156,6 +205,57 @@ mod tests {
         assert_ne!(
             RequestEnvelopeSeed::new(0, &extended, Vec::new()).base_digest,
             seed.base_digest
+        );
+    }
+
+    #[test]
+    fn base_digest_matches_canonical_message_sequence() {
+        let base = vec![
+            LlmMessage::new(
+                Role::User,
+                vec![
+                    ContentPart::text("hi"),
+                    ContentPart::image("image/png", "AAAA"),
+                    ContentPart::document("application/pdf", "BBBBBB", Some("spec.pdf".to_owned())),
+                ],
+            ),
+            LlmMessage::new(
+                Role::Assistant,
+                vec![
+                    ContentPart::text("calling"),
+                    ContentPart::tool_call("call_1", "read", json!({"path": "a.txt"})),
+                ],
+            ),
+            LlmMessage::tool_result("call_1", Some("read".to_owned()), "ok", false),
+            LlmMessage::tool_result("call_2", None, "failed", true),
+        ];
+        let rendered: Vec<String> = base.iter().map(canonical_message_of).collect();
+        let sequential = oc_types::payload::digest_sequence(rendered.iter().map(String::as_str));
+        let seed = RequestEnvelopeSeed::new(9, &base, Vec::new());
+        assert_eq!(seed.step, 9);
+        assert_eq!(seed.base_messages, 4);
+        assert_eq!(
+            seed.base_digest, sequential,
+            "incremental pooled rendering must match the published digest"
+        );
+    }
+
+    #[test]
+    fn request_envelope_reuses_pooled_scratch_buffer() {
+        let base = vec![user("hello"), LlmMessage::assistant("hi")];
+        let before = oc_alloc::buffer_pool_stats();
+        let first = RequestEnvelopeSeed::new(0, &base, Vec::new());
+        let after_first = oc_alloc::buffer_pool_stats();
+        let second = RequestEnvelopeSeed::new(0, &base, Vec::new());
+        let after_second = oc_alloc::buffer_pool_stats();
+        assert_eq!(first.base_digest, second.base_digest);
+        assert!(
+            after_first.returns > before.returns,
+            "scratch buffer must be returned to the pool"
+        );
+        assert!(
+            after_second.hits > after_first.hits,
+            "next digest must reuse the pooled scratch buffer"
         );
     }
 

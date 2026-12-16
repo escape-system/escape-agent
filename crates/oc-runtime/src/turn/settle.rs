@@ -45,6 +45,8 @@ impl Runtime {
                     self.clear_background_request(session);
                     terminal.mark_idle();
                     terminal.mark_outcome();
+                    #[cfg(feature = "profile")]
+                    oc_alloc::flush_profile_thread();
                     return Ok(());
                 }
                 self.note_observer_execution(session, true).await;
@@ -138,6 +140,10 @@ impl Runtime {
         if should_check_goal {
             self.spawn_post_settle_goal_check(session);
         }
+        // Turn boundary: when allocation profiling is compiled in, commit the
+        // settling thread's local histogram so snapshots include the turn.
+        #[cfg(feature = "profile")]
+        oc_alloc::flush_profile_thread();
         Ok(())
     }
 

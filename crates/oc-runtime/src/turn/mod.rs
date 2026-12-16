@@ -410,5 +410,7 @@ impl Runtime {
         {
             tracing::error!(session = %session, error = %failed, "actor failure: session.execution.failed was not published");
         }
+        #[cfg(feature = "profile")]
+        oc_alloc::flush_profile_thread();
     }
 }

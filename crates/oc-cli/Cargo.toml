@@ -12,6 +12,13 @@ description = "opencode-rust command line"
 name = "opencode"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enables yimalloc allocation profiling in oc-alloc and turn-boundary profile
+# flushes in oc-runtime. Off by default so release/default builds stay
+# uninstrumented; enable explicitly with `--features profile`.
+profile = ["oc-alloc/profile", "oc-runtime/profile"]
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

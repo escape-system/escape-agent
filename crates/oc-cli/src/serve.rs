@@ -1,10 +1,12 @@
 //! `opencode serve`: bind the listener, wire services and shut down gracefully.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use oc_server::{AppState, router};
-use oc_types::{ServerInfo, ServerPaths};
+use oc_types::{EventEnvelope, ServerInfo, ServerPaths};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::resolve_password;
@@ -115,10 +117,12 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             oc_alloc::purge_idle_memory();
         });
+        let idle_purge = spawn_idle_purge(state.bus().subscribe(), shutdown.clone());
         let result = axum::serve(listener, router(state))
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .await
             .context("serve");
+        idle_purge.abort();
         shutdown_services(schedule_runner, &lsp, &extensions, &runtime, &pty, &broker).await;
         if service_mode {
             service::remove_if_owned(&registration_path, &service_id);
@@ -128,6 +132,67 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
     };
     result?;
     finish_or_exec_restart(restart_now)
+}
+
+/// Minimum interval between idle purges driven by terminal execution events.
+const IDLE_PURGE_MIN_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Terminal per-session execution events emitted by the runtime's settle path.
+fn is_terminal_execution_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "session.execution.succeeded"
+            | "session.execution.failed"
+            | "session.execution.interrupted"
+    )
+}
+
+fn spawn_idle_purge(
+    events: broadcast::Receiver<Arc<EventEnvelope>>,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(run_idle_purge(
+        events,
+        shutdown,
+        IDLE_PURGE_MIN_INTERVAL,
+        oc_alloc::purge_idle_memory,
+    ))
+}
+
+/// Release allocator page caches after terminal session executions, at most
+/// once per `min_interval`, and stop promptly on shutdown.
+async fn run_idle_purge(
+    mut events: broadcast::Receiver<Arc<EventEnvelope>>,
+    shutdown: CancellationToken,
+    min_interval: Duration,
+    mut purge: impl FnMut() + Send,
+) {
+    let mut last_purge: Option<tokio::time::Instant> = None;
+    loop {
+        let event = tokio::select! {
+            () = shutdown.cancelled() => break,
+            received = events.recv() => match received {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+        };
+        if !is_terminal_execution_kind(event.kind.as_str()) {
+            continue;
+        }
+        if let Some(last) = last_purge {
+            let elapsed = last.elapsed();
+            if elapsed < min_interval {
+                let wait = min_interval.saturating_sub(elapsed);
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    () = tokio::time::sleep(wait) => {}
+                }
+            }
+        }
+        purge();
+        last_purge = Some(tokio::time::Instant::now());
+    }
 }
 
 fn write_service_registration(
@@ -170,4 +235,95 @@ fn finish_or_exec_restart(restart_now: bool) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use oc_types::EventEnvelope;
+    use serde_json::json;
+    use tokio::sync::broadcast;
+
+    use super::*;
+
+    #[test]
+    fn terminal_execution_kinds_are_recognized() {
+        for kind in [
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+        ] {
+            assert!(is_terminal_execution_kind(kind), "{kind}");
+        }
+        for kind in [
+            "session.idle",
+            "session.status",
+            "session.execution.started",
+        ] {
+            assert!(!is_terminal_execution_kind(kind), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_purge_is_throttled_and_cancellation_aware() {
+        let (tx, rx) = broadcast::channel(16);
+        let shutdown = CancellationToken::new();
+        let purges = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&purges);
+        let handle = tokio::spawn(run_idle_purge(
+            rx,
+            shutdown.clone(),
+            Duration::from_millis(100),
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+
+        tx.send(Arc::new(EventEnvelope::now("session.idle", json!({}))))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(purges.load(Ordering::SeqCst), 0);
+
+        tx.send(Arc::new(EventEnvelope::now(
+            "session.execution.succeeded",
+            json!({}),
+        )))
+        .unwrap();
+        wait_for_purges(&purges, 1).await;
+
+        tx.send(Arc::new(EventEnvelope::now(
+            "session.execution.failed",
+            json!({}),
+        )))
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            purges.load(Ordering::SeqCst),
+            1,
+            "terminal events inside the interval must not purge immediately"
+        );
+        wait_for_purges(&purges, 2).await;
+
+        shutdown.cancel();
+        handle.await.unwrap();
+        let settled = purges.load(Ordering::SeqCst);
+        let _ = tx.send(Arc::new(EventEnvelope::now(
+            "session.execution.interrupted",
+            json!({}),
+        )));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(purges.load(Ordering::SeqCst), settled);
+    }
+
+    async fn wait_for_purges(counter: &AtomicUsize, expected: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while counter.load(Ordering::SeqCst) < expected {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {expected} purge(s)"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
 }

@@ -88,12 +88,49 @@ pub fn digest(text: &str) -> String {
 /// digests to the offset basis.
 #[must_use]
 pub fn digest_sequence<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
-    let mut hash = FNV_OFFSET;
+    let mut digest = SequenceDigest::new();
     for part in parts {
-        hash = fold(hash, &(part.len() as u64).to_le_bytes());
-        hash = fold(hash, part.as_bytes());
+        digest.update(part.as_bytes());
     }
-    hex_16(hash)
+    digest.finish()
+}
+
+/// Incremental FNV-1a sequence digest matching [`digest_sequence`].
+///
+/// Each [`update`](Self::update) folds the element's byte length as a
+/// little-endian `u64` followed by its bytes, so feeding every element in order
+/// produces exactly the value returned by [`digest_sequence`]. Callers can
+/// therefore render one element at a time into a reusable scratch buffer
+/// instead of materializing the whole sequence as owned strings.
+#[derive(Clone, Copy, Debug)]
+pub struct SequenceDigest {
+    hash: u64,
+}
+
+impl Default for SequenceDigest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SequenceDigest {
+    /// Start an empty sequence digest (the FNV-1a offset basis).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { hash: FNV_OFFSET }
+    }
+
+    /// Fold one element: its byte length as a little-endian `u64`, then bytes.
+    pub fn update(&mut self, part: &[u8]) {
+        self.hash = fold(self.hash, &(part.len() as u64).to_le_bytes());
+        self.hash = fold(self.hash, part);
+    }
+
+    /// Finish the digest as 16 lowercase hex characters.
+    #[must_use]
+    pub fn finish(self) -> String {
+        hex_16(self.hash)
+    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -200,6 +237,23 @@ mod tests {
         );
         assert_eq!(digest_sequence(["a", "b"]), digest_sequence(["a", "b"]));
         assert_ne!(digest_sequence(["a", "b"]), digest_sequence(["b", "a"]));
+    }
+
+    #[test]
+    fn sequence_digest_incremental_matches_digest_sequence() {
+        let parts = ["ab", "c", "", "longer part", "unicode \u{1e}\u{1f}"];
+        let mut incremental = SequenceDigest::new();
+        for part in parts {
+            incremental.update(part.as_bytes());
+        }
+        assert_eq!(incremental.finish(), digest_sequence(parts));
+        assert_eq!(SequenceDigest::default().finish(), digest_sequence([]));
+        let mut split = SequenceDigest::new();
+        split.update(b"a");
+        split.update(b"bc");
+        let mut whole = SequenceDigest::new();
+        whole.update(b"abc");
+        assert_ne!(split.finish(), whole.finish());
     }
 
     #[test]
