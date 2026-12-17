@@ -84,15 +84,27 @@ Replace the legacy single-purpose `oc-lanes` ticket queue and passive `builder` 
 - **SSE Events**:
   - `job.queued`, `job.scheduled`, `job.held`, `job.started`, `job.merged`, `job.split`, `job.finished`, `job.cancelled`, `job.restarting`, `job.restart_resumed` (alongside compatible `lane.*` payloads on command transitions so existing UI subscribers stay live).
 
-## 5. Mission Runtime extensions (P2 design target)
+## 5. Mission Runtime extensions (P0 shipped; P1/P2 design target)
 
-Design target — **not yet landed**. See [34](34-mission-runtime.md) §6.2
-(Safe deploy), §5.3 (async verification recipes), §6.1 (workspace manifest)
-and §6.3 (Session Audit). Everything in Sections 1–4 above stays valid:
-existing `JobKind` values, `JobState` variants, tool actions, routes and SSE
-events are preserved unchanged; the items below are additive.
+**P0 shipped (Wave B, commits `4501e7b`..`fa9d04a`):** foreground conveyor
+shell jobs register with the Wait Manager (`crates/oc-runtime/src/runtime/waits.rs`) as
+`{kind:"shell", targetID: job_id, canBackground:true}` and detach promptly while
+the job continues; jobs enqueue with `notify_on_finish:true` +
+`notify_session_id` and completion is delivered through the durable inbox
+(`msg_job_{job}_{sid}`), preserving existing notification/restore semantics.
+Tool/job metadata `{verification:true|object, repoRoot?, snapshotHash?, scope?,
+paths?, recipeID?}` is honored by the verification ledger
+(`turn/verify/shell_override.rs`), and wrapped verification commands (`flock`,
+`timeout`, `env`, `nice`, `bash -lc`, `xargs`, scripts) are recognized by the
+shared classifier. Everything in Sections 1–4 above stays valid: existing
+`JobKind` values, `JobState` variants, tool actions, routes and SSE events are
+preserved unchanged.
 
-### 5.1 `JobKind::Deploy`
+**P1/P2 design target — not yet implemented.** See [34](34-mission-runtime.md)
+§6.2 (Safe deploy), §5.3 (async verification recipes), §6.1 (workspace manifest)
+and §6.3 (Session Audit). The items below are additive design targets.
+
+### 5.1 `JobKind::Deploy` (P2 target)
 
 - New variant `JobKind::Deploy` serialized as `"deploy"` (every exhaustive
   match over `JobKind` updated). The `job` tool gains an optional `deploy`
@@ -121,7 +133,7 @@ events are preserved unchanged; the items below are additive.
   staged as a sibling directory and swapped atomically; preflight disk/RAM
   budgets can refuse the job before staging.
 
-### 5.2 Verification recipe jobs (async pipeline)
+### 5.2 Verification recipe jobs (async pipeline, P1 target)
 
 - A verification recipe (Section 5.3 of doc 34) schedules or coalesces a
   `JobKind::Command` labelled `verify:<recipe>` with job metadata
@@ -134,7 +146,7 @@ events are preserved unchanged; the items below are additive.
 - A pending/running verification job suppresses the `verify_on_stop` nudge until
   it settles; stale snapshots record evidence for their own snapshot only.
 
-### 5.3 Job lock wait audit
+### 5.3 Job lock wait audit (P2 target)
 
 - `job` queue timestamps (`queued_ms`, `started_ms`) feed the P2 Session Audit
   report: `jobs.lockWaitMs {total,max,p95}`, `jobs.longestWait
@@ -142,7 +154,7 @@ events are preserved unchanged; the items below are additive.
   60 s (configurable). Additive index `job_audit_lane_queued` in
   `0021_deploy_audit`; no behavior change to scheduling or notifications.
 
-### 5.4 Manifest budgets and protected paths
+### 5.4 Manifest budgets and protected paths (P2 target)
 
 - The `.escape-agent/workspace.json` manifest (`docs/34` §6.1) supplies
   `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,

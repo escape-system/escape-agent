@@ -1,10 +1,12 @@
 # 34 — Mission Runtime
 
-Status: **Design target — implementation lands in waves P0 → P1 → P2.** Nothing
-in this document is shipped yet. Sections describe the current code where they
-explain the defect being fixed, and mark target behavior explicitly. When code
-lands, `docs/17-interfaces.md` and the source are normative; this file is updated
-in the same change.
+Status: **P0 (§4.1–§4.5) is implemented and shipped (Wave B, commits
+`4501e7b`..`fa9d04a`); P1 (§5) and P2 (§6) remain design target — not yet
+implemented.** "Current behavior (defect)" paragraphs preserve the pre-P0
+historical baseline and name the old code paths; each P0 section's "Shipped
+(Wave B)" paragraph and the source are normative for landed behavior.
+`docs/17-interfaces.md` and the source win when prose disagrees. P1/P2 tables,
+routes and migrations below are design targets, not shipped claims.
 
 The Mission Runtime turns a long-running session tree into a continuous,
 durable, observable **mission**: one event-sourced ledger is the single source
@@ -49,6 +51,10 @@ and a workspace manifest drives safe deployment and self-diagnostics.
 
 ### 1.1 Reported session incident
 
+The "Root cause in current code" column records the pre-Wave-B baseline
+(historical); P0 rewrote or removed most of those paths. Shipped fixes are in
+§4.1–§4.5.
+
 A single mission ran as a 52-session tree for roughly 16 hours, consumed about
 1.37 M input tokens, and still ended fragmented. The observable failures:
 
@@ -56,14 +62,19 @@ A single mission ran as a 52-session tree for roughly 16 hours, consumed about
 |---|---|---|
 | Blocked artifact | A search/product glob (`opencode*`, `escape*`) was rejected by the secret guard as if it named a protected credential artifact. | `wildcard_token_marker` in `crates/oc-tools/src/sandbox/protection.rs:58-103` matches wildcard tokens by first-5-char prefix and substring, with no path or token position context. |
 | 25 permission denials | Denials returned a single flat message with no machine-readable reason or alternative path, so the agent retried variations instead of delegating. | `authorize` in `crates/oc-runtime/src/turn/permissions/authorize.rs:164-221` maps deny to one `StructuredError` string; no `reasonCode`, no alternative, no `policy.denied` event. |
-| No-op background | Pressing background during a running build returned `204`, but the turn kept blocking until timeout; the button appeared to work. | `POST /api/session/{sid}/background` (`crates/oc-server/src/data/session/run.rs:38-58`) calls `Runtime::request_background`, which sets `ActorHandle.background: AtomicBool` (`crates/oc-runtime/src/runtime/actor.rs:12-35`). Shell foreground wait (`ShellJobTool::await_job`, `crates/oc-runtime/src/job/shell_tool.rs:193-237`) never reads that flag; only the subagent wait does (`subagent/wait/child.rs:214-218`). |
+| No-op background | Pressing background during a running build returned `204`, but the turn kept blocking until timeout; the button appeared to work. | `POST /api/session/{sid}/background` (`crates/oc-server/src/data/session/run.rs:38-58`) calls `Runtime::request_background`, which sets `ActorHandle.background: AtomicBool` (`crates/oc-runtime/src/runtime/actor.rs:12-35`). Shell foreground wait (`ShellJobTool::await_job`, `crates/oc-runtime/src/job/shell_tool.rs:193-237`) never reads that flag; only the subagent wait does (`crates/oc-runtime/src/subagent/wait/child.rs:214-218`). |
 | Verify nudge loop | `verify_on_stop` kept nudging about a repo the turn never touched, or nudged after wrapped verification (`flock`, `bash -lc`, `xargs`, scripts) that the classifier could not see. | Verification recognition (`turn/verify/shell_verify.rs:9-107`, `shell_parse.rs:9-64`) has no `flock`, `xargs`, script or arbitrary wrapper support; evidence is volatile `TurnStats` (`turn/stats.rs:8-28`) and tree-root-only in-memory `SupportReliabilityState` (`runtime/reliability/state.rs:5-17`). |
-| Cancelled builds | The observer cancelled a progressing `cargo build`/`cargo test` because liveness only tracked turn-level activity. | `last_activity_ms` updates only on observe start/settle, host flags and model admission (`oc-observer/src/run.rs:27-90,256`); streaming deltas, tool stdout and job log writes are invisible. `FlightStrip` (`oc-observer/src/registry/strip.rs:193-196`) is strictly elapsed-since-start. |
+| Cancelled builds | The observer cancelled a progressing `cargo build`/`cargo test` because liveness only tracked turn-level activity. | `last_activity_ms` updates only on observe start/settle, host flags and model admission (`crates/oc-observer/src/engine/run.rs:27-90,256`); streaming deltas, tool stdout and job log writes are invisible. `FlightStrip` (`crates/oc-observer/src/registry/strip.rs:193-196`) is strictly elapsed-since-start. |
 | Fragmented state | Goal, plan, mutations, verification, waits and policy denials lived in five places (transcript, `TurnStats`, in-memory reliability state, `job` rows, `session.metadata`). A restart or compaction lost the thread. | No mission ledger exists. `Retry`/`goal` continuations are point fixes (`runtime/reliability/goal.rs:108-236`) and compaction re-summarizes prose. |
 | Capability loss | Complex Level ≥ 2 stripped `read`, `glob`, `grep`, `code_intel`, `shell`, `job`, `lane` from the primary root. | `session/instructions.rs:7-27` restricted list; stripping repeated in `session/refresh.rs:208-222`, `compaction/inbox.rs:312-331`, `pressure.rs:52-76`, `turn/tools/run/execution.rs:47-66`, ACP hook (`oc-server/src/data/antigravity_acp/turn_hook/hook.rs:118-124`) and MCP bridge (`turn/mcp_bridge.rs:111,236`). |
 
-### 1.2 Verified current-code facts (baseline for the design)
+### 1.2 Verified current-code facts (pre-Wave-B baseline for the design)
 
+- **Wave B update**: migration head is `0019_verification_ledger`
+  (`verification_record`, `verify_nudge`, `mission_checkpoint`, `mutation_record`);
+  P0 adds WaitManager, durable verification/mutation/checkpoint events,
+  progress-aware observer repair and structured `PolicyDenial`. Remaining bullets
+  in this section describe the original baseline.
 - **Workspace**: `/root/escape-agent` is the Cargo workspace root, 18 members
   (`oc-types`, `oc-alloc`, `oc-store`, `oc-config`, `oc-llm`, `oc-runtime`,
   `oc-tools`, `oc-observer`, `oc-subagents`, `oc-jobs`, `oc-mcp`, `oc-lsp`,
@@ -87,10 +98,10 @@ A single mission ran as a 52-session tree for roughly 16 hours, consumed about
   (`turn/tools/outcome.rs:38-69`) durably persists metadata and publishes
   ephemeral `session.tool.progress`; today only subagent spawn/continue/partition
   report progress.
-- **Observer**: `RepairKind` (`oc-observer/src/verdict/mod.rs:72-106`) includes
+- **Observer**: `RepairKind` (`crates/oc-observer/src/verdict/mod.rs:72-106`) includes
   `retry_tool`, `cancel_tool`, `restart_subagent`, `compact_context`,
   `switch_model`, `repost`, `request_budget_extension`; runtime `retry_tool`
-  returns "not wired into runtime yet" (`runtime/observer/repair.rs:203-205`).
+  returns "not wired into runtime yet" (`crates/oc-runtime/src/observer/repair.rs:203-205`).
   Repair budget is 5/10 min, 2/target (`observer/engine/repair.rs:128-187`).
   `is_strip_overdue` (`observer/engine/wake.rs:17-32`) exempts a strip while a
   direct child is busy; it does not know about tool/job progress.
@@ -211,19 +222,19 @@ A single mission ran as a 52-session tree for roughly 16 hours, consumed about
 
 | Component | Crate | Responsibility | New/changed |
 |---|---|---|---|
-| Wait Manager | `oc-runtime` (`runtime/waits.rs` or sibling) | Per-session registry of foreground/detached waits; atomic first-wins transitions; detach channels; lifecycle hooks for shell/job and subagent waits. | New (P0-2) |
-| Secret guard | `oc-tools` | Path/token-aware protected-artifact detection, operand positions only. | Rewritten (P0-1) |
-| Shell classifier | `oc-tools` + `oc-runtime` | Shared wrapper stripping + verification classification + repo root inference + snapshot hash. | Extended (P0-3) |
-| Verification ledger | `oc-store` + `oc-runtime` | Migration `0019`: `verification_record`, `verify_nudge`; event-sourced; derived unverified state. | New (P0-3) |
-| Liveness/repair | `oc-runtime` + `oc-observer` | Throttled progress heartbeats; `FlightStrip.last_progress_ms`; non-destructive `RepairKind` ladder; checkpoint-before-destructive. | Extended (P0-4) |
-| Capability/PDP | `oc-tools` (parse) + `oc-runtime` (decision) | Single policy decision point; profile + rules + sandbox + complex restrictions + AST/path args; structured `PolicyDenial`. | New (P0-5 types, P1 broker) |
-| Mission Ledger | `oc-store` + `oc-runtime` | Migration `0020`: mission, event, plan node, checkpoint, mutation, policy denied, delivery; event-sourced projections; kill -9 recovery. | New (P1) |
-| Async verification | `oc-runtime` + `oc-jobs` | Recipe scheduling/coalescing, job metadata `{verification:...}`, ledger statuses, nudge suppression. | New (P1) |
-| Continuity | `oc-runtime` | Mission-aware step extension, typed compaction state block, durable same-model retry with persisted attempts. | Extended (P1) |
-| Workspace manifest | `oc-config` | `.escape-agent/workspace.json` parse/validate/discover; repos, recipes, protected/live paths, services, budgets. | New (P2) |
-| Safe deploy | `oc-jobs` + `oc-runtime` + `oc-store` | `JobKind::Deploy` phases, `deploy_run`, atomic swap, health gate, rollback, kill -9 recovery. | New (P2) |
-| Session Audit | `oc-server` + `oc-runtime` | On-demand bounded report from indexed durable tables; thresholds; UI panel. | New (P2) |
-| Fault suite | `oc-server` tests + `oc-testkit` | Offline fault-injection + anonymized incident replay fixtures. | New (P2) |
+| Wait Manager | `oc-runtime` (`crates/oc-runtime/src/runtime/waits.rs`) | Per-session `WaitManager` registry of foreground/detached waits; `WaitHandle`, `Runtime::waits_snapshot`, atomic first-wins transitions, detach channels; shell/job and subagent hooks; ephemeral `session.wait.updated`. | Shipped (P0-2) |
+| Secret guard | `oc-tools` | Path/token-aware protected-artifact detection, operand positions only (`crates/oc-tools/src/sandbox/{protection.rs,guard.rs,operands/}`). | Rewritten (P0-1, shipped) |
+| Shell classifier | `oc-tools` + `oc-runtime` | Shared wrapper stripping + verification classification + repo root inference + snapshot hash. | Shipped (P0-3) |
+| Verification ledger | `oc-store` + `oc-runtime` | Migration `0019`: `verification_record`, `verify_nudge`, `mission_checkpoint`, `mutation_record`; event-sourced projections; derived unverified state. | Shipped (P0-3) |
+| Liveness/repair | `oc-runtime` + `oc-observer` | Throttled progress heartbeats; `FlightStrip.last_progress_ms`; non-destructive `RepairKind` ladder; checkpoint-before-destructive. | Shipped (P0-4) |
+| Capability/PDP | `oc-tools` (parse) + `oc-runtime` (decision) | Structured `PolicyDenial` (`metadata.policy`, durable `policy.denied`), core capability preservation, builtin/shell/secret/complex denials. | P0-5 shipped; P1 broker target |
+| Mission Ledger | `oc-store` + `oc-runtime` | Migration `0020`: mission, event, plan node, checkpoint, mutation, policy denied, delivery; event-sourced projections; kill -9 recovery. | Target (P1) |
+| Async verification | `oc-runtime` + `oc-jobs` | Recipe scheduling/coalescing, job metadata `{verification:...}`, ledger statuses, nudge suppression. | Target (P1) |
+| Continuity | `oc-runtime` | Mission-aware step extension, typed compaction state block, durable same-model retry with persisted attempts. | Target (P1) |
+| Workspace manifest | `oc-config` | `.escape-agent/workspace.json` parse/validate/discover; repos, recipes, protected/live paths, services, budgets. | Target (P2) |
+| Safe deploy | `oc-jobs` + `oc-runtime` + `oc-store` | `JobKind::Deploy` phases, `deploy_run`, atomic swap, health gate, rollback, kill -9 recovery. | Target (P2) |
+| Session Audit | `oc-server` + `oc-runtime` | On-demand bounded report from indexed durable tables; thresholds; UI panel. | Target (P2) |
+| Fault suite | `oc-server` tests + `oc-testkit` | Offline fault-injection + anonymized incident replay fixtures. | Target (P2) |
 
 ### 3.3 Data flow (one mission step)
 
@@ -258,10 +269,10 @@ queries over the ledger, never in-memory counters that reset on boot.
 | Area | Owning crate(s) | Expected files |
 |---|---|---|
 | Wire types, ids, payloads | `oc-types` | `src/id.rs`, `src/payload/*`, `src/message/*` |
-| Migrations, repos | `oc-store` | `src/schema/mod.rs`, `src/schema/extensions.rs`, new `src/verification.rs`, `src/mission.rs`, `src/deploy.rs` |
+| Migrations, repos | `oc-store` | `src/schema/mod.rs`, `src/schema/extensions.rs`, shipped `src/verification.rs`; P1/P2 target `src/mission.rs`, `src/deploy.rs` |
 | Manifest, permissions context | `oc-config` | `src/workspace.rs` (new), `src/permissions.rs`, `src/agents/*` |
 | Sandbox/parser/PDP parse/code_intel | `oc-tools` | `src/sandbox/*`, `src/shell_parse.rs`, `src/code_map/radar/*`, new `src/capability.rs` |
-| WaitManager, verification, liveness, repair, ledger coordinator | `oc-runtime` | `src/runtime/waits.rs`, `src/runtime/mission.rs`, `src/turn/verify/*`, `src/observer/*` |
+| WaitManager, verification, liveness, repair, ledger coordinator | `oc-runtime` | shipped `src/runtime/{waits,liveness,checkpoint}.rs`, `src/turn/verify/*`, `src/observer/*`; P1 target `src/runtime/mission.rs` |
 | Observer strip/liveness/verdict | `oc-observer` | `src/registry/strip.rs`, `src/verdict/mod.rs`, `src/engine/*` |
 | Jobs/deploy | `oc-jobs`, `oc-runtime/src/job` | `src/service/*`, `src/deploy.rs` |
 | Routes, SSE, audit | `oc-server` | `src/data/session/*`, new `src/data/mission.rs`, `workspace.rs`, `audit.rs`, `src/observer_host/*` |
@@ -269,13 +280,13 @@ queries over the ledger, never in-memory counters that reset on boot.
 
 ## 4. P0 — Correctness and orchestration foundations
 
-P0 is five independent fixes that remove the incident's direct causes. They are
-designed to land in the order P0-1/P0-5 → P0-3 → P0-2 → P0-4 (Section 11),
-though each has its own acceptance tests.
+P0 is five independent fixes that remove the incident's direct causes. They
+shipped across Wave B commits `4501e7b`..`fa9d04a` (P0-1/P0-4a, line-budget
+refactor `f0aa26c`, P0-4b/P0-3/P0-5/P0-2), each with its own acceptance tests.
 
-### 4.1 Sandbox secret guard is path/token-aware
+### 4.1 Sandbox secret guard is path/token-aware (P0-1 — shipped)
 
-**Current behavior (defect).** `crates/oc-tools/src/sandbox/protection.rs` has
+**Pre-P0 behavior (historical defect, fixed in Wave B).** `crates/oc-tools/src/sandbox/protection.rs` had
 protected markers for provider credential JSON files, two SQLite database
 filenames, and protected directory patterns (`.ssh/id_*`, `.aws/credentials`,
 `.aws/config`, `.netrc`); `matched_protected_marker` (107-127) normalizes
@@ -289,25 +300,50 @@ prompt; it also falsely matches `.ssh/id_*`-style fragments anywhere if some
 other token has a wildcard. `pre_tool_use_secret_guard` (`guard.rs:9-98`) scans
 raw strings of many fields including prompts, patterns and patch bodies.
 
-**Target behavior.**
+**Shipped behavior (Wave B, P0-1 — `d1ed7a1`; operands split by `f0aa26c`).**
+Implemented in `crates/oc-tools/src/sandbox/{protection.rs,guard.rs,operands/{mod,lexer,scan,search,network}.rs}`:
+
+- `pre_tool_use_secret_guard_denial(tool, input) -> Result<(), oc_types::PolicyDenial>`
+  (re-exported from `oc_tools::sandbox`) returns structured
+  `reasonCode: "protected_artifact"`, `source: "sandbox"`,
+  `alternative: {kind:"none", description:"Protected credential artifacts cannot be
+  accessed by tools."}`; `pre_tool_use_secret_guard(tool, input) -> Result<(), String>`
+  is preserved as a compatibility wrapper returning the denial message.
+- `is_protected_secret_path(path: &Path) -> bool` keeps its existing signature for
+  explicit path fields (exact lexical + canonical/symlink check); marker lookup is
+  internal (`exact_path_marker`) and `matched_protected_marker(text)` accepts one
+  path/glob operand through `protected_path_operand`/`protected_glob_operand`
+  helpers, never whole-command/prose substring scanning.
+- The shell operand scanner strips heredocs, quotes and escapes, recurses into
+  wrappers (`env`/`nice`/`timeout`/`flock`/`xargs`/`bash -c` etc.) and command
+  substitution, skips known data/pattern options for `grep`/`find`/`sed`/`awk`/`git`/
+  `curl`/`wget`/interpreters/`echo`/`printf`, and inspects redirection targets and
+  glob tokens in file-operand positions. `skill_lint.path` is also inspected.
+- Per-tool field policy from the table below is implemented. The allowed/blocked
+  corpus lives in `crates/oc-tools/src/sandbox/{protection.rs,tests.rs}` and
+  includes the observed `ls -la /usr/local/bin/opencode*` regression
+  (`secret_guard_regression_allows_workspace_globs_patterns_and_prose`,
+  fail-before/pass-after).
+
+**Behavior (specified in Wave A; shipped in Wave B).**
 
 - Replace raw substring scanning with **path/token-aware extraction**. The two
-  helpers become operand-aware:
-  - `is_protected_secret_path(path) -> Option<&'static str>` stays the exact
-    lexical/canonical check for a single path operand (quote/escape stripping,
-    `~` expansion, symlink resolution when the path exists). It is used for
-    explicit path fields.
-  - `matched_protected_marker(operands)` / `wildcard_token_marker(glob)` only
-    inspect **path-like operands in file-operand positions**, never prose.
-    A glob matches only when it can denote a protected artifact under a
-    protected directory/marker (for example `**/.aws/credentials`, `.ssh/id_*`), not by
+  helpers are operand-aware:
+  - `is_protected_secret_path(path) -> bool` stays the exact lexical/canonical
+    check for a single path operand (quote/escape stripping, `~` expansion,
+    symlink resolution when the path exists). It is used for explicit path fields.
+  - `matched_protected_marker(operand)` only inspects **one path-like operand in
+    file-operand position**, never prose; the internal
+    `protected_path_operand`/`protected_glob_operand` helpers enforce that.
+    A glob matches only when it can denote a protected artifact under a protected
+    directory/marker (for example `**/.aws/credentials`, `.ssh/id_*`), not by
     prefix similarity to a bare workspace glob.
 - Per-tool field policy for `pre_tool_use_secret_guard(tool, input)`:
 
 | Tool | Fields scanned | Fields explicitly NOT scanned as paths |
 |---|---|---|
 | `read`, `write`, `edit` | `path` | (none; these are file operands) |
-| `symbol_edit` | target path (`path`/`file`) | `symbol`, `edits[].*` content |
+| `symbol_edit` | target path (`path`/`file`, including `edits[]` entries) | `symbol`, content fields |
 | `patch` | header target paths extracted from `patchText` (`*** Update File:`, `*** Add File:`, `*** Move to:`, diff `+++ b/...`) | hunk body prose |
 | `glob` | `path` (root) and `pattern` only when it is a protected-dir glob | bare workspace patterns `opencode*`, `escape*`, `**/opencode*`, `crates/escape*` |
 | `grep` | `path`, `include` | `pattern` (regex, even `escape\.db`) |
@@ -323,7 +359,7 @@ raw strings of many fields including prompts, patterns and patch bodies.
 - On block the guard returns the structured denial (P0-5):
   `PolicyDenial { reasonCode: "protected_artifact", action: "fs.read|fs.write|fs.search|process.exec", resource: <operand>, alternative: { kind: "none", description: "Protected credential artifacts cannot be accessed by tools." }, source: "sandbox" }`.
 
-**Tests (P0-1).** Unit corpus in `oc-tools` (`protection.rs` tests + sandbox
+**Tests (P0-1 — shipped).** Unit corpus in `oc-tools` (`protection.rs` tests + sandbox
 tests):
 - Allowed: `opencode*`, `escape*`, `ls escape*`, `find . -name 'opencode*'`,
   `**/escape*`, `grep 'escape\.db'`, prompt text containing marker words, regex
@@ -334,14 +370,14 @@ tests):
 - A fail-before/pass-after regression reproduces the observed `opencode*` false
   positive.
 
-### 4.2 Wait Manager and real background detach
+### 4.2 Wait Manager and real background detach (P0-2 — shipped)
 
-**Current behavior (defect).** `ActorHandle.background: AtomicBool`
+**Pre-P0 behavior (historical defect, fixed in Wave B).** `ActorHandle.background: AtomicBool`
 (`oc-runtime/src/runtime/actor.rs:12-35`) is reset before every inbox item
 (`drain`, 236-262); `request_background` (`runtime/lifecycle.rs:65-86`) sets it
 only when running; `take_background_request` is dead code;
 `clear_background_request` is called from tool-step end and settle paths. Only
-the subagent wait reads it (`subagent/wait/child.rs:214-218`). Foreground shell
+the subagent wait reads it (`crates/oc-runtime/src/subagent/wait/child.rs:214-218`). Foreground shell
 `ShellJobTool::await_job` (`job/shell_tool.rs:193-237`) blocks on
 `jobs.wait(job_id, timeout)` and on timeout unsubscribes (which cancels the job
 when the session is the last party); it never detaches. The route
@@ -350,7 +386,26 @@ returned bool. UI `background.ts:33-185` scans assistant messages for running
 tool parts to derive blocking and `model.ts:126-156` disables the button on
 child/worker sessions.
 
-**Target behavior.**
+**Shipped behavior (Wave B, P0-2 — `fa9d04a` runtime/server, `c97de50` UI).**
+
+`crates/oc-runtime/src/runtime/waits.rs` implements the in-memory per-session
+`WaitManager` (`WaitRecord`, per-wait `tokio::sync::watch` detach channel, terminal
+removal, `WaitHandle` drop guard cancelling active waits with reason `"dropped"`).
+Public/crate APIs: `Runtime::waits_snapshot(session_id) -> Vec<WaitInfo>` (public;
+active `foreground`/`detached` waits in creation order), crate
+`Runtime::register_wait`, `WaitHandle::{id, is_detached, detached, settle,
+settle_if_foreground}`, and the
+`Runtime::request_background(session_id) -> Result<bool, RuntimeError>` shim
+(`crates/oc-runtime/src/runtime/lifecycle.rs`) delegating to the manager and
+returning `true` iff at least one backgroundable foreground wait detached.
+`ActorHandle.background`, `take_background_request`, `clear_background_request`
+and `has_background_request` are removed. `GET /api/session/{sid}/waits` is
+served by `crates/oc-server/src/data/session/waits.rs` (`200 {"waits":[...]}`,
+`404`, `503`); `POST /api/session/{sid}/background` keeps its 204/404/503
+idempotent contract. The UI fold/fetch lives in
+`ui/vendor/opencode/packages/app/src/session/requests/waits.ts`
+(`parseWaitInfo`, `foldWait`, `resyncWaits`, `fetchSessionWaits`,
+`createSessionWaits`).
 
 #### 4.2.1 Wait registry and types
 
@@ -373,7 +428,7 @@ pub struct WaitInfo {
 }
 ```
 
-Internally each entry owns a `tokio::sync::watch`/`Notify` detach channel and a
+Internally each entry owns a `tokio::sync::watch` detach channel and a
 single-transition state (compare-and-set under a small per-session lock). There
 is **no** global or actor-level boolean and **no** consume-once flag. Parallel
 foreground waits in one turn each have their own wait id and channel; a detach
@@ -489,14 +544,28 @@ Server waits become the source of truth. The client fetches
   registry has no entry for that tool call (legacy pre-upgrade rows or after a
   restart with an empty registry): `{job, status:"running"}` for shell,
   `{sessionID, status:"running"}` for subagent.
-- Remove message-history scanning for blocking decisions (`background.ts`
-  `history` walk) and remove the `primary()` no-op gate (`model.ts:126-156`) so
-  the command/button works for root **and** child/worker sessions, scoped to
-  that session's waits.
+- Removed message-history scanning for blocking decisions (`background.ts`
+  `history` walk) and removed the `primary()` no-op gate (`model.ts`) so the
+  command/button works for root **and** child/worker sessions, scoped to that
+  session's waits. `waits.ts` derives `pending|server|legacy` sources: a valid
+  GET response flips to `server`, a missing route/405 becomes `legacy`, a `404
+  SessionNotFoundError` is treated as empty waits, and 503/transport errors keep
+  the current source.
 - Hint visibility comes from server wait truth; POST errors show a toast; no
   optimistic state mutation.
 
-**Tests (P0-2).**
+**Shipped notes and residuals (P0-2).** `WaitManager` is in-memory only (cleared
+on restart; P1 `wait.*` ledger mirroring is the design target). `write_checkpoint`
+does not yet include `activeWaits` (`crates/oc-runtime/src/runtime/checkpoint.rs`
+omits it until P1). Production `<job-completed>` delivery remains the host
+`oc-cli::job::BusJobEvents` bridge; runtime/server tests use a minimal JobEvents
+fixture mirroring durable inbox text/id. Normal foreground completion's
+`suppress_notification` still races the host terminal spawn (pre-existing).
+Untracked `spawn_watcher` (`write.rs`/talk replies) does not register waits. UI
+activity-chip stop for a detached shell still calls the old shell-remove API
+because no generated job-cancel client method exists.
+
+**Tests (P0-2 — shipped).**
 - Runtime/HTTP: detach returns promptly, job continues, notification delivered,
   durable tool-part metadata present, wait settles on job terminal.
 - Subagent detach watcher handoff and metadata keys.
@@ -505,9 +574,9 @@ Server waits become the source of truth. The client fetches
 - Child session detach acts on its own waits only.
 - UI unit tests for server-wait derivation and legacy metadata fallback.
 
-### 4.3 Verification ledger, classification and scoping
+### 4.3 Verification ledger, classification and scoping (P0-3 — shipped)
 
-**Current behavior (defect).** Verification recognition lives in
+**Pre-P0 behavior (historical defect, fixed in Wave B).** Verification recognition lived in
 `turn/verify/shell_verify.rs:9-107` with `split_shell_pipeline_segments`
 (`shell_split.rs`) and `tokenize_shell` + `strip_command_wrappers`
 (`shell_parse.rs:9-64`: env assignments, `command`, `time`, `nohup`, `env`,
@@ -521,7 +590,25 @@ restart. The nudge (`turn/run/after.rs:143-195`) caps at 2 per turn and builds a
 radar whose root is `turn.directory` (`oc-tools/src/code_map/radar/mod.rs:104-175`),
 which can be `/root` for a repo in a subdirectory.
 
-**Target behavior.**
+**Shipped behavior (Wave B, P0-3 — commit `1483192`; `0019_verification_ledger`
+from `4501e7b`).** Modules live in `crates/oc-runtime/src/turn/verify/`:
+`derive.rs` (`record_mutation_groups`, `record_verification_observation`,
+`derived_unverified_states`, `record_verification_nudge`), `repo.rs`
+(`resolve_repo_root`, `snapshot_hash`, `group_changed_files`), `shell_parse.rs`
+(`strip_command_wrappers`, `extract_flock_command`, `extract_shell_c_script`,
+`xargs_command_start`, `tokenize_shell`), `shell_verify.rs`
+(`is_verification_command`), `shell_scripts.rs`, `shell_override.rs`
+(`VerificationOverride`, `verification_override`; `verify::command_is_verification`),
+`nudge.rs` (`build_repo_verification_nudge`), `shell_split.rs`, `shell_metadata.rs`,
+`heredoc.rs`, `shell_nested.rs`. Wiring: `turn/tools/run/post_edit.rs` records
+mutation groups, `turn/tools/run/verification.rs` records shell/job/lane terminal
+observations (job id resolved via `JobService`; pending/running skipped; metadata
+override honored), `turn/run/after.rs` nudges only from ledger-derived per-repo
+state, `turn/stats.rs` now carries only `tool_calls`/`tool_text`, and
+`crates/oc-tools/src/code_map/radar/mod.rs` resolves `/root` cwd to the nearest
+repo marker and filters radar suggestions to that repo root/files.
+
+**Behavior (specified in Wave A; shipped in Wave B).**
 
 #### 4.3.1 Shared classification
 
@@ -564,7 +651,10 @@ for the given scope/root/snapshot even if parsing cannot classify it.
   repo root. With no VCS available, it falls back to ledger-tracked mutated
   files. It is stable when code is unchanged and changes on any code mutation.
   The hash is computed at record time and stored on the verification row and
-  event; it is never recomputed later for an old record.
+  event; it is never recomputed later for an old record. Shipped caveat: the
+  snapshot is built from ledger-tracked mutation files plus explicit extra files
+  (content SHA-256), not a full VCS worktree scan; script recognition is
+  conservative keyword-based until P1 manifest recipes become authoritative.
 
 #### 4.3.3 Durable ledger (migration `0019_verification_ledger`)
 
@@ -626,25 +716,82 @@ Tables `verification_record` and `verify_nudge` are specified in Section 7.1.
   changed files' repo root and changed files. Unrelated repo tests are not
   suggested.
 
-**Tests (P0-3).** Wrapper classification corpus (`flock`, `timeout`, `env`,
+**Shipped notes and residuals (P0-3).** Durable `mutation.recorded` is emitted
+from post-edit mutation groups; `verification.recorded`/`verification.nudge`
+carry the repo/snapshot/scope/coverage fields above and project to
+`verification_record`/`verify_nudge`. Pending/running async recipe suppression
+and auto-enqueue remain P1 target. Failed-verification supersession uses
+`created >=` ordering (same-millisecond pass/fail ordering heuristic).
+
+**Tests (P0-3 — shipped).** Wrapper classification corpus (`flock`, `timeout`, `env`,
 `nice`, `bash -lc`, `sh -c`, `xargs`, scripts, pipeline); repo root with `/root`
 cwd; snapshot stable/change; verification in repo B does not clear repo A;
 subtree evidence without root shell; unchanged code no nudge; blocker cap stops
 the loop; radar scoping; durable ledger survives `Harness::restart`.
 
-### 4.4 Progress-aware liveness and non-destructive repair
+### 4.4 Progress-aware liveness and non-destructive repair (P0-4 — shipped)
 
-**Current behavior (defect).** `FlightStrip`
-(`oc-observer/src/registry/strip.rs:193-196`) is overdue when monotonic elapsed
-since start ≥ `intervene_s`. The observer's `last_activity_ms`
-(`oc-observer/src/run.rs:27-90,256`) updates only on observe start/settle, host
-flags and model-call admission; it is blind to streaming deltas, tool stdout,
-job log writes and sub-child steps. The verdict ladder jumps from inspection to
-destructive repairs (`cancel_tool`, `restart_subagent`, `compact_context`), and
-`runtime/observer/repair.rs:203-205` refuses `retry_tool` with "not wired into
-runtime yet".
+**Pre-P0 behavior (historical defect, fixed in Wave B).** `FlightStrip`
+(`crates/oc-observer/src/registry/strip.rs:193-196`) was overdue when monotonic
+elapsed since start ≥ `intervene_s`. The observer's `last_activity_ms`
+(`crates/oc-observer/src/engine/run.rs:27-90,256`) updated only on observe
+start/settle, host flags and model-call admission; it was blind to streaming
+deltas, tool stdout, job log writes and sub-child steps. The verdict ladder
+jumped from inspection to destructive repairs (`cancel_tool`, `restart_subagent`,
+`compact_context`), and `crates/oc-runtime/src/observer/repair.rs` refused
+`retry_tool` with "not wired into runtime yet".
 
-**Target behavior.**
+**Shipped behavior (Wave B, P0-4 — `628d3a8` observer, `0b81db5` runtime).**
+
+Observer side (`crates/oc-observer`):
+- `FlightStrip.last_progress_ms: Option<i64>` (default `None`, legacy JSON
+  compatible) with `progress_base_mono_ms` = `max(started_mono_ms,
+  last_progress_ms)`, `progress_elapsed_mono_ms`, and progress-aware
+  `is_overdue`/`remaining_ms`/`deadline_mono_ms` (published `elapsed_*` stays
+  age-since-start).
+- `ObserverEngine::note_progress(session_id, call_id: Option<&str>)`
+  (`engine/run.rs`) uses the monotonic clock, no DB/network writes, updates
+  matching running strips (or all running strips of the session when
+  `call_id=None`), refreshes root `last_activity_ms`/`progress_ms`, clears
+  snoozes and starts a new ladder epoch. `ExpectationRegistry` adds
+  `note_progress`/`roots_for_session`.
+- `ObserverConfig` adds `hard_no_progress_s` (default `0` → `2 × intervene_s`
+  for a tool strip; 120 s for a session target) and `hard_deadline_s` (default
+  `0` disabled), with `hard_no_progress_ms(intervene_s)` and
+  `hard_deadline_ms()`.
+- `RepairKind` adds `Notify`, `Steer`, `Requeue`, `Checkpoint` plus
+  `is_destructive()`/`is_ladder_non_destructive()`; `Requeue` and legacy
+  `RetryTool` parse to the same requeue step; destructive kinds are limited to
+  `CancelTool`/`RestartSubagent`/`CompactContext` (runtime `Interrupt` is
+  enforced runtime-side).
+
+Runtime side (`crates/oc-runtime`):
+- `Runtime::note_progress` (`runtime/liveness.rs`, public) throttles ≤ 1/s per
+  `(source, session, call)` with no DB writes and forwards to
+  `ObserverEngine::note_progress` plus cached parent/peer/root ancestors.
+  Sources: stream deltas (`turn/stream/events.rs`, source `stream`),
+  `report_tool_progress`/`apply_tool_progress` (source `tool`), step boundaries
+  (`step`/`turn`), and `ProcessJobRunner` log-growth polling (source `job`,
+  weak store→runtime registry in `note_progress_for_store`).
+- `RepairCommand` adds `Notify {session_id, text}`, `Steer {session_id, text}`,
+  `Requeue {target, note}`, `Checkpoint {session_id}`; `RetryTool`/`Requeue` map
+  to idempotent requeue (`observer/repair_worker/{targets,ladder,requeue,destructive}.rs`).
+  `Notify` writes a durable `observer` inbox row with `Delivery::Queue` (no wake,
+  no interruption); `Steer` uses `Delivery::Steer`; `Requeue` requeues failed jobs
+  and retryable failed tool calls, refusing non-idempotent tools and falling back
+  to `Notify`; `Checkpoint` writes `observer.repair`.
+- Destructive handlers run `destructive_guard`: duplicate suppression per
+  target/epoch within `observer.budget_window_ms`, active descendant rejection
+  for parent/coordinator CancelTool/Interrupt/RestartSubagent, prior
+  non-destructive ladder attempt (or scheduler hard window/deadline), and a
+  durable checkpoint committed and awaited via `Runtime::write_checkpoint`
+  (`runtime/checkpoint.rs`, `CheckpointInfo {id, created}`, re-exported from
+  `oc-runtime`) before acting. Checkpoint write failure (fault seam
+  `inject_checkpoint_failure`) aborts the destructive action and falls back to
+  durable `Notify`. Observer validates the ladder timing/hard window; runtime
+  enforces feasibility, duplicate/descendant/attempt guards, and checkpointing.
+
+**Behavior (specified in Wave A; shipped in Wave B).**
 
 #### 4.4.1 Progress heartbeats
 
@@ -693,16 +840,21 @@ durable checkpoint (`checkpoint.created`, trigger `observer.repair`) and awaits
 its commit. If the checkpoint fails, the destructive action is refused: the
 receipt is recorded as refused and the repair falls back to `Notify`. Repair
 receipts and audit stay durable (`observer_repair` plus ledger). `runtime
-retry_tool` no longer returns "not wired".
+retry_tool` no longer returns "not wired". Shipped checkpoint payloads are
+durable `checkpoint.created` v1 `{sessionID, checkpointID, missionID?, trigger,
+step?, state}` projected into `mission_checkpoint` (`state` currently carries
+`schemaVersion`, `trigger`, optional `step`/`activeChildren`/`openJobs`;
+`activeWaits` is not yet wired). Notify queue semantics: `Delivery::Queue`
+without wake; duplicate suppression resets on progress or budget-window expiry.
 
-**Tests (P0-4).** A progressing tool survives past `intervene_s`; a silent tool
+**Tests (P0-4 — shipped).** A progressing tool survives past `intervene_s`; a silent tool
 escalates notify → steer → requeue → checkpoint then cancel; a checkpoint row
 exists before cancel/restart/compact; a coordinator with an active child refuses
 parent interrupt; duplicate destructive repairs are not emitted.
 
-### 4.5 Capability preservation and structured denials
+### 4.5 Capability preservation and structured denials (P0-5 — shipped)
 
-**Current behavior (defect).** Complex Level ≥ 2 sets
+**Pre-P0 behavior (historical defect, fixed in Wave B).** Complex Level ≥ 2 sets
 `ComplexFlag::restricts_root_tools()` (`oc-config/src/flags.rs`), which strips
 `read, write, edit, patch, symbol_edit, glob, grep, code_intel, code_map, shell,
 job, lane` from the primary root in `session/instructions.rs:7-27`,
@@ -710,8 +862,51 @@ job, lane` from the primary root in `session/instructions.rs:7-27`,
 `pressure.rs:52-76`, the execution guard
 `turn/tools/run/execution.rs:47-66` (`ComplexModePolicyError`), the ACP hook
 (`oc-server/src/data/antigravity_acp/turn_hook/hook.rs:118-124`) and the MCP
-bridge (`turn/mcp_bridge.rs:111,236`). Denials are plain strings with no
+bridge (`turn/mcp_bridge.rs:111,236`). Denials were plain strings with no
 reason code, alternative, or event.
+
+**Shipped behavior (Wave B, P0-5 — commit `d8fadcc`).**
+
+- `turn/session/instructions.rs::is_complex_root_restricted_tool` now matches
+  only `write | edit | patch | symbol_edit`; `read/glob/grep/code_intel/
+  code_map/shell/job/lane` and orchestration/plan/verify/coordinate tools stay
+  on primary roots at every Complex level/role/flag/depth. Stripping sites
+  (`session/refresh.rs`, `compaction/inbox.rs`, `pressure.rs`, execution guard,
+  MCP bridge, ACP hook) use the narrowed predicate; primary instructions include
+  the capability-preservation block.
+- `turn/session/resolve.rs` + `turn/permissions/plan.rs::has_resource_scoped_allow`
+  keep a tool visible when any non-shadowed resource-scoped `allow` exists:
+  `organizer` keeps `job`/`lane` visible (queue remains denied by authorization;
+  status succeeds).
+- Builtin shell-search denies stay for `explore` and `heavy`, rationale
+  documented on `push_shell_search_denies` in `crates/oc-config/src/agents/mod.rs`;
+  piped stream shapers (`cargo test 2>&1 | tail -n 20`, `git log | head -n 20`)
+  remain allowed and a session permission override can allow.
+- `turn/permissions/denial.rs` builds structured `PolicyDenial` for
+  `protected_artifact` (sandbox `pre_tool_use_secret_guard_denial`),
+  `permission_rule_denied`, `user_denied`, `shell_search_builtin_deny`,
+  `external_directory_denied`, `shell_guard_denied`, and
+  `complex_side_effect_denied` (delegate `organizer` alternative). The failed
+  tool-part metadata carries `metadata.policy`; the model-visible error gets an
+  idempotent `[reason_code=<code>; <alternative.description>]` suffix; durable
+  `policy.denied` v1 is emitted once per denied call (`missionID` omitted in
+  P0). `capability_not_in_profile` and `live_path_protected` remain reserved
+  P1/P2 codes.
+- MCP bridge (`turn/mcp_bridge.rs`) normalizes secret/complex/auth/shell-guard
+  denials to `ToolError` with suffixed message + `metadata.policy` and emits
+  `policy.denied`; direct tools (`shell/job/lane`) stay exposed at L4 when
+  `directTools=true`. ACP parity: `AcpSessionPolicy.restrict_direct_tools=false`
+  (`crates/oc-server/src/data/antigravity_acp/turn_hook/hook.rs`; type in
+  `crates/oc-antigravity/src/acp/manager/types.rs`) removes the blanket direct
+  block; the server ACP hook (`crates/oc-server/src/data/antigravity_acp/turn_hook/permissions.rs`)
+  rejects only side-effecting mutation permissions with structured
+  `complex_side_effect_denied` tracing fields, while native read/run_command
+  and core MCP tools are allowed. Residual risk: with `restrict_direct_tools=false`
+  the local CLI MCP exposes mutation tools; enforcement relies on the ACP
+  permission hook rejecting those mutation tool names (covered by bridge/hook
+  tests, revisited by P1 broker).
+- CLI stdio bridge surfaces the suffixed message only; its text layer does not
+  forward `metadata.policy` (residual).
 
 #### 4.5.1 Preserve primary core capabilities
 
@@ -797,10 +992,11 @@ Attachment and event:
 
   Optional fields (`assistantMessageID`, `toolCallID`, `missionID`) are omitted
   when absent. P1 also writes the row into `policy_denied`/ledger.
-- MCP and CLI bridges normalize their flat errors into the same `PolicyDenial`
-  shape (tool/action/resource where known).
+- The MCP bridge normalizes flat denials into the same `PolicyDenial` shape
+  (tool/action/resource where known); the CLI stdio bridge carries the suffixed
+  message only (metadata not forwarded by the existing CLI text layer).
 
-**Tests (P0-5).** L4 root retains core tools and can read/verify while the
+**Tests (P0-5 — shipped).** L4 root retains core tools and can read/verify while the
 edit family is denied with structured reason/alternative; ACP/MCP bridge parity;
 `policy.denied` event + `metadata.policy`; builtin deny review tests; existing
 permission deny tests updated for reason/metadata.
@@ -1410,11 +1606,16 @@ fake services/health commands, no network/keys). Required scenarios:
   with `Migration { id, sql, column_guard }`; each runs in its own transaction
   and its checksum is verified. `0001_wire` and every prior migration are
   immutable; checksum mismatch refuses to start.
-- Three migrations append in order:
-  - `0019_verification_ledger` — P0-3 tables + event projections.
-  - `0020_mission_ledger` — P1 mission/event/plan/checkpoint/mutation/denied/
-    delivery tables + `verification_record.mission_id` via `column_guard`.
-  - `0021_deploy_audit` — P2 `deploy_run` + audit support indexes.
+- Shipped P0 head is `0019_verification_ledger` (P0-3 tables + event
+  projections); the P1/P2 migrations below are design targets:
+  - `0019_verification_ledger` (shipped) — `verification_record`, `verify_nudge`,
+    `mission_checkpoint`, `mutation_record` + event projections.
+  - `0020_mission_ledger` (P1 target) — `mission`, `mission_event`,
+    `mission_plan_node`, `policy_denied`, `mission_delivery`; P1 reuses the
+    existing `verification_record.mission_id` (already present in 0019, so the
+    `column_guard` add is a no-op) and promotes `mission_checkpoint`/
+    `mutation_record` `mission_id` from session-id fallback to `mis_...`.
+  - `0021_deploy_audit` (P2 target) — `deploy_run` + audit support indexes.
 - Column additions use `column_guard` (`ALTER TABLE ... ADD COLUMN` only when
   absent). New tables are additive; no existing table is dropped or narrowed.
 - Duplicate primary key -> `Conflict`; list queries cap at 500 rows; timestamps
@@ -1424,7 +1625,7 @@ fake services/health commands, no network/keys). Required scenarios:
   history; post-upgrade mutations/verifications establish state. A projection
   rebuild replays `mission_event` / `verification.*` / `policy.denied` in order.
 
-### 7.2 `0019_verification_ledger` (P0)
+### 7.2 `0019_verification_ledger` (P0 — shipped)
 
 ```sql
 CREATE TABLE verification_record (
@@ -1446,7 +1647,7 @@ CREATE TABLE verification_record (
   duration_ms INTEGER,
   failure_signature TEXT,
   event_id TEXT UNIQUE,
-  mission_id TEXT                   -- added in 0020 via column_guard
+  mission_id TEXT                   -- nullable in 0019; P1 reuses as mis_...
 );
 CREATE INDEX verification_repo_snapshot ON verification_record(repo_root, snapshot_hash, created);
 CREATE INDEX verification_session_created ON verification_record(session_id, created);
@@ -1462,13 +1663,56 @@ CREATE TABLE verify_nudge (
   last_at INTEGER NOT NULL,
   PRIMARY KEY (session_id, repo_root, snapshot_hash, blocker_key)
 );
+
+CREATE TABLE mission_checkpoint (
+  id TEXT PRIMARY KEY,              -- chk_...
+  mission_id TEXT NOT NULL,         -- root/session id fallback until P1 missions
+  session_id TEXT NOT NULL,
+  trigger TEXT NOT NULL,            -- observer.repair (P0); more triggers P1
+  step INTEGER,
+  state_json TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX mission_checkpoint_mission_created ON mission_checkpoint(mission_id, created);
+
+CREATE TABLE mutation_record (
+  event_id TEXT PRIMARY KEY,        -- evt_... of mutation.recorded
+  mission_id TEXT NOT NULL,         -- root/session id fallback until P1 missions
+  session_id TEXT NOT NULL,
+  actor_session_id TEXT NOT NULL,   -- falls back to session_id in P0 projection
+  tool_call_id TEXT NOT NULL,       -- falls back to "" in P0 projection
+  tool TEXT NOT NULL,               -- write | edit | patch | symbol_edit
+  action TEXT NOT NULL,             -- fs.write
+  repo_root TEXT NOT NULL,
+  snapshot_hash TEXT NOT NULL,
+  files_json TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX mutation_mission_repo_created ON mutation_record(mission_id, repo_root, created);
+CREATE INDEX mutation_repo_snapshot ON mutation_record(repo_root, snapshot_hash);
 ```
 
-Events projected here: `verification.recorded` (durable v1) and
-`verification.nudge` (durable v1). P1 adds `verification.queued` /
-`verification.started` rows in the same tables with status `queued`/`running`.
+Projections in `crates/oc-store/src/event/project.rs` run in the same SQLite
+transaction as the durable event and are idempotent (`INSERT OR REPLACE`/upsert):
+`verification.recorded` → `verification_record`, `verification.nudge` →
+`verify_nudge` (upsert; preserves `first_at`), `checkpoint.created` →
+`mission_checkpoint` (row keyed by payload `sessionID` fallback when `missionID`
+is omitted), `mutation.recorded` → `mutation_record`. Unknown kinds are
+unchanged; ephemeral events write nothing and return seq 0. Store rows and
+queries are in `crates/oc-store/src/verification.rs` (`VerificationRecordRow`,
+`MutationRecordRow`, `StoredCheckpoint`; `list_verifications`, `nudge_count`,
+`bump_nudge`, `list_mutations`, `insert_checkpoint`, `latest_checkpoint`,
+`checkpoints_for_session`; list caps ≤ 500; duplicate checkpoint id → `Conflict`).
+P1 adds `verification.queued`/`verification.started` rows and the mission ledger
+in `0020_mission_ledger` (design target).
 
-### 7.3 `0020_mission_ledger` (P1)
+### 7.3 `0020_mission_ledger` (P1 — design target)
+
+Target only: `mission`, `mission_event`, `mission_plan_node`, `policy_denied`
+and `mission_delivery`, plus P1 semantics (`mis_...` mission ids, plan nodes,
+delivery idempotency) for the already-shipped `0019` tables
+`mission_checkpoint` and `mutation_record` (which in P0 use session-id
+fallback). Migration `0020` is not created yet.
 
 ```sql
 CREATE TABLE mission (
@@ -1574,24 +1818,29 @@ CREATE TABLE mission_delivery (
 CREATE INDEX mission_delivery_mission ON mission_delivery(mission_id, created);
 ```
 
-Plus `column_guard` adds: `verification_record.mission_id` (index
-`verification_mission`). Existing `session_inbox`/`job` rows remain the durable
-message/job stores; `mission_delivery` tracks idempotency keys for recovery
-continuations, async verification jobs and provider retry schedules.
+`verification_record.mission_id` and its `verification_mission` index already
+exist in shipped `0019`; P1 `column_guard` adds are no-ops. Existing
+`session_inbox`/`job` rows remain the durable message/job stores;
+`mission_delivery` tracks idempotency keys for recovery continuations, async
+verification jobs and provider retry schedules (P1 target).
 
-Store repository surface (expected names; additive to `Store`):
+Store repository surface:
 
-- `verification`: `record_verification`, `list_verifications(repo_root?, snapshot_hash?,
-  session_id?, limit)`, `nudge_count`, `bump_nudge`, `unverified_for(repo_root, snapshot_hash, coverage)`.
-- `mission`: `create_mission`, `get_mission`, `active_mission(root_session_id)`,
-  `update_mission`, `append_mission_event` (event + projection in one tx;
-  assigns dense per-mission `seq`), `mission_events(mission_id, after_seq, limit)`,
-  `upsert_plan_node`, `set_plan_node_status`, `list_plan_nodes`,
-  `insert_checkpoint`, `latest_checkpoint(mission_id)`, `insert_mutation`,
-  `insert_policy_denied`, `claim_delivery(idempotency_key, ..) -> Result<bool, StoreError>`
-  (duplicate -> `Conflict`/false).
-- `deploy` (P2): `save_deploy_run`, `get_deploy_run`, `update_deploy_phase`,
-  `open_deploy_runs`.
+- `verification` (P0 — shipped, `crates/oc-store/src/verification.rs`):
+  `list_verifications(repo_root?, snapshot_hash?, session_id?, limit)`,
+  `nudge_count`, `bump_nudge` (absolute upsert preserving `first_at`),
+  `list_mutations(repo_root, limit)`, `insert_checkpoint`,
+  `latest_checkpoint(mission_id)`, `checkpoints_for_session(session_id, limit)`.
+  Derived unverified state is computed in `oc-runtime`
+  (`turn/verify/derive.rs::derived_unverified_states`).
+- `mission` (P1 target): `create_mission`, `get_mission`,
+  `active_mission(root_session_id)`, `update_mission`, `append_mission_event`
+  (event + projection in one tx; dense per-mission `seq`),
+  `mission_events(mission_id, after_seq, limit)`, `upsert_plan_node`,
+  `set_plan_node_status`, `list_plan_nodes`, `insert_policy_denied`,
+  `claim_delivery(idempotency_key, ..) -> Result<bool, StoreError>`.
+- `deploy` (P2 target): `save_deploy_run`, `get_deploy_run`,
+  `update_deploy_phase`, `open_deploy_runs`.
 
 ### 7.4 `0021_deploy_audit` (P2)
 
@@ -1627,11 +1876,11 @@ counter table.
 
 | Prefix | Type | Example | Phase |
 |---|---|---|---|
-| `mis_` | Mission id | `mis_01H...` | P1 |
-| `wait_` | Wait id | `wait_01H...` | P0 |
-| `chk_` | Checkpoint id | `chk_01H...` | P1 |
-| `ver_` | Verification id | `ver_01H...` | P0 |
-| `pln_` | Plan node id | `pln_01H...` | P1 |
+| `mis_` | Mission id | `mis_01H...` | P1 (type defined) |
+| `wait_` | Wait id | `wait_01H...` | P0 (shipped) |
+| `chk_` | Checkpoint id | `chk_01H...` | P0 (type/writer shipped; mission use P1) |
+| `ver_` | Verification id | `ver_01H...` | P0 (shipped) |
+| `pln_` | Plan node id | `pln_01H...` | P1 (type defined) |
 
 Existing prefixes (`evt_`, `ses_`, `msg_`, `per_`, `job_`, `snap_`, `gol_`,
 `obs_`, `obr_`, `box_`, `lan_`, `prj_`, `psv_`) are unchanged.
@@ -1649,25 +1898,30 @@ pub enum DeployPhase { Pending, Staging, Staged, Swapping, Restarting, Verifying
                        Succeeded, Failed, RollingBack, RolledBack, RollbackFailed }
 ```
 
+`WaitKind`, `WaitStatus`, `VerifyScope` and `VerifyStatus` are shipped in P0
+(`oc-types`); P0 emits `passed|failed|timeout|cancelled`. `MissionStatus`,
+`PlanNodeStatus` and `DeployPhase` are P1/P2 design targets.
+
 ## 8. Wire, HTTP and SSE contracts
 
 All new response/event JSON follows repo conventions: camelCase, acronyms kept
 (`sessionID`, `toolCallID`, `waitID`, `targetID`, `canBackground`, `repoRoot`,
 `snapshotHash`, `recipeID`, `jobID`, `reasonCode`), optional fields omitted
 (never `null`), epoch-ms timestamps, prefixed ids. Existing routes and payloads
-stay unchanged unless explicitly listed as additive optional fields.
+stay unchanged unless explicitly listed as additive optional fields. **Status:**
+P0 rows below are shipped; P1/P2 rows are design targets — not yet implemented.
 
 ### 8.1 New and extended HTTP routes
 
 | Method & path | Phase | Request | Success | Errors |
 |---|---|---|---|---|
-| `POST /api/session/{sid}/background` | P0 (preserved) | no body | `204` empty (success or no-op) | `404` missing session, `503` runtime unavailable |
-| `GET /api/session/{sid}/waits` | P0 | — | `200 {"waits":[WaitInfo...]}` | `404`, `503` |
-| `GET /api/session/{sid}/mission` | P1 | — | `200 {mission, plan:{nodes}, unverified:[...], checkpoint?}` | `404` no mission, `503` |
-| `POST /api/session/{sid}/mission/checkpoint` | P1 | no body | `200 {"id":"chk_...","trigger":"manual","created":...}` | `404`, `503` |
-| `GET /api/workspace` | P2 | — | `200` effective manifest summary (empty default when absent) | `500` invalid manifest (validation error envelope) |
-| `POST /api/job/deploy` | P2 | `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?}` | `200`/`201` `{job, subscribed}` | `404` unknown service/repo/session, `409` invalid/unconfigured/live, `503` jobs unavailable |
-| `GET /api/session/{sid}/audit` | P2 | `?scope=tree\|session&since=<epoch_ms>` | `200 SessionAuditReport` | `404` missing session, `503` runtime/store absent |
+| `POST /api/session/{sid}/background` | P0 (preserved, shipped) | no body | `204` empty (success or no-op) | `404` missing session, `503` runtime unavailable |
+| `GET /api/session/{sid}/waits` | P0 (shipped; `data/session/waits.rs`) | — | `200 {"waits":[WaitInfo...]}` | `404`, `503` |
+| `GET /api/session/{sid}/mission` | P1 (target) | — | `200 {mission, plan:{nodes}, unverified:[...], checkpoint?}` | `404` no mission, `503` |
+| `POST /api/session/{sid}/mission/checkpoint` | P1 (target) | no body | `200 {"id":"chk_...","trigger":"manual","created":...}` | `404`, `503` |
+| `GET /api/workspace` | P2 (target) | — | `200` effective manifest summary (empty default when absent) | `500` invalid manifest (validation error envelope) |
+| `POST /api/job/deploy` | P2 (target) | `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?}` | `200`/`201` `{job, subscribed}` | `404` unknown service/repo/session, `409` invalid/unconfigured/live, `503` jobs unavailable |
+| `GET /api/session/{sid}/audit` | P2 (target) | `?scope=tree\|session&since=<epoch_ms>` | `200 SessionAuditReport` | `404` missing session, `503` runtime/store absent |
 
 `WaitInfo` JSON example:
 
@@ -1675,23 +1929,33 @@ stay unchanged unless explicitly listed as additive optional fields.
 {"id":"wait_01H...","sessionID":"ses_...","toolCallID":"call_...","kind":"shell","targetID":"job_...","canBackground":true,"status":"foreground","created":1760000000000}
 ```
 
-Optional `detached`, `settled`, `reason` appear only when set.
+Optional `detached`, `settled`, `reason` appear only when set. The shipped
+`GET /waits` handler is `crates/oc-server/src/data/session/waits.rs` (reads
+`Runtime::waits_snapshot`); `POST /background` stays in
+`crates/oc-server/src/data/session/run.rs` and calls
+`Runtime::request_background`.
 
 ### 8.2 SSE / event stream
 
 | Event | Durability | Phase | Payload |
 |---|---|---|---|
-| `session.wait.updated` | ephemeral v1 | P0 | `{sessionID, wait: WaitInfo}` on register/detach/settle |
-| `policy.denied` | durable v1 | P0 | `{sessionID, assistantMessageID?, toolCallID?, tool, action, resource, reasonCode, alternative, message, source, missionID?}` |
-| `verification.recorded` | durable v1 | P0 | see 4.3.3 |
-| `verification.nudge` | durable v1 | P0 | `{sessionID, repoRoot, snapshotHash, blockerKey, count}` |
-| `verification.queued` / `verification.started` | durable v1 | P1 | `{sessionID, id, repoRoot, snapshotHash, scope, paths?, recipeID?, jobID?}` |
-| `job.deploy.phase` | ephemeral v1 | P2 | `{jobID, serviceID, phase, error?}` |
+| `session.wait.updated` | ephemeral v1 | P0 (shipped) | `{sessionID, wait: WaitInfo}` on register/detach/settle |
+| `policy.denied` | durable v1 | P0 (shipped) | `{sessionID, assistantMessageID?, toolCallID?, tool, action, resource, reasonCode, alternative, message, source, missionID?}` |
+| `verification.recorded` | durable v1 | P0 (shipped) | see 4.3.3 |
+| `verification.nudge` | durable v1 | P0 (shipped) | `{sessionID, repoRoot, snapshotHash, blockerKey, count}` |
+| `checkpoint.created` | durable v1 | P0 (shipped) | `{sessionID, checkpointID, missionID?, trigger, step?, state}` (`state` is a JSON object; optional fields omitted) |
+| `mutation.recorded` | durable v1 | P0 (shipped) | `{sessionID, actorSessionID?, toolCallID?, tool, action, repoRoot, snapshotHash, files, missionID?}` |
+| `verification.queued` / `verification.started` | durable v1 | P1 (target) | `{sessionID, id, repoRoot, snapshotHash, scope, paths?, recipeID?, jobID?}` |
+| `job.deploy.phase` | ephemeral v1 | P2 (target) | `{jobID, serviceID, phase, error?}` |
 
-Durable events also appear in the ledger as `mission_event` rows (`wait.*`,
-`policy.denied`, `verification.*`, `deploy.phase`, `mutation.recorded`,
-`checkpoint.created`, `mission.*`, `plan.*`). Ephemeral events are not persisted
-and are not replayed; clients resync with the corresponding GET route.
+P0 durable events (`verification.recorded`, `verification.nudge`,
+`policy.denied`, `checkpoint.created`, `mutation.recorded`) commit to `event`
+and project into `0019` tables in the same SQLite transaction; P1 also mirrors
+ledger kinds (`mission_event`: `wait.*`, `policy.denied`, `verification.*`,
+`deploy.phase`, `mission.*`, `plan.*`) as a design target. Ephemeral events
+(`session.wait.updated`, `job.deploy.phase`) are not persisted and are not
+replayed; clients resync with the corresponding GET route (`GET /waits` for
+waits).
 
 Existing `/api/event` filtering by `?types=` continues to work; clients ignore
 unknown event types and fields.
@@ -1711,11 +1975,14 @@ moves child/shell work into tasks.
 ### 8.4 Event payloads (`oc-types`)
 
 All new payload structs implement `impl_event_payload!` with
-`DURABLE`/`VERSION` matching the table above and live in `oc-types/src/payload/`
-(new `mission.rs`, `verification.rs`, `policy.rs`, `wait.rs`, `deploy.rs` where
-practical). `WaitInfo`, `PolicyDenial`, `PolicyAlternative`,
-`CapabilityProfile`, `CapabilityGrant` are shared wire types exported from the
-crate root.
+`DURABLE`/`VERSION` matching the table above and live in
+`crates/oc-types/src/payload/` — shipped P0: `wait.rs` (`SessionWaitUpdated`),
+`policy.rs` (`PolicyDenied`), `verification.rs` (`VerificationRecorded`,
+`VerificationNudge`), `checkpoint.rs` (`CheckpointCreated`), `mutation.rs`
+(`MutationRecorded`); P1/P2 targets: `mission.rs`/`deploy.rs`. Shipped shared
+wire types exported at the crate root: `WaitInfo`, `PolicyDenial`,
+`PolicyAlternative`, `VerifyScope`, `VerifyStatus`; `CapabilityProfile`/
+`CapabilityGrant` are P1 targets.
 
 ### 8.5 Errors
 
@@ -1856,28 +2123,34 @@ A failed checkpoint transaction blocks the destructive action and downgrades to
 
 ## 11. Rollout order
 
-Implementation lands in waves with independent gates and no stubs:
+Implementation lands in waves with independent gates and no stubs. **P0 items
+below are shipped in Wave B (commits `4501e7b`..`fa9d04a`); P1/P2 items remain
+design target — not yet implemented.**
 
-1. **P0-1 / P0-5** — path-aware secret guard + structured `PolicyDenial` types,
-   `policy.denied` event, capability preservation. (Touches the most shared
-   policy code; foundation for later phases.)
-2. **P0-3** — verification classification, repo/snapshot ledger,
-   `verify_on_stop` rewrite, radar scoping.
-3. **P0-2** — Wait Manager runtime, `ShellJobTool`/subagent wait hooks,
-   `GET /waits`, SSE event, UI fold and legacy fallback.
-4. **P0-4** — progress heartbeats, `FlightStrip.last_progress_ms`,
-   non-destructive repair ladder and checkpoint-before-destructive.
-5. **P1 ledger** — `0020_mission_ledger`, mission/plan/checkpoint/mutation
-   projections, kill -9 recovery, mission routes.
-6. **P1 broker** — capability profile, single PDP, computed tool list.
-7. **P1 async verification** — recipes, job metadata, ledger statuses, nudge
-   suppression.
-8. **P1 continuity** — mission-aware step extension, typed compaction state,
-   durable same-model retry.
-9. **P2 manifest** — `.escape-agent/workspace.json`, `GET /api/workspace`,
-   protected/live path feeds.
-10. **P2 deploy** — `JobKind::Deploy`, `deploy_run`, phases, rollback, kill -9.
-11. **P2 audit + fault suite** — `SessionAuditReport`, UI panel,
+1. **P0-1 / P0-5 — done** (`d1ed7a1`, `d8fadcc`) — path-aware secret guard +
+   structured `PolicyDenial` types, `policy.denied` event, capability
+   preservation.
+2. **P0-3 — done** (`1483192`, schema `0019` in `4501e7b`) — verification
+   classification, repo/snapshot ledger, `verify_on_stop` rewrite, radar scoping.
+3. **P0-2 — done** (`fa9d04a` runtime/server, `c97de50` UI) — Wait Manager
+   runtime, `ShellJobTool`/subagent wait hooks, `GET /waits`, SSE event, UI fold
+   and legacy fallback.
+4. **P0-4 — done** (`628d3a8` observer, `0b81db5` runtime) — progress
+   heartbeats, `FlightStrip.last_progress_ms`, non-destructive repair ladder and
+   checkpoint-before-destructive. (Supporting refactor: `f0aa26c` line-budget
+   split.)
+5. **P1 ledger (target)** — `0020_mission_ledger`, mission/plan/checkpoint/
+   mutation projections, kill -9 recovery, mission routes.
+6. **P1 broker (target)** — capability profile, single PDP, computed tool list.
+7. **P1 async verification (target)** — recipes, job metadata, ledger statuses,
+   nudge suppression.
+8. **P1 continuity (target)** — mission-aware step extension, typed compaction
+   state, durable same-model retry.
+9. **P2 manifest (target)** — `.escape-agent/workspace.json`,
+   `GET /api/workspace`, protected/live path feeds.
+10. **P2 deploy (target)** — `JobKind::Deploy`, `deploy_run`, phases, rollback,
+    kill -9.
+11. **P2 audit + fault suite (target)** — `SessionAuditReport`, UI panel,
     `fault_injection` scenarios and anonymized fixture.
 12. **Final gates** — `cargo fmt --all --check`, `cargo clippy --workspace
     --all-targets -- -D warnings`, `cargo test --workspace`; docs-to-shipped
@@ -1900,7 +2173,7 @@ fake success; a missing capability returns a structured error.
 | Deploy data loss | Broken live service or DB corruption | Staged build; same-filesystem atomic swap; backup + persisted rollback marker; health gate; live DB/WAL/SHM excluded from staging/verify; kill -9 recovery tests; preflight budgets. |
 | Provider retry duplication | Duplicate turns or wrong model | `mission_delivery` idempotency keys; persisted attempt count; no model fallback; `Retry-After` honored; restart-mid-backoff fault test. |
 | UI regression from removing message scanning | Missing spinner/blocking state | Server waits as truth + legacy tool-part metadata fallback + fold unit tests; existing Playwright coverage extended. |
-| Compatibility break for existing routes | External clients fail | Preserve every existing route/event/field; additive optional fields only; wire sources updated deliberately; docs/17 marked design target until landed. |
+| Compatibility break for existing routes | External clients fail | Preserve every existing route/event/field; additive optional fields only; wire sources updated deliberately; docs/17 marks P0 interfaces shipped and P1/P2 design target. |
 
 ## 13. Test plan and acceptance matrix
 
@@ -1918,22 +2191,25 @@ fault tests use `ServerHarness` / the fault-injection module. UI tests are unit
 
 | Criterion | Acceptance requirement | Primary tests |
 |---|---|---|
-| **P0-1** Secret guard | Path/token-aware guard; allowed corpus (`opencode*`, `escape*`, `ls escape*`, `find . -name 'opencode*'`, `**/escape*`, regex DB name, prompt markers, heredoc prose); blocked exact protected paths/globs/quoted/escaped/symlink/redirection; structured `protected_artifact` denial; fail-before/pass-after regression. | `oc-tools` `protection.rs` unit corpus; sandbox tests; runtime regression (`runtime/tests/tools/regressions.rs`); CLI/MCP parity tests; `oc-tools` glob/grep tests. |
-| **P0-2** Wait Manager | Foreground shell detach returns promptly, job continues, durable tool-part metadata, completion notification via inbox; foreground subagent detach watcher handoff; parallel waits all detach; timeout vs detach race; idempotent repeated detach; idle/404/503/204 compat; child-session semantics; UI server-wait derivation + legacy fallback; no message-scan blocking; no `primary()` gate. | Runtime: `subagent/wait/tests.rs`, `runtime/subagent/wait/*`, new waits tests; server: `tests/runtime/detach.rs`, `tests/data/commands/session_routes.rs`, new `GET /waits` HTTP scenario in `tests/http.rs`; UI: unit test for fold + `test-browser/session-background.test.ts`, `steer-background.test.ts`. |
-| **P0-3** Verification | Classification corpus (`flock`, `timeout`, `env`, `nice`, `bash -lc`, `sh -c`, `xargs`, scripts, pipeline); metadata override; repo root with `/root` cwd; snapshot stable/change; repo isolation; subtree evidence without root shell; unchanged code no nudge; blocker cap 2; radar scoped; durable ledger survives restart; `verify_on_stop` reads ledger not heuristics. | `oc-runtime` verify classifier tests (`turn/verify/*`), new ledger tests + `Harness::restart` test; `oc-store` migration/repo tests; `oc-tools` radar scope test; HTTP scenario with wrapped command. |
-| **P0-4** Liveness/repair | Progressing tool survives past `intervene_s`; silent tool escalates notify→steer→requeue→checkpoint→cancel; checkpoint row exists before cancel/restart/compact; coordinator with active child refuses parent interrupt; no duplicate destructive repairs; `retry_tool` wired. | `oc-observer` unit tests (strip `last_progress_ms`, overdue/stall); runtime observer repair tests (`runtime/observer/*`), new ladder tests; `oc-server` fault scenario for progressing build + silent tool. |
-| **P0-5** Capability/denials | L4 root retains core tools, edit family denied with `complex_side_effect_denied` + delegate alternative; shell-search builtin denies retained for `explore`/`heavy` with allowed piped shapers; ACP/MCP parity; `policy.denied` event + `metadata.policy`; old permission tests updated. | `oc-config/tests/config/builtin_agents.rs`; `oc-runtime/tests/runtime/turn_core/tools.rs`; `subagents/flags_heavy.rs`; `coordinator/{complex_mode,spawn_policy}.rs`; `oc-server/tests/antigravity_acp_chat/complex.rs`; permission tests. |
-| **P1 ledger** | Event-sourced mission/plan/checkpoint/mutation/verification/policy/wait/deploy projections; derived unverified from ledger; kill -9 recovery; inbox/job no loss; idempotent side effects; follow-up epoch `parent_mission_id`; `GET mission` + `POST checkpoint`. | `oc-store` repo/migration tests; runtime mission tests with `Harness::restart`; `oc-server/tests/http.rs` mission routes; fault scenario 2. |
-| **P1 broker** | Profile computation root/child/worker, explicit delegation, survives restart; single PDP with AST/path rules; precedence; computed tool list; reason codes/alternatives/events/audit; core never denied. | `oc-runtime` capability tests; `oc-tools` parse tests; config/permission compatibility tests; server audit deny tests. |
-| **P1 async verification** | Recipe enqueue/coalesce/idempotency; queued/running/terminal events; status mapping; stale snapshot keeps newer unverified; async suppresses nudge; job restart/kill -9 persistence; per-repo routing. | `oc-jobs`/`oc-runtime` async verification tests; `oc-server` HTTP scenario; fault scenario 2/3/6. |
-| **P1 continuity** | Step extension on progress; hard-cap checkpoint + resume; replay no double grant; thrash stops; compaction preserves typed state + one started→ended pair; provider 429/503 durable same-model retry with restart mid-backoff. | `step_limits.rs`, `turn_budget.rs`, `step_grants.rs`; compaction tests (`manual_compact/*`, `context_boxes/compaction.rs`); `reliability/retry.rs`; fault scenarios 3/4/5. |
-| **P2 manifest** | `.escape-agent/workspace.json` parse/validate; multi-repo roots, recipes, protected/live paths, services, budgets; `GET /api/workspace`. | `oc-config` manifest unit tests (valid/invalid/cycle/duplicate); server workspace route test. |
-| **P2 deploy** | `JobKind::Deploy` phases; staged failure leaves live untouched; health failure rolls back; crash before/after swap recovery; live DB/WAL untouched; protected path denial for normal tools; deploy SSE/events/ledger phases; budget preflight refusal. | `oc-jobs` deploy tests; `oc-store` `deploy_run` tests; `oc-server` deploy HTTP/SSE scenario; fault scenario 7; kill -9 test. |
-| **P2 audit** | `GET /api/session/{sid}/audit` schema, scope tree/session, bounded queries; threshold warnings (nudge loop, background noop, observer cancellations, duplicate policy denial, job lock wait > 60 s, low disk/RAM, unverified, step-limit); UI panel renders sections and ignores unknown fields; 404 missing session. | `oc-server` audit route tests seeded from temp SQLite; UI unit test for deterministic rendering; Playwright smoke for panel. |
-| **P2 fault/replay** | Scenarios (1)–(8) in Section 6.4; anonymized fixture asserts 0 capability loss, 0 no-op detach, progressing tools not cancelled. | `crates/oc-server/tests/fault_injection.rs` (or module dir); `crates/oc-testkit/fixtures/mission-runtime/`; `oc-testkit` helpers. |
+| **P0-1** Secret guard (landed) | Path/token-aware guard; allowed corpus (`opencode*`, `escape*`, `ls escape*`, `find . -name 'opencode*'`, `**/escape*`, regex DB name, prompt markers, heredoc prose); blocked exact protected paths/globs/quoted/escaped/symlink/redirection; structured `protected_artifact` denial; fail-before/pass-after regression. | `crates/oc-tools/src/sandbox/protection.rs` units (`exact_operands_match_protected_markers_only`, `workspace_names_and_prose_do_not_match`, `globs_match_only_protected_artifacts`, `symlink_to_protected_artifact_is_detected`); `sandbox/tests.rs` (`secret_guard_regression_allows_workspace_globs_patterns_and_prose` fail-before/pass-after, `secret_guard_blocks_exact_protected_paths_and_quoted_forms`, `secret_guard_shell_operands_block_file_positions_only`, `secret_guard_returns_structured_denials`, patch/symbol_edit/code_intel/glob/grep/webfetch/job policy tests); runtime `turn_core/tools.rs::secret_guard_denial_is_structured_emitted_once_and_persisted` + MCP bridge parity. |
+| **P0-2** Wait Manager (landed) | Foreground shell detach returns promptly, job continues, durable tool-part metadata, completion notification via inbox; foreground subagent detach watcher handoff; parallel waits all detach; timeout vs detach race; idempotent repeated detach; idle/404/503/204 compat; child-session semantics; UI server-wait derivation + legacy fallback; no message-scan blocking; no `primary()` gate. | Runtime `crates/oc-runtime/src/runtime/waits.rs` unit tests; `tests/steer_live/detach/{request_background,background_delivery}.rs` (`foreground_shell_detach_returns_promptly_and_job_finishes_in_background`); `oc-server/tests/http/{waits,waits_events,waits_shell,waits_parallel,waits_support}.rs` (`idle_session_waits_and_background_contract`, `timeout_settles_wait_and_later_detach_is_a_noop`, `foreground_shell_detach_returns_promptly_and_completes_in_background`, `parallel_foreground_waits_all_detach_and_settle`, `child_session_background_only_detaches_its_own_wait`); `tests/runtime/detach.rs`, `tests/data/commands/session_routes.rs`; UI `src/session/requests/waits.test.ts`, `test-browser/{session-waits,session-request-model,session-background}.test.ts`. |
+| **P0-3** Verification (landed) | Classification corpus (`flock`, `timeout`, `env`, `nice`, `bash -lc`, `sh -c`, `xargs`, scripts, pipeline); metadata override; repo root with `/root` cwd; snapshot stable/change; repo isolation; subtree evidence without root shell; unchanged code no nudge; blocker cap 2; radar scoped; durable ledger survives restart; `verify_on_stop` reads ledger not heuristics. | `oc-runtime/src/turn/verify/{tests,tests_classify,tests_ledger}.rs` (`classifies_wrapped_verification_commands`, `rejects_non_verification_commands`, `metadata_override_marks_verification_and_carries_scope`, `repo_root_never_falls_back_to_bare_root_home`, `snapshot_hash_is_stable_when_unchanged_and_changes_on_mutation`); `tests/runtime/turn_core/verify_ledger.rs` (`mutation_and_verification_ledger_survives_restart`, `unchanged_code_is_not_nudged_after_passing_verification`, `repository_scoping_isolates_repo_a_and_repo_b`, `nudge_cap_persists_across_restart`, `subtree_evidence_from_child_satisfies_root_without_root_shell`); `verify_ledger_meta.rs::root_cwd_verification_resolves_cd_repo_not_bare_root_home`; `verify_on_stop` suite; `oc-store/tests/store/verification_ledger_{migrations,projection,checkpoint_mutation}.rs`; `oc-tools --lib radar`. |
+| **P0-4** Liveness/repair (landed) | Progressing tool survives past `intervene_s`; silent tool escalates notify→steer→requeue→checkpoint→cancel; checkpoint row exists before cancel/restart/compact; coordinator with active child refuses parent interrupt; no duplicate destructive repairs; `retry_tool` wired. | `oc-observer` unit tests (`registry::tests::{recent_progress_resets_the_overdue_window,a_silent_strip_becomes_overdue_at_intervene_s,note_progress_updates_matching_running_strips_only,legacy_serialized_strip_deserializes_without_last_progress}`, `verdict::tests::ladder_repair_kinds_parse_and_round_trip`) and `oc-observer/tests/engine/ladder.rs` (`destructive_first_is_rejected_even_after_the_hard_window`, `destructive_is_accepted_after_non_destructive_attempt_and_hard_window`, `coordinator_with_active_child_rejects_parent_cancel`, `progressing_strip_is_not_overdue_past_intervene_deadline`); runtime `tests/observer_repairs/{ladder,liveness}.rs` (`notify_steer_checkpoint_then_cancel_with_duplicate_suppression`, `checkpoint_failure_aborts_cancel_and_falls_back_to_notify`, `retry_tool_and_requeue_wire_idempotent_and_non_idempotent_tools`, `coordinator_with_active_child_refuses_parent_interrupt`, `checkpoint_rows_exist_before_restart_and_compact`, `model_delta_heartbeat_refreshes_the_running_strip_and_is_throttled`, `job_output_writes_refresh_the_owner_session_progress`). |
+| **P0-5** Capability/denials (landed) | L4 root retains core tools, edit family denied with `complex_side_effect_denied` + delegate alternative; shell-search builtin denies retained for `explore`/`heavy` with allowed piped shapers; ACP/MCP parity; `policy.denied` event + `metadata.policy`; old permission tests updated. | `oc-config/tests/config/builtin_agents.rs`; `oc-runtime/src/turn/permissions/tests.rs`; `tests/runtime/turn_core/tools.rs` (`explore_builtin_shell_search_denial_is_structured_and_pipelines_allowed`, `explore_session_permission_override_can_allow_denied_shell_search`, `secret_guard_denial_is_structured_emitted_once_and_persisted`, `shell_guard_denial_is_structured_and_emits_policy_denied`, MCP bridge core/deny parity); `tests/runtime/subagents/flags_heavy.rs`; `tests/runtime/subagents/coordinator/spawn_policy.rs::organizer_denies_lane_queue_while_allowing_lane_status`; `oc-server/tests/antigravity_acp_chat/complex.rs`; `oc-server` hook `data::antigravity_acp::turn_hook`. |
+| **P1 ledger** (target) | Event-sourced mission/plan/checkpoint/mutation/verification/policy/wait/deploy projections; derived unverified from ledger; kill -9 recovery; inbox/job no loss; idempotent side effects; follow-up epoch `parent_mission_id`; `GET mission` + `POST checkpoint`. | `oc-store` repo/migration tests; runtime mission tests with `Harness::restart`; `oc-server/tests/http.rs` mission routes; fault scenario 2. |
+| **P1 broker** (target) | Profile computation root/child/worker, explicit delegation, survives restart; single PDP with AST/path rules; precedence; computed tool list; reason codes/alternatives/events/audit; core never denied. | `oc-runtime` capability tests; `oc-tools` parse tests; config/permission compatibility tests; server audit deny tests. |
+| **P1 async verification** (target) | Recipe enqueue/coalesce/idempotency; queued/running/terminal events; status mapping; stale snapshot keeps newer unverified; async suppresses nudge; job restart/kill -9 persistence; per-repo routing. | `oc-jobs`/`oc-runtime` async verification tests; `oc-server` HTTP scenario; fault scenario 2/3/6. |
+| **P1 continuity** (target) | Step extension on progress; hard-cap checkpoint + resume; replay no double grant; thrash stops; compaction preserves typed state + one started→ended pair; provider 429/503 durable same-model retry with restart mid-backoff. | `step_limits.rs`, `turn_budget.rs`, `step_grants.rs`; compaction tests (`manual_compact/*`, `context_boxes/compaction.rs`); `reliability/retry.rs`; fault scenarios 3/4/5. |
+| **P2 manifest** (target) | `.escape-agent/workspace.json` parse/validate; multi-repo roots, recipes, protected/live paths, services, budgets; `GET /api/workspace`. | `oc-config` manifest unit tests (valid/invalid/cycle/duplicate); server workspace route test. |
+| **P2 deploy** (target) | `JobKind::Deploy` phases; staged failure leaves live untouched; health failure rolls back; crash before/after swap recovery; live DB/WAL untouched; protected path denial for normal tools; deploy SSE/events/ledger phases; budget preflight refusal. | `oc-jobs` deploy tests; `oc-store` `deploy_run` tests; `oc-server` deploy HTTP/SSE scenario; fault scenario 7; kill -9 test. |
+| **P2 audit** (target) | `GET /api/session/{sid}/audit` schema, scope tree/session, bounded queries; threshold warnings (nudge loop, background noop, observer cancellations, duplicate policy denial, job lock wait > 60 s, low disk/RAM, unverified, step-limit); UI panel renders sections and ignores unknown fields; 404 missing session. | `oc-server` audit route tests seeded from temp SQLite; UI unit test for deterministic rendering; Playwright smoke for panel. |
+| **P2 fault/replay** (target) | Scenarios (1)–(8) in Section 6.4; anonymized fixture asserts 0 capability loss, 0 no-op detach, progressing tools not cancelled. | `crates/oc-server/tests/fault_injection.rs` (or module dir); `crates/oc-testkit/fixtures/mission-runtime/`; `oc-testkit` helpers. |
 | **Gates** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` green; docs-to-shipped reconciliation; perf budgets not regressed. | CI + final wave E gate; `oc-bench` idle-rss; `ui/perf/check-dist-budget.mjs`. |
 
-### 13.3 Scenario-level assertions (fault suite)
+### 13.3 Scenario-level assertions (fault suite, P2 target)
+
+Wave B P0 matrix rows above are landed and covered by the cited tests; the
+scenario assertions in this subsection remain P2 design-target acceptance.
 
 1. **Session scenario**: denial returns reason+alternative and core tools remain
    listed; shell detach returns JSON `{background:true,...}` and the job
@@ -1966,6 +2242,16 @@ The Mission Runtime is additive work on durable boundaries, not on streaming hot
 paths. Budgets in `docs/15` stay release gates; changes are measured with
 `oc-bench` and the web dist budget script.
 
+**Wave B (P0) shipped notes:** heartbeats are in-memory and throttled ≤ 1/s
+(`runtime/liveness.rs`, `ObserverEngine::note_progress`) with no DB writes;
+`WaitManager` is an in-memory per-session map and `GET /waits` only reads active
+waits; durable `mutation.recorded`, `verification.recorded`,
+`verification.nudge`, `policy.denied` and `checkpoint.created` each add one
+indexed row/projection in the existing durable commit transaction (one
+transaction per event; ephemeral events write nothing). P1/P2 rows below
+(mission ledger, audit aggregation, deploy) remain design targets pending
+measurement; workspace gate results are recorded in the Wave B final handoff.
+
 | Area | Risk | Design constraint | Budget impact |
 |---|---|---|---|
 | Durable commit | Extra projection inserts per event | One transaction per event; small indexed inserts; no extra fsync; heartbeat has **no** DB writes (P0-4) | Commit p95 ≤ 2 ms, p99 ≤ 10 ms unchanged. `verification.recorded`/`mutation.recorded` each add one row + 1–2 indexes. |
@@ -1985,15 +2271,16 @@ doubles as a smoke check that no per-step full-history read was introduced.
 ## 15. Documentation updates
 
 When this design lands (per wave), the following docs are updated in the same
-change so prose matches shipped behavior:
+change so prose matches shipped behavior. Wave B P0 reconciled docs 17, 04, 13,
+33 and README; rows for docs 03/08/12/14/15/29 remain P1/P2 follow-ups.
 
 | Doc | Update |
 |---|---|
-| [17 — interfaces](17-interfaces.md) | Already carries a **design-target** `## Mission Runtime (P0/P1/P2)` section (marked not yet landed). Each wave flips the landed pieces to the `Landed APIs` lists: new `oc-types` ids/payloads/types, `oc-store` migrations/repos, `oc-config` manifest, `oc-runtime` WaitManager/verification/PDP/checkpoint/liveness hooks, `oc-jobs` Deploy, `oc-server` routes, SSE events. |
-| [04 — agent runtime](04-agent-runtime.md) | Design-target sections for Wait Manager/background, verification ledger, progress-aware liveness/repair, ledger/checkpoints/recovery, continuity; replace the "shell background unsupported" note with the Wait Manager contract once P0-2 lands. |
-| [13 — UI](13-ui.md) | Server wait truth, child/worker session button semantics, removal of message-scan blocking, legacy fallback, P2 Session Audit panel, deploy phase rendering. |
-| [33 — jobs](33-jobs.md) | `JobKind::Deploy` phases/SSE/HTTP, recipe job metadata, job lock wait audit, manifest budgets/protected paths. |
-| [03 — storage](03-storage.md) | Migration list extended with `0019_verification_ledger`, `0020_mission_ledger`, `0021_deploy_audit`; new tables/indexes documented. |
+| [17 — interfaces](17-interfaces.md) | `## Mission Runtime (P0/P1/P2)` now marks P0 interfaces shipped (ids/types, `0019` tables/repos, WaitManager/verification/checkpoint/liveness APIs, routes/SSE) and P1/P2 design target; future waves move P1/P2 entries into `Landed APIs`. |
+| [04 — agent runtime](04-agent-runtime.md) | P0 sections marked shipped (Wait Manager/background, verification ledger, progress liveness/repair, structured denials, checkpoint writer); P1 ledger/continuity remain design target. |
+| [13 — UI](13-ui.md) | Server wait truth shipped (waits fold, legacy fallback, child/worker button, residual stop note); P2 Session Audit panel and deploy-phase rendering remain design target. |
+| [33 — jobs](33-jobs.md) | P0 job wait/notification + verification metadata shipped; P1 recipe jobs and P2 `JobKind::Deploy`/SSE/HTTP, lock-wait audit, manifest budgets remain design target. |
+| [03 — storage](03-storage.md) | Follow-up: migration list `0019_verification_ledger` shipped; `0020_mission_ledger`/`0021_deploy_audit` design target. |
 | [08 — goals & observer](08-goals-observer.md) | Non-destructive repair ladder and progress-aware liveness replace elapsed-only expectations; checkpoint-before-destructive. |
 | [12 — tools](12-tools.md) | Path-aware secret guard, structured denials, shell background detach through Wait Manager (replaces unsupported note). |
 | [14 — config & permissions](14-config-permissions.md) | Capability profile precedence, primary core capability preservation, builtin shell-search deny rationale for `explore`/`heavy`, workspace manifest discovery. |
