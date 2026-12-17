@@ -83,3 +83,72 @@ Replace the legacy single-purpose `oc-lanes` ticket queue and passive `builder` 
   - Compat aliases preserved on `JobService`: `GET /api/experimental/lane`, `POST /api/experimental/lane/{id}/{order,cancel}`, plus `GET/POST/PATCH/DELETE /api/experimental/schedule*`.
 - **SSE Events**:
   - `job.queued`, `job.scheduled`, `job.held`, `job.started`, `job.merged`, `job.split`, `job.finished`, `job.cancelled`, `job.restarting`, `job.restart_resumed` (alongside compatible `lane.*` payloads on command transitions so existing UI subscribers stay live).
+
+## 5. Mission Runtime extensions (P2 design target)
+
+Design target — **not yet landed**. See [34](34-mission-runtime.md) §6.2
+(Safe deploy), §5.3 (async verification recipes), §6.1 (workspace manifest)
+and §6.3 (Session Audit). Everything in Sections 1–4 above stays valid:
+existing `JobKind` values, `JobState` variants, tool actions, routes and SSE
+events are preserved unchanged; the items below are additive.
+
+### 5.1 `JobKind::Deploy`
+
+- New variant `JobKind::Deploy` serialized as `"deploy"` (every exhaustive
+  match over `JobKind` updated). The `job` tool gains an optional `deploy`
+  action.
+- HTTP `POST /api/job/deploy` with body
+  `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?}`
+  (optional fields omitted, never `null`) → `200`/`201` `{job, subscribed}`;
+  `404` unknown service/repo/session; `409` invalid/unconfigured/live;
+  `503` jobs unavailable. Existing `/api/job/*` routes and payloads are
+  unchanged.
+- Durable state: table `deploy_run(id job_ PK, service_id, repo_id,
+  artifact_path, target_path, artifact_digest, previous_target_path?,
+  rollback_path?, phase, error?, created, updated)` in migration
+  `0021_deploy_audit`; ledger event `deploy.phase`.
+- Phases: `pending -> staging -> staged -> swapping -> restarting? -> verifying
+  -> succeeded`; failures in `staging`/`staged` go to `failed` (live untouched);
+  failures in `swapping`/`restarting`/`verifying` go to `rolling_back ->
+  rolled_back` (job failed) or `rollback_failed`.
+- SSE ephemeral v1 `job.deploy.phase` `{jobID, serviceID, phase, error?}`; the
+  phase is persisted synchronously before and after each transition so kill -9
+  recovery can finish or roll back idempotently from `deploy_run` plus the
+  backup marker.
+- Engine protections: only a deploy job may write manifest live paths; ordinary
+  tools/shell/jobs deny them with `live_path_protected`; staging/verify never
+  touch live SQLite DB/WAL/SHM (`*.db`, `*.db-wal`, `*.db-shm`); web dist is
+  staged as a sibling directory and swapped atomically; preflight disk/RAM
+  budgets can refuse the job before staging.
+
+### 5.2 Verification recipe jobs (async pipeline)
+
+- A verification recipe (Section 5.3 of doc 34) schedules or coalesces a
+  `JobKind::Command` labelled `verify:<recipe>` with job metadata
+  `{ "verification": { "repoRoot", "snapshotHash", "scope", "paths?", "recipeID" } }`.
+- Idempotency key `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}` via
+  `mission_delivery`. Job lifecycle maps to ledger events
+  `verification.queued` / `verification.started` / `verification.recorded`
+  (`succeeded -> passed`, `failed -> failed`, `cancelled`/timeout mapped,
+  `exitCode`/`durationMs`/`failureSignature` recorded).
+- A pending/running verification job suppresses the `verify_on_stop` nudge until
+  it settles; stale snapshots record evidence for their own snapshot only.
+
+### 5.3 Job lock wait audit
+
+- `job` queue timestamps (`queued_ms`, `started_ms`) feed the P2 Session Audit
+  report: `jobs.lockWaitMs {total,max,p95}`, `jobs.longestWait
+  {jobID,lane,waitedMs}`, and the `job_lock_wait` warning when a wait exceeds
+  60 s (configurable). Additive index `job_audit_lane_queued` in
+  `0021_deploy_audit`; no behavior change to scheduling or notifications.
+
+### 5.4 Manifest budgets and protected paths
+
+- The `.escape-agent/workspace.json` manifest (`docs/34` §6.1) supplies
+  `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,
+  maxParallelCargoTargets?,targetDir?}` for job preflight/concurrency checks and
+  `protectedPaths`/`livePaths` globs that feed the PDP (`live_path_protected`)
+  and deploy. Absent manifest → current defaults.
+- Existing `job.*`/`lane.*` SSE events, notification delivery (deterministic
+  `msg_job_{job}_{sid}` ids), restore semantics and self-restart behavior are
+  unchanged.

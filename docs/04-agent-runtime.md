@@ -35,7 +35,12 @@ prompt → inbox row (durable) → wake actor → execution.started
   foreground `subagent` wait: the flag makes the wait return `status: running`,
   the child keeps running and its final text arrives later as a synthetic
   `<subagent>` message. Shell `background: true` remains unsupported (see
-  `docs/12`).
+  `docs/12`). **Design target (not yet implemented):**
+  [34](34-mission-runtime.md) §4.2 Wait Manager replaces the actor
+  boolean with a per-session wait registry; `POST /background` will
+  detach every backgroundable foreground wait (shell and subagent),
+  returning immediately while the job/child continues and notifies
+  through the durable inbox.
 
 ## One turn
 
@@ -281,6 +286,98 @@ On boot, for every session with an execution claim:
   `output_path`.
 
 All of this is one transaction per session, then one event per change.
+
+## Mission Runtime (design target — not yet implemented)
+
+These contracts are specified in [34](34-mission-runtime.md) and land in waves
+P0 → P1 → P2. Existing runtime behavior above is unchanged until the matching
+wave lands.
+
+### Wait Manager and real background (P0)
+
+- Per-session `WaitManager` registry (`wait_` ids) replaces
+  `ActorHandle.background: AtomicBool`; a wait is `foreground`, `detached` or
+  terminal (`completed|failed|cancelled|timeout`), transitions atomic
+  first-wins, and `request_background` detaches all backgroundable foreground
+  waits idempotently.
+- Foreground conveyor shell jobs register `{kind:"shell", targetID:job_id,
+  canBackground:true}`; on detach they do not suppress notification or
+  unsubscribe, return `{status:"running", background:true, notify:true,
+  waitID}` immediately, persist durable tool-part metadata, and deliver
+  completion via the durable inbox (`msg_job_{job}_{sid}`).
+- Foreground subagent waits keep the watcher handoff; explicit background
+  spawn/continue/partition registers `detached` with `canBackground:false`.
+- UI and `GET /api/session/{sid}/waits` read server wait truth; blocking is
+  derived from `foreground` waits, not transcript scanning. See
+  [13](13-ui.md) and [34](34-mission-runtime.md) §4.2.
+
+### Verification ledger and classification (P0)
+
+- `verify_on_stop` reads a durable event-sourced ledger (migration `0019`:
+  `verification_record`, `verify_nudge`) instead of `TurnStats` / in-memory
+  `SupportReliabilityState`.
+- Shared shell classification recognizes `flock`, `timeout`, `env`, `nice`,
+  `bash -lc`/`sh -c` clusters, `xargs`, scripts and pipelines; job/tool
+  metadata `{verification:true, repoRoot?, snapshotHash?, scope?, paths?,
+  recipeID?}` overrides inference.
+- Evidence is scoped to `(repo_root, snapshot_hash, coverage)`: root scope
+  covers the repo; subtree/paths cover listed prefixes/globs; valid subtree
+  evidence counts for the root without root shell; unchanged code and
+  unrelated repos never nudge; a blocker signature is capped at 2 nudges per
+  `(session, repo_root, snapshot_hash, blocker_key)`.
+
+### Progress-aware liveness and non-destructive repair (P0)
+
+- Throttled progress heartbeats (≤ 1/s, no DB writes) from stream deltas, tool
+  output/job log writes, `report_tool_progress`, child activity and step
+  boundaries update `FlightStrip.last_progress_ms`; overdue uses
+  `max(started, last_progress_ms)` and the global stall check uses last
+  activity including job progress.
+- Repair escalates `Notify → Steer → Requeue (wired retry_tool) → Checkpoint →
+  destructive (CancelTool|RestartSubagent|Interrupt|CompactContext)`, with
+  destructive actions only after a hard no-progress window and a prior
+  non-destructive attempt (or deadline), never on a parent/coordinator with
+  active children, and only after a durable `checkpoint.created` commit.
+
+### Capability preservation and structured denials (P0)
+
+- Complex Level ≥ 2 strips only side-effect mutation tools (`write`, `edit`,
+  `patch`, `symbol_edit`) at the primary root; `read`, `glob`, `grep`,
+  `code_intel`, `shell`, `job`, `lane` and orchestration/plan/verify tools
+  remain at every depth/role/flag.
+- Denials become `PolicyDenial {reasonCode, action, resource, alternative,
+  message, source}` attached as `ToolState::Error.metadata.policy`, mirrored in
+  error text and emitted durably as `policy.denied`; builtin shell-search
+  denies stay for `explore` and `heavy` (rationale in doc 34 §4.5.2).
+
+### Mission ledger, checkpoints and recovery (P1)
+
+- Migration `0020` adds `mission`, `mission_event` (dense per-mission `seq`),
+  `mission_plan_node`, `mission_checkpoint`, `mutation_record`, `policy_denied`
+  and `mission_delivery`; mutations are recorded at the tool execution choke
+  points; derived unverified state is computed from the ledger.
+- Checkpoints are written on turn settle, step-limit exhaustion, before
+  observer destructive repair, pre/post compaction, boot recovery, mission
+  status transitions, deploy phases and manual `POST /mission/checkpoint`.
+- Boot recovery rehydrates mission + checkpoints, reattaches or terminalizes
+  open jobs/children, resumes from the last committed step without re-running
+  committed tool calls, and enqueues at most one recovery continuation keyed
+  `resume:{mission_id}:{checkpoint_id}`; durable inbox rows deliver without
+  loss and side effects are idempotent via `mission_delivery`.
+
+### Context, step and provider continuity (P1)
+
+- Step budget: existing `step_budget.*` and `session.execution.step_extended`
+  stay; mission-aware extension on progress up to the mission cap; hard cap
+  writes a checkpoint and schedules an idempotent continuation.
+- Compaction includes a typed mission state block (goal, constraints, plan,
+  capability profile, budget, repo snapshots/unverified, checkpoints, open
+  waits/jobs/children, watermarks), preserves exactly one
+  `session.compaction.started → ended|failed` pair, and rehydrates
+  instructions/tool list/profile from the ledger; `stable` boxes survive.
+- Provider 429/503 keeps no model fallback: same-model key rotation plus
+  durable `runtime:auto_retry` with persisted attempts and idempotency keys so a
+  restart during backoff resumes the same model without duplicate schedules.
 
 ## Extension seams (ours)
 
