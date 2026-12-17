@@ -469,5 +469,19 @@ fn job_error(error: JobError) -> ApiError {
             format!("job `{id}` did not finish within {timeout_ms} ms"),
         )
         .with("jobID", json!(id)),
+        JobError::BudgetExceeded {
+            resource,
+            required,
+            available,
+        } => ApiError::new(
+            409,
+            "ConflictError",
+            format!(
+                "Job budget exceeded for `{resource}`: requires {required}, available {available}"
+            ),
+        )
+        .with("resource", json!(resource))
+        .with("required", json!(required))
+        .with("available", json!(available)),
     }
 }

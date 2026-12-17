@@ -21,11 +21,13 @@ use std::{
     time::Duration,
 };
 
+use oc_config::WorkspaceBudgets;
 use oc_observer::Clock;
 use tokio::sync::{Mutex, Notify, Semaphore, watch as tokio_watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    budget::{ResourceProbe, SystemResourceProbe},
     config::JobConfig,
     error::JobError,
     types::{Job, JobKind, JobState, LaneStatus, RestartWakeup},
@@ -106,6 +108,8 @@ impl JobService {
                 tokens: CancellationTokens::default(),
                 next_id: AtomicU64::new(next_id),
                 scheduler_notify: Arc::new(Notify::new()),
+                budgets: StdMutex::new(WorkspaceBudgets::default()),
+                resource_probe: StdMutex::new(Arc::new(SystemResourceProbe)),
                 state: Mutex::new(State {
                     shutdown: false,
                     timer_started: false,
@@ -127,6 +131,109 @@ impl JobService {
     pub fn tokens(&self) -> CancellationTokens {
         self.inner.tokens.clone()
     }
+
+    /// Replaces the workspace budget limits used by preflight.
+    pub fn set_budgets(&self, budgets: WorkspaceBudgets) {
+        *self
+            .inner
+            .budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = budgets;
+    }
+
+    /// Current workspace budget limits.
+    pub fn budgets(&self) -> WorkspaceBudgets {
+        self.inner
+            .budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Builder form of [`Self::set_budgets`].
+    #[must_use]
+    pub fn with_budgets(self, budgets: WorkspaceBudgets) -> Self {
+        self.set_budgets(budgets);
+        self
+    }
+
+    /// Replaces the resource probe used for disk/RAM samples.
+    pub fn set_resource_probe(&self, probe: Arc<dyn ResourceProbe>) {
+        *self
+            .inner
+            .resource_probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = probe;
+    }
+
+    /// Builder form of [`Self::set_resource_probe`].
+    #[must_use]
+    pub fn with_resource_probe(self, probe: Arc<dyn ResourceProbe>) -> Self {
+        self.set_resource_probe(probe);
+        self
+    }
+
+    /// Configured manifest `targetDir` (raw string), for audit/deploy.
+    #[must_use]
+    pub fn target_dir(&self) -> Option<String> {
+        self.budgets().target_dir
+    }
+
+    /// Active target directories: manifest `targetDir` plus
+    /// `CARGO_TARGET_DIR` when set.
+    #[must_use]
+    pub fn active_target_dirs(&self) -> Vec<String> {
+        crate::budget::active_target_dirs(&self.budgets())
+    }
+
+    async fn active_heavy_cargo_counts(&self) -> (u64, u64) {
+        let state = self.inner.state.lock().await;
+        let mut heavy = 0u64;
+        let mut cargo = 0u64;
+        for entry in state.jobs.values() {
+            let job = &entry.job;
+            if job.kind != JobKind::Command
+                || !matches!(job.state, JobState::Queued | JobState::Running)
+            {
+                continue;
+            }
+            if crate::budget::is_cargo_lane(&job.lane) {
+                cargo += 1;
+                heavy += 1;
+            } else if crate::budget::is_heavy_lane(&job.lane) {
+                heavy += 1;
+            }
+        }
+        (heavy, cargo)
+    }
+
+    /// Checks configured workspace budgets (disk/RAM plus heavy/cargo
+    /// concurrency caps) for a prospective job. Called automatically on enqueue
+    /// for command jobs in `cargo:*`/`heavy` lanes and exposed for deploy
+    /// route/runner preflight.
+    pub async fn preflight_budgets(&self, lane: &str, kind: JobKind) -> Result<(), JobError> {
+        let budgets = self.budgets();
+        if !crate::budget::budgets_configured(&budgets) {
+            return Ok(());
+        }
+        let (active_heavy, active_cargo) = self.active_heavy_cargo_counts().await;
+        let probe = self
+            .inner
+            .resource_probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let path = crate::budget::probe_path(&budgets);
+        crate::budget::check_budgets(
+            &budgets,
+            probe.as_ref(),
+            &path,
+            lane,
+            kind,
+            active_heavy,
+            active_cargo,
+        )
+    }
 }
 
 pub(super) fn timeout_error(id: &str, timeout: Duration) -> JobError {
@@ -145,6 +252,8 @@ pub(super) struct Inner {
     tokens: CancellationTokens,
     next_id: AtomicU64,
     scheduler_notify: Arc<Notify>,
+    budgets: StdMutex<WorkspaceBudgets>,
+    resource_probe: StdMutex<Arc<dyn ResourceProbe>>,
     state: Mutex<State>,
 }
 

@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::mission::default_capability_profile;
 use crate::runtime::{Runtime, RuntimeError};
 
+use super::manifest::WorkspaceManifestPolicy;
 use super::types::{CapabilityDelegationLayer, EffectiveCapabilityProfile};
 
 fn agent_mode_is_subagent(config: &oc_config::ConfigService, agent_id: &str) -> bool {
@@ -59,6 +60,7 @@ impl Runtime {
         };
         let is_primary = !agent_mode_is_subagent(&self.inner.config.config, &resolved_agent)
             && node.as_ref().is_none_or(|row| row.role == "primary");
+        let workspace = self.workspace_policy_for_session(session_id).await;
         let mission = store.active_mission(&root).await?;
         let Some(mission) = mission else {
             return Ok(EffectiveCapabilityProfile::new(
@@ -69,7 +71,8 @@ impl Runtime {
                 Vec::new(),
                 false,
                 is_primary,
-            ));
+            )
+            .with_workspace_policy(workspace));
         };
         let base: CapabilityProfile =
             match serde_json::from_value::<CapabilityProfile>(mission.capability_profile.clone()) {
@@ -115,7 +118,28 @@ impl Runtime {
             layers,
             true,
             is_primary,
-        ))
+        )
+        .with_workspace_policy(workspace))
+    }
+
+    /// Loads the workspace manifest discovered from the session directory and
+    /// converts its live/protected paths, DB patterns and services into the
+    /// effective policy. Invalid manifests are logged and ignored (fail-open
+    /// for tool authorization while `GET /api/workspace` surfaces the error).
+    async fn workspace_policy_for_session(&self, session_id: &str) -> WorkspaceManifestPolicy {
+        let directory = self.resolve_session_directory(session_id).await;
+        match oc_config::load_workspace_manifest(&directory) {
+            Ok(manifest) => WorkspaceManifestPolicy::from_manifest(&manifest),
+            Err(error) => {
+                tracing::warn!(
+                    session = %session_id,
+                    directory = %directory,
+                    %error,
+                    "workspace manifest is invalid; continuing without manifest path policy"
+                );
+                WorkspaceManifestPolicy::default()
+            }
+        }
     }
 
     async fn delegation_events(

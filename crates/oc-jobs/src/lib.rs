@@ -1,6 +1,7 @@
 //! Job conveyor belt, scheduler, merge/split/hold coordinator controls,
 //! self-restart checkpoints, and semaphore-enforced lane concurrency.
 
+mod budget;
 mod classifier;
 mod config;
 mod cron;
@@ -10,6 +11,11 @@ mod types;
 
 pub use oc_observer::{Clock, SystemClock};
 
+pub use budget::{
+    GIB_BYTES, MIB_BYTES, ResourceAvailability, ResourceProbe, SystemResourceProbe,
+    active_target_dirs, budgets_configured, is_cargo_lane, is_heavy_lane, parse_df_available_bytes,
+    parse_mem_available_bytes, probe_path,
+};
 pub use classifier::classify;
 pub use config::{DEFAULT_CONCURRENCY, DEFAULT_MAX_QUEUE, JobConfig, LaneConfig};
 pub use error::{JobError, LaneError, RestoreError};

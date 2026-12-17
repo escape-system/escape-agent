@@ -9,6 +9,10 @@ mod actor_death;
 mod actor_error_terminal;
 #[path = "runtime/capability_delegation.rs"]
 mod capability_delegation;
+#[path = "runtime/capability_deploy_gate.rs"]
+mod capability_deploy_gate;
+#[path = "runtime/capability_manifest.rs"]
+mod capability_manifest;
 #[path = "runtime/capability_pdp.rs"]
 mod capability_pdp;
 #[path = "runtime/capability_profile.rs"]
@@ -75,6 +79,8 @@ mod turn_core;
 mod verify_async_pipeline;
 #[path = "runtime/verify_async_recipes.rs"]
 mod verify_async_recipes;
+#[path = "runtime/verify_async_repo_manifest.rs"]
+mod verify_async_repo_manifest;
 #[path = "runtime/verify_async_restart.rs"]
 mod verify_async_restart;
 #[path = "runtime/verify_async_snapshot.rs"]

@@ -34,3 +34,7 @@ mod waits_parallel;
 mod waits_shell;
 #[path = "http/waits_support.rs"]
 mod waits_support;
+#[path = "http/workspace_budget.rs"]
+mod workspace_budget;
+#[path = "http/workspace_routes.rs"]
+mod workspace_routes;

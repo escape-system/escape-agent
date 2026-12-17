@@ -184,6 +184,9 @@ impl super::JobService {
                 "prompt job requires a non-empty prompt".to_owned(),
             ));
         }
+        if new.kind == JobKind::Command && crate::budget::is_heavy_lane(&lane) {
+            self.preflight_budgets(&lane, new.kind).await?;
+        }
 
         let coalesce_eligible = new.kind == JobKind::Command
             && !new.hold

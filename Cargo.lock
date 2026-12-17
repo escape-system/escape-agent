@@ -1485,6 +1485,7 @@ name = "oc-jobs"
 version = "0.6.0"
 dependencies = [
  "futures-util",
+ "oc-config",
  "oc-observer",
  "serde",
  "serde_json",

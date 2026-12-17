@@ -56,6 +56,16 @@ pub enum JobError {
         /// Deadline in milliseconds.
         timeout_ms: u64,
     },
+    /// Workspace budget preflight refused the job (disk, RAM or concurrency cap).
+    #[error("job budget exceeded for `{resource}`: requires {required}, available {available}")]
+    BudgetExceeded {
+        /// Budget resource name (`disk`, `ram`, `maxParallelHeavyJobs`, `maxParallelCargoTargets`).
+        resource: String,
+        /// Required bytes or concurrency slot count.
+        required: u64,
+        /// Sampled availability (bytes) or configured cap (slots).
+        available: u64,
+    },
 }
 
 /// Compatibility alias while migrating callers.

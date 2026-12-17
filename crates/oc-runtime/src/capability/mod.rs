@@ -4,6 +4,7 @@ pub mod acp;
 mod actions;
 mod delegation;
 mod denial;
+mod manifest;
 mod parse;
 mod pdp;
 mod plan;
@@ -17,6 +18,7 @@ mod types;
 mod tests;
 
 pub use actions::tool_action;
+pub use manifest::WorkspaceManifestPolicy;
 pub use types::{
     CORE_ACTIONS, CapabilityDelegationLayer, CapabilityDenial, CapabilityIntent,
     EffectiveCapabilityProfile, PdpDecision, PolicyContext, is_core_action, parse_action,

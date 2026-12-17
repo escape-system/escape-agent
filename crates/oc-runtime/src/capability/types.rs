@@ -7,6 +7,8 @@ use serde_json::Value;
 
 use crate::mission::default_capability_profile;
 
+use super::manifest::WorkspaceManifestPolicy;
+
 /// Actions that primary sessions can never lose to Complex/role/flag/profile.
 pub const CORE_ACTIONS: [CapabilityAction; 5] = [
     CapabilityAction::FsRead,
@@ -48,6 +50,8 @@ pub struct EffectiveCapabilityProfile {
     /// Synthesized intersection of base + layers for listing/debugging.
     pub grants: Vec<CapabilityGrant>,
     pub protected_paths: Vec<String>,
+    /// Workspace manifest live/protected paths, DB patterns and deploy services.
+    pub workspace: WorkspaceManifestPolicy,
     pub has_mission: bool,
     /// True for primary agents on a primary/root session (core exemption).
     pub is_primary: bool,
@@ -86,6 +90,8 @@ pub enum CapabilityDenial {
     OutOfScope(CapabilityAction, String),
     DeployUnavailable,
     ProtectedPath(String),
+    /// Manifest live/protected path (ordinary side-effect denied).
+    LivePathProtected(String),
 }
 
 impl CapabilityDenial {
@@ -107,6 +113,10 @@ impl CapabilityDenial {
             ),
             Self::ProtectedPath(path) => format!(
                 "Action `{}` on `{resource}` is denied: `{path}` is protected by the mission capability profile.",
+                action.as_str()
+            ),
+            Self::LivePathProtected(path) => format!(
+                "Action `{}` on `{resource}` is denied: `{path}` is a workspace live or protected path; only a deploy job may modify it.",
                 action.as_str()
             ),
         }
@@ -172,9 +182,18 @@ impl EffectiveCapabilityProfile {
             layers,
             grants,
             protected_paths,
+            workspace: WorkspaceManifestPolicy::default(),
             has_mission,
             is_primary,
         }
+    }
+
+    /// Attaches the workspace manifest policy (live/protected paths, DB
+    /// patterns and deploy services).
+    #[must_use]
+    pub fn with_workspace_policy(mut self, workspace: WorkspaceManifestPolicy) -> Self {
+        self.workspace = workspace;
+        self
     }
 
     /// True when every action is granted unbounded with no delegations or
@@ -183,6 +202,7 @@ impl EffectiveCapabilityProfile {
     pub fn is_unrestricted(&self) -> bool {
         self.layers.is_empty()
             && self.protected_paths.is_empty()
+            && !self.workspace.has_path_restrictions()
             && CORE_ACTIONS.iter().all(|action| {
                 let expected = action.as_str();
                 self.base.grants.iter().any(|grant| {
@@ -235,9 +255,6 @@ impl EffectiveCapabilityProfile {
         if self.is_primary && is_core_action(intent.action) {
             return Ok(());
         }
-        if intent.action == CapabilityAction::Deploy {
-            return Err(CapabilityDenial::DeployUnavailable);
-        }
         if !grants_allow(&self.base.grants, directory, intent) {
             let granted_anywhere = self
                 .base
@@ -269,14 +286,33 @@ impl EffectiveCapabilityProfile {
                 });
             }
         }
+        if intent.action == CapabilityAction::Deploy {
+            if self.workspace.has_service() {
+                return Ok(());
+            }
+            return Err(CapabilityDenial::DeployUnavailable);
+        }
         if let Some(path) = &intent.path
             && !self.protected_paths.is_empty()
             && oc_tools::capability::path_matches_any(directory, path, &self.protected_paths)
         {
             return Err(CapabilityDenial::ProtectedPath(path.clone()));
         }
+        if is_side_effect_action(intent.action)
+            && let Some(path) = &intent.path
+            && self.workspace.matches_protected_path(directory, path)
+        {
+            return Err(CapabilityDenial::LivePathProtected(path.clone()));
+        }
         Ok(())
     }
+}
+
+fn is_side_effect_action(action: CapabilityAction) -> bool {
+    matches!(
+        action,
+        CapabilityAction::FsWrite | CapabilityAction::ProcessExec
+    )
 }
 
 fn grant_matches_action(grant: &CapabilityGrant, action: CapabilityAction) -> bool {

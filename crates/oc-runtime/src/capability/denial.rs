@@ -241,12 +241,25 @@ fn trimmed_field<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str
 }
 
 /// Capability profile denial (`capability_not_in_profile`, `capability_profile`
-/// source, delegate alternative).
+/// source, delegate alternative) or manifest live/protected path denial
+/// (`live_path_protected`, `manifest_live_path` source, `job` deploy
+/// alternative).
 pub(crate) fn capability_denial(
     tool: &str,
     intent: &CapabilityIntent,
     denial: &CapabilityDenial,
 ) -> PolicyDenial {
+    if let CapabilityDenial::LivePathProtected(path) = denial {
+        return PolicyDenial::new(
+            "live_path_protected",
+            intent.action.as_str(),
+            path.clone(),
+            PolicyAlternative::tool("job", "Use Safe deploy (job deploy)."),
+            denial.message(intent.action, path),
+            "manifest_live_path",
+        )
+        .with_tool(tool);
+    }
     PolicyDenial::new(
         "capability_not_in_profile",
         intent.action.as_str(),

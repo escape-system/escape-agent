@@ -44,6 +44,7 @@ pub mod shells;
 pub mod subagent;
 pub mod usage_models;
 pub mod vcs;
+pub mod workspace;
 pub mod worktree;
 
 use std::sync::Arc;
