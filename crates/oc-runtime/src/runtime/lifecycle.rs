@@ -20,9 +20,16 @@ impl Runtime {
         }
         let recovered = self.recover().await;
         match recovered {
-            Ok(interrupted) => {
+            Ok(outcome) => {
                 self.start_observer_worker();
-                self.schedule_boot_recovery_resumes(interrupted).await;
+                self.schedule_boot_recovery_resumes(outcome.interrupted.clone())
+                    .await;
+                self.schedule_mission_recovery_resumes(
+                    &outcome.missions,
+                    &outcome.interrupted,
+                    &outcome.inbox_woken,
+                )
+                .await;
                 Ok(())
             }
             Err(error) => {

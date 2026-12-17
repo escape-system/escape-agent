@@ -2,13 +2,14 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oc_jobs::{Job, JobState};
 use oc_runtime::job::output::read_compact_tail;
 use oc_store::{Delivery, NewEvent, NewInbox, Store, StoreError};
 use oc_types::{
     Durable, EventEnvelope, EventId, EventLocation, EventPayload, InboxItem, MessageId, SessionId,
-    SessionInboxEnqueued, now_millis,
+    SessionInboxEnqueued, WaitKind, WaitStatus, now_millis,
 };
 use serde_json::{Value, json};
 
@@ -36,6 +37,9 @@ pub(super) async fn deliver_completion_notifications(
     job: &Job,
     targets: &[String],
 ) {
+    if completion_suppressed(runtime, job).await {
+        return;
+    }
     let status = job.state.label();
     let duration_ms = match (job.started_ms, job.finished_ms) {
         (Some(s), Some(f)) => f.saturating_sub(s),
@@ -72,6 +76,70 @@ pub(super) async fn deliver_completion_notifications(
     for sid in targets {
         let msg_id = format!("msg_job_{}_{sid}", job.id);
         deliver_session_message(store, bus, dir, runtime, sid, &msg_id, &body, now).await;
+    }
+}
+
+/// Whether the terminal completion notification for `job` was intentionally
+/// suppressed by a foreground waiter.
+///
+/// The foreground shell tool calls `JobService::suppress_notification` only
+/// after `jobs.wait` returns the terminal job, while the job service reports
+/// the terminal transition synchronously to this bridge. Checking the live job
+/// and waiting briefly for the already-woken foreground waiter to flip the
+/// flag closes that race: normal foreground completions produce no
+/// `<job-completed>` notice, while detached/background completions keep
+/// `notify_on_finish` true and deliver normally.
+async fn completion_suppressed(runtime: Option<&Arc<oc_runtime::Runtime>>, job: &Job) -> bool {
+    let Some(runtime) = runtime else {
+        return false;
+    };
+    let Some(jobs) = runtime.jobs() else {
+        return false;
+    };
+    if let Some(live) = jobs.job(&job.id).await
+        && !live.notify_on_finish
+    {
+        return true;
+    }
+    let mut foreground_wait = false;
+    let mut detached_wait = false;
+    for session in finish_targets(job) {
+        for wait in runtime.waits_snapshot(&session) {
+            if wait.kind == WaitKind::Shell && wait.target_id == job.id {
+                match wait.status {
+                    WaitStatus::Foreground => foreground_wait = true,
+                    WaitStatus::Detached => detached_wait = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if detached_wait && !foreground_wait {
+        return false;
+    }
+    // The foreground shell tool suppresses the notification right after its
+    // terminal wait settles. The waiter was woken by the same transition that
+    // reported this terminal state, so give it a bounded chance to flip the
+    // live job flag before deciding (detached/background jobs keep the flag
+    // true and deliver after the grace period).
+    let grace = if foreground_wait {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_millis(250)
+    };
+    let deadline = tokio::time::Instant::now() + grace;
+    loop {
+        if let Some(live) = jobs.job(&job.id).await {
+            if !live.notify_on_finish {
+                return true;
+            }
+        } else {
+            return false;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 

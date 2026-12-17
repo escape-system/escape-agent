@@ -25,6 +25,14 @@ mod mission_lifecycle;
 mod mission_mirror;
 #[path = "runtime/mission_plan.rs"]
 mod mission_plan;
+#[path = "runtime/mission_recovery_dedup.rs"]
+mod mission_recovery_dedup;
+#[path = "runtime/mission_recovery_helpers.rs"]
+mod mission_recovery_helpers;
+#[path = "runtime/mission_recovery_resume.rs"]
+mod mission_recovery_resume;
+#[path = "runtime/mission_recovery_verification.rs"]
+mod mission_recovery_verification;
 #[path = "runtime/mission_wait_ledger.rs"]
 mod mission_wait_ledger;
 #[path = "runtime/models_policy.rs"]

@@ -7,11 +7,22 @@ use serde_json::Value;
 
 use crate::runtime::{Runtime, RuntimeError};
 
+use super::mission::RehydratedMission;
 use super::repair::repair_compaction;
+
+/// Durable state rehydrated by the boot pass and consumed by `Runtime::start`.
+pub(crate) struct RecoveryOutcome {
+    /// Sessions whose interrupted execution/retry is resumable.
+    pub(crate) interrupted: Vec<(String, Option<String>)>,
+    /// Active missions with plan nodes and latest non-recovery checkpoint.
+    pub(crate) missions: Vec<RehydratedMission>,
+    /// Sessions that already have a deliverable inbox row at boot.
+    pub(crate) inbox_woken: Vec<String>,
+}
 
 impl Runtime {
     #[allow(clippy::too_many_lines)] // boot repair: rows + terminals + settle + wake
-    pub(crate) async fn recover(&self) -> Result<Vec<(String, Option<String>)>, RuntimeError> {
+    pub(crate) async fn recover(&self) -> Result<RecoveryOutcome, RuntimeError> {
         let mut sessions = self.list_all_sessions().await?;
         // Repair descendants before ancestors so a parent inspecting
         // `recovered_child_outcome` sees its crashed child's settled outcome
@@ -158,6 +169,9 @@ impl Runtime {
             }
         }
 
+        self.reconcile_verification_records(&sessions).await?;
+        let missions = self.rehydrate_active_missions(&sessions).await?;
+
         let mut wake = Vec::new();
         for session in &sessions {
             let Some(id) = session.get("id").and_then(Value::as_str) else {
@@ -167,6 +181,7 @@ impl Runtime {
                 wake.push(id.to_owned());
             }
         }
+        let inbox_woken = wake.clone();
         for chunk in wake.chunks(8) {
             let mut set = tokio::task::JoinSet::new();
             for id in chunk {
@@ -186,7 +201,11 @@ impl Runtime {
                 }
             }
         }
-        Ok(resume_candidates)
+        Ok(RecoveryOutcome {
+            interrupted: resume_candidates,
+            missions,
+            inbox_woken,
+        })
     }
 }
 

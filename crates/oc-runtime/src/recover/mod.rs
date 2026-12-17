@@ -8,6 +8,8 @@
 
 mod boot;
 mod child;
+mod mission;
 mod repair;
+mod verify;
 
 pub(crate) use repair::repair_compaction;
