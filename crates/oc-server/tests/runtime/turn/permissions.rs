@@ -83,7 +83,14 @@ async fn permission_reject_fails_the_tool() {
         .collect();
     assert_eq!(tool_parts.len(), 1);
     assert_eq!(tool_parts[0]["status"], "error");
-    assert_eq!(tool_parts[0]["error"]["message"], "not now");
+    let message = tool_parts[0]["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.starts_with("not now"), "{message}");
+    assert!(
+        message.contains("[reason_code=user_denied; Ask the user to allow"),
+        "http scenario carries structured reason code + remediation: {message}"
+    );
 
     let events = harness.log().await;
     assert!(
