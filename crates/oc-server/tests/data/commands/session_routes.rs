@@ -105,6 +105,30 @@ async fn active_interrupt_and_background_shapes() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body.unwrap()["_tag"], "ServiceUnavailableError");
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/session/{sid}/waits"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body.unwrap()["_tag"], "ServiceUnavailableError");
+
+    let (status, body) = call(&app, Method::GET, "/api/session/ses_missing/waits", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body.unwrap()["_tag"], "SessionNotFoundError");
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/session/ses_missing/background",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body.unwrap()["_tag"], "SessionNotFoundError");
 }
 
 #[tokio::test]

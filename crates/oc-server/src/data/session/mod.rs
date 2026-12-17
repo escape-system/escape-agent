@@ -17,6 +17,7 @@ mod prompt;
 mod run;
 mod select;
 mod wait;
+mod waits;
 
 pub use bodies::{
     AgentBody, CommandBody, CompactBody, CreateBody, CreateLocation, InterruptParams, ListParams,
@@ -30,6 +31,7 @@ pub use prompt::{command, compact, prompt, synthetic};
 pub use run::{background, interrupt};
 pub use select::{move_session, select_agent, select_model};
 pub use wait::wait;
+pub use waits::waits;
 
 use serde::Deserialize;
 

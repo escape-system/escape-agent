@@ -97,6 +97,7 @@ pub fn router(state: AppState) -> Router {
             "/api/session/{sid}/background",
             post(data::session::background),
         )
+        .route("/api/session/{sid}/waits", get(data::session::waits))
         .route("/api/session/{sid}/prompt", post(data::session::prompt))
         .route(
             "/api/session/{sid}/synthetic",

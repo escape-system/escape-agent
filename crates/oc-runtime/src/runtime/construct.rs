@@ -40,6 +40,7 @@ impl Runtime {
             observer_advised: Mutex::new(HashMap::new()),
             liveness: Mutex::new(super::liveness::LivenessState::default()),
             checkpoint_fail: AtomicBool::new(false),
+            waits: Mutex::new(super::waits::WaitManager::default()),
             reliability: Mutex::new(ReliabilityState::default()),
             shutdown: CancelToken::new(),
             idle: Notify::new(),

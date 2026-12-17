@@ -19,6 +19,7 @@ pub(crate) mod liveness;
 pub(crate) mod reliability;
 mod state;
 mod traits;
+pub(crate) mod waits;
 
 pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
 pub use checkpoint::CheckpointInfo;
@@ -29,6 +30,7 @@ pub use traits::{
     ModelClient, PermissionAsk, PermissionDecision, PermissionHandler, PostEditDiagnostics,
     RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, ToolProvider,
 };
+pub(crate) use waits::WaitHandle;
 
 /// Runtime handle. Cloning is cheap and shares the actor map.
 #[derive(Clone)]
@@ -119,6 +121,7 @@ pub(crate) struct Inner {
     pub(crate) liveness: Mutex<liveness::LivenessState>,
     /// Test/self-diagnostic fault injection for checkpoint writes.
     pub(crate) checkpoint_fail: AtomicBool,
+    pub(crate) waits: Mutex<waits::WaitManager>,
     pub(crate) reliability: Mutex<reliability::ReliabilityState>,
     pub(crate) shutdown: CancelToken,
     pub(crate) idle: Notify,

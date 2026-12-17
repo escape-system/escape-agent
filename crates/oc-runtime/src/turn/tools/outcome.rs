@@ -16,8 +16,10 @@ impl Runtime {
     ///
     /// Both cancellation paths (a cancelled turn and a tool that reports
     /// `Cancelled`) need the identical sequence: abort the live tasks, settle
-    /// their flight strips, drop any pending background request and schedule
-    /// the finalizer once. Extracted so the two paths cannot drift apart.
+    /// their flight strips and schedule the finalizer once. Tool futures own
+    /// their wait handles, so aborting them drops the handles and lets the Wait
+    /// Manager clean up any still-active wait. Extracted so the two paths
+    /// cannot drift apart.
     pub(super) async fn abort_cancelled_tools(
         &self,
         session: &str,
@@ -30,7 +32,6 @@ impl Runtime {
         while set.join_next().await.is_some() {}
         let observer = self.observer();
         settle_open(observer.as_deref(), open, "cancelled");
-        self.clear_background_request(session);
         self.schedule_finalizer(session.to_owned(), turn.directory.clone(), state.clone())
             .await;
     }

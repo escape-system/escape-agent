@@ -6,7 +6,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use oc_jobs::{Job, JobError, JobKind, JobState, LaneRequest, NewJob, classify};
 use oc_tools::{ShellTool, Tool, ToolContext, ToolError, ToolResult, util};
-use serde_json::{Value, json};
+use oc_types::{WaitKind, WaitStatus};
+use serde_json::{Map, Value, json};
+
+use crate::runtime::WaitHandle;
 
 use super::output::{Tail, read_tail, status_exit, status_name, tail_body};
 use super::{DEFAULT_TIMEOUT_MS, NO_TIMEOUT, clamp_priority, optional_i64};
@@ -91,6 +94,7 @@ impl Tool for ShellJobTool {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let command = util::required_string(&input, "command")?;
         let workdir_input = util::optional_string(&input, "workdir")?;
@@ -142,7 +146,7 @@ impl Tool for ShellJobTool {
                     priority: clamp_priority(priority),
                     owner_session: Some(ctx.session_id.clone()),
                     notify_session_id: Some(ctx.session_id.clone()),
-                    notify_on_finish: background,
+                    notify_on_finish: true,
                     prompt: None,
                     reason: None,
                     label: None,
@@ -155,8 +159,23 @@ impl Tool for ShellJobTool {
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
         let job_id = queued.id;
+        let tool_call_id = crate::turn::current_tool_call_id().unwrap_or_default();
 
         if background {
+            let wait = self
+                .runtime
+                .register_wait(
+                    &ctx.session_id,
+                    tool_call_id,
+                    WaitKind::Shell,
+                    &job_id,
+                    false,
+                    WaitStatus::Detached,
+                )
+                .await
+                .map_err(|error| ToolError::new(error.to_string()))?;
+            let wait_id = wait.id().as_str().to_owned();
+            spawn_job_wait_settler((*jobs).clone(), job_id.clone(), wait);
             let meta = json!({
                 "lane": request.lane,
                 "job": job_id,
@@ -164,6 +183,7 @@ impl Tool for ShellJobTool {
                 "status": "queued",
                 "notify": true,
                 "subscribed": queued.subscribed,
+                "waitID": wait_id,
             });
             return Ok(ToolResult::new(
                 Some(format!(
@@ -177,6 +197,28 @@ impl Tool for ShellJobTool {
             ));
         }
 
+        let wait = self
+            .runtime
+            .register_wait(
+                &ctx.session_id,
+                tool_call_id,
+                WaitKind::Shell,
+                &job_id,
+                true,
+                WaitStatus::Foreground,
+            )
+            .await
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        let wait_id = wait.id().as_str().to_owned();
+        let mut progress = Map::new();
+        progress.insert("waitID".to_owned(), json!(wait_id));
+        progress.insert("status".to_owned(), json!("running"));
+        progress.insert("job".to_owned(), json!(job_id));
+        progress.insert("ticket".to_owned(), json!(job_id));
+        progress.insert("lane".to_owned(), json!(request.lane));
+        progress.insert("subscribed".to_owned(), json!(true));
+        crate::turn::report_tool_progress(progress);
+
         self.await_job(
             &jobs,
             ctx,
@@ -184,12 +226,14 @@ impl Tool for ShellJobTool {
             &request.lane,
             timeout_ms,
             queued.subscribed,
+            wait,
         )
         .await
     }
 }
 
 impl ShellJobTool {
+    #[allow(clippy::too_many_arguments)]
     async fn await_job(
         &self,
         jobs: &oc_jobs::JobService,
@@ -198,43 +242,146 @@ impl ShellJobTool {
         lane: &str,
         timeout_ms: u64,
         subscribed: bool,
+        wait: WaitHandle,
     ) -> Result<ToolResult, ToolError> {
         let timeout = if timeout_ms == 0 {
             NO_TIMEOUT
         } else {
             Duration::from_millis(timeout_ms).min(NO_TIMEOUT)
         };
-        let job = match jobs.wait(job_id, timeout).await {
+        let wait_id = wait.id().as_str().to_owned();
+        let detach = wait.detached();
+        tokio::pin!(detach);
+        let cancel_token = ctx.cancel.clone();
+        let cancelled = async move {
+            match cancel_token {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(cancelled);
+        let job_future = jobs.wait(job_id, timeout);
+        tokio::pin!(job_future);
+
+        let job_result = tokio::select! {
+            biased;
+            () = &mut detach => {
+                spawn_job_wait_settler(jobs.clone(), job_id.to_owned(), wait.clone());
+                return Ok(detached_result(job_id, lane, &wait_id));
+            }
+            () = &mut cancelled => {
+                if wait
+                    .settle_if_foreground(WaitStatus::Cancelled, Some("cancelled"))
+                    .is_some()
+                {
+                    return Err(ToolError::new("Tool execution cancelled"));
+                }
+                if wait.is_detached() {
+                    spawn_job_wait_settler(jobs.clone(), job_id.to_owned(), wait.clone());
+                }
+                return Err(ToolError::new("Tool execution cancelled"));
+            }
+            result = &mut job_future => result,
+        };
+
+        match job_result {
             Ok(job) => {
+                let (status, reason) = job_wait_status(&job.state);
+                if matches!(
+                    wait.settle(status, reason.as_deref()),
+                    Some(WaitStatus::Detached)
+                ) {
+                    // The detach transition won just before the terminal
+                    // settle: keep the completion notification and report the
+                    // background handoff rather than suppressing it.
+                    return Ok(detached_result(job_id, lane, &wait_id));
+                }
                 jobs.suppress_notification(&job.id).await;
-                job
+                format_terminal_job(&job)
             }
             Err(JobError::Timeout { .. }) => {
-                let still_running = jobs
-                    .unsubscribe(job_id, &ctx.session_id)
-                    .await
-                    .unwrap_or(false);
-                let metadata = json!({
-                    "lane": lane,
-                    "job": job_id,
-                    "ticket": job_id,
-                    "status": "timeout",
-                    "subscribed": subscribed,
-                });
-                let message = match timeout_action(still_running) {
-                    TimeoutAction::KeepRunning => format!(
-                        "Stopped waiting for job {job_id} after {timeout_ms} ms, but the run continues for its owner and other subscribers. Poll `job status` or call `job wait` to collect the result."
-                    ),
-                    TimeoutAction::Stopped => format!(
-                        "Job {job_id} did not finish within {timeout_ms} ms and is no longer running. Retry with a larger timeout if the command is expected to take longer."
-                    ),
-                };
-                return Err(ToolError::new(message).with_metadata(metadata));
+                if wait
+                    .settle_if_foreground(WaitStatus::Timeout, Some("timeout"))
+                    .is_some()
+                {
+                    let still_running = jobs
+                        .unsubscribe(job_id, &ctx.session_id)
+                        .await
+                        .unwrap_or(false);
+                    let metadata = json!({
+                        "lane": lane,
+                        "job": job_id,
+                        "ticket": job_id,
+                        "status": "timeout",
+                        "subscribed": subscribed,
+                    });
+                    let message = match timeout_action(still_running) {
+                        TimeoutAction::KeepRunning => format!(
+                            "Stopped waiting for job {job_id} after {timeout_ms} ms, but the run continues for its owner and other subscribers. Poll `job status` or call `job wait` to collect the result."
+                        ),
+                        TimeoutAction::Stopped => format!(
+                            "Job {job_id} did not finish within {timeout_ms} ms and is no longer running. Retry with a larger timeout if the command is expected to take longer."
+                        ),
+                    };
+                    return Err(ToolError::new(message).with_metadata(metadata));
+                }
+                // A detach that won makes the timeout inert: do not unsubscribe
+                // and let the real job terminal state settle the wait.
+                spawn_job_wait_settler(jobs.clone(), job_id.to_owned(), wait.clone());
+                Ok(detached_result(job_id, lane, &wait_id))
             }
-            Err(error) => return Err(ToolError::new(error.to_string())),
-        };
-        format_terminal_job(&job)
+            Err(error) => {
+                wait.settle(WaitStatus::Failed, Some(&error.to_string()));
+                Err(ToolError::new(error.to_string()))
+            }
+        }
     }
+}
+
+fn detached_result(job_id: &str, lane: &str, wait_id: &str) -> ToolResult {
+    let content = json!({
+        "job": job_id,
+        "ticket": job_id,
+        "lane": lane,
+        "status": "running",
+        "background": true,
+        "notify": true,
+        "waitID": wait_id,
+    });
+    let metadata = json!({
+        "waitID": wait_id,
+        "job": job_id,
+        "ticket": job_id,
+        "lane": lane,
+        "status": "running",
+        "background": true,
+        "notify": true,
+        "subscribed": true,
+    });
+    ToolResult::new(Some(content.to_string()), Some(content), Some(metadata))
+}
+
+fn job_wait_status(state: &JobState) -> (WaitStatus, Option<String>) {
+    match state {
+        JobState::Succeeded { .. } => (WaitStatus::Completed, None),
+        JobState::Failed { message, .. } => (WaitStatus::Failed, Some(message.clone())),
+        JobState::Cancelled => (WaitStatus::Cancelled, Some("cancelled".to_owned())),
+        _ => (WaitStatus::Failed, None),
+    }
+}
+
+fn spawn_job_wait_settler(jobs: oc_jobs::JobService, job_id: String, wait: WaitHandle) {
+    tokio::spawn(async move {
+        match jobs.wait(&job_id, NO_TIMEOUT).await {
+            Ok(job) => {
+                let (status, reason) = job_wait_status(&job.state);
+                wait.settle(status, reason.as_deref());
+            }
+            Err(error) => {
+                wait.settle(WaitStatus::Failed, Some(&error.to_string()));
+            }
+        }
+    });
 }
 
 fn format_terminal_job(job: &Job) -> Result<ToolResult, ToolError> {

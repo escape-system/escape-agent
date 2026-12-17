@@ -249,11 +249,11 @@ async fn a_second_background_request_after_consumption_has_no_effect() {
         .expect("the detach returned the parent's next step within 1s");
     assert_eq!(next, 2);
     assert!(
-        harness
+        !harness
             .runtime
             .request_background(&harness.session)
             .expect("second background request"),
-        "the parent execution is still running"
+        "a repeated detach with no foreground wait is idempotent"
     );
 
     parent_gate.notify_one();

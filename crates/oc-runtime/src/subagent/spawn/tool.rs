@@ -2,13 +2,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oc_tools::{Tool, ToolContext, ToolError, ToolResult};
+use oc_types::WaitStatus;
 use serde_json::{Value, json};
 
 use crate::runtime::Runtime;
 
 use super::super::settings::available_agents;
 use super::super::tree::{load_info, optional_bool, optional_str, required_str};
-use super::super::wait::{finish_foreground, spawn_coordinator_watcher, spawn_watcher};
+use super::super::wait::{
+    finish_foreground, register_subagent_wait, spawn_coordinator_watcher_tracked,
+    spawn_watcher_tracked,
+};
 use super::continue_child::continue_child;
 use super::partition::execute_partitioned;
 use super::prepare::{
@@ -231,8 +235,17 @@ impl Tool for SubagentTool {
             super::super::wait::effective_child_timeout(settings.timeout, ctx_spawn.role);
 
         if background {
+            let wait = register_subagent_wait(
+                runtime,
+                &caller,
+                &child.session_id,
+                false,
+                WaitStatus::Detached,
+            )
+            .await?;
+            let wait_id = wait.id().as_str().to_owned();
             if ctx_spawn.role == oc_subagents::Role::Coordinator {
-                spawn_coordinator_watcher(
+                spawn_coordinator_watcher_tracked(
                     runtime.clone(),
                     report_target,
                     child.session_id.clone(),
@@ -240,9 +253,10 @@ impl Tool for SubagentTool {
                     description,
                     child.prompt_id,
                     child_timeout,
+                    wait,
                 );
             } else {
-                spawn_watcher(
+                spawn_watcher_tracked(
                     runtime.clone(),
                     report_target,
                     child.session_id.clone(),
@@ -250,12 +264,28 @@ impl Tool for SubagentTool {
                     description,
                     child.prompt_id,
                     child_timeout,
+                    wait,
                 );
             }
-            let payload = ctx_spawn.result_metadata(&child.session_id, "running");
+            let mut payload = ctx_spawn.result_metadata(&child.session_id, "running");
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("waitID".to_owned(), Value::String(wait_id));
+            }
             return Ok(ToolResult::text(payload.to_string()).with_metadata(payload));
         }
+        let wait = register_subagent_wait(
+            runtime,
+            &caller,
+            &child.session_id,
+            true,
+            WaitStatus::Foreground,
+        )
+        .await?;
         let mut running_meta = serde_json::Map::new();
+        running_meta.insert(
+            "waitID".to_owned(),
+            Value::String(wait.id().as_str().to_owned()),
+        );
         running_meta.insert(
             "sessionID".to_owned(),
             Value::String(child.session_id.clone()),
@@ -273,6 +303,7 @@ impl Tool for SubagentTool {
             &child.prompt_id,
             &foreground_settings,
             ctx.cancel.as_ref(),
+            wait,
         )
         .await?;
         // The model-visible `<subagent …>` envelope is unchanged; the resolved

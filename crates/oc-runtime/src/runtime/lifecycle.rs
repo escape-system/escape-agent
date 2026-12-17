@@ -62,27 +62,18 @@ impl Runtime {
         Ok(())
     }
 
-    /// Mark the session's current execution as detached from the request.
+    /// Detach every backgroundable foreground wait for `session_id`.
     ///
-    /// Returns `false` when the session has no running execution: there is
-    /// nothing to detach, and the caller may still report success. The flag is
-    /// consumed by the turn's foreground `subagent` wait (see
-    /// [`crate::subagent`]); it never cancels anything.
+    /// Returns `Ok(true)` when at least one registered wait transitioned from
+    /// `foreground` to `detached`; an absent or idle session, or one with no
+    /// backgroundable wait, returns `Ok(false)`. Repeated calls are idempotent.
+    /// The waits keep running and settle on their real terminal state.
     pub fn request_background(&self, session_id: &str) -> Result<bool, RuntimeError> {
-        let handle = {
-            let actors = self.inner.actors.lock().expect("actor map");
-            actors.get(session_id).cloned()
-        };
-        let Some(handle) = handle else {
-            return Ok(false);
-        };
-        if !handle.running.load(Ordering::SeqCst) {
-            return Ok(false);
+        let detached = self.detach_session_waits(session_id);
+        if detached {
+            self.inner.roster_wake.notify_waiters();
         }
-        handle.background.store(true, Ordering::SeqCst);
-        handle.wake.notify_one();
-        self.inner.roster_wake.notify_waiters();
-        Ok(true)
+        Ok(detached)
     }
 
     pub(crate) fn is_actor_running(&self, session_id: &str) -> bool {
@@ -90,39 +81,6 @@ impl Runtime {
         actors
             .get(session_id)
             .is_some_and(|handle| handle.running.load(Ordering::SeqCst))
-    }
-
-    /// Consume a pending background request for `session`, clearing it so one
-    /// request detaches one wait.
-    #[allow(dead_code)]
-    pub(crate) fn take_background_request(&self, session: &str) -> bool {
-        let handle = {
-            let actors = self.inner.actors.lock().expect("actor map");
-            actors.get(session).cloned()
-        };
-        handle.is_some_and(|handle| handle.background.swap(false, Ordering::SeqCst))
-    }
-
-    /// Check whether a background detach has been requested for `session`
-    /// without clearing it, so parallel foreground waits in the same step can
-    /// all observe the request.
-    pub(crate) fn has_background_request(&self, session: &str) -> bool {
-        let handle = {
-            let actors = self.inner.actors.lock().expect("actor map");
-            actors.get(session).cloned()
-        };
-        handle.is_some_and(|handle| handle.background.load(Ordering::SeqCst))
-    }
-
-    /// Clear any pending background request for `session`.
-    pub(crate) fn clear_background_request(&self, session: &str) {
-        let handle = {
-            let actors = self.inner.actors.lock().expect("actor map");
-            actors.get(session).cloned()
-        };
-        if let Some(handle) = handle {
-            handle.background.store(false, Ordering::SeqCst);
-        }
     }
 
     /// Wait until the session actor has no running execution and no deliverable

@@ -1,8 +1,9 @@
 use oc_tools::{ToolContext, ToolError, ToolResult};
+use oc_types::WaitStatus;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::super::wait::{finish_foreground, spawn_watcher};
+use super::super::wait::{finish_foreground, register_subagent_wait, spawn_watcher_tracked};
 use super::prepare::{create_and_notify_child, reserve_spawn_slots};
 use super::{PartitionMeta, SpawnContext, SpawnedPartitionChild};
 
@@ -68,7 +69,16 @@ pub(super) async fn execute_partitioned(
         let mut sessions_meta = Vec::with_capacity(children.len());
         let report_target = ctx_spawn.reports_to().to_owned();
         for (child, slice_desc) in children {
-            spawn_watcher(
+            let wait = register_subagent_wait(
+                &ctx_spawn.runtime,
+                &tool_ctx.session_id,
+                &child.session_id,
+                false,
+                WaitStatus::Detached,
+            )
+            .await?;
+            let wait_id = wait.id().as_str().to_owned();
+            spawn_watcher_tracked(
                 ctx_spawn.runtime.clone(),
                 report_target.clone(),
                 child.session_id.clone(),
@@ -76,9 +86,11 @@ pub(super) async fn execute_partitioned(
                 slice_desc,
                 child.prompt_id,
                 ctx_spawn.settings.timeout,
+                wait,
             );
             sessions_meta.push(json!({
                 "sessionID": child.session_id,
+                "waitID": wait_id,
                 "partition_index": child.partition_index,
                 "partition_count": child.partition_count,
                 "files": child.files,
@@ -109,26 +121,35 @@ async fn wait_partitioned_foreground(
     children: Vec<(SpawnedPartitionChild, String)>,
     cancel: Option<&CancellationToken>,
 ) -> Result<ToolResult, ToolError> {
-    let session_progress: Vec<Value> = children
-        .iter()
-        .map(|(child, _)| {
-            json!({
-                "sessionID": child.session_id,
-                "partition_index": child.partition_index,
-                "partition_count": child.partition_count,
-                "files": child.files,
-                "status": "running",
-            })
-        })
-        .collect();
+    let mut prepared = Vec::with_capacity(children.len());
+    let mut session_progress = Vec::with_capacity(children.len());
+    for (child, slice_desc) in children {
+        let wait = register_subagent_wait(
+            &ctx_spawn.runtime,
+            &ctx_spawn.caller,
+            &child.session_id,
+            true,
+            WaitStatus::Foreground,
+        )
+        .await?;
+        session_progress.push(json!({
+            "sessionID": child.session_id,
+            "waitID": wait.id().as_str(),
+            "partition_index": child.partition_index,
+            "partition_count": child.partition_count,
+            "files": child.files,
+            "status": "running",
+        }));
+        prepared.push((child, slice_desc, wait));
+    }
     let mut progress_meta = serde_json::Map::new();
     progress_meta.insert("status".to_owned(), json!("running"));
-    progress_meta.insert("partitions".to_owned(), json!(children.len()));
+    progress_meta.insert("partitions".to_owned(), json!(prepared.len()));
     progress_meta.insert("sessions".to_owned(), Value::Array(session_progress));
     crate::turn::report_tool_progress(progress_meta);
 
     let mut join_set = tokio::task::JoinSet::new();
-    for (child, slice_desc) in children {
+    for (child, slice_desc, wait) in prepared {
         let runtime = ctx_spawn.runtime.clone();
         let report_target = ctx_spawn.reports_to().to_owned();
         let agent = ctx_spawn.agent.clone();
@@ -144,6 +165,7 @@ async fn wait_partitioned_foreground(
                 &child.prompt_id,
                 &settings,
                 cancel_cloned.as_ref(),
+                wait,
             )
             .await;
             (child, res)

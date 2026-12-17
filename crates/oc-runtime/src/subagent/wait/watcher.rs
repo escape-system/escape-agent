@@ -1,9 +1,10 @@
 use std::time::Duration;
 
+use oc_types::WaitStatus;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, WaitHandle};
 
 use super::child::{TIMEOUT_SETTLE_GRACE, wait_child};
 use super::delivery::{deliver_subagent_result, persist_child_outcome};
@@ -43,13 +44,14 @@ pub(in crate::subagent) fn spawn_watcher(
         prompt_id,
         timeout,
         None,
+        None,
     );
 }
 
-/// Like [`spawn_watcher`], for `Role::Coordinator` spawns/resumes: skips the
-/// fallback `<subagent state="completed">` wake if the coordinator already
-/// delivered a `talk(kind="answer"|"note")` reply to `parent` since launch.
-pub(in crate::subagent) fn spawn_coordinator_watcher(
+/// Like [`spawn_watcher`], but the watcher settles `wait` terminal once the
+/// child outcome has been delivered (or when it replaces a duplicate watcher).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::subagent) fn spawn_watcher_tracked(
     runtime: Runtime,
     parent: String,
     child: String,
@@ -57,6 +59,35 @@ pub(in crate::subagent) fn spawn_coordinator_watcher(
     description: String,
     prompt_id: String,
     timeout: Duration,
+    wait: WaitHandle,
+) {
+    spawn_watcher_inner(
+        runtime,
+        parent,
+        child,
+        agent,
+        description,
+        prompt_id,
+        timeout,
+        None,
+        Some(wait),
+    );
+}
+
+/// Like [`spawn_watcher_tracked`], for `Role::Coordinator` spawns/resumes:
+/// skips the fallback `<subagent state="completed">` wake if the coordinator
+/// already delivered a `talk(kind="answer"|"note")` reply to `parent` since
+/// launch.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::subagent) fn spawn_coordinator_watcher_tracked(
+    runtime: Runtime,
+    parent: String,
+    child: String,
+    agent: String,
+    description: String,
+    prompt_id: String,
+    timeout: Duration,
+    wait: WaitHandle,
 ) {
     spawn_watcher_inner(
         runtime,
@@ -67,6 +98,7 @@ pub(in crate::subagent) fn spawn_coordinator_watcher(
         prompt_id,
         timeout,
         Some(oc_types::now_millis()),
+        Some(wait),
     );
 }
 
@@ -92,6 +124,7 @@ pub(in crate::subagent) fn spawn_talk_reply_watcher(
         prompt_id,
         timeout,
         Some(enqueued_ms),
+        None,
     );
 }
 
@@ -153,6 +186,7 @@ fn spawn_watcher_inner(
     prompt_id: String,
     timeout: Duration,
     skip_if_peer_replied_since: Option<i64>,
+    wait: Option<WaitHandle>,
 ) {
     let Some(watcher_id) = ({
         let mut state = runtime.inner.subagents.lock().expect("subagent state");
@@ -176,21 +210,19 @@ fn spawn_watcher_inner(
             child = %child,
             "watcher already active for child; skipping duplicate watcher"
         );
+        if let Some(wait) = wait {
+            // The existing watcher will deliver the result; this task only
+            // settles the duplicate tool call's wait when the same prompt ends.
+            tokio::spawn(async move {
+                let outcome = wait_for_delivery(&runtime, &child, &prompt_id, timeout).await;
+                settle_wait_from_outcome(&wait, &outcome);
+            });
+        }
         return;
     };
 
     tokio::spawn(async move {
-        let outcome = match wait_child(&runtime, &child, &prompt_id, Some(timeout), None).await {
-            Ok((state, _)) if state == "running" => {
-                interrupt_timed_out(&runtime, &child, &prompt_id).await;
-                timeout_failure(timeout)
-            }
-            Ok((state, text)) => (state, text, None),
-            Err(error) => {
-                let reason = error.message.clone();
-                ("failed".to_owned(), reason.clone(), Some(reason))
-            }
-        };
+        let outcome = wait_for_delivery(&runtime, &child, &prompt_id, timeout).await;
         let is_current = {
             let state = runtime.inner.subagents.lock().expect("subagent state");
             state
@@ -208,9 +240,19 @@ fn spawn_watcher_inner(
             if already_replied {
                 persist_child_outcome(&runtime, &child, &outcome.0).await;
             } else {
-                deliver_subagent_result(&runtime, &parent, &child, &agent, &description, outcome)
-                    .await;
+                deliver_subagent_result(
+                    &runtime,
+                    &parent,
+                    &child,
+                    &agent,
+                    &description,
+                    outcome.clone(),
+                )
+                .await;
             }
+        }
+        if let Some(wait) = wait {
+            settle_wait_from_outcome(&wait, &outcome);
         }
         {
             let mut state = runtime.inner.subagents.lock().expect("subagent state");
@@ -225,6 +267,34 @@ fn spawn_watcher_inner(
         }
         runtime.inner.roster_wake.notify_waiters();
     });
+}
+
+async fn wait_for_delivery(
+    runtime: &Runtime,
+    child: &str,
+    prompt_id: &str,
+    timeout: Duration,
+) -> (String, String, Option<String>) {
+    match wait_child(runtime, child, prompt_id, Some(timeout), None).await {
+        Ok((state, _)) if state == "running" => {
+            interrupt_timed_out(runtime, child, prompt_id).await;
+            timeout_failure(timeout)
+        }
+        Ok((state, text)) => (state, text, None),
+        Err(error) => {
+            let reason = error.message.clone();
+            ("failed".to_owned(), reason.clone(), Some(reason))
+        }
+    }
+}
+
+fn settle_wait_from_outcome(wait: &WaitHandle, outcome: &(String, String, Option<String>)) {
+    let status = match outcome.0.as_str() {
+        "completed" => WaitStatus::Completed,
+        "cancelled" => WaitStatus::Cancelled,
+        _ => WaitStatus::Failed,
+    };
+    wait.settle(status, outcome.2.as_deref());
 }
 
 /// Reports a timeout whose budget was already consumed by the caller.

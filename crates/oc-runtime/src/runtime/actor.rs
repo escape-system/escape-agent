@@ -21,10 +21,6 @@ pub(crate) struct ActorHandle {
     pub(crate) step_cap: AtomicU32,
     pub(crate) extra_steps: AtomicU32,
     pub(crate) budget_headroom: AtomicU32,
-    /// Set by [`Runtime::request_background`] while an execution is running.
-    /// The turn's foreground `subagent` wait consumes it and detaches; the
-    /// actor resets it before every execution.
-    pub(crate) background: AtomicBool,
     pub(crate) cancel: Mutex<Option<Arc<CancelToken>>>,
     pub(crate) join: Mutex<Option<JoinHandle<()>>>,
     /// Frozen instruction prefix for this session; deltas are computed against
@@ -44,7 +40,6 @@ impl ActorHandle {
             step_cap: AtomicU32::new(0),
             extra_steps: AtomicU32::new(0),
             budget_headroom: AtomicU32::new(0),
-            background: AtomicBool::new(false),
             cancel: Mutex::new(None),
             join: Mutex::new(None),
             instructions: Mutex::new(None),
@@ -248,9 +243,6 @@ impl Runtime {
             handle.terminal.begin(false);
             let token = Arc::new(CancelToken::new());
             *handle.cancel.lock().expect("cancel slot") = Some(Arc::clone(&token));
-            // A detach request applies to the execution that is about to run;
-            // one left over from a previous item must never leak into it.
-            handle.background.store(false, Ordering::SeqCst);
             let result = if item.get("type").and_then(Value::as_str) == Some("compaction") {
                 self.run_manual_compaction(session, &item, &token).await
             } else {

@@ -37,7 +37,7 @@ pub(crate) mod verify;
 pub use permissions::tool_action;
 pub(crate) use pressure::ContextPressure;
 pub use session::is_complex_root_restricted_tool;
-pub(crate) use tools::report_tool_progress;
+pub(crate) use tools::{current_tool_call_id, report_tool_progress};
 pub(crate) use types::{PendingToolCall, ToolOutcome};
 
 use stats::TurnStats;
@@ -380,7 +380,6 @@ impl Runtime {
             return;
         }
         self.note_observer_execution(session, true).await;
-        self.clear_background_request(session);
         let structured = error.structured();
         let now = oc_types::now_millis();
         if let Err(idle) = self

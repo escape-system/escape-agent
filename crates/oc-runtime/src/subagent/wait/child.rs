@@ -3,7 +3,7 @@ use std::time::Duration;
 use oc_tools::ToolError;
 use serde_json::Value;
 
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, WaitHandle};
 use crate::subagent::protocol::{
     after_prompt, assistant_failure, child_state, final_assistant_text,
 };
@@ -35,10 +35,10 @@ const CHILD_START_GRACE: Duration = Duration::from_secs(2);
 /// the child session's existence, an errored assistant message and a prompt
 /// that was never promoted are all treated as terminal failures.
 ///
-/// `detach_on` is the session whose `POST /background` request ends the wait:
-/// when it is set, one pending request is consumed and the wait returns
-/// `("detached", "")` **without** touching the child. Watchers pass `None`, so
-/// a detach request can never shorten a background delivery.
+/// `detach` is the foreground wait handle: when its Wait Manager wait is
+/// detached, the wait returns `("detached", "")` **without** touching the child.
+/// Watchers pass `None`, so a detach request can never shorten a background
+/// delivery.
 fn evaluate_idle_child(
     durable: Option<&str>,
     tail: &[Value],
@@ -193,7 +193,7 @@ pub(super) async fn wait_child(
     child: &str,
     prompt_id: &str,
     timeout: Option<Duration>,
-    detach_on: Option<&str>,
+    detach: Option<&WaitHandle>,
 ) -> Result<(String, String), ToolError> {
     let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
     let store = &runtime.inner.config.store;
@@ -201,6 +201,13 @@ pub(super) async fn wait_child(
     let mut observed_activity = false;
     let mut unstarted_since: Option<tokio::time::Instant> = None;
     let mut yield_state = (None::<usize>, None::<tokio::time::Instant>);
+    let detach_future = async {
+        match detach {
+            Some(handle) => handle.detached().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(detach_future);
     loop {
         if runtime.inner.shutdown.is_cancelled() {
             return Err(runtime_error(&crate::RuntimeError::Shutdown));
@@ -211,9 +218,7 @@ pub(super) async fn wait_child(
         tokio::pin!(wake);
         wake.as_mut().enable();
 
-        if let Some(session) = detach_on
-            && runtime.has_background_request(session)
-        {
+        if detach.is_some_and(WaitHandle::is_detached) {
             return Ok(("detached".to_owned(), String::new()));
         }
         let Some(session) = store
@@ -275,9 +280,14 @@ pub(super) async fn wait_child(
                 () = runtime.inner.shutdown.cancelled() => {
                     return Err(runtime_error(&crate::RuntimeError::Shutdown));
                 }
+                () = &mut detach_future => {
+                    return Ok(("detached".to_owned(), String::new()));
+                }
                 () = &mut wake => {}
                 () = tokio::time::sleep(next_wake) => {}
             }
+        } else if detach.is_some_and(WaitHandle::is_detached) {
+            return Ok(("detached".to_owned(), String::new()));
         } else {
             return Ok(("running".to_owned(), String::new()));
         }

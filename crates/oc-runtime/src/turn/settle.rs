@@ -42,7 +42,6 @@ impl Runtime {
                         .await
                         .is_some()
                 {
-                    self.clear_background_request(session);
                     terminal.mark_idle();
                     terminal.mark_outcome();
                     #[cfg(feature = "profile")]
@@ -92,7 +91,6 @@ impl Runtime {
             ExecutionOutcome::StepLimited { steps } => Some(*steps),
             _ => None,
         };
-        self.clear_background_request(session);
         // The idle row and its event are committed/published before the outcome
         // event, so a crash between them leaves a session without an
         // `execution.*` terminal rather than a terminal followed by a busy row.

@@ -1,17 +1,17 @@
 use oc_store::{Delivery, NewInbox};
 use oc_tools::{ToolError, ToolResult};
-use oc_types::MessageId;
+use oc_types::{MessageId, WaitStatus};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, WaitHandle};
 use crate::subagent::protocol::envelope;
 use crate::subagent::settings::SubagentSettings;
 use crate::subagent::tree::runtime_error;
 
 use super::child::wait_child;
 use super::delivery::persist_child_outcome;
-use super::watcher::{spawn_cancel_guard, spawn_timeout_watcher, spawn_watcher};
+use super::watcher::{spawn_cancel_guard, spawn_timeout_watcher, spawn_watcher_tracked};
 
 pub(in crate::subagent) async fn enqueue_prompt(
     runtime: &Runtime,
@@ -41,7 +41,7 @@ pub(in crate::subagent) async fn enqueue_prompt(
     Ok(id)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(in crate::subagent) async fn finish_foreground(
     runtime: &Runtime,
     parent: &str,
@@ -51,6 +51,7 @@ pub(in crate::subagent) async fn finish_foreground(
     prompt_id: &str,
     settings: &SubagentSettings,
     cancel: Option<&CancellationToken>,
+    wait: WaitHandle,
 ) -> Result<ToolResult, ToolError> {
     // The turn loop drops the tool future as soon as the execution is
     // cancelled; this detached guard is what stops the child in that case, so
@@ -61,19 +62,26 @@ pub(in crate::subagent) async fn finish_foreground(
         child,
         prompt_id,
         Some(settings.timeout),
-        Some(parent),
+        Some(&wait),
     )
     .await;
     if let Some(guard) = guard {
         guard.abort();
     }
     let (state, text) = outcome?;
-    let running = json!({ "sessionID": child, "status": "running" });
+    let wait_id = wait.id().as_str().to_owned();
+    let running = json!({
+        "waitID": wait_id,
+        "sessionID": child,
+        "status": "running",
+        "background": true,
+    });
     if state == "detached" {
         // `POST /background` arrived while this turn waited on the child: hand
         // the wait to a watcher so the turn can continue. The child is not
-        // interrupted; its final text is delivered as a synthetic message.
-        spawn_watcher(
+        // interrupted; its final text is delivered as a synthetic message and
+        // the watcher settles the wait terminal.
+        spawn_watcher_tracked(
             runtime.clone(),
             parent.to_owned(),
             child.to_owned(),
@@ -81,10 +89,31 @@ pub(in crate::subagent) async fn finish_foreground(
             description.to_owned(),
             prompt_id.to_owned(),
             settings.timeout,
+            wait,
         );
         return Ok(ToolResult::text(running.to_string()).with_metadata(running));
     }
     if state == "running" {
+        let timeout_reason = format!("timeout after {}s", settings.timeout.as_secs());
+        if wait
+            .settle_if_foreground(WaitStatus::Timeout, Some(&timeout_reason))
+            .is_none()
+        {
+            // A detach won the race just before the timeout settle: the timeout
+            // is inert, the child keeps running, and the watcher settles the
+            // detached wait on its real terminal outcome.
+            spawn_watcher_tracked(
+                runtime.clone(),
+                parent.to_owned(),
+                child.to_owned(),
+                agent.to_owned(),
+                description.to_owned(),
+                prompt_id.to_owned(),
+                settings.timeout,
+                wait,
+            );
+            return Ok(ToolResult::text(running.to_string()).with_metadata(running));
+        }
         // The child consumed its full budget: cancel it now so it settles and
         // any pending permission ask is dropped, then report the timeout with
         // a short settle window instead of waiting another full timeout.
@@ -120,9 +149,30 @@ pub(in crate::subagent) async fn finish_foreground(
         .with_metadata(json!({
             "sessionID": child,
             "status": "failed",
-            "reason": format!("timeout after {}s", settings.timeout.as_secs()),
+            "reason": timeout_reason,
         }));
         return Err(error);
+    }
+    let status = match state.as_str() {
+        "completed" => WaitStatus::Completed,
+        "cancelled" => WaitStatus::Cancelled,
+        _ => WaitStatus::Failed,
+    };
+    if matches!(wait.settle(status, None), Some(WaitStatus::Detached)) {
+        // Detach won the race before this terminal settle was committed: the
+        // wait is now terminal, but the result must go through the watcher so
+        // the foreground tool returns the background handoff metadata.
+        spawn_watcher_tracked(
+            runtime.clone(),
+            parent.to_owned(),
+            child.to_owned(),
+            agent.to_owned(),
+            description.to_owned(),
+            prompt_id.to_owned(),
+            settings.timeout,
+            wait,
+        );
+        return Ok(ToolResult::text(running.to_string()).with_metadata(running));
     }
     persist_child_outcome(runtime, child, &state).await;
     let body = envelope(&state, child, None, &text, settings.report_char_limit);

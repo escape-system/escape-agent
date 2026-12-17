@@ -1,5 +1,6 @@
 use oc_subagents::Policy;
 use oc_tools::{ToolError, ToolResult};
+use oc_types::WaitStatus;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -10,7 +11,8 @@ use super::super::tree::{
     load_info, load_node, load_tree, optional_str, runtime_error, store_error, write_error,
 };
 use super::super::wait::{
-    enqueue_prompt, finish_foreground, spawn_coordinator_watcher, spawn_watcher,
+    enqueue_prompt, finish_foreground, register_subagent_wait, spawn_coordinator_watcher_tracked,
+    spawn_watcher_tracked,
 };
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -162,8 +164,11 @@ pub(super) async fn continue_child(
         super::super::wait::effective_child_timeout(settings.timeout, target_node.role);
     let report_target = coordinator_ref.unwrap_or_else(|| caller.to_owned());
     if background {
+        let wait =
+            register_subagent_wait(runtime, caller, target, false, WaitStatus::Detached).await?;
+        let wait_id = wait.id().as_str().to_owned();
         if target_node.role == oc_subagents::Role::Coordinator {
-            spawn_coordinator_watcher(
+            spawn_coordinator_watcher_tracked(
                 runtime.clone(),
                 report_target,
                 target.to_owned(),
@@ -171,9 +176,10 @@ pub(super) async fn continue_child(
                 description.to_owned(),
                 prompt_id,
                 child_timeout,
+                wait,
             );
         } else {
-            spawn_watcher(
+            spawn_watcher_tracked(
                 runtime.clone(),
                 report_target,
                 target.to_owned(),
@@ -181,18 +187,26 @@ pub(super) async fn continue_child(
                 description.to_owned(),
                 prompt_id,
                 child_timeout,
+                wait,
             );
         }
         let mut meta = serde_json::Map::new();
         meta.insert("sessionID".to_owned(), Value::String(target.to_owned()));
         meta.insert("status".to_owned(), Value::String("running".to_owned()));
+        meta.insert("waitID".to_owned(), Value::String(wait_id));
         if let Some(model) = model_override {
             meta.insert("model".to_owned(), model);
         }
         let payload = Value::Object(meta);
         return Ok(ToolResult::text(payload.to_string()).with_metadata(payload));
     }
+    let wait =
+        register_subagent_wait(runtime, caller, target, true, WaitStatus::Foreground).await?;
     let mut running_meta = serde_json::Map::new();
+    running_meta.insert(
+        "waitID".to_owned(),
+        Value::String(wait.id().as_str().to_owned()),
+    );
     running_meta.insert("sessionID".to_owned(), Value::String(target.to_owned()));
     running_meta.insert("status".to_owned(), Value::String("running".to_owned()));
     crate::turn::report_tool_progress(running_meta);
@@ -207,6 +221,7 @@ pub(super) async fn continue_child(
         &prompt_id,
         &foreground_settings,
         cancel,
+        wait,
     )
     .await?;
     if let Some(model) = model_override {

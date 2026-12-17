@@ -45,11 +45,11 @@ pub async fn background(
         .get_session(&session_id)
         .await?
         .ok_or_else(|| session_not_found(&session_id))?;
-    // Execution is actor-based: the handler never runs a turn, so marking the
-    // running execution as backgrounded is the detach. The turn's foreground
-    // `subagent` wait polls the flag, returns `status: running`, and the child
-    // keeps going. With no running execution there is nothing to detach, which
-    // is still a 204.
+    // Detach every backgroundable foreground wait of this session through the
+    // Wait Manager. Foreground shell and subagent waits return `status:
+    // running` immediately while the job/child continues and settles the wait
+    // on its real terminal state. A session with no active wait is a no-op
+    // 204; repeated calls are idempotent.
     let runtime = state.runtime().ok_or_else(runtime_unavailable)?;
     runtime
         .request_background(&session_id)

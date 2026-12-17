@@ -13,38 +13,55 @@ impl Runtime {
         directory: &str,
         payload: P,
     ) -> Result<(), RuntimeError> {
+        if !P::DURABLE {
+            self.publish_ephemeral(directory, &payload);
+            return Ok(());
+        }
         let data = payload.data();
         let mut envelope = EventEnvelope::now(P::TYPE, data.clone());
         envelope.location = Some(EventLocation {
             directory: directory.to_owned(),
         });
-        if P::DURABLE {
-            let created = envelope.created.unwrap_or_else(oc_types::now_millis);
-            let seq = self
-                .inner
-                .config
-                .store
-                .append_event(oc_store::NewEvent {
-                    id: envelope.id.as_str().to_owned(),
-                    aggregate_id: session.to_owned(),
-                    kind: P::TYPE.to_owned(),
-                    data,
-                    durable: true,
-                    version: P::VERSION,
-                    created,
-                })
-                .await?;
-            envelope.durable = Some(Durable {
+        let created = envelope.created.unwrap_or_else(oc_types::now_millis);
+        let seq = self
+            .inner
+            .config
+            .store
+            .append_event(oc_store::NewEvent {
+                id: envelope.id.as_str().to_owned(),
                 aggregate_id: session.to_owned(),
-                seq,
+                kind: P::TYPE.to_owned(),
+                data,
+                durable: true,
                 version: P::VERSION,
-            });
-        }
+                created,
+            })
+            .await?;
+        envelope.durable = Some(Durable {
+            aggregate_id: session.to_owned(),
+            seq,
+            version: P::VERSION,
+        });
         self.inner.config.sink.publish(envelope);
         if P::TYPE.starts_with("session.") {
             self.inner.roster_wake.notify_waiters();
         }
         Ok(())
+    }
+
+    /// Synchronous publication for ephemeral payloads (the non-durable branch
+    /// of [`Self::emit`]). Wait transitions use it so register/detach/settle
+    /// events keep their transition order even from the sync
+    /// `request_background` shim.
+    pub(crate) fn publish_ephemeral<P: EventPayload>(&self, directory: &str, payload: &P) {
+        let mut envelope = EventEnvelope::now(P::TYPE, payload.data());
+        envelope.location = Some(EventLocation {
+            directory: directory.to_owned(),
+        });
+        self.inner.config.sink.publish(envelope);
+        if P::TYPE.starts_with("session.") {
+            self.inner.roster_wake.notify_waiters();
+        }
     }
 
     /// Enqueue an inbox item in SQLite and publish its durable

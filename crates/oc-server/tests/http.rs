@@ -18,3 +18,13 @@ mod static_compression;
 mod static_serving;
 #[path = "http/support.rs"]
 mod support;
+#[path = "http/waits.rs"]
+mod waits;
+#[path = "http/waits_events.rs"]
+mod waits_events;
+#[path = "http/waits_parallel.rs"]
+mod waits_parallel;
+#[path = "http/waits_shell.rs"]
+mod waits_shell;
+#[path = "http/waits_support.rs"]
+mod waits_support;

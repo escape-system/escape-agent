@@ -56,6 +56,12 @@ pub(crate) fn report_tool_progress(metadata: Map<String, Value>) {
     });
 }
 
+/// Provider tool-call id of the currently executing tool call, when running
+/// inside the turn loop. Direct tool invocations outside a turn have none.
+pub(crate) fn current_tool_call_id() -> Option<String> {
+    TOOL_PROGRESS.try_with(|sender| sender.call_id.clone()).ok()
+}
+
 enum ToolStepWait {
     Cancelled,
     Progress((usize, String, Map<String, Value>)),
@@ -373,14 +379,12 @@ impl Runtime {
                     batch.eager_cancel.cancel(InterruptReason::Shutdown);
                     self.clear_subagent_prewarm(session);
                     settle_open(batch.observer.as_deref(), &batch.open, "task failed");
-                    self.clear_background_request(session);
                     return Err(RuntimeError::Task(error.to_string()));
                 }
                 None => break,
             }
         }
         self.clear_subagent_prewarm(session);
-        self.clear_background_request(session);
         Ok(())
     }
 }
