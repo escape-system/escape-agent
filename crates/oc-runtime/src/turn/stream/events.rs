@@ -31,6 +31,7 @@ impl Runtime {
         id: &MessageId,
         state: &mut AssistantState,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         self.close_reasoning(session, turn, state).await?;
         self.mark_streamed(session, turn, state).await?;
         let (ordinal, created_part) = state.ensure_text();
@@ -57,6 +58,7 @@ impl Runtime {
         state: &mut AssistantState,
         delta: String,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         self.mark_streamed(session, turn, state).await?;
         let (ordinal, created_part) = state.ensure_text();
         if created_part {
@@ -94,6 +96,7 @@ impl Runtime {
         state: &mut AssistantState,
         text: String,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         self.mark_streamed(session, turn, state).await?;
         let (ordinal, created_part) = state.ensure_text();
         if created_part {
@@ -136,6 +139,7 @@ impl Runtime {
         state: &mut AssistantState,
         delta: String,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         self.mark_streamed(session, turn, state).await?;
         let (ordinal, created_part) = state.ensure_reasoning();
         if created_part {
@@ -178,6 +182,7 @@ impl Runtime {
         name: String,
         prewarm_started: &mut bool,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         if final_call(base_request) {
             return Ok(());
         }
@@ -214,6 +219,7 @@ impl Runtime {
         call_id: String,
         delta: String,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         if final_call(base_request) {
             return Ok(());
         }
@@ -244,6 +250,7 @@ impl Runtime {
         call_id: String,
         text: String,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         if final_call(base_request) {
             return Ok(());
         }
@@ -279,6 +286,7 @@ impl Runtime {
         prewarm_started: &mut bool,
         cancel: &Arc<CancelToken>,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         if final_call(base_request) {
             return Ok(());
         }
@@ -374,6 +382,7 @@ impl Runtime {
         reason: String,
         usage: &Usage,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "stream");
         state.finish = Some(finish_reason(&reason));
         state.raw_finish = Some(reason);
         let tokens = tokens_from_usage(usage);

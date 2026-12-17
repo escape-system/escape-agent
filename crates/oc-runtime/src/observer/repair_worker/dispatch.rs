@@ -57,11 +57,19 @@ impl Runtime {
         match command {
             RepairCommand::Interrupt { session_id, .. } => self.apply_interrupt(session_id).await,
             RepairCommand::CancelTool { tool_call_id, .. } => {
-                Ok(self.apply_cancel_tool(tool_call_id))
+                self.apply_cancel_tool(tool_call_id).await
             }
             RepairCommand::RestartSubagent {
                 session_id, note, ..
             } => self.apply_restart_subagent(session_id, note).await,
+            RepairCommand::Notify {
+                session_id, text, ..
+            } => self.apply_notify(session_id, text).await,
+            RepairCommand::Steer {
+                session_id, text, ..
+            } => self.apply_steer(session_id, text).await,
+            RepairCommand::Requeue { target, note, .. } => self.apply_requeue(target, note).await,
+            RepairCommand::Checkpoint { session_id, .. } => self.apply_checkpoint(session_id).await,
             RepairCommand::Compact { session_id, .. } => self.apply_compact(session_id).await,
             RepairCommand::SwitchModel {
                 session_id, model, ..

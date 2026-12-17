@@ -142,6 +142,7 @@ impl Runtime {
             started_ms: oc_types::now_millis(),
             settled_ms: None,
             started_mono_ms: Some(oc_observer::clock::process_mono_ms()),
+            last_progress_ms: None,
             settled_mono_ms: None,
             state: oc_observer::StripState::Running,
             outcome: None,

@@ -110,6 +110,7 @@ impl Runtime {
         };
 
         loop {
+            self.note_progress_from(session, None, "step");
             let context_pressure_notice = match self
                 .run_iteration_setup(session, turn, cancel, &mut state)
                 .await?

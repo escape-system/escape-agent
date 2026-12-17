@@ -4,6 +4,12 @@
 
 #[path = "observer_repairs/defaults.rs"]
 mod defaults;
+#[path = "observer_repairs/fixtures.rs"]
+mod fixtures;
+#[path = "observer_repairs/ladder.rs"]
+mod ladder;
+#[path = "observer_repairs/liveness.rs"]
+mod liveness;
 #[path = "observer_repairs/receipts.rs"]
 mod receipts;
 #[path = "observer_repairs/support.rs"]

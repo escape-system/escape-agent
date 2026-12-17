@@ -21,7 +21,7 @@ mod tick;
 pub use host::ObserverBinding;
 pub(crate) use host::ObserverHost;
 pub use repair::{RepairChannel, RepairCommand};
-pub(crate) use strips::{flight_strip, strip_result};
+pub(crate) use strips::{flight_strip, retryable_tool, strip_result};
 
 /// Upper bound on tree rows fed to one observer tick.
 const MAX_TREE_ROWS: usize = 100;

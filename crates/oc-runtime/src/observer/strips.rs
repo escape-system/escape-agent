@@ -121,6 +121,7 @@ pub(crate) fn flight_strip(
         started_ms: now_millis(),
         settled_ms: None,
         started_mono_ms: Some(oc_observer::clock::process_mono_ms()),
+        last_progress_ms: None,
         settled_mono_ms: None,
         state: StripState::Running,
         outcome: None,
@@ -132,7 +133,7 @@ pub(crate) fn flight_strip(
 }
 
 /// Tools the observer may re-run without side effects.
-fn retryable_tool(tool: &str) -> bool {
+pub(crate) fn retryable_tool(tool: &str) -> bool {
     matches!(
         tool,
         "read"

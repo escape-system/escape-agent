@@ -2,6 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use oc_jobs::{BoxFuture, Job, JobRunner, RunnerResult};
 use oc_tools::sandbox::build_sandboxed_shell_command;
@@ -12,6 +13,47 @@ use crate::job::JOB_DIR;
 use super::ProcessJobRunner;
 use super::process::{exit_code, kill_tree};
 use super::shell::select_shell;
+
+/// Aborts the job-output progress monitor when the job finishes.
+struct ProgressMonitor(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for ProgressMonitor {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Poll the captured job log and report real output growth as a heartbeat for
+/// the owning session. The runtime throttles heartbeats to <= 1/s per source.
+fn output_progress_monitor(
+    store: &std::sync::Arc<oc_store::Store>,
+    session: Option<String>,
+    path: PathBuf,
+) -> ProgressMonitor {
+    let Some(session) = session else {
+        return ProgressMonitor(None);
+    };
+    let store = std::sync::Arc::clone(store);
+    let task = tokio::spawn(async move {
+        let mut last_len = 0_u64;
+        let mut ticker = tokio::time::interval(Duration::from_millis(200));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let Ok(metadata) = tokio::fs::metadata(&path).await else {
+                continue;
+            };
+            let len = metadata.len();
+            if len > last_len {
+                last_len = len;
+                crate::runtime::liveness::note_progress_for_store(&store, &session, None, "job");
+            }
+        }
+    });
+    ProgressMonitor(Some(task))
+}
 
 impl JobRunner for ProcessJobRunner {
     #[allow(clippy::too_many_lines)] // Spawn, capture and cancellation stay unified.
@@ -114,6 +156,18 @@ impl JobRunner for ProcessJobRunner {
                 }
             };
             let pid = child.id().unwrap_or(0);
+            let _progress_monitor = self.store_handle().map_or_else(
+                || ProgressMonitor(None),
+                |store| {
+                    output_progress_monitor(
+                        &store,
+                        job.owner_session
+                            .clone()
+                            .or_else(|| job.notify_session_id.clone()),
+                        output_path.clone(),
+                    )
+                },
+            );
 
             let mut waited = None;
             if let Some(token) = self.token_table().get(&job.id) {

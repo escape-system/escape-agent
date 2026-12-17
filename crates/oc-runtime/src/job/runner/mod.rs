@@ -79,6 +79,13 @@ impl ProcessJobRunner {
             .unwrap_or_default()
     }
 
+    fn store_handle(&self) -> Option<Arc<Store>> {
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     async fn resolve_execution_policy(
         &self,
         owner_session: Option<&str>,

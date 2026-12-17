@@ -44,6 +44,7 @@ impl Runtime {
         call_id: String,
         metadata: Map<String, Value>,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, Some(&call_id), "tool");
         let mut updated = false;
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index)
             && let ToolState::Running { metadata: slot, .. } = &mut tool.state

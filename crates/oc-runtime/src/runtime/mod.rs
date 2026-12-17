@@ -9,16 +9,19 @@ use tokio::sync::Notify;
 
 mod accessors;
 mod actor;
+mod checkpoint;
 mod construct;
 mod events;
 mod guards;
 mod interrupt;
 mod lifecycle;
+pub(crate) mod liveness;
 pub(crate) mod reliability;
 mod state;
 mod traits;
 
 pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
+pub use checkpoint::CheckpointInfo;
 pub use reliability::{PendingRetryView, TreeRuntimeSnapshot};
 pub use traits::{
     EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
@@ -112,6 +115,10 @@ pub(crate) struct Inner {
     pub(crate) pending_permissions: Mutex<HashMap<String, usize>>,
     /// Last `observer.advised` enqueue time per session (`observer/advice.rs`).
     pub(crate) observer_advised: Mutex<HashMap<String, i64>>,
+    /// Heartbeat throttles, cached session links and repair-ladder bookkeeping.
+    pub(crate) liveness: Mutex<liveness::LivenessState>,
+    /// Test/self-diagnostic fault injection for checkpoint writes.
+    pub(crate) checkpoint_fail: AtomicBool,
     pub(crate) reliability: Mutex<reliability::ReliabilityState>,
     pub(crate) shutdown: CancelToken,
     pub(crate) idle: Notify,

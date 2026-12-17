@@ -225,6 +225,8 @@ pub(crate) async fn run_execution(
     if !begin_execution(runtime, session, &directory, inbox_id, handle).await? {
         return Ok(());
     }
+    runtime.prime_progress_links(session).await;
+    runtime.note_progress_from(session, None, "turn");
     runtime.mark_retry_attempt_executing(session);
     runtime
         .inner

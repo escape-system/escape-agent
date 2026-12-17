@@ -43,6 +43,13 @@ async fn repair_worker_interrupts_the_execution() {
     harness.enqueue("long answer").await;
     runtime.notify(&harness.session).await.expect("notify");
     harness.wait_for_event("session.text.delta").await;
+    // Destructive repairs require a prior non-destructive ladder attempt.
+    sender
+        .send(RepairCommand::Checkpoint {
+            session_id: harness.session.clone(),
+            reply: None,
+        })
+        .expect("send checkpoint");
     sender
         .send(RepairCommand::Interrupt {
             session_id: harness.session.clone(),
@@ -142,6 +149,13 @@ async fn cancel_tool_cancels_the_running_tool_without_interrupting_the_turn() {
         .await
         .expect("hang_probe started");
 
+    // Destructive repairs require a prior non-destructive ladder attempt.
+    sender
+        .send(RepairCommand::Checkpoint {
+            session_id: harness.session.clone(),
+            reply: None,
+        })
+        .expect("send checkpoint");
     sender
         .send(RepairCommand::CancelTool {
             tool_call_id: "call_hang".to_owned(),

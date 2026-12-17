@@ -29,12 +29,22 @@ impl Runtime {
         &self,
         session_id: &str,
     ) -> Result<RepairOutcome, RuntimeError> {
+        let keys = Self::ladder_keys(session_id, session_id, None, &[]);
+        let permit = match self
+            .destructive_guard("interrupt", session_id, session_id, None, &keys, true)
+            .await
+        {
+            Ok(permit) => permit,
+            Err(outcome) => return Ok(outcome),
+        };
         if self
             .interrupt_with_reason(session_id, InterruptReason::Superseded)
             .await?
         {
+            self.mark_destructive("interrupt", session_id, None, &keys);
             Ok(applied(format!(
-                "interrupted the execution in {session_id}"
+                "interrupted the execution in {session_id} (checkpoint {})",
+                permit.id.as_str()
             )))
         } else {
             Ok(refused(format!(
@@ -43,20 +53,61 @@ impl Runtime {
         }
     }
 
-    pub(super) fn apply_cancel_tool(&self, tool_call_id: &str) -> RepairOutcome {
-        let cancelled = self.cancel_tool_call(tool_call_id);
-        if cancelled == 0 {
+    pub(super) async fn apply_cancel_tool(
+        &self,
+        target: &str,
+    ) -> Result<RepairOutcome, RuntimeError> {
+        let preview = self.resolve_tool_cancel_target(target);
+        let preview_session = preview
+            .as_ref()
+            .map_or_else(|| target.to_owned(), |(_, session)| session.clone());
+        let preview_call = preview.as_ref().map(|(call, _)| call.clone());
+        let preview_keys =
+            Self::ladder_keys(target, &preview_session, preview_call.as_deref(), &[]);
+        if let Some(outcome) =
+            self.duplicate_destructive_guard("cancel_tool", target, &preview_keys)
+        {
+            return Ok(outcome);
+        }
+        let Some((call_id, session_id)) = preview else {
             tracing::debug!(
-                tool_call_id = %tool_call_id,
+                tool_call_id = %target,
                 "observer cancel_tool found no running tool call"
             );
-            refused(format!(
-                "cancel_tool found no running tool call {tool_call_id}"
-            ))
+            return Ok(refused(format!(
+                "cancel_tool found no running tool call {target}"
+            )));
+        };
+        let keys = Self::ladder_keys(target, &session_id, Some(&call_id), &[]);
+        let permit = match self
+            .destructive_guard(
+                "cancel_tool",
+                target,
+                &session_id,
+                Some(&call_id),
+                &keys,
+                true,
+            )
+            .await
+        {
+            Ok(permit) => permit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let cancelled = self.cancel_tool_call(target);
+        if cancelled == 0 {
+            tracing::debug!(
+                tool_call_id = %target,
+                "observer cancel_tool found no running tool call"
+            );
+            Ok(refused(format!(
+                "cancel_tool found no running tool call {target}"
+            )))
         } else {
-            applied(format!(
-                "cancelled {cancelled} tool call(s) of {tool_call_id}"
-            ))
+            self.mark_destructive("cancel_tool", &session_id, Some(&call_id), &keys);
+            Ok(applied(format!(
+                "cancelled {cancelled} tool call(s) of {target} (checkpoint {})",
+                permit.id.as_str()
+            )))
         }
     }
 
@@ -79,6 +130,12 @@ impl Runtime {
                 )));
             }
         }
+        let keys = Self::ladder_keys(session_id, session_id, None, &[]);
+        if let Some(outcome) =
+            self.duplicate_destructive_guard("restart_subagent", session_id, &keys)
+        {
+            return Ok(outcome);
+        }
         let Some(prompt) = self.session_text(session_id, "user", Order::Asc).await? else {
             tracing::warn!(
                 session = %session_id,
@@ -87,6 +144,20 @@ impl Runtime {
             return Ok(refused(format!(
                 "restart_subagent skipped: {session_id} has no user prompt to replay"
             )));
+        };
+        let permit = match self
+            .destructive_guard(
+                "restart_subagent",
+                session_id,
+                session_id,
+                None,
+                &keys,
+                true,
+            )
+            .await
+        {
+            Ok(permit) => permit,
+            Err(outcome) => return Ok(outcome),
         };
         let text = format!("{prompt}\n\n[observer restart] {note}");
         let root = self.session_root(session_id).await?;
@@ -114,7 +185,11 @@ impl Runtime {
             .wait_idle(session_id, std::time::Duration::from_secs(5))
             .await;
         if self.observer_synthetic(session_id, &text, &root).await? {
-            Ok(applied(format!("replayed the prompt of {session_id}")))
+            self.mark_destructive("restart_subagent", session_id, None, &keys);
+            Ok(applied(format!(
+                "replayed the prompt of {session_id} (checkpoint {})",
+                permit.id.as_str()
+            )))
         } else {
             Ok(refused(format!(
                 "restart_subagent skipped: an observer synthetic is already pending for {session_id}"
@@ -131,12 +206,29 @@ impl Runtime {
                 "compact_context skipped: a compaction is already queued for {session_id}"
             )));
         }
+        let keys = Self::ladder_keys(session_id, session_id, None, &[]);
+        let permit = match self
+            .destructive_guard(
+                "compact_context",
+                session_id,
+                session_id,
+                None,
+                &keys,
+                false,
+            )
+            .await
+        {
+            Ok(permit) => permit,
+            Err(outcome) => return Ok(outcome),
+        };
         self.observer_compaction(session_id, None).await?;
+        self.mark_destructive("compact_context", session_id, None, &keys);
         // The receipt covers what the runtime owns: the request is durable and
         // the actor is woken. Awaited completion would block this worker for a
         // whole model call, so the detail says "queued", not "compacted".
         Ok(applied(format!(
-            "queued a compaction for {session_id}; it runs at the next step boundary"
+            "queued a compaction for {session_id} after checkpoint {}; it runs at the next step boundary",
+            permit.id.as_str()
         )))
     }
 

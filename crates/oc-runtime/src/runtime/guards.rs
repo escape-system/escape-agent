@@ -48,6 +48,24 @@ impl Runtime {
         count
     }
 
+    /// Resolve the running non-`subagent` tool call a cancel would hit without
+    /// cancelling it: `(call_id, session_id)` chosen deterministically.
+    pub(crate) fn resolve_tool_cancel_target(&self, target: &str) -> Option<(String, String)> {
+        let mut matched: Vec<(String, String)> = self
+            .inner
+            .tool_cancels
+            .lock()
+            .expect("tool cancels")
+            .values()
+            .filter(|entry| {
+                entry.tool != "subagent" && (entry.call_id == target || entry.session_id == target)
+            })
+            .map(|entry| (entry.call_id.clone(), entry.session_id.clone()))
+            .collect();
+        matched.sort();
+        matched.into_iter().next()
+    }
+
     pub(crate) fn enter_permission_wait(&self, session_id: &str) -> PermissionWaitGuard {
         *self
             .inner

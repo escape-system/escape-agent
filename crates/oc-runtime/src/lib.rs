@@ -107,11 +107,11 @@ pub use prompt::{
     default_system_prompt, instruction_sources,
 };
 pub use runtime::{
-    EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
-    HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
-    ModelClient, PendingRetryView, PermissionAsk, PermissionDecision, PermissionHandler,
-    PostEditDiagnostics, Runtime, RuntimeConfig, RuntimeError, ScribeError, ScribeFuture,
-    ScribeModel, ToolProvider, TreeRuntimeSnapshot,
+    CheckpointInfo, EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken,
+    HarnessStreamEvent, HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest,
+    LlmClientAdapter, ModelClient, PendingRetryView, PermissionAsk, PermissionDecision,
+    PermissionHandler, PostEditDiagnostics, Runtime, RuntimeConfig, RuntimeError, ScribeError,
+    ScribeFuture, ScribeModel, ToolProvider, TreeRuntimeSnapshot,
 };
 pub use skill::SkillTools;
 pub use subagent::SubagentTools;

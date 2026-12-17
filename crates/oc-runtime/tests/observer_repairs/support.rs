@@ -8,7 +8,7 @@ use oc_config::{ConfigService, LoadOptions};
 use oc_llm::{Catalog, LlmClient, LlmError, LlmEvent, LlmRequest, LlmStream, SharedLlmClient};
 use oc_observer::{
     ObserverConfig, ObserverEngine, ObserverError, ObserverModel, ObserverNotice, ObserverNotifier,
-    RepairExecutor, RepairOutcome, SystemClock,
+    RepairExecutor, RepairOutcome,
 };
 use oc_runtime::{
     EventSink, PermissionAsk, PermissionDecision, PermissionHandler, RepairCommand, Runtime,
@@ -119,6 +119,15 @@ impl TestSink {
             .count()
     }
 
+    pub(crate) fn kinds(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .expect("events")
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect()
+    }
+
     pub(crate) fn data(&self, kind: &str) -> Vec<Value> {
         self.events
             .lock()
@@ -166,8 +175,11 @@ impl RepairExecutor for NeverExecutor {
 
 pub(crate) struct Harness {
     _root: TempDir,
+    pub(crate) work: std::path::PathBuf,
     pub(crate) store: Arc<Store>,
     pub(crate) sink: TestSink,
+    pub(crate) engine: Arc<ObserverEngine>,
+    pub(crate) config: RuntimeConfig,
     /// Direct command sender for the legacy tests; `None` when the harness owns
     /// the real [`oc_runtime::RepairChannel`] executor instead.
     sender: Option<UnboundedSender<RepairCommand>>,
@@ -188,7 +200,28 @@ impl Harness {
         model: Arc<dyn oc_runtime::ModelClient>,
     ) -> Self {
         let (sender, repairs) = tokio::sync::mpsc::unbounded_channel();
-        let harness = Self::build(config_content, model, repairs).await;
+        let harness = Self::build(
+            config_content,
+            model,
+            repairs,
+            Arc::new(oc_observer::SystemClock),
+        )
+        .await;
+        Self {
+            sender: Some(sender),
+            executor: None,
+            ..harness
+        }
+    }
+
+    /// A harness with a caller-supplied observer clock (deterministic liveness tests).
+    pub(crate) async fn with_clock_model(
+        config_content: Value,
+        model: Arc<dyn oc_runtime::ModelClient>,
+        clock: Arc<dyn oc_observer::Clock>,
+    ) -> Self {
+        let (sender, repairs) = tokio::sync::mpsc::unbounded_channel();
+        let harness = Self::build(config_content, model, repairs, clock).await;
         Self {
             sender: Some(sender),
             executor: None,
@@ -202,12 +235,18 @@ impl Harness {
         Self::with_receipts_model(config_content, Arc::new(EmptyModel)).await
     }
 
-    async fn with_receipts_model(
+    pub(crate) async fn with_receipts_model(
         config_content: Value,
         model: Arc<dyn oc_runtime::ModelClient>,
     ) -> Self {
         let (executor, repairs) = oc_runtime::RepairChannel::new();
-        let harness = Self::build(config_content, model, repairs).await;
+        let harness = Self::build(
+            config_content,
+            model,
+            repairs,
+            Arc::new(oc_observer::SystemClock),
+        )
+        .await;
         Self {
             sender: None,
             executor: Some(executor),
@@ -219,6 +258,7 @@ impl Harness {
         config_content: Value,
         model: Arc<dyn oc_runtime::ModelClient>,
         repairs: UnboundedReceiver<RepairCommand>,
+        clock: Arc<dyn oc_observer::Clock>,
     ) -> Self {
         let root = tempfile::tempdir().expect("temp dir");
         let work = root.path().join("work");
@@ -262,16 +302,16 @@ impl Harness {
                 tick_ms: 10_000,
                 ..ObserverConfig::default()
             },
-            Arc::new(SystemClock),
+            clock,
             Arc::new(NoopObserver),
             Arc::new(NeverExecutor),
             Arc::new(NoopNotifier),
         ));
         let goals: Arc<dyn oc_observer::GoalStore> =
             Arc::new(StoreGoalStore::new(Arc::clone(&store)));
-        let runtime = Runtime::new_with_model_client(config, model).with_observer(
+        let runtime = Runtime::new_with_model_client(config.clone(), model).with_observer(
             oc_runtime::ObserverBinding {
-                engine,
+                engine: Arc::clone(&engine),
                 goals,
                 repairs,
             },
@@ -279,8 +319,11 @@ impl Harness {
         runtime.start().await.expect("start");
         Self {
             _root: root,
+            work: work.clone(),
             store,
             sink,
+            engine,
+            config,
             sender: None,
             executor: None,
             runtime,

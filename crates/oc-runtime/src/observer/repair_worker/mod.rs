@@ -2,9 +2,13 @@
 //! application.
 
 mod actions;
+mod destructive;
 mod dispatch;
+mod ladder;
 mod model_switch;
 mod notify;
+mod requeue;
+mod targets;
 
 use oc_observer::RepairOutcome;
 

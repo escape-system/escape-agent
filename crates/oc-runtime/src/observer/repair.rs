@@ -49,6 +49,40 @@ pub enum RepairCommand {
         /// Receipt channel; set by the executor when a caller waits.
         reply: Option<RepairReply>,
     },
+    /// Ladder step 1: durable observer note to the target session/parent.
+    Notify {
+        /// Target session id or tool-call id.
+        session_id: String,
+        /// Note text.
+        text: String,
+        /// Receipt channel; set by the executor when a caller waits.
+        reply: Option<RepairReply>,
+    },
+    /// Ladder step 2: inject guidance at the next step boundary.
+    Steer {
+        /// Target session id or tool-call id.
+        session_id: String,
+        /// Guidance text.
+        text: String,
+        /// Receipt channel; set by the executor when a caller waits.
+        reply: Option<RepairReply>,
+    },
+    /// Ladder step 3: idempotent requeue of a job or tool call.
+    Requeue {
+        /// Target job id, tool-call id or session id.
+        target: String,
+        /// Observer reason/note.
+        note: String,
+        /// Receipt channel; set by the executor when a caller waits.
+        reply: Option<RepairReply>,
+    },
+    /// Ladder step 4: write a durable checkpoint (`observer.repair`).
+    Checkpoint {
+        /// Target session id or tool-call id.
+        session_id: String,
+        /// Receipt channel; set by the executor when a caller waits.
+        reply: Option<RepairReply>,
+    },
     /// Force compaction on a session.
     Compact {
         /// Target session.
@@ -96,6 +130,10 @@ impl RepairCommand {
             Self::Interrupt { reply, .. }
             | Self::CancelTool { reply, .. }
             | Self::RestartSubagent { reply, .. }
+            | Self::Notify { reply, .. }
+            | Self::Steer { reply, .. }
+            | Self::Requeue { reply, .. }
+            | Self::Checkpoint { reply, .. }
             | Self::Compact { reply, .. }
             | Self::SwitchModel { reply, .. }
             | Self::Repost { reply, .. }
@@ -177,9 +215,8 @@ impl RepairExecutor for ChannelExecutor {
 
 /// Translate a validated repair verdict into a runtime command.
 ///
-/// `retry_tool` has no runtime command yet, so it is reported as an explicit
-/// executor error (the engine then publishes the failure and returns the
-/// reservation). An absent `switch_model` model, `repost` text or
+/// `retry_tool` (legacy) and `requeue` both map to the idempotent requeue
+/// command. An absent `switch_model` model, `repost` text or
 /// `request_budget_extension` step count is left empty/`None`; the runtime
 /// resolves those defaults when it applies the command.
 fn command_from_verdict(
@@ -199,10 +236,35 @@ fn command_from_verdict(
         .kind
         .ok_or_else(|| ObserverError::Executor("repair verdict has no kind".to_owned()))?;
     let args = repair.args.as_object();
+    let text = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| {
+                args.and_then(|args| args.get(*key))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| verdict.reason.clone())
+    };
     match kind {
-        RepairKind::RetryTool => Err(ObserverError::Executor(
-            "retry_tool is not wired into the runtime yet".to_owned(),
-        )),
+        RepairKind::Notify => Ok(RepairCommand::Notify {
+            session_id: target,
+            text: text(&["message", "text", "note"]),
+            reply: None,
+        }),
+        RepairKind::Steer => Ok(RepairCommand::Steer {
+            session_id: target,
+            text: text(&["text", "message", "guidance", "note"]),
+            reply: None,
+        }),
+        RepairKind::Requeue | RepairKind::RetryTool => Ok(RepairCommand::Requeue {
+            target,
+            note: text(&["note", "message", "text"]),
+            reply: None,
+        }),
+        RepairKind::Checkpoint => Ok(RepairCommand::Checkpoint {
+            session_id: target,
+            reply: None,
+        }),
         RepairKind::CancelTool => Ok(RepairCommand::CancelTool {
             tool_call_id: target,
             reply: None,
@@ -354,6 +416,42 @@ mod tests {
                 RepairCommand::RequestBudgetExtension { steps: Some(5), .. }
             ),
             "unexpected command: {command:?}"
+        );
+    }
+
+    #[test]
+    fn ladder_kinds_map_to_runtime_commands() {
+        let notify =
+            command_from_verdict(&verdict(RepairKind::Notify, json!({"message": "hold on"})))
+                .expect("notify command");
+        assert!(
+            matches!(&notify, RepairCommand::Notify { text, .. } if text == "hold on"),
+            "unexpected command: {notify:?}"
+        );
+        let steer = command_from_verdict(&verdict(
+            RepairKind::Steer,
+            json!({"text": "try a narrower command"}),
+        ))
+        .expect("steer command");
+        assert!(
+            matches!(&steer, RepairCommand::Steer { text, .. } if text == "try a narrower command"),
+            "unexpected command: {steer:?}"
+        );
+        for kind in [RepairKind::Requeue, RepairKind::RetryTool] {
+            let command = command_from_verdict(&verdict(kind, json!({"note": "again"})))
+                .expect("requeue command");
+            assert!(
+                matches!(&command, RepairCommand::Requeue { target, note, .. }
+                    if target == "ses_target" && note == "again"),
+                "unexpected command for {kind:?}: {command:?}"
+            );
+        }
+        let checkpoint = command_from_verdict(&verdict(RepairKind::Checkpoint, json!({})))
+            .expect("checkpoint command");
+        assert!(
+            matches!(&checkpoint, RepairCommand::Checkpoint { session_id, .. }
+                if session_id == "ses_target"),
+            "unexpected command: {checkpoint:?}"
         );
     }
 

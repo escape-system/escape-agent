@@ -33,6 +33,8 @@ use outcome::tool_content;
 
 #[derive(Clone)]
 struct ToolProgressSender {
+    runtime: Runtime,
+    session: String,
     index: usize,
     call_id: String,
     tx: mpsc::UnboundedSender<(usize, String, Map<String, Value>)>,
@@ -45,6 +47,9 @@ tokio::task_local! {
 /// Emit intermediate metadata for the currently executing tool call in this task.
 pub(crate) fn report_tool_progress(metadata: Map<String, Value>) {
     let _ = TOOL_PROGRESS.try_with(|sender| {
+        sender
+            .runtime
+            .note_progress_from(&sender.session, Some(&sender.call_id), "tool");
         let _ = sender
             .tx
             .send((sender.index, sender.call_id.clone(), metadata));
@@ -260,6 +265,8 @@ fn spawn_tool_into_set(
         open: Arc::clone(open),
     };
     let sender = ToolProgressSender {
+        runtime: runtime.clone(),
+        session: turn.info.id.as_ref().to_owned(),
         index,
         call_id: call.id.clone(),
         tx: progress_tx.clone(),

@@ -132,6 +132,11 @@ async fn restart_subagent_replays_the_child_prompt_with_the_note() {
     let child = create_child(&harness, ROOT, "ses_observer_child", ".").await;
     append_user(&harness, &child, "msg_child_prompt", "please fix the build").await;
 
+    // Destructive repairs require a prior non-destructive ladder attempt.
+    harness.send(RepairCommand::Checkpoint {
+        session_id: child.clone(),
+        reply: None,
+    });
     harness.send(RepairCommand::RestartSubagent {
         session_id: child.clone(),
         note: "the child stalled".to_owned(),
