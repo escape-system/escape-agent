@@ -11,8 +11,14 @@ mod inbox_steer;
 mod projections;
 #[path = "store/session_lifecycle.rs"]
 mod session_lifecycle;
-#[path = "store/verification_ledger.rs"]
-mod verification_ledger;
+#[path = "store/verification_ledger_checkpoint_mutation.rs"]
+mod verification_ledger_checkpoint_mutation;
+#[path = "store/verification_ledger_migrations.rs"]
+mod verification_ledger_migrations;
+#[path = "store/verification_ledger_projection.rs"]
+mod verification_ledger_projection;
+#[path = "store/verification_ledger_support.rs"]
+mod verification_ledger_support;
 
 use oc_store::{NewMessage, NewSession, Store};
 use serde_json::{Value, json};
