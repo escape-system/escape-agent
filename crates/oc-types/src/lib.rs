@@ -10,8 +10,10 @@
 //! and `packages/schema/src/*` exactly; see `docs/17-interfaces.md`.
 
 pub mod agent;
+pub mod audit;
 pub mod capability;
 pub mod config;
+pub mod deploy;
 pub mod error;
 pub mod event;
 pub mod file;
@@ -30,8 +32,17 @@ pub mod verification;
 pub mod wait;
 
 pub use agent::{AgentInfo, AgentMode, ProviderRequest};
+pub use audit::{
+    AuditSeverity, AuditThresholds, AuditWarning, BackgroundAudit, ContextAudit,
+    DEFAULT_AUDIT_JOB_LOCK_WAIT_MS, DEFAULT_AUDIT_POLICY_DENIAL_PATTERN,
+    DEFAULT_AUDIT_VERIFY_NUDGE_LOOP, JobAudit, LockWaitAudit, LongestWaitAudit, ObserverAudit,
+    ObserverRepairsAudit, PolicyAudit, PolicyRecentAudit, ResourceAudit, SessionAuditReport,
+    SessionTokensAudit, StepsAudit, TokensAudit, UnverifiedAudit, UsageAudit,
+    VerificationRecentAudit, VerifyAudit,
+};
 pub use capability::{CapabilityAction, CapabilityGrant, CapabilityProfile};
 pub use config::{ConfigDirectory, ConfigDocument, ConfigEntry, ConfigPatch};
+pub use deploy::DeployPhase;
 pub use error::ApiError;
 pub use event::{Durable, EventEnvelope};
 pub use file::{FileDiff, FileEntry, FileKind, FileStatus};
@@ -55,13 +66,14 @@ pub use message::{
 };
 pub use mission::{MissionStatus, PlanNodeStatus};
 pub use payload::{
-    CheckpointCreated, CompactionCommandArgs, CompactionLevel, CompactionTrigger, EventPayload,
-    InterruptReason, MissionBudgetUpdated, MissionCapabilityDelegated, MissionCapabilityUpdated,
-    MissionConstraintsUpdated, MissionCreated, MissionGoalUpdated, MissionStatusChanged,
-    MutationRecorded, PlanNodeStatusChanged, PlanNodeUpserted, PolicyDenied, STEP_LIMIT_PREFIX,
-    SessionAgentSelected, SessionArchived, SessionCompactionDelta, SessionCompactionEnded,
-    SessionCompactionFailed, SessionCompactionStarted, SessionCompactionSuggested, SessionCreated,
-    SessionDeleted, SessionExecutionFailed, SessionExecutionInterrupted, SessionExecutionStarted,
+    CheckpointCreated, CompactionCommandArgs, CompactionLevel, CompactionTrigger,
+    DeployPhasePayload, EventPayload, InterruptReason, MissionBudgetUpdated,
+    MissionCapabilityDelegated, MissionCapabilityUpdated, MissionConstraintsUpdated,
+    MissionCreated, MissionGoalUpdated, MissionStatusChanged, MutationRecorded,
+    PlanNodeStatusChanged, PlanNodeUpserted, PolicyDenied, STEP_LIMIT_PREFIX, SessionAgentSelected,
+    SessionArchived, SessionCompactionDelta, SessionCompactionEnded, SessionCompactionFailed,
+    SessionCompactionStarted, SessionCompactionSuggested, SessionCreated, SessionDeleted,
+    SessionExecutionFailed, SessionExecutionInterrupted, SessionExecutionStarted,
     SessionExecutionStepLimit, SessionExecutionSucceeded, SessionIdle, SessionInboxCancelled,
     SessionInboxDelivered, SessionInboxDeliveryChanged, SessionInboxEnqueued,
     SessionMetadataUpdated, SessionModelFallback, SessionModelSelected, SessionMoved,

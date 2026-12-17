@@ -1,28 +1,25 @@
-//! Workspace manifest verification recipes
+//! Workspace manifest discovery, validation and verification recipes
 //! (`docs/34-mission-runtime.md` §5.3.1, §6.1).
 //!
-//! Loads `.escape-agent/workspace.json` (JSONC) discovered from a project or
-//! repository root and converts its `repos[].verification` and top-level
-//! `verification` arrays into [`VerificationRecipe`] values. Repo roots are
-//! resolved relative to the workspace root that owns `.escape-agent/` (or kept
-//! absolute). An absent manifest yields an empty default; malformed documents,
-//! duplicate ids, and empty recipe commands are validation errors.
+//! [`load_workspace_manifest`] parses and strictly validates the full P2
+//! `.escape-agent/workspace.json`; [`load_workspace_recipes`] preserves the P1
+//! recipe-only lenient view. Both use JSONC parsing and ancestor discovery.
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use oc_types::VerificationRecipe;
-use serde::Deserialize;
 
 use crate::parse_jsonc;
+use crate::workspace_manifest::{RawManifest, ServiceHealth, WorkspaceManifest, build_manifest};
 
-/// Error returned by [`load_workspace_recipes`].
+/// Error returned by the workspace manifest loaders.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
     /// The manifest exists but could not be read.
     #[error("failed to read workspace manifest: {0}")]
     Io(#[from] std::io::Error),
-    /// The manifest is not valid JSONC or violates the recipe schema.
+    /// The manifest is not valid JSONC or violates the manifest schema.
     #[error("invalid workspace manifest: {0}")]
     Validation(String),
 }
@@ -52,10 +49,7 @@ pub struct WorkspaceRecipes {
 }
 
 impl WorkspaceRecipes {
-    /// Returns the recipes applicable to `repo_root`.
-    ///
-    /// A repository entry matching `repo_root` wins when it declares recipes;
-    /// otherwise top-level `verification` recipes apply when present.
+    /// Recipes applicable to `repo_root`; repo recipes win when non-empty.
     #[must_use]
     pub fn recipes_for_repo_root(&self, repo_root: &Path) -> &[VerificationRecipe] {
         let normalized = normalize_path(repo_root);
@@ -67,7 +61,7 @@ impl WorkspaceRecipes {
         &self.verification
     }
 
-    /// Returns the recipes for a configured repository id.
+    /// Recipes for a configured repository id.
     #[must_use]
     pub fn recipes_for_repo_id(&self, id: &str) -> Option<&[VerificationRecipe]> {
         self.repos
@@ -76,49 +70,17 @@ impl WorkspaceRecipes {
             .map(|repo| repo.verification.as_slice())
     }
 
-    /// Returns `true` when the manifest is absent or declares no recipes/repos.
+    /// `true` when absent or declaring no repos/recipes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.repos.is_empty() && self.verification.is_empty()
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawManifest {
-    #[serde(default)]
-    version: Option<u32>,
-    #[serde(default)]
-    repos: Vec<RawRepo>,
-    #[serde(default)]
-    verification: Vec<VerificationRecipe>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawRepo {
-    #[serde(default)]
-    id: String,
-    #[serde(default = "default_root")]
-    root: String,
-    #[serde(default)]
-    verification: Vec<VerificationRecipe>,
-}
-
-fn default_root() -> String {
-    ".".to_owned()
-}
-
-/// Discovers and loads `.escape-agent/workspace.json` from `start` or its
-/// nearest ancestor and returns its verification recipes.
-///
-/// When no manifest exists the returned value is an empty default. Validation
-/// rejects an unsupported `version` (when present, must be `1`), duplicate repo
-/// or recipe ids, and recipes with empty ids/commands.
-pub fn load_workspace_recipes(start: impl AsRef<Path>) -> Result<WorkspaceRecipes, WorkspaceError> {
-    let start = normalize_path(start.as_ref());
+fn read_raw(start: &Path) -> Result<Option<(PathBuf, PathBuf, RawManifest)>, WorkspaceError> {
+    let start = normalize_path(start);
     let Some((workspace_root, manifest_path)) = find_manifest(&start) else {
-        return Ok(WorkspaceRecipes::default());
+        return Ok(None);
     };
     let text = std::fs::read_to_string(&manifest_path)?;
     let value = parse_jsonc(&text).map_err(|message| {
@@ -127,80 +89,70 @@ pub fn load_workspace_recipes(start: impl AsRef<Path>) -> Result<WorkspaceRecipe
     let raw: RawManifest = serde_json::from_value(value).map_err(|error| {
         WorkspaceError::Validation(format!("{}: {error}", manifest_path.display()))
     })?;
-    if let Some(version) = raw.version
+    Ok(Some((workspace_root, manifest_path, raw)))
+}
+
+fn check_version(version: Option<u32>) -> Result<(), WorkspaceError> {
+    if let Some(version) = version
         && version != 1
     {
         return Err(WorkspaceError::Validation(format!(
             "unsupported workspace manifest version {version}; expected 1"
         )));
     }
-    let top_level = validate_recipes(raw.verification, "top-level verification")?;
-    let mut repos = Vec::with_capacity(raw.repos.len());
-    let mut seen_repo_ids = HashSet::new();
-    for raw_repo in raw.repos {
-        let id = raw_repo.id.trim();
-        if id.is_empty() {
-            return Err(WorkspaceError::Validation(
-                "repository entry requires a non-empty id".to_owned(),
-            ));
-        }
-        if !seen_repo_ids.insert(id.to_owned()) {
-            return Err(WorkspaceError::Validation(format!(
-                "duplicate repository id `{id}`"
-            )));
-        }
-        let raw_root = raw_repo.root.trim();
-        if raw_root.is_empty() {
-            return Err(WorkspaceError::Validation(format!(
-                "repository `{id}` has an empty root"
-            )));
-        }
-        let root = resolve_root(&workspace_root, raw_root);
-        let verification = validate_recipes(
-            raw_repo.verification,
-            &format!("repository `{id}` verification"),
-        )?;
-        repos.push(WorkspaceRepoRecipes {
-            id: id.to_owned(),
-            root,
-            verification,
-        });
-    }
+    Ok(())
+}
+
+/// Discovers and loads `.escape-agent/workspace.json` verification recipes
+/// (P1 compatibility view; lenient about P2-only manifest fields).
+pub fn load_workspace_recipes(start: impl AsRef<Path>) -> Result<WorkspaceRecipes, WorkspaceError> {
+    let start = normalize_path(start.as_ref());
+    let Some((workspace_root, manifest_path, raw)) = read_raw(&start)? else {
+        return Ok(WorkspaceRecipes::default());
+    };
+    check_version(raw.version)?;
+    let manifest = build_manifest(workspace_root, manifest_path, raw, false)?;
     Ok(WorkspaceRecipes {
-        manifest_path: Some(manifest_path),
-        root: Some(workspace_root),
-        repos,
-        verification: top_level,
+        manifest_path: manifest.manifest_path,
+        root: Some(manifest.root),
+        repos: manifest
+            .repos
+            .into_iter()
+            .map(|repo| WorkspaceRepoRecipes {
+                id: repo.id,
+                root: repo.root,
+                verification: repo.verification,
+            })
+            .collect(),
+        verification: manifest.verification,
     })
 }
 
-fn find_manifest(start: &Path) -> Option<(PathBuf, PathBuf)> {
-    let mut directory = if start.is_file() {
-        start.parent()?.to_path_buf()
-    } else {
-        start.to_path_buf()
+/// Discovers and loads the full `.escape-agent/workspace.json` manifest.
+///
+/// Absent manifests yield an empty default with `root` set to normalized
+/// `start`. Strict validation rejects unsupported versions, duplicate ids,
+/// dangling references, escaping paths, invalid globs and invalid health/hooks.
+pub fn load_workspace_manifest(
+    start: impl AsRef<Path>,
+) -> Result<WorkspaceManifest, WorkspaceError> {
+    let start = normalize_path(start.as_ref());
+    let Some((root, manifest_path, raw)) = read_raw(&start)? else {
+        let root = if start.is_file() {
+            start.parent().map_or(start.clone(), normalize_path)
+        } else {
+            start
+        };
+        return Ok(WorkspaceManifest {
+            root,
+            ..WorkspaceManifest::default()
+        });
     };
-    loop {
-        let manifest = directory.join(".escape-agent").join("workspace.json");
-        if manifest.is_file() {
-            return Some((directory, manifest));
-        }
-        if !directory.pop() {
-            return None;
-        }
-    }
+    check_version(raw.version)?;
+    build_manifest(root, manifest_path, raw, true)
 }
 
-fn resolve_root(workspace_root: &Path, raw: &str) -> PathBuf {
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        normalize_path(path)
-    } else {
-        normalize_path(&workspace_root.join(path))
-    }
-}
-
-fn validate_recipes(
+pub(crate) fn validate_recipes(
     recipes: Vec<VerificationRecipe>,
     context: &str,
 ) -> Result<Vec<VerificationRecipe>, WorkspaceError> {
@@ -226,7 +178,185 @@ fn validate_recipes(
     Ok(recipes)
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn check_recipe_services(
+    recipe: &VerificationRecipe,
+    service_ids: &HashSet<String>,
+    context: &str,
+) -> Result<(), WorkspaceError> {
+    if let Some(services) = &recipe.services {
+        for service_id in services {
+            if !service_ids.contains(service_id.as_str()) {
+                return Err(WorkspaceError::Validation(format!(
+                    "{context} recipe `{}` references unknown service `{service_id}`",
+                    recipe.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_health(health: &ServiceHealth, context: &str) -> Result<(), WorkspaceError> {
+    let command = health.command.as_deref();
+    let url = health.url.as_deref();
+    if command.is_some_and(|value| value.trim().is_empty()) {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: health.command must not be empty"
+        )));
+    }
+    if url.is_some_and(|value| value.trim().is_empty()) {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: health.url must not be empty"
+        )));
+    }
+    if command.is_none() && url.is_none() {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: health requires a non-empty command or url"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_hook(
+    value: Option<&str>,
+    name: &str,
+    context: &str,
+) -> Result<(), WorkspaceError> {
+    if value.is_some_and(|command| command.trim().is_empty()) {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: {name} hook must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_globs(
+    globs: Vec<String>,
+    context: &str,
+) -> Result<Vec<String>, WorkspaceError> {
+    for glob in &globs {
+        validate_glob(glob, context)?;
+    }
+    Ok(globs)
+}
+
+fn validate_glob(glob: &str, context: &str) -> Result<(), WorkspaceError> {
+    if glob.trim().is_empty() {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: glob must not be empty"
+        )));
+    }
+    if glob.contains('\0') {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: glob `{glob}` contains NUL"
+        )));
+    }
+    if glob.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: glob `{glob}` must not contain a `..` segment"
+        )));
+    }
+    let mut bracket = false;
+    let mut escaped = false;
+    for ch in glob.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' if !bracket => bracket = true,
+            '[' => {
+                return Err(WorkspaceError::Validation(format!(
+                    "{context}: glob `{glob}` has a nested `[`"
+                )));
+            }
+            ']' if bracket => bracket = false,
+            ']' => {
+                return Err(WorkspaceError::Validation(format!(
+                    "{context}: glob `{glob}` has an unmatched `]`"
+                )));
+            }
+            _ => {}
+        }
+    }
+    if bracket {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: glob `{glob}` has an unclosed `[`"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_within_root(
+    root: &Path,
+    raw: &str,
+    context: &str,
+) -> Result<PathBuf, WorkspaceError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: path must not be empty"
+        )));
+    }
+    let path = Path::new(raw);
+    let resolved = if path.is_absolute() {
+        normalize_path(path)
+    } else {
+        normalize_path(&root.join(path))
+    };
+    if !resolved.starts_with(root) {
+        return Err(WorkspaceError::Validation(format!(
+            "{context}: path `{raw}` escapes workspace root `{}`",
+            root.display()
+        )));
+    }
+    if let Ok(canonical_root) = std::fs::canonicalize(root) {
+        let mut probe = resolved.as_path();
+        loop {
+            if let Ok(canonical) = std::fs::canonicalize(probe) {
+                if !canonical.starts_with(&canonical_root) {
+                    return Err(WorkspaceError::Validation(format!(
+                        "{context}: path `{raw}` resolves outside workspace root `{}`",
+                        root.display()
+                    )));
+                }
+                break;
+            }
+            let Some(parent) = probe.parent() else { break };
+            probe = parent;
+        }
+    }
+    Ok(resolved)
+}
+
+fn find_manifest(start: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut directory = if start.is_file() {
+        start.parent()?.to_path_buf()
+    } else {
+        start.to_path_buf()
+    };
+    loop {
+        let manifest = directory.join(".escape-agent").join("workspace.json");
+        if manifest.is_file() {
+            return Some((directory, manifest));
+        }
+        if !directory.pop() {
+            return None;
+        }
+    }
+}
+
+pub(crate) fn resolve_root(workspace_root: &Path, raw: &str) -> PathBuf {
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        normalize_path(path)
+    } else {
+        normalize_path(&workspace_root.join(path))
+    }
+}
+
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {

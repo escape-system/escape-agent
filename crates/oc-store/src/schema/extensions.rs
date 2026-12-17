@@ -313,3 +313,33 @@ CREATE TABLE mission_delivery (
 );
 CREATE INDEX mission_delivery_mission ON mission_delivery(mission_id, created);
 ";
+
+/// P2 safe deploy runs plus audit support indexes
+/// (`docs/34-mission-runtime.md` §6.3, §7.4).
+///
+/// The design index columns `job(lane, queued_ms, started_ms)` and
+/// `event(aggregate_id, kind, created)` do not exist in the shipped schema:
+/// `job` stores `queued` as epoch ms while started time lives in `payload_json`,
+/// and `event` names its kind column `type` (stored as `<kind>.<version>`).
+/// The indexes below use the real columns and cover the same access paths;
+/// docs reconcile to these exact definitions.
+pub(super) const DEPLOY_AUDIT: &str = r"
+CREATE TABLE deploy_run (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL,
+  repo_id TEXT NOT NULL,
+  artifact_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  artifact_digest TEXT NOT NULL,
+  previous_target_path TEXT,
+  rollback_path TEXT,
+  phase TEXT NOT NULL,
+  error TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX deploy_run_service_created ON deploy_run(service_id, created);
+CREATE INDEX deploy_run_phase ON deploy_run(phase);
+CREATE INDEX IF NOT EXISTS job_audit_lane_queued ON job(lane, queued);
+CREATE INDEX IF NOT EXISTS event_session_kind_created ON event(aggregate_id, type, created);
+";

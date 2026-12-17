@@ -28,6 +28,7 @@ mod service;
 mod skills;
 mod substitute;
 mod workspace;
+mod workspace_manifest;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,7 +52,12 @@ pub use markdown::{Parsed as MarkdownDocument, parse as parse_markdown};
 pub use permissions::{Effect, PermissionRule, evaluate_rules, wildcard_match};
 pub use skills::{SkillInfo, SkillSource};
 pub use workspace::{
-    WorkspaceError, WorkspaceRecipes, WorkspaceRepoRecipes, load_workspace_recipes,
+    WorkspaceError, WorkspaceRecipes, WorkspaceRepoRecipes, load_workspace_manifest,
+    load_workspace_recipes,
+};
+pub use workspace_manifest::{
+    DEFAULT_HEALTH_RETRIES, DEFAULT_HEALTH_TIMEOUT_MS, ServiceHealth, ServiceHooks,
+    WorkspaceBudgets, WorkspaceManifest, WorkspaceRepo, WorkspaceService,
 };
 
 use agents::AgentState;

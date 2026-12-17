@@ -76,6 +76,7 @@ pub fn parse_step_limit(reason: &str) -> Option<u64> {
 
 mod checkpoint;
 mod compaction;
+mod deploy;
 mod lifecycle;
 mod message;
 mod meta;
@@ -96,6 +97,7 @@ pub use compaction::{
     SessionCompactionSuggested, SessionInboxCancelled, SessionInboxDelivered,
     SessionInboxDeliveryChanged, SessionInboxEnqueued,
 };
+pub use deploy::DeployPhasePayload;
 pub use lifecycle::{
     InterruptReason, SessionArchived, SessionCreated, SessionDeleted, SessionExecutionFailed,
     SessionExecutionInterrupted, SessionExecutionStarted, SessionExecutionStepLimit,

@@ -3,6 +3,10 @@
 
 #![allow(clippy::too_many_lines)] // scenario tests read top-to-bottom on purpose
 
+#[path = "store/deploy_run.rs"]
+mod deploy_run;
+#[path = "store/deploy_run_migrations.rs"]
+mod deploy_run_migrations;
 #[path = "store/inbox_events.rs"]
 mod inbox_events;
 #[path = "store/inbox_steer.rs"]

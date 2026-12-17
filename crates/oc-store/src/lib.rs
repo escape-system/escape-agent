@@ -46,6 +46,7 @@ mod boxes;
 mod credentials;
 mod cursor;
 mod db;
+mod deploy;
 mod error;
 mod event;
 mod form;
@@ -76,6 +77,7 @@ pub use boxes::{
 pub use credentials::{CredentialPatch, CredentialRow, NewCredential};
 pub use cursor::{Cursor, Order};
 pub use db::Store;
+pub use deploy::{DeployPhaseUpdate, DeployRunRow};
 pub use error::StoreError;
 pub use event::{NewEvent, StoredEvent};
 pub use form::NewForm;
