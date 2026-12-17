@@ -9,6 +9,7 @@
 //! Handlers live in `bodies` (wire bodies), `crud`, `select`, `run`,
 //! `prompt`, `wait` and `events`; every name is re-exported here.
 
+mod audit;
 mod bodies;
 mod crud;
 mod events;
@@ -20,6 +21,7 @@ mod select;
 mod wait;
 mod waits;
 
+pub use audit::audit;
 pub use bodies::{
     AgentBody, CommandBody, CompactBody, CreateBody, CreateLocation, InterruptParams, ListParams,
     ModelBody, MoveBody, PatchBody, PromptBody, SyntheticBody, WaitParams,

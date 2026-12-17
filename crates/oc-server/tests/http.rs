@@ -2,6 +2,10 @@
 
 #[path = "http/agents.rs"]
 mod agents;
+#[path = "http/audit_errors.rs"]
+mod audit_errors;
+#[path = "http/audit_routes.rs"]
+mod audit_routes;
 #[path = "http/auth.rs"]
 mod auth;
 #[path = "http/deploy_404.rs"]

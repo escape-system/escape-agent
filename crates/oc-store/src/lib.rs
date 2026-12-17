@@ -42,6 +42,7 @@
 //! [`Store::open`] shows the file-backed variant.
 
 mod agentic;
+mod audit;
 mod boxes;
 mod credentials;
 mod cursor;
@@ -70,6 +71,7 @@ mod verification;
 mod worktrees;
 
 pub use agentic::{GoalPatch, NewGoal, NewObservation, NewRepair, SessionNodeRow};
+pub use audit::{PolicyAuditData, PolicyPatternCount};
 pub use boxes::{
     BOX_KINDS, BOX_SCOPES, BoxMetaPatch, BoxPage, BoxQuery, BoxSearchQuery, EditBox, MAX_BOX_CHARS,
     MAX_BOX_KEY_CHARS, NewBox, WriteBox,

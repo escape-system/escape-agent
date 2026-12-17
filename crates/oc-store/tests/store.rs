@@ -3,6 +3,12 @@
 
 #![allow(clippy::too_many_lines)] // scenario tests read top-to-bottom on purpose
 
+#[path = "store/audit_jobs.rs"]
+mod audit_jobs;
+#[path = "store/audit_queries.rs"]
+mod audit_queries;
+#[path = "store/audit_verify_usage.rs"]
+mod audit_verify_usage;
 #[path = "store/deploy_run.rs"]
 mod deploy_run;
 #[path = "store/deploy_run_migrations.rs"]
