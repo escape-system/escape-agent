@@ -125,14 +125,21 @@ async fn duplicate_enqueue_is_idempotent_and_per_recipe_keys_coalesce() {
     let first = recipe("verify-unit", "echo verify");
     let second = recipe("verify-lint", "echo lint");
 
-    let (one, duplicate) = tokio::join!(
+    let (first_outcome, second_outcome) = tokio::join!(
         runtime.enqueue_verification_recipe(&harness.session, &harness.work, &first, &hash),
         runtime.enqueue_verification_recipe(&harness.session, &harness.work, &first, &hash),
     );
-    let one = one.expect("first enqueue").expect("one enqueued");
+    let outcomes = [
+        first_outcome.expect("first enqueue"),
+        second_outcome.expect("second enqueue"),
+    ];
+    let mut queued = outcomes.into_iter().flatten();
+    let one = queued
+        .next()
+        .expect("one of the concurrent enqueues claims the key");
     assert!(
-        duplicate.expect("duplicate enqueue").is_none(),
-        "duplicate key is claimed once"
+        queued.next().is_none(),
+        "duplicate key is claimed exactly once"
     );
     assert!(
         runtime
