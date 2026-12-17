@@ -177,7 +177,14 @@ impl Runtime {
         let mut tool_names = Vec::new();
         for definition in registry.definitions() {
             let action = tool_action(&definition.name);
-            if self.effect(agent_id, session_rules, action, "*") == ConfigEffect::Deny {
+            if self.effect(agent_id, session_rules, action, "*") == ConfigEffect::Deny
+                && !super::super::permissions::has_resource_scoped_allow(
+                    self,
+                    agent_id,
+                    session_rules,
+                    action,
+                )
+            {
                 continue;
             }
             let mut schema = definition.parameters;

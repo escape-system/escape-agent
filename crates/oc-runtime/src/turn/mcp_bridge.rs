@@ -16,7 +16,10 @@ use serde_json::{Map, Value};
 
 use crate::runtime::{CancelToken, Runtime, RuntimeError};
 
-use super::permissions::{authorize_tool_call, tool_action};
+use super::permissions::{
+    authorize_tool_call, denied_by_complex_side_effect, emit_policy_denied, policy_tool_error,
+    shell_guard_denial, tool_action,
+};
 use super::session::is_complex_root_restricted_tool;
 use super::tools::{
     build_shell_run_config, record_tree_verification_for_tool, redact_metadata,
@@ -62,11 +65,13 @@ fn is_orchestration_bridge_tool(name: &str) -> bool {
     )
 }
 
-fn is_bridge_exposed_tool(name: &str, direct_allowed: bool) -> bool {
+fn is_bridge_exposed_tool(name: &str, include_direct_tools: bool, root_restricted: bool) -> bool {
     if is_orchestration_bridge_tool(name) {
         return true;
     }
-    direct_allowed && matches!(name, "job" | "lane" | "shell")
+    include_direct_tools
+        && matches!(name, "job" | "lane" | "shell")
+        && !(root_restricted && is_complex_root_restricted_tool(name))
 }
 
 impl Runtime {
@@ -108,14 +113,13 @@ impl Runtime {
                 None,
             )
             .await?;
-        let direct_allowed = include_direct_tools && !policy.root_restricted;
         let (registry, _, _) =
             self.build_session_tools(&info, &turn.agent_id, &turn.session_rules, policy.flags);
         Ok(registry
             .definitions()
             .into_iter()
             .filter(|def| {
-                is_bridge_exposed_tool(&def.name, direct_allowed)
+                is_bridge_exposed_tool(&def.name, include_direct_tools, policy.root_restricted)
                     && self.effect(
                         &turn.agent_id,
                         &turn.session_rules,
@@ -214,6 +218,7 @@ impl Runtime {
         Ok(final_res)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn prepare_bridge_tool_call(
         &self,
         session_id: &str,
@@ -233,14 +238,18 @@ impl Runtime {
                 None,
             )
             .await?;
-        let direct_allowed = include_direct_tools && !policy.root_restricted;
-
-        if !is_bridge_exposed_tool(tool_name, direct_allowed) {
+        if !is_bridge_exposed_tool(tool_name, include_direct_tools, policy.root_restricted) {
             if is_complex_root_restricted_tool(tool_name) && policy.root_restricted {
-                return Ok(Err(ToolError::new(format!(
-                    "Tool `{tool_name}` is disabled on this root session in Complex Level {}. Delegate work via `subagent(agent=\"organizer\", ...)` instead.",
-                    policy.flags.complex.level
-                ))));
+                let input_obj = input.as_object().cloned().unwrap_or_default();
+                let denial = denied_by_complex_side_effect(
+                    tool_name,
+                    &input_obj,
+                    &directory,
+                    policy.flags.complex.level,
+                );
+                emit_policy_denied(self, session_id, &directory, None, None, tool_name, &denial)
+                    .await;
+                return Ok(Err(policy_tool_error(&denial)));
             }
             return Ok(Err(ToolError::new(format!(
                 "Tool `{tool_name}` is not enabled for this MCP bridge session."
@@ -262,15 +271,27 @@ impl Runtime {
         if let Some(err) = invalid {
             return Ok(Err(ToolError::new(err.message)));
         }
-        if let Err(reason) = oc_tools::sandbox::pre_tool_use_secret_guard(tool_name, &input_map) {
-            return Ok(Err(ToolError::new(reason)));
+        let call_id = format!("mcp_{}", oc_types::MessageId::new().as_str());
+        if let Err(denial) =
+            oc_tools::sandbox::pre_tool_use_secret_guard_denial(tool_name, &input_map)
+        {
+            emit_policy_denied(
+                self,
+                session_id,
+                &turn.directory,
+                None,
+                Some(&call_id),
+                tool_name,
+                &denial,
+            )
+            .await;
+            return Ok(Err(policy_tool_error(&denial)));
         }
         let sanitized_input = Value::Object(input_map.clone());
 
-        let call_id = format!("mcp_{}", oc_types::MessageId::new().as_str());
         let pending = PendingToolCall {
             index: 0,
-            id: call_id,
+            id: call_id.clone(),
             name: tool_name.to_owned(),
             input: input_map.clone(),
             expectation,
@@ -278,12 +299,42 @@ impl Runtime {
         };
         let msg_id = MessageId::new();
         let cancel = self.bridge_cancel_token(session_id);
-        if let Err(failure) = authorize_tool_call(self, &turn, &msg_id, &pending, &cancel).await {
-            let reason = match failure {
-                AuthFailure::Denied(err) => err.message,
-                AuthFailure::Cancelled => "Tool call cancelled by user.".to_owned(),
-            };
-            return Ok(Err(ToolError::new(reason)));
+        if let Err(rejection) = authorize_tool_call(self, &turn, &msg_id, &pending, &cancel).await {
+            let crate::turn::types::AuthorizationFailure { failure, policy } = rejection;
+            match failure {
+                AuthFailure::Cancelled => {
+                    return Ok(Err(ToolError::new("Tool call cancelled by user.")));
+                }
+                AuthFailure::Denied(err) => {
+                    if let Some(denial) = policy {
+                        emit_policy_denied(
+                            self,
+                            session_id,
+                            &turn.directory,
+                            None,
+                            Some(&call_id),
+                            tool_name,
+                            &denial,
+                        )
+                        .await;
+                        return Ok(Err(policy_tool_error(&denial)));
+                    }
+                    return Ok(Err(ToolError::new(err.message)));
+                }
+            }
+        }
+        if let Some(denial) = shell_guard_denial(tool_name, &input_map) {
+            emit_policy_denied(
+                self,
+                session_id,
+                &turn.directory,
+                None,
+                Some(&call_id),
+                tool_name,
+                &denial,
+            )
+            .await;
+            return Ok(Err(policy_tool_error(&denial)));
         }
 
         Ok(Ok(PreparedBridgeTool {

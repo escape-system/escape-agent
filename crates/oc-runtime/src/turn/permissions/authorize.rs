@@ -6,9 +6,10 @@ use oc_types::MessageId;
 use oc_types::message::StructuredError;
 
 use crate::runtime::{CancelToken, PermissionAsk, PermissionDecision, Runtime};
-use crate::turn::types::{AuthFailure, PendingToolCall, ResolvedTurn};
+use crate::turn::types::{AuthFailure, AuthorizationFailure, PendingToolCall, ResolvedTurn};
 
 use super::actions::normalize_tool_name;
+use super::denial::{command_uses_shell_search, denied_by_user, denied_permission};
 use super::plan::build_permission_plan;
 
 pub(in crate::turn) async fn authorize_tool_call(
@@ -17,7 +18,7 @@ pub(in crate::turn) async fn authorize_tool_call(
     message_id: &MessageId,
     call: &PendingToolCall,
     cancel: &Arc<CancelToken>,
-) -> Result<(), AuthFailure> {
+) -> Result<(), AuthorizationFailure> {
     let plan = build_permission_plan(runtime, call, &turn.directory);
     for path in plan.external {
         runtime
@@ -170,21 +171,19 @@ impl Runtime {
         action: &str,
         resource: &str,
         cancel: &Arc<CancelToken>,
-    ) -> Result<(), AuthFailure> {
+    ) -> Result<(), AuthorizationFailure> {
         match self.action_effect(turn, action, resource) {
             ConfigEffect::Allow => Ok(()),
             ConfigEffect::Deny => {
-                let hint = if action == "shell"
-                    && matches!(turn.agent_id.as_str(), "explore" | "heavy")
-                {
-                    " Use structured tools (`read`, `glob`, `grep`, `code_intel`; pass `no_ignore: true` to `grep`/`glob` for gitignored paths like `node_modules`) instead of shell file/search commands (use `code_intel(operation=\"git\")` for read-only git checks)."
-                } else {
-                    ""
-                };
-                Err(AuthFailure::Denied(StructuredError::new(
-                    "PermissionDeniedError",
-                    format!("Permission denied for {action} on {resource}.{hint}"),
-                )))
+                let source = Self::denial_source(turn, action, resource);
+                let denial = denied_permission(tool, &turn.agent_id, action, resource, source);
+                Err(AuthorizationFailure {
+                    failure: AuthFailure::Denied(StructuredError::new(
+                        "PermissionDeniedError",
+                        denial.message.clone(),
+                    )),
+                    policy: Some(Box::new(denial)),
+                })
             }
             ConfigEffect::Ask => {
                 let ask = PermissionAsk {
@@ -199,24 +198,48 @@ impl Runtime {
                 let _permission_wait = self.enter_permission_wait(turn.info.id.as_ref());
                 let decision = tokio::select! {
                     biased;
-                    () = cancel.cancelled() => return Err(AuthFailure::Cancelled),
+                    () = cancel.cancelled() => return Err(AuthorizationFailure {
+                        failure: AuthFailure::Cancelled,
+                        policy: None,
+                    }),
                     decision = self.inner.config.permissions.resolve(ask) => decision,
                 };
                 match decision {
                     PermissionDecision::Allow => Ok(()),
                     PermissionDecision::Deny { message } => {
-                        let message = if message.trim().is_empty() {
-                            format!("Permission denied for {action} on {resource}.")
-                        } else {
-                            message
-                        };
-                        Err(AuthFailure::Denied(StructuredError::new(
-                            "PermissionDeniedError",
-                            message,
-                        )))
+                        let denial = denied_by_user(tool, action, resource, message);
+                        Err(AuthorizationFailure {
+                            failure: AuthFailure::Denied(StructuredError::new(
+                                "PermissionDeniedError",
+                                denial.message.clone(),
+                            )),
+                            policy: Some(Box::new(denial)),
+                        })
                     }
                 }
             }
         }
+    }
+
+    fn denial_source(turn: &ResolvedTurn, action: &str, resource: &str) -> &'static str {
+        let normalized = normalize_tool_name(action);
+        let mut last_session_effect = None;
+        for rule in &turn.session_rules {
+            if oc_config::wildcard_match(normalized, &rule.action)
+                && oc_config::wildcard_match(resource, &rule.resource)
+            {
+                last_session_effect = Some(rule.effect);
+            }
+        }
+        if last_session_effect == Some(ConfigEffect::Deny) {
+            return "session_rule";
+        }
+        if normalized == "shell"
+            && matches!(turn.agent_id.as_str(), "explore" | "heavy")
+            && command_uses_shell_search(resource)
+        {
+            return "builtin";
+        }
+        "agent"
     }
 }

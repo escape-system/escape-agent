@@ -243,6 +243,14 @@ impl Runtime {
         if let Some(coord_block) = team_role_instructions(policy.node.as_ref(), info, flags) {
             turn.system.push(coord_block);
         }
+        if root_restricted {
+            turn.system.push(format!(
+                "[Primary Capability Preservation — Complex Level {}/4]\n\
+                 - Core direct capabilities remain available on this root session: `read`, `glob`, `grep`, `code_intel`/`code_map`, `shell` (for reads, builds, tests, git; governed by normal permissions/sandbox), `job`/`lane`, plus orchestration, goals, boxes, skills, plan and verify tools.\n\
+                 - Only side-effecting direct mutation tools (`write`, `edit`, `patch`, `symbol_edit`) are restricted at this level and fail with `reason_code=complex_side_effect_denied` / alternative `delegate` to `subagent(agent=\"organizer\", ...)`.",
+                flags.complex.level
+            ));
+        }
         if let Some(key_health) = crate::key_health::key_health_block(self).await {
             turn.system.push(key_health);
         }

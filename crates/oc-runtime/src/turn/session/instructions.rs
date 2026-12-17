@@ -2,24 +2,15 @@ use oc_config::{ConfigService, Effect as ConfigEffect, PermissionRule, SessionFl
 use oc_types::{Effect as WireEffect, SessionInfo};
 use serde_json::Value;
 
-/// Returns `true` when `name` is a direct filesystem/shell/job tool disabled on Complex Level 2-4 roots.
+/// Returns `true` when `name` is a side-effecting direct mutation tool
+/// restricted on Complex Level 2-4 primary roots.
+///
+/// Core read/plan/verify/coordinate capabilities (`read`, `glob`, `grep`,
+/// `code_intel`, `code_map`, `shell`, `job`, `lane`, orchestration/goals/
+/// boxes/skills) are never stripped by Complex level, role, flag, or depth.
 #[must_use]
 pub fn is_complex_root_restricted_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "read"
-            | "write"
-            | "edit"
-            | "patch"
-            | "symbol_edit"
-            | "glob"
-            | "grep"
-            | "code_intel"
-            | "code_map"
-            | "shell"
-            | "job"
-            | "lane"
-    )
+    matches!(name, "write" | "edit" | "patch" | "symbol_edit")
 }
 
 pub(crate) fn is_root_restricted_tool_for(name: &str, flags: SessionFlags) -> bool {

@@ -1,3 +1,4 @@
+use oc_config::Effect as ConfigEffect;
 use serde_json::{Map, Value};
 
 use crate::runtime::Runtime;
@@ -7,6 +8,73 @@ use super::actions::normalize_tool_name;
 use super::target::{
     canonical_target_and_external, first_trimmed, permission_target, trimmed_field,
 };
+
+/// Whether any resource-scoped `allow` rule keeps `action` visible for the
+/// computed tool list (for example organizer `job status`/`job wait`). Actual
+/// authorization still enforces each resource scope.
+pub(in crate::turn) fn has_resource_scoped_allow(
+    runtime: &Runtime,
+    agent_id: &str,
+    session_rules: &[oc_config::PermissionRule],
+    action: &str,
+) -> bool {
+    let mut rules: Vec<(String, String, ConfigEffect)> = Vec::new();
+    if let Some(agent) = runtime.inner.config.config.agent(agent_id)
+        && let Some(items) = agent.get("permissions").and_then(Value::as_array)
+    {
+        for item in items {
+            let Some(rule_action) = item.get("action").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(rule_resource) = item.get("resource").and_then(Value::as_str) else {
+                continue;
+            };
+            let effect = match item.get("effect").and_then(Value::as_str) {
+                Some("allow") => ConfigEffect::Allow,
+                Some("deny") => ConfigEffect::Deny,
+                _ => ConfigEffect::Ask,
+            };
+            rules.push((rule_action.to_owned(), rule_resource.to_owned(), effect));
+        }
+    }
+    for rule in session_rules {
+        rules.push((rule.action.clone(), rule.resource.clone(), rule.effect));
+    }
+    for (index, (rule_action, rule_resource, effect)) in rules.iter().enumerate() {
+        if *effect != ConfigEffect::Allow || rule_resource == "*" {
+            continue;
+        }
+        if !oc_config::wildcard_match(
+            normalize_permission_action(action),
+            normalize_permission_action(rule_action),
+        ) {
+            continue;
+        }
+        let shadowed =
+            rules[index + 1..]
+                .iter()
+                .any(|(later_action, later_resource, later_effect)| {
+                    *later_effect == ConfigEffect::Deny
+                        && oc_config::wildcard_match(
+                            normalize_permission_action(action),
+                            normalize_permission_action(later_action),
+                        )
+                        && oc_config::wildcard_match(rule_resource, later_resource)
+                });
+        if !shadowed {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_permission_action(name: &str) -> &str {
+    match name {
+        "code_map" => "code_intel",
+        "bash" => "shell",
+        other => other,
+    }
+}
 
 pub(super) struct PermissionCheckPlan {
     pub(super) external: Vec<String>,

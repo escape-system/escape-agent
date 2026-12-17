@@ -149,12 +149,23 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     assert_eq!(state["metadata"]["truncated"], false);
 
     // 2. Complex Level 4 with `heavy.primary = true` and `heavy.enabled = true`
-    // MUST still restrict direct root tools (`read`, `glob`, `grep`, `shell`,
-    // `job`, `edit`, `write`, `patch`, `symbol_edit`, `code_map`), enforce
-    // `ComplexModePolicyError`, and direct root to open `organizer`.
+    // preserves primary core capabilities (`read`, `glob`, `grep`, `code_intel`,
+    // `shell`, `job`, orchestration) while restricting ONLY side-effecting direct
+    // mutation tools (`write`, `edit`, `patch`, `symbol_edit`) with structured
+    // `complex_side_effect_denied` denials and a delegate alternative.
     let l4_harness = Harness::new(
         vec![
-            named_tool_script("read", "call_blocked_read", json!({"path": "big.rs"})),
+            named_tool_script("read", "call_core_read", json!({"path": "core.txt"})),
+            named_tool_script(
+                "shell",
+                "call_core_shell",
+                json!({"command": "echo l4-verify"}),
+            ),
+            named_tool_script(
+                "write",
+                "call_blocked_write",
+                json!({"path": "blocked.txt", "content": "no"}),
+            ),
             named_tool_script(
                 "symbol_edit",
                 "call_blocked_symbol",
@@ -172,6 +183,7 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     )
     .await;
     std::fs::write(l4_harness.work.join("big.rs"), &big).unwrap();
+    std::fs::write(l4_harness.work.join("core.txt"), "root core read ok\n").unwrap();
     l4_harness
         .store
         .patch_session(
@@ -194,58 +206,144 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     let reqs = l4_harness.model.requests();
     let root_req = &reqs[0];
     let root_tool_names: Vec<&str> = root_req.tools.iter().map(|t| t.name.as_str()).collect();
-    for forbidden in [
+    for forbidden in ["write", "edit", "patch", "symbol_edit"] {
+        assert!(
+            !root_tool_names.contains(&forbidden),
+            "Complex L4 root strips side-effecting `{forbidden}`: {root_tool_names:?}"
+        );
+    }
+    for retained in [
         "read",
-        "write",
-        "edit",
-        "patch",
-        "symbol_edit",
         "glob",
         "grep",
         "code_intel",
         "shell",
         "job",
+        "subagent",
     ] {
         assert!(
-            !root_tool_names.contains(&forbidden),
-            "Complex L4 root must strip `{forbidden}` even when heavy.primary=true: {root_tool_names:?}"
+            root_tool_names.contains(&retained),
+            "Complex L4 root retains core `{retained}` even when heavy.primary=true: {root_tool_names:?}"
         );
     }
-    assert!(
-        root_tool_names.contains(&"subagent"),
-        "Complex L4 root keeps `subagent`: {root_tool_names:?}"
-    );
     let root_sys = root_req.system.join("\n");
     assert!(
         root_sys.contains("ALWAYS open or reuse persistent coordinator `agent: \"organizer\"`"),
-        "Complex L4 root prompt must require organizer-first delegation: {root_sys}"
+        "Complex L4 root prompt keeps organizer-first delegation guidance: {root_sys}"
     );
     assert!(
-        !root_sys.contains("you retain `read`"),
-        "Complex L4 root must not claim it retains read: {root_sys}"
+        root_sys.contains("[Primary Capability Preservation")
+            && root_sys.contains("complex_side_effect_denied"),
+        "Complex L4 root prompt must explain retained core tools and structured side-effect denial: {root_sys}"
+    );
+    assert!(
+        !root_sys.contains("root file/search/edit/shell tools remain disabled"),
+        "Complex L4 root prompt must not claim core read/search/shell tools are disabled: {root_sys}"
     );
     assert!(
         !root_sys.contains("[Heavy Mode Active"),
         "Complex L4 root must not receive solo direct-read Heavy Mode Active block: {root_sys}"
     );
-    let blocked_result = request_tool_result(&reqs[1], 0);
+    let read_result = request_tool_result(&reqs[1], 0);
+    assert!(
+        read_result.contains("root core read ok"),
+        "Complex L4 root read must succeed with real content: {read_result}"
+    );
+    let shell_result = request_tool_result(&reqs[2], 1);
+    assert!(
+        shell_result.contains("l4-verify"),
+        "Complex L4 root shell (verify/read/build capability) must succeed: {shell_result}"
+    );
+    let write_result = request_tool_result(&reqs[3], 2);
+    assert!(
+        write_result.contains("disabled for the root orchestrator")
+            && write_result.contains("reason_code=complex_side_effect_denied")
+            && write_result.contains("organizer"),
+        "Complex L4 write must fail with structured complex denial + delegate alternative: {write_result}"
+    );
+    let blocked_result = request_tool_result(&reqs[4], 3);
     assert!(
         blocked_result.contains("disabled for the root orchestrator")
-            && blocked_result.contains("organizer"),
-        "Restricted tool call on L4 root must reject with organizer guidance: {blocked_result}"
+            && blocked_result.contains("reason_code=complex_side_effect_denied")
+            && blocked_result.contains("Delegate the edit."),
+        "Complex L4 symbol_edit must fail with structured complex denial + remediation: {blocked_result}"
+    );
+    assert!(
+        !l4_harness.work.join("blocked.txt").exists(),
+        "denied Complex L4 write must not create its target file"
     );
     let failed = l4_harness.sink.data("session.tool.failed");
-    assert!(
-        failed.iter().any(|evt| {
-            evt["id"] == "call_blocked_read" && evt["error"]["type"] == "ComplexModePolicyError"
-        }),
-        "expected ComplexModePolicyError for read in session.tool.failed: {failed:?}"
+    assert_eq!(
+        failed.len(),
+        2,
+        "only the two side-effect mutation calls fail: {failed:?}"
+    );
+    for (call_id, tool) in [
+        ("call_blocked_write", "write"),
+        ("call_blocked_symbol", "symbol_edit"),
+    ] {
+        let evt = failed
+            .iter()
+            .find(|evt| evt["id"] == call_id)
+            .unwrap_or_else(|| panic!("missing failed event for {call_id}: {failed:?}"));
+        assert_eq!(evt["error"]["type"], "ComplexModePolicyError");
+        assert_eq!(evt["executed"], false);
+        assert_eq!(
+            evt["metadata"]["policy"]["reasonCode"], "complex_side_effect_denied",
+            "{evt:?}"
+        );
+        assert_eq!(evt["metadata"]["policy"]["tool"], tool);
+        assert_eq!(evt["metadata"]["policy"]["source"], "complex");
+        assert_eq!(evt["metadata"]["policy"]["alternative"]["kind"], "delegate");
+        assert_eq!(
+            evt["metadata"]["policy"]["alternative"]["agent"],
+            "organizer"
+        );
+        let msg = evt["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("[reason_code=complex_side_effect_denied; Delegate the edit.]"),
+            "model-visible error must carry reason_code + remediation: {msg}"
+        );
+    }
+    let denied = l4_harness.sink.data("policy.denied");
+    assert_eq!(
+        denied.len(),
+        2,
+        "each side-effect denial emits exactly one policy.denied event: {denied:?}"
     );
     assert!(
-        failed.iter().any(|evt| {
-            evt["id"] == "call_blocked_symbol" && evt["error"]["type"] == "ComplexModePolicyError"
-        }),
-        "expected ComplexModePolicyError for symbol_edit in session.tool.failed: {failed:?}"
+        denied
+            .iter()
+            .any(|evt| evt["toolCallID"] == "call_blocked_write"
+                && evt["tool"] == "write"
+                && evt["reasonCode"] == "complex_side_effect_denied"
+                && evt["source"] == "complex"
+                && evt["alternative"]["agent"] == "organizer"
+                && evt.get("missionID").is_none()
+                && !evt.to_string().contains("null")),
+        "policy.denied write shape: {denied:?}"
+    );
+    assert!(
+        l4_harness
+            .store
+            .events_after(&l4_harness.session, 0, 500)
+            .await
+            .expect("events")
+            .iter()
+            .filter(|evt| evt.kind == "policy.denied")
+            .all(|evt| evt.version == 1),
+        "durable policy.denied events are v1"
+    );
+    let messages = super::session_messages(&l4_harness.store, &l4_harness.session).await;
+    let write_part = messages
+        .iter()
+        .filter(|m| m["type"] == "assistant")
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .find(|p| p["type"] == "tool" && p["id"] == "call_blocked_write")
+        .expect("write tool part");
+    assert_eq!(
+        write_part["state"]["metadata"]["policy"]["reasonCode"], "complex_side_effect_denied",
+        "persisted tool part Error.metadata.policy: {write_part:?}"
     );
 
     // 3. Spawning `agent: "heavy"` in Complex L4 still works with untruncated

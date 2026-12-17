@@ -8,7 +8,45 @@ use serde_json::json;
 use super::helpers::chat_entry;
 use crate::support::*;
 
+struct DummyLaneTool;
+
+#[async_trait::async_trait]
+impl oc_tools::Tool for DummyLaneTool {
+    fn name(&self) -> &'static str {
+        "lane"
+    }
+
+    fn description(&self) -> &'static str {
+        "dummy lane tool for resource-scoped visibility tests"
+    }
+
+    fn schema(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {"action": {"type": "string"}}})
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &oc_tools::ToolContext,
+        _input: serde_json::Value,
+    ) -> Result<oc_tools::ToolResult, oc_tools::ToolError> {
+        Ok(oc_tools::ToolResult::text("lane ok"))
+    }
+}
+
+struct DummyLaneProvider;
+
+impl oc_runtime::ToolProvider for DummyLaneProvider {
+    fn tools(
+        &self,
+        _session: &oc_types::SessionInfo,
+        _agent: &str,
+    ) -> Vec<std::sync::Arc<dyn oc_tools::Tool>> {
+        vec![std::sync::Arc::new(DummyLaneTool)]
+    }
+}
+
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn organizer_denies_lane_queue_while_allowing_lane_status() {
     #[derive(Debug)]
     struct DummyEvents;
@@ -71,6 +109,7 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
         Arc::new(oc_jobs::SystemClock),
     ));
     let runtime = harness.restart().with_jobs(jobs);
+    runtime.add_tool_provider(Arc::new(DummyLaneProvider));
     runtime.start().await.expect("start");
     harness.enqueue("spawn organizer").await;
     runtime.notify(&harness.session).await.expect("notify root");
@@ -78,6 +117,25 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
         .wait_idle(&harness.session, IDLE_WAIT)
         .await
         .expect("root idle");
+
+    let org_req = harness
+        .model
+        .requests()
+        .into_iter()
+        .find(|req| {
+            req.messages.iter().any(|m| {
+                m.content
+                    .iter()
+                    .filter_map(oc_llm::ContentPart::as_text)
+                    .any(|t| t.contains("test job permission"))
+            })
+        })
+        .expect("organizer request");
+    let org_tool_names: Vec<&str> = org_req.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        org_tool_names.contains(&"job") && org_tool_names.contains(&"lane"),
+        "resource-scoped allows keep job/lane visible in organizer tool list: {org_tool_names:?}"
+    );
 
     let failures = harness.sink.data("session.tool.failed");
     assert_eq!(
@@ -88,6 +146,28 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
     assert_eq!(failures[0]["id"], "call_org_queue");
     assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
     assert_eq!(failures[0]["executed"], false);
+    assert_eq!(
+        failures[0]["metadata"]["policy"]["reasonCode"],
+        "permission_rule_denied"
+    );
+    assert_eq!(failures[0]["metadata"]["policy"]["source"], "agent");
+    assert_eq!(
+        failures[0]["metadata"]["policy"]["alternative"]["kind"],
+        "permission"
+    );
+    let msg = failures[0]["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("[reason_code=permission_rule_denied; Ask the user to grant permission"),
+        "{msg}"
+    );
+    let denied = harness.sink.data("policy.denied");
+    assert_eq!(
+        denied.len(),
+        1,
+        "organizer permission deny emits one policy.denied: {denied:?}"
+    );
+    assert_eq!(denied[0]["reasonCode"], "permission_rule_denied");
+    assert_eq!(denied[0]["tool"], "job");
 
     let successes = harness.sink.data("session.tool.success");
     assert!(

@@ -116,9 +116,14 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         let max_attempts = self.acp.list_profiles().len().clamp(2, 8);
 
         let canonical_agent = oc_config::normalize_agent_id(&request.agent_id);
+        // P0-5: Complex L>=2 only restricts side-effecting mutation tools
+        // (`write`/`edit`/`patch`/`symbol_edit` + native write/edit tools),
+        // enforced by `decide_acp_permission` and the runtime MCP bridge.
+        // Core direct read/search/shell/verify/coordinate tools stay available,
+        // so direct-tool session policy is not blanket-disabled at Complex root.
         let policy = AcpSessionPolicy {
             opencode_session_id: Some(request.session_id.clone()),
-            restrict_direct_tools: request.restricts_root_tools,
+            restrict_direct_tools: false,
             read_only_direct_tools: !request.restricts_root_tools && canonical_agent == "organizer",
             policy_key: Some(request.policy_signature.clone()),
         };

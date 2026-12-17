@@ -216,6 +216,13 @@ pub(super) enum AuthFailure {
     Denied(StructuredError),
 }
 
+/// Authorization result carrying the structured policy denial alongside the
+/// compatibility error when a permission check denied the call.
+pub(super) struct AuthorizationFailure {
+    pub(super) failure: AuthFailure,
+    pub(super) policy: Option<Box<oc_types::PolicyDenial>>,
+}
+
 #[derive(Debug)]
 pub(crate) enum ToolOutcome {
     Completed {

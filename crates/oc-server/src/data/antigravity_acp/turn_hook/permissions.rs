@@ -3,20 +3,72 @@
 use oc_antigravity::acp::PendingPermissionSnapshot;
 use oc_runtime::{HarnessTurnRequest, PermissionAsk, PermissionDecision};
 
-fn is_orchestration_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
-    let is_our_server = perm.mcp_server_name.as_deref().is_some_and(|name| {
+fn is_our_mcp_server(perm: &PendingPermissionSnapshot) -> bool {
+    perm.mcp_server_name.as_deref().is_some_and(|name| {
         matches!(
             name,
             "escape-agent" | "escape-agent-orchestrator" | "opencode"
         )
-    });
-    if !is_our_server {
+    })
+}
+
+fn is_orchestration_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
+    if !is_our_mcp_server(perm) {
         return false;
     }
     let Some(tool) = perm.mcp_tool_name.as_deref() else {
         return false;
     };
     !oc_runtime::is_complex_root_restricted_tool(tool)
+}
+
+fn title_lower(perm: &PendingPermissionSnapshot) -> String {
+    perm.title
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn is_side_effect_mutation_permission(perm: &PendingPermissionSnapshot) -> bool {
+    if matches!(perm.kind.as_deref(), Some("edit" | "delete" | "move")) {
+        return true;
+    }
+    if perm
+        .mcp_tool_name
+        .as_deref()
+        .is_some_and(oc_runtime::is_complex_root_restricted_tool)
+    {
+        return true;
+    }
+    let title = title_lower(perm);
+    [
+        "replace_file_content",
+        "multi_replace_file_content",
+        "write_to_file",
+        "edit_file",
+        "create_file",
+        "delete_file",
+        "move_file",
+        "write file",
+        "write to file",
+        "create file",
+        "replace file",
+        "replace file content",
+        "edit file",
+        "delete file",
+        "move file",
+    ]
+    .iter()
+    .any(|needle| title.contains(needle))
+}
+
+/// Complex Level >= 2 restricts only side-effecting mutation tools; core
+/// read/search/shell/verify/coordinate tools are never blocked as restricted.
+pub(super) fn complex_root_blocks_permission(
+    restricts_root_tools: bool,
+    perm: &PendingPermissionSnapshot,
+) -> bool {
+    restricts_root_tools && is_side_effect_mutation_permission(perm)
 }
 
 fn is_coordinator_blocked_permission(perm: &PendingPermissionSnapshot) -> bool {
@@ -26,15 +78,11 @@ fn is_coordinator_blocked_permission(perm: &PendingPermissionSnapshot) -> bool {
     ) {
         return true;
     }
-    let title_lower = perm
-        .title
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    title_lower.contains("run_command")
-        || title_lower.contains("replace_file_content")
-        || title_lower.contains("multi_replace_file_content")
-        || title_lower.contains("write_to_file")
+    let title = title_lower(perm);
+    title.contains("run_command")
+        || title.contains("replace_file_content")
+        || title.contains("multi_replace_file_content")
+        || title.contains("write_to_file")
 }
 
 pub(super) async fn decide_acp_permission(
@@ -53,13 +101,26 @@ pub(super) async fn decide_acp_permission(
         .map(|o| o.option_id.clone());
 
     let orchestration_mcp = is_orchestration_mcp_permission(perm);
-    if req.restricts_root_tools && !orchestration_mcp {
+    if complex_root_blocks_permission(req.restricts_root_tools, perm) {
+        let tool = perm
+            .mcp_tool_name
+            .as_deref()
+            .or(perm.kind.as_deref())
+            .unwrap_or("acp");
+        let resource = perm
+            .command
+            .as_deref()
+            .or(perm.title.as_deref())
+            .unwrap_or("*");
         tracing::info!(
             session_id = %req.session_id,
             agent_id = %req.agent_id,
-            kind = ?perm.kind,
-            title = ?perm.title,
-            "blocked native/direct ACP tool call under Complex Mode root delegation policy"
+            tool = %tool,
+            action = "fs.write",
+            resource = %resource,
+            reason_code = "complex_side_effect_denied",
+            alternative = "delegate organizer",
+            "blocked side-effecting direct mutation ACP tool call under Complex Mode root policy"
         );
         return reject_opt;
     }
@@ -107,5 +168,103 @@ pub(super) async fn decide_acp_permission(
     match decision {
         PermissionDecision::Allow => allow_opt,
         PermissionDecision::Deny { .. } => reject_opt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oc_antigravity::acp::{PendingPermissionSnapshot, PermissionChoiceSnapshot};
+
+    fn snapshot(
+        kind: Option<&str>,
+        title: Option<&str>,
+        server: Option<&str>,
+        tool: Option<&str>,
+    ) -> PendingPermissionSnapshot {
+        PendingPermissionSnapshot {
+            request_id: "perm_1".to_owned(),
+            session_id: "ses_test".to_owned(),
+            tool_call_id: "tc_1".to_owned(),
+            title: title.map(str::to_owned),
+            kind: kind.map(str::to_owned),
+            command: Some("command".to_owned()),
+            mcp_server_name: server.map(str::to_owned),
+            mcp_tool_name: tool.map(str::to_owned),
+            options: vec![
+                PermissionChoiceSnapshot {
+                    option_id: "allow_once".to_owned(),
+                    name: "Allow".to_owned(),
+                    kind: "allow_once".to_owned(),
+                    security_warning: None,
+                },
+                PermissionChoiceSnapshot {
+                    option_id: "reject_once".to_owned(),
+                    name: "Reject".to_owned(),
+                    kind: "reject_once".to_owned(),
+                    security_warning: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn complex_root_blocks_only_mutation_tools_and_allows_core_mcp_and_native_exec() {
+        let mcp_read = snapshot(
+            Some("other"),
+            Some("Call read"),
+            Some("escape-agent"),
+            Some("read"),
+        );
+        let mcp_shell = snapshot(
+            Some("other"),
+            Some("Call shell"),
+            Some("escape-agent"),
+            Some("shell"),
+        );
+        let mcp_subagent = snapshot(
+            Some("other"),
+            Some("Call subagent"),
+            Some("escape-agent"),
+            Some("subagent"),
+        );
+        let mcp_write = snapshot(
+            Some("other"),
+            Some("Call write"),
+            Some("escape-agent"),
+            Some("write"),
+        );
+        let mcp_symbol = snapshot(
+            Some("other"),
+            Some("Call symbol_edit"),
+            Some("escape-agent"),
+            Some("symbol_edit"),
+        );
+        let native_read = snapshot(Some("read"), Some("Read file"), None, Some("read_file"));
+        let native_exec = snapshot(Some("execute"), Some("Run shell command"), None, None);
+        let native_edit = snapshot(
+            Some("edit"),
+            Some("Replace file content"),
+            None,
+            Some("replace_file_content"),
+        );
+        let native_write = snapshot(Some("other"), Some("Write to file"), None, None);
+
+        assert!(!complex_root_blocks_permission(true, &mcp_read));
+        assert!(!complex_root_blocks_permission(true, &mcp_shell));
+        assert!(!complex_root_blocks_permission(true, &mcp_subagent));
+        assert!(!complex_root_blocks_permission(true, &native_read));
+        assert!(!complex_root_blocks_permission(true, &native_exec));
+        assert!(complex_root_blocks_permission(true, &mcp_write));
+        assert!(complex_root_blocks_permission(true, &mcp_symbol));
+        assert!(complex_root_blocks_permission(true, &native_edit));
+        assert!(complex_root_blocks_permission(true, &native_write));
+        // Without Complex root restriction nothing is blocked here.
+        assert!(!complex_root_blocks_permission(false, &mcp_write));
+        assert!(!complex_root_blocks_permission(false, &native_edit));
+        // Organizer permission allowlist still treats core MCP tools as allowed.
+        assert!(is_orchestration_mcp_permission(&mcp_read));
+        assert!(is_orchestration_mcp_permission(&mcp_shell));
+        assert!(!is_orchestration_mcp_permission(&mcp_write));
     }
 }

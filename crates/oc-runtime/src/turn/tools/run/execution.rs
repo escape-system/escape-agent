@@ -7,8 +7,11 @@ use oc_types::message::StructuredError;
 use serde_json::Value;
 
 use crate::runtime::{CancelToken, Runtime};
-use crate::turn::permissions::authorize_tool_call;
-use crate::turn::types::{PendingToolCall, ResolvedTurn, ToolOutcome};
+use crate::turn::permissions::{
+    authorize_tool_call, denied_by_complex_side_effect, emit_policy_denied, policy_failure_outcome,
+    shell_guard_denial,
+};
+use crate::turn::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
 
 use super::super::StripStartContext;
 use super::super::outcome::{auth_outcome, metadata_map, tool_content_with_limit};
@@ -47,39 +50,79 @@ pub(in crate::turn::tools) async fn run_tool(
     if crate::turn::session::is_root_restricted_tool_for(&call.name, turn.flags)
         && !turn.tool_names.iter().any(|name| name == &call.name)
     {
-        return ToolOutcome::Failed {
-            index: call.index,
-            input: call.input,
-            error: StructuredError::new(
-                "ComplexModePolicyError",
-                format!(
-                    "Tool {:?} is disabled for the root orchestrator (depth 0) in Complex Level {} mode. \
-                     Delegate codebase exploration, file edits, and shell commands by opening persistent \
-                     coordinator `subagent(agent=\"organizer\", ...)` (or a focused worker `subagent`).",
-                    call.name, turn.flags.complex.level
-                ),
-            ),
-            content: None,
-            metadata: None,
-            executed: false,
-        };
+        let denial = denied_by_complex_side_effect(
+            &call.name,
+            &call.input,
+            &turn.directory,
+            turn.flags.complex.level,
+        );
+        emit_policy_denied(
+            &runtime,
+            turn.info.id.as_ref(),
+            &turn.directory,
+            Some(message_id.as_ref()),
+            Some(&call.id),
+            &call.name,
+            &denial,
+        )
+        .await;
+        return policy_failure_outcome(call, "ComplexModePolicyError", &denial, false);
     }
 
     // Deterministic `pre_tool_use` secret-exfiltration policy gate (never
     // delegated to model instructions).
-    if let Err(reason) = oc_tools::sandbox::pre_tool_use_secret_guard(&call.name, &call.input) {
-        return ToolOutcome::Failed {
-            index: call.index,
-            input: call.input,
-            error: StructuredError::new("PolicyGuardError", reason),
-            content: None,
-            metadata: None,
-            executed: false,
-        };
+    if let Err(denial) =
+        oc_tools::sandbox::pre_tool_use_secret_guard_denial(&call.name, &call.input)
+    {
+        emit_policy_denied(
+            &runtime,
+            turn.info.id.as_ref(),
+            &turn.directory,
+            Some(message_id.as_ref()),
+            Some(&call.id),
+            &call.name,
+            &denial,
+        )
+        .await;
+        return policy_failure_outcome(call, "PolicyGuardError", &denial, false);
     }
 
-    if let Err(failure) = authorize_tool_call(&runtime, &turn, &message_id, &call, &cancel).await {
-        return auth_outcome(failure, call);
+    if let Err(rejection) = authorize_tool_call(&runtime, &turn, &message_id, &call, &cancel).await
+    {
+        let crate::turn::types::AuthorizationFailure { failure, policy } = rejection;
+        match failure {
+            AuthFailure::Cancelled => return auth_outcome(AuthFailure::Cancelled, call),
+            AuthFailure::Denied(error) => {
+                if let Some(denial) = policy {
+                    emit_policy_denied(
+                        &runtime,
+                        turn.info.id.as_ref(),
+                        &turn.directory,
+                        Some(message_id.as_ref()),
+                        Some(&call.id),
+                        &call.name,
+                        &denial,
+                    )
+                    .await;
+                    return policy_failure_outcome(call, &error.kind, &denial, false);
+                }
+                return auth_outcome(AuthFailure::Denied(error), call);
+            }
+        }
+    }
+
+    if let Some(denial) = shell_guard_denial(&call.name, &call.input) {
+        emit_policy_denied(
+            &runtime,
+            turn.info.id.as_ref(),
+            &turn.directory,
+            Some(message_id.as_ref()),
+            Some(&call.id),
+            &call.name,
+            &denial,
+        )
+        .await;
+        return policy_failure_outcome(call, "PolicyGuardError", &denial, false);
     }
 
     let Some(tool) = turn.registry.get(&call.name).cloned() else {

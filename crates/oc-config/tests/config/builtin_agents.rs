@@ -284,3 +284,71 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
         "heavy subagent delegates user questions upward"
     );
 }
+
+/// P0-5 review of builtin shell-search denies: retained for `explore` and
+/// `heavy`, piped stream shapers after an allowed command stay allowed, and a
+/// document/session permission override can explicitly allow a denied utility.
+#[test]
+fn builtin_shell_search_denies_reviewed_and_pipelines_remain_allowed() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let service = fixture.load(&project);
+    let bins = [
+        "rg", "grep", "fgrep", "egrep", "find", "fd", "cat", "bat", "head", "tail", "sed", "awk",
+        "ls", "tree", "nl",
+    ];
+    for agent in ["explore", "heavy"] {
+        for bin in bins {
+            assert_eq!(
+                service.evaluate(Some(agent), "shell", bin),
+                Effect::Deny,
+                "{agent} denies bare `{bin}`"
+            );
+            assert_eq!(
+                service.evaluate(Some(agent), "shell", &format!("{bin} -n needle")),
+                Effect::Deny,
+                "{agent} denies `{bin} ...`"
+            );
+        }
+        for allowed in [
+            "cargo test 2>&1 | tail -n 20",
+            "git log | head -n 20",
+            "git log --oneline -20 | head -n 20",
+            "git status",
+            "cargo build",
+        ] {
+            assert_eq!(
+                service.evaluate(Some(agent), "shell", allowed),
+                Effect::Allow,
+                "{agent} keeps allowed command/pipeline `{allowed}`"
+            );
+        }
+    }
+    for cmd in ["rg foo crates/", "cat Cargo.toml", "head -n 5 Cargo.toml"] {
+        assert_eq!(
+            service.evaluate(Some("general"), "shell", cmd),
+            Effect::Allow,
+            "general has no builtin shell-search deny for `{cmd}`"
+        );
+    }
+
+    // A document-level permission override appends after builtin rules and can
+    // explicitly allow a shell-search command for a session/agent.
+    let override_fixture = Fixture::new();
+    let override_project = override_fixture.project();
+    override_fixture.write(
+        "project/opencode.json",
+        r#"{"permissions":[{"action":"shell","resource":"cat *","effect":"allow"}]}"#,
+    );
+    let override_service = override_fixture.load(&override_project);
+    assert_eq!(
+        override_service.evaluate(Some("explore"), "shell", "cat Cargo.toml"),
+        Effect::Allow,
+        "explicit document/session permission override wins over the builtin shell-search deny"
+    );
+    assert_eq!(
+        override_service.evaluate(Some("explore"), "shell", "rg foo crates/"),
+        Effect::Deny,
+        "unrelated builtin shell-search denies remain in force"
+    );
+}

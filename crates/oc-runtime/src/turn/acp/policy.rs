@@ -49,7 +49,8 @@ pub(super) fn build_acp_system_append(
     if let Some(acp_note) = acp_harness_orchestration_instructions(turn, policy) {
         parts.push(acp_note);
     }
-    if let Some(graph_note) = acp_structural_tools_instructions(turn, policy) {
+    let graph_note = acp_structural_tools_instructions(turn, policy);
+    if !graph_note.is_empty() {
         parts.push(graph_note);
     }
     if let Some(kh) = key_health
@@ -68,10 +69,11 @@ fn acp_harness_orchestration_instructions(
         let level = policy.flags.complex.level;
         return Some(format!(
             "[Antigravity ACP Runtime Tool Policy — Complex Level {level}]\n\
-             - Direct filesystem, search, read, edit, and shell tools (including native `run_command`, `command_status`, `view_file`, `client_view_file`, `list_dir`, `find_by_name`, `grep_search`, `replace_file_content`, `multi_replace_file_content`, `write_to_file`, and MCP `read`/`glob`/`grep`/`code_intel`/`edit`/`patch`/`symbol_edit`/`write`/`shell`/`job`) are POLICY-DISABLED on this root session and will be rejected.\n\
-             - Escape Agent orchestration tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `compact_context`) ARE exposed directly on your `escape-agent-orchestrator` MCP server as tools (NOT MCP resources — never call `list_resources`).\n\
+             - Core direct capabilities remain available on this root session (governed by normal permission/sandbox rules): native `run_command`/`command_status`/`view_file`/`client_view_file`/`list_dir`/`find_by_name`/`grep_search`, MCP `read`/`glob`/`grep`/`code_intel`/`shell`/`job`/`lane`, and Escape Agent orchestration/goals/boxes/skills/plan/verify/coordinate tools (`subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `goal_*`, `box_*`, `compact_context`).\n\
+             - Only side-effecting direct mutation tools are restricted at Complex Level {level}: `write`, `edit`, `patch`, `symbol_edit`, and native write/edit tools (`replace_file_content`, `multi_replace_file_content`, `write_to_file`) fail with `reason_code=complex_side_effect_denied` and alternative `delegate` to `subagent(agent=\"organizer\", ...)`.\n\
+             - Escape Agent tools are exposed directly on your `escape-agent` MCP server as tools (NOT MCP resources — never call `list_resources`).\n\
              - Exact call contracts: open a coordinator with `subagent({{\"agent\":\"organizer\",\"description\":\"...\",\"prompt\":\"...\",\"background\":true}})`; continue an existing `organizer` wave with `subagent({{\"sessionID\":\"ses_...\",\"description\":\"...\",\"prompt\":\"...\",\"background\":true}})`; send short peer questions/notes with `talk({{\"to\":\"ses_...\",\"kind\":\"question\",\"text\":\"...\"}})`.\n\
-             - Begin immediately with your orchestration tool calls; do NOT call `run_command` or direct file/search tools first. Always keep `background: true` (or omit `background`) on `subagent`, and end your turn cleanly once `organizer` / workers are running so completion wakes you automatically."
+             - Keep `background: true` (or omit `background`) on `subagent`, and end your turn cleanly once `organizer` / workers are running so completion wakes you automatically."
         ));
     }
     if turn.agent_id == "foreman" {
@@ -101,27 +103,22 @@ fn acp_harness_orchestration_instructions(
     None
 }
 
-fn acp_structural_tools_instructions(
-    turn: &ResolvedTurn,
-    policy: &SessionPolicyContext,
-) -> Option<String> {
+fn acp_structural_tools_instructions(turn: &ResolvedTurn, policy: &SessionPolicyContext) -> String {
     if policy.root_restricted {
-        return None;
+        return "[Structural Code Intelligence (`code_intel` via `escape-agent` MCP)]\n\
+             - Core structural read/search/verify tools stay available on this Complex root: orient with `code_intel` (`recommend`, `git`, `pack_task`, `recall`, `overview`, `pattern`, `symbol`, `impact`, `pr_context`, `plan_lanes`, `verify`) and `read`/`glob`/`grep`; only direct mutation tools (`write`/`edit`/`patch`/`symbol_edit`) are restricted (`complex_side_effect_denied`) and must be delegated to `organizer`."
+            .to_owned();
     }
     if policy.is_coordinator() || turn.agent_id == "organizer" {
-        return Some(
-            "[Structural Verification Shortcuts (`code_intel`)]\n\
+        return "[Structural Verification Shortcuts (`code_intel`)]\n\
              - For quick coordinator spot-checks (file/ownership verification, partition/conflict scouting via `plan_lanes`, PR blast radius via `pr_context`, or gate verification), prefer `code_intel` (`recommend`, `git`, `pack_task`, `plan_lanes`, `owners`, `impact`, `pr_context`, `awareness`, `verify`, `quality`) over whole-file `read`."
-                .to_owned(),
-        );
+            .to_owned();
     }
-    Some(
-        "[Structural Code Intelligence (`code_intel` & `symbol_edit` via `escape-agent` MCP)]\n\
+    "[Structural Code Intelligence (`code_intel` & `symbol_edit` via `escape-agent` MCP)]\n\
          - Orient with `code_intel(operation=\"pack_task\", query=...)` (`adaptive`/`with_graph`/`sections`, optional `partitions=2..16`), `recommend` (when unsure which op), `git` (`status`|`log`|`diff`|`show`), `recall`, `overview`, `communities`, `map` (`rank_by=centrality|authority|churn|churn_decay|coupling|risk`), `owners`, and `exemplar` before broad greps/reads.\n\
          - Target & inspect with `symbol`/`whereis` (gives handles) -> `expand(compress=true)`, `pattern` (AST `$X` or compound grep), `references`, `impact`, `safe_delete`, `exercises`, `layout`, `connect`/`path_between`, `lego`, `slice`, `cochange`, `trace`, and `batch` (up to 16 queries). Pass `precision=\"scip\"|\"lsp\"|\"hybrid\"` when needed.\n\
          - For whole-symbol edits, prefer `symbol_edit` (`preview` -> `replace`/`insert_before`/`insert_after`, or transactional `plan` with `dry_run=true|false`) and inspect `pr_context`, `awareness`, `quality(delta)`, and `verify(test_gate)`."
-            .to_owned(),
-    )
+        .to_owned()
 }
 
 pub(super) fn acp_policy_signature(turn: &ResolvedTurn, policy: &SessionPolicyContext) -> String {

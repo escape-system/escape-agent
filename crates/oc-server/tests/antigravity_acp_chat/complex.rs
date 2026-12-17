@@ -228,11 +228,49 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         names.contains(&"key_health"),
         "missing key_health: {names:?}"
     );
-    assert!(!names.contains(&"shell"), "shell must be hidden: {names:?}");
-    assert!(!names.contains(&"read"), "read must be hidden: {names:?}");
-    assert!(!names.contains(&"lane"), "lane must be hidden: {names:?}");
+    assert!(
+        !names.contains(&"shell"),
+        "shell must be hidden when directTools=false: {names:?}"
+    );
+    assert!(
+        !names.contains(&"read"),
+        "read must be hidden when directTools=false: {names:?}"
+    );
+    assert!(
+        !names.contains(&"lane"),
+        "lane must be hidden when directTools=false: {names:?}"
+    );
 
-    // Direct tool call via bridge is rejected cleanly with Complex Level 4 message.
+    // P0-5 parity: with direct tools enabled at Complex L4 root, core tools
+    // (shell/job/direct orchestration) remain exposed while side-effecting
+    // mutation tools are denied structurally.
+    let (st, mcp_core_tools) = call_auth(
+        Method::GET,
+        format!("/api/experimental/mcp/tools?sessionID={sid}&directTools=true"),
+        None,
+        Some(bridge_token.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{mcp_core_tools:?}");
+    let core_names: Vec<&str> = mcp_core_tools["data"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        core_names.contains(&"shell"),
+        "L4 direct tools keep shell: {core_names:?}"
+    );
+    assert!(
+        core_names.contains(&"job"),
+        "L4 direct tools keep job: {core_names:?}"
+    );
+    assert!(
+        core_names.contains(&"subagent"),
+        "L4 direct tools keep orchestration: {core_names:?}"
+    );
+
     let (st, shell_call) = call_auth(
         Method::POST,
         "/api/experimental/mcp/tools/call".to_owned(),
@@ -240,19 +278,60 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
             "sessionID": sid,
             "directTools": true,
             "name": "shell",
-            "arguments": { "command": "ls" }
+            "arguments": { "command": "echo core-shell-ok" }
         })),
         Some(bridge_token.clone()),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{shell_call:?}");
-    assert_eq!(shell_call["data"]["isError"], true);
+    assert_eq!(
+        shell_call["data"]["isError"], false,
+        "L4 bridge shell is a preserved core capability: {shell_call:?}"
+    );
     assert!(
         shell_call["data"]["output"]
             .as_str()
             .unwrap_or("")
-            .contains("Complex Level 4"),
+            .contains("core-shell-ok"),
         "{shell_call:?}"
+    );
+
+    let (st, write_call) = call_auth(
+        Method::POST,
+        "/api/experimental/mcp/tools/call".to_owned(),
+        Some(json!({
+            "sessionID": sid,
+            "directTools": true,
+            "name": "write",
+            "arguments": { "path": "blocked-write.txt", "content": "no" }
+        })),
+        Some(bridge_token.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{write_call:?}");
+    assert_eq!(write_call["data"]["isError"], true, "{write_call:?}");
+    assert!(
+        write_call["data"]["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("complex_side_effect_denied")
+            && write_call["data"]["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("organizer"),
+        "{write_call:?}"
+    );
+    assert_eq!(
+        write_call["data"]["metadata"]["policy"]["reasonCode"],
+        "complex_side_effect_denied"
+    );
+    assert_eq!(
+        write_call["data"]["metadata"]["policy"]["alternative"]["agent"],
+        "organizer"
+    );
+    assert!(
+        !repo.join("blocked-write.txt").exists(),
+        "denied L4 MCP write must not create a file"
     );
 
     // Bridge key_health receives live KeyHealthSource (surfaces antigravity-acp profile).
@@ -318,8 +397,8 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
     let sess2 = new_sessions[1];
     assert_eq!(sess1["params"]["mcpServers"][0]["name"], "escape-agent");
     assert_eq!(
-        sess2["params"]["mcpServers"][0]["name"],
-        "escape-agent-orchestrator"
+        sess2["params"]["mcpServers"][0]["name"], "escape-agent",
+        "Complex L4 keeps core direct tools available (mutation restriction is enforced by hook/bridge)"
     );
     let sess2_args: Vec<&str> = sess2["params"]["mcpServers"][0]["args"]
         .as_array()
@@ -327,7 +406,10 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert!(sess2_args.contains(&"--no-direct-tools"), "{sess2_args:?}");
+    assert!(
+        !sess2_args.contains(&"--no-direct-tools"),
+        "Complex L4 must not blanket-disable direct core tools: {sess2_args:?}"
+    );
     assert!(sess2_args.contains(&"--session"), "{sess2_args:?}");
     assert!(sess2_args.contains(&sid.as_str()), "{sess2_args:?}");
 
@@ -336,7 +418,8 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         .expect("systemPrompt.append on sess_2");
     assert!(sys2.contains("Complex Level 4"), "{sys2}");
     assert!(sys2.contains("organizer"), "{sys2}");
-    assert!(sys2.contains("escape-agent-orchestrator"), "{sys2}");
+    assert!(sys2.contains("escape-agent"), "{sys2}");
+    assert!(sys2.contains("complex_side_effect_denied"), "{sys2}");
 
     let prompt2 = events
         .iter()
@@ -349,26 +432,31 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         "reset ACP session must keep prior conversation summary: {prompt2}"
     );
 
-    // fs/read_text_file blocked on root Complex L4 turn
+    // fs/read_text_file stays available on root Complex L4 turn (core read).
     let fs_resp = events
         .iter()
         .find(|e| e["event"] == "fs_read_resp")
         .expect("fs_read_resp");
     assert!(
-        fs_resp["resp"]["error"]["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Complex Mode root delegation policy"),
-        "{fs_resp:?}"
+        fs_resp["resp"].get("error").is_none(),
+        "L4 ACP read must not be blocked as restricted: {fs_resp:?}"
+    );
+    let fs_text = fs_resp["resp"]["result"]["content"]
+        .as_str()
+        .or_else(|| fs_resp["resp"]["result"].as_str())
+        .unwrap_or("");
+    assert!(
+        fs_text.contains("demo"),
+        "L4 ACP read returns the real file contents: {fs_resp:?}"
     );
 
-    // native run_command rejected even though permission_auto_allow is true
+    // native run_command is a preserved core shell capability and auto-allowed.
     let cmd_perm = events
         .iter()
         .find(|e| e["event"] == "cmd_perm_resp")
         .expect("cmd_perm_resp");
     assert_eq!(
-        cmd_perm["resp"]["result"]["outcome"]["optionId"], "reject_once",
+        cmd_perm["resp"]["result"]["outcome"]["optionId"], "allow_once",
         "{cmd_perm:?}"
     );
 

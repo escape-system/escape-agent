@@ -208,11 +208,11 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
     };
     let heavy_note = if flags.heavy.primary && flags.heavy.enabled {
         format!(
-            "\n- Heavy Main preference is active alongside strict Complex Level {level}: root file/search/edit/shell tools remain disabled to preserve orchestration; instruct `organizer` to dispatch `heavy` workers for deep whole-file analysis or complex modules."
+            "\n- Heavy Main preference is active alongside strict Complex Level {level}: core direct read/search/shell tools remain available, while side-effecting direct mutation tools (`write`/`edit`/`patch`/`symbol_edit`) stay restricted to a delegate (`complex_side_effect_denied`); instruct `organizer` to dispatch `heavy` workers for deep whole-file analysis or complex modules."
         )
     } else if flags.heavy.primary {
         format!(
-            "\n- Heavy Main whole-file mode applies only in Basic or Complex Level 1; at Complex Level {level} root stays strictly an orchestrator without direct file/shell tools."
+            "\n- Heavy Main whole-file mode applies only in Basic or Complex Level 1; at Complex Level {level} root keeps core read/search/shell/verify tools while side-effecting edits are delegated to `organizer`."
         )
     } else {
         String::new()
@@ -220,8 +220,8 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
     format!(
         "[Execution Flags: Complex Level {level}/4 — {max_depth}-Level Multi-Agent Orchestrator]\n\
          - Hierarchy depth limit: max_depth = {max_depth} (Root = depth 0; workers reach depth {max_depth}).\n\
-         - You are the Root Primary Orchestrator (depth = 0). Do NOT call direct file, search, edit, or shell tools (`read`, `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_intel`, `shell`, `job`) yourself.\n\
-         - Preferred pattern: delegate cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`, placed as a `peerID` peer at your level; open it via `subagent(agent=\"organizer\", description=..., prompt=..., background=true)`, and reuse its `sessionID` across subsequent waves via `subagent(sessionID=\"<organizer_id>\", description=..., prompt=..., background=true)` — prefer `subagent(sessionID=...)` over `talk` for new work waves so completion wakes root automatically). State what you want achieved concisely without calling `key_health` yourself; `organizer` inspects `key_health(include_models=true)`, selects selectable models & healthy keys, attaches worker subagents ({worker_pool}) onto your main session while managing retries/`roster`, and wakes you once with ONE consolidated synthesis.\n\
+         - You are the Root Primary Orchestrator (depth = 0). Core read/search/verify/coordinate capabilities stay available directly (`read`, `glob`, `grep`, `code_intel`, `shell`, `job`, `lane`, `subagent`, `roster`, `talk`, `goal_*`, `box_*`, `skill_*`); ONLY side-effecting direct mutation tools (`write`, `edit`, `patch`, `symbol_edit`) are restricted here and fail with `reason_code=complex_side_effect_denied` + delegate alternative.\n\
+         - Preferred pattern: delegate edits and multi-step work cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`, placed as a `peerID` peer at your level; open it via `subagent(agent=\"organizer\", description=..., prompt=..., background=true)`, and reuse its `sessionID` across subsequent waves via `subagent(sessionID=\"<organizer_id>\", description=..., prompt=..., background=true)` — prefer `subagent(sessionID=...)` over `talk` for new work waves so completion wakes root automatically). State what you want achieved concisely without calling `key_health` yourself; `organizer` inspects `key_health(include_models=true)`, selects selectable models & healthy keys, attaches worker subagents ({worker_pool}) onto your main session while managing retries/`roster`, and wakes you once with ONE consolidated synthesis.\n\
          - {direct_rule}\n\
          - Once `organizer` (or background workers) is running, FINISH YOUR STEP cleanly so completion wakes you automatically — do NOT sit in repeated `roster` polling loops from root.\n\
          - Strict file ownership: Assign disjoint file paths to concurrent subagents. Never spawn a second writer for a file while an earlier writer is still `busy`.\n\

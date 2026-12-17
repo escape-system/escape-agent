@@ -200,6 +200,17 @@ fn ask(action: &str, resource: &str) -> PermissionRule {
     PermissionRule::new(action, resource, Effect::Ask)
 }
 
+/// Builtin shell-search/read-utility denies for `explore` and `heavy`.
+///
+/// Reviewed and retained (docs/34 §4.5.2): `explore` has structured
+/// `read`/`glob`/`grep`/`code_intel`, and shell search bypasses output
+/// truncation/sandbox controls inside a read-only subagent; `heavy` keeps
+/// untruncated `read` plus the structured search tools and `shell` for
+/// builds/tests/git, so shell search is redundant and encourages context
+/// blowup. Piped stream shapers after an allowed command
+/// (`cargo test 2>&1 | tail -n 20`, `git log | head -n 20`) remain allowed by
+/// the runtime shell effect splitter, and a session permission override can
+/// explicitly allow these commands.
 fn push_shell_search_denies(rules: &mut Vec<PermissionRule>) {
     for bin in [
         "rg", "grep", "fgrep", "egrep", "find", "fd", "cat", "bat", "head", "tail", "sed", "awk",
