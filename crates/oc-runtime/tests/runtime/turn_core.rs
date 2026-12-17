@@ -14,6 +14,10 @@ mod recovery;
 mod step_limits;
 #[path = "turn_core/tools.rs"]
 mod tools;
+#[path = "turn_core/verify_ledger.rs"]
+mod verify_ledger;
+#[path = "turn_core/verify_ledger_meta.rs"]
+mod verify_ledger_meta;
 #[path = "turn_core/verify_on_stop.rs"]
 mod verify_on_stop;
 

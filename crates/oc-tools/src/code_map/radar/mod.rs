@@ -110,6 +110,20 @@ pub async fn collect_post_edit_radar(
     if changed_files.is_empty() {
         return report;
     }
+    let root = &resolve_radar_root(root, changed_files);
+    let changed_files: Vec<String> = changed_files
+        .iter()
+        .map(|file| {
+            let path = Path::new(file);
+            if path.is_absolute() {
+                path.strip_prefix(root)
+                    .map_or_else(|_| file.clone(), rel_string)
+            } else {
+                file.clone()
+            }
+        })
+        .collect();
+    let changed_files = &changed_files;
 
     let timeout = Duration::from_millis(DEFAULT_EDIT_RADAR_TIMEOUT_MS);
     let cancel = CancellationToken::new();
@@ -158,8 +172,8 @@ pub async fn collect_post_edit_radar(
     if !got_mcp || report.suggested_tests.is_empty() {
         let ctx = ToolContext {
             session_id: "radar".to_string(),
-            directory: root.to_path_buf(),
-            cwd: root.to_path_buf(),
+            directory: root.clone(),
+            cwd: root.clone(),
             cancel: None,
             whole_read: false,
         };
@@ -171,5 +185,160 @@ pub async fn collect_post_edit_radar(
         }
     }
 
+    scope_report_to_root(&mut report, root);
     report
+}
+
+fn resolve_radar_root(root: &Path, changed_files: &[String]) -> std::path::PathBuf {
+    if root != Path::new("/root") {
+        return root.to_path_buf();
+    }
+    for file in changed_files {
+        let path = Path::new(file);
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        let start = abs.parent().unwrap_or(&abs);
+        let mut marker_candidate = None;
+        for ancestor in start.ancestors() {
+            if ancestor.join(".git").exists() {
+                return ancestor.to_path_buf();
+            }
+            if marker_candidate.is_none() && has_repo_marker(ancestor) {
+                marker_candidate = Some(ancestor.to_path_buf());
+            }
+        }
+        if let Some(candidate) = marker_candidate {
+            return candidate;
+        }
+    }
+    root.to_path_buf()
+}
+
+fn has_repo_marker(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file()
+        || dir.join("pyproject.toml").is_file()
+        || dir.join("package.json").is_file()
+}
+
+fn scope_report_to_root(report: &mut EditRadarReport, root: &Path) {
+    let root_name = root.file_name().and_then(|name| name.to_str());
+    for list in [
+        &mut report.suggested_tests,
+        &mut report.forgotten_partners,
+        &mut report.blast_radius_files,
+    ] {
+        let mut kept = Vec::with_capacity(list.len());
+        for item in list.drain(..) {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let path = Path::new(trimmed);
+            let rel = if path.is_absolute() {
+                match path.strip_prefix(root) {
+                    Ok(rel) => rel_string(rel),
+                    Err(_) => continue,
+                }
+            } else {
+                let normalized = rel_string(path);
+                if normalized.is_empty()
+                    || normalized == ".."
+                    || normalized.starts_with("../")
+                    || normalized.contains("/../")
+                {
+                    continue;
+                }
+                let stripped = if let Some(name) = root_name
+                    && normalized.starts_with(&format!("{name}/"))
+                {
+                    normalized[name.len() + 1..].to_owned()
+                } else {
+                    normalized
+                };
+                if first_component_is_sibling_repo(root, &stripped) {
+                    continue;
+                }
+                stripped
+            };
+            if !kept.iter().any(|existing| existing == &rel) {
+                kept.push(rel);
+            }
+        }
+        *list = kept;
+    }
+}
+
+fn first_component_is_sibling_repo(root: &Path, rel: &str) -> bool {
+    let Some(first) = rel.split('/').next().filter(|part| !part.is_empty()) else {
+        return false;
+    };
+    if rel == first {
+        return false;
+    }
+    let Some(parent) = root.parent() else {
+        return false;
+    };
+    let sibling = parent.join(first);
+    sibling != root && sibling.is_dir() && has_repo_marker(&sibling)
+}
+
+fn rel_string(path: &Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            std::path::Component::ParentDir => Some("..".to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_report_paths_to_repo_root_and_filters_sibling_repo_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_a = dir.path().join("repo_a");
+        let repo_b = dir.path().join("repo_b");
+        std::fs::create_dir_all(&repo_a).unwrap();
+        std::fs::create_dir_all(&repo_b).unwrap();
+        std::fs::write(repo_a.join("Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(repo_b.join("Cargo.toml"), "[package]\n").unwrap();
+        let mut report = EditRadarReport {
+            suggested_tests: vec![
+                "tests/a_test.rs".to_owned(),
+                "repo_a/tests/a_test.rs".to_owned(),
+                "repo_b/tests/b_test.rs".to_owned(),
+                "../outside.rs".to_owned(),
+                repo_b
+                    .join("tests/b_test.rs")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            forgotten_partners: vec![repo_b.join("src/b.rs").to_string_lossy().into_owned()],
+            contract_warnings: Vec::new(),
+            blast_radius_files: vec!["src/a.rs".to_owned()],
+            regressions: Vec::new(),
+        };
+        scope_report_to_root(&mut report, &repo_a);
+        assert_eq!(report.suggested_tests, vec!["tests/a_test.rs".to_owned()]);
+        assert!(report.forgotten_partners.is_empty());
+        assert_eq!(report.blast_radius_files, vec!["src/a.rs".to_owned()]);
+    }
+
+    #[test]
+    fn root_cwd_resolves_to_nearest_repo_marker_for_radar() {
+        let root = resolve_radar_root(
+            Path::new("/root"),
+            &["escape-agent/crates/oc-runtime/src/lib.rs".to_owned()],
+        );
+        assert_eq!(root, Path::new("/root/escape-agent"));
+        let other = Path::new("/tmp/not-root");
+        assert_eq!(resolve_radar_root(other, &["src/lib.rs".to_owned()]), other);
+    }
 }

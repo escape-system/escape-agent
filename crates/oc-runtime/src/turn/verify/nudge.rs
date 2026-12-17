@@ -2,10 +2,32 @@ use std::fmt::Write as _;
 
 /// Formats the synthetic follow-up verification prompt enriched with graph radar
 /// intelligence (targeted tests, forgotten co-change partners, quality regressions).
+#[allow(dead_code)]
 #[must_use]
 pub fn build_verification_nudge_with_radar(
     changed_paths: &[String],
     radar: Option<&oc_tools::code_map::EditRadarReport>,
+) -> String {
+    render_nudge(changed_paths, radar, None, &[])
+}
+
+/// Formats a verification nudge naming the repository root and any failed
+/// verification signatures that block the current snapshot.
+#[must_use]
+pub fn build_repo_verification_nudge(
+    repo_root: &str,
+    changed_paths: &[String],
+    failed_verifications: &[String],
+    radar: Option<&oc_tools::code_map::EditRadarReport>,
+) -> String {
+    render_nudge(changed_paths, radar, Some(repo_root), failed_verifications)
+}
+
+fn render_nudge(
+    changed_paths: &[String],
+    radar: Option<&oc_tools::code_map::EditRadarReport>,
+    repo_root: Option<&str>,
+    failed_verifications: &[String],
 ) -> String {
     let mut files_list = String::new();
     for path in changed_paths.iter().take(5) {
@@ -13,6 +35,16 @@ pub fn build_verification_nudge_with_radar(
     }
     if changed_paths.len() > 5 {
         let _ = writeln!(files_list, "- ... (and {} more)", changed_paths.len() - 5);
+    }
+    if let Some(root) = repo_root {
+        let _ = writeln!(files_list, "\nRepository root: `{root}`");
+    }
+    if !failed_verifications.is_empty() {
+        let _ = writeln!(
+            files_list,
+            "Blocking failed verification(s): {}",
+            failed_verifications.join("; ")
+        );
     }
 
     let mut extra = String::new();

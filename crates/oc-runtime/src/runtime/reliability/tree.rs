@@ -121,12 +121,6 @@ impl Runtime {
         }
     }
 
-    /// Returns unverified files / unrecovered failed verification items for `session_id`'s tree.
-    pub(crate) async fn tree_unverified_items_for_session(&self, session_id: &str) -> Vec<String> {
-        let root_id = self.session_root_id(session_id).await;
-        self.collect_tree_goal_linkage(&root_id).await.1
-    }
-
     /// Joins in-memory tree mutation state with persisted/live `oc-jobs` verification state.
     pub async fn collect_tree_goal_linkage(
         &self,
@@ -232,7 +226,7 @@ impl Runtime {
         (summaries, unverified)
     }
 
-    pub(super) async fn resolve_session_directory(&self, session_id: &str) -> String {
+    pub(crate) async fn resolve_session_directory(&self, session_id: &str) -> String {
         self.inner
             .config
             .store

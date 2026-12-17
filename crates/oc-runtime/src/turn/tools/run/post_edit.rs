@@ -20,6 +20,9 @@ pub(super) async fn maybe_attach_post_edit_intelligence(
         return;
     }
     runtime.record_session_mutation(session_id, &changed).await;
+    let groups = crate::turn::verify::group_changed_files(root, &changed);
+    crate::turn::verify::record_mutation_groups(runtime, session_id, directory, tool_name, &groups)
+        .await;
 
     let hook = runtime.edit_diagnostics();
     let lsp_fut = async {
@@ -28,7 +31,7 @@ pub(super) async fn maybe_attach_post_edit_intelligence(
             None => None,
         }
     };
-    let radar_fut = oc_tools::code_map::collect_post_edit_radar(root, &changed, false);
+    let radar_fut = collect_scoped_radar(root, &changed, &groups);
     let (lsp_diag, radar) = tokio::join!(lsp_fut, radar_fut);
 
     if let Some(diag) = lsp_diag {
@@ -53,6 +56,43 @@ pub(super) async fn maybe_attach_post_edit_intelligence(
         metadata
             .get_or_insert_with(Map::new)
             .insert("radar".to_owned(), radar_meta);
+    }
+}
+
+async fn collect_scoped_radar(
+    root: &Path,
+    changed: &[String],
+    groups: &[crate::turn::verify::RepoFileGroup],
+) -> oc_tools::code_map::EditRadarReport {
+    if groups.is_empty() {
+        return oc_tools::code_map::collect_post_edit_radar(root, changed, false).await;
+    }
+    let mut combined = oc_tools::code_map::EditRadarReport::default();
+    for group in groups {
+        let report =
+            oc_tools::code_map::collect_post_edit_radar(&group.repo_root, &group.files, false)
+                .await;
+        merge_radar(&mut combined, report);
+    }
+    combined
+}
+
+fn merge_radar(
+    into: &mut oc_tools::code_map::EditRadarReport,
+    other: oc_tools::code_map::EditRadarReport,
+) {
+    for (target, source) in [
+        (&mut into.suggested_tests, other.suggested_tests),
+        (&mut into.forgotten_partners, other.forgotten_partners),
+        (&mut into.contract_warnings, other.contract_warnings),
+        (&mut into.blast_radius_files, other.blast_radius_files),
+        (&mut into.regressions, other.regressions),
+    ] {
+        for item in source {
+            if !target.iter().any(|existing| existing == &item) {
+                target.push(item);
+            }
+        }
     }
 }
 

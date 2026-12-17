@@ -5,7 +5,6 @@ use crate::runtime::{CancelToken, Runtime, RuntimeError};
 use super::super::assistant::assistant_text;
 use super::super::budget;
 use super::super::stats::TurnStats;
-use super::super::stats::collect_tool_lines;
 use super::super::types::{ExecutionOutcome, ResolvedTurn};
 use super::super::{repetition, verify};
 use super::state::RunState;
@@ -119,7 +118,6 @@ impl Runtime {
                 }
             }
         }
-        collect_tool_lines(turn_stats, &step.state, state.step_number);
         budget::observe(&mut state.observations, &step.state.content);
         if !final_call
             && step.calls.is_empty()
@@ -144,6 +142,7 @@ impl Runtime {
             && step.calls.is_empty()
             && verify::verify_on_stop_enabled(&self.inner.config.config)
             && !is_coordinated_worker(&turn.info)
+            && !self.has_active_tree_delegates(session).await
             && can_run_tool_step_next(
                 state.step_number,
                 state.cap,
@@ -152,40 +151,44 @@ impl Runtime {
                 &state.policy,
             )
         {
-            let needs_local_verification = !turn_stats.changed_code_files.is_empty()
-                && match (
-                    turn_stats.last_verification_step,
-                    turn_stats.last_code_mutation_step,
-                ) {
-                    (Some(v), Some(m)) => v < m,
-                    (None, Some(_)) => true,
-                    _ => false,
-                };
-            let tree_unverified = if !needs_local_verification
-                && turn.info.parent_id.is_none()
-                && !self.has_active_tree_delegates(session).await
-            {
-                self.tree_unverified_items_for_session(session).await
-            } else {
-                Vec::new()
-            };
-            if (needs_local_verification || !tree_unverified.is_empty())
-                && turn_stats.verify_nudges < 2
-            {
-                turn_stats.verify_nudges += 1;
-                let verify_files: Vec<String> = if turn_stats.changed_code_files.is_empty() {
-                    tree_unverified
+            let unverified = self.derived_unverified_states(session).await;
+            for blocker in unverified {
+                let count = self
+                    .inner
+                    .config
+                    .store
+                    .nudge_count(
+                        session,
+                        &blocker.repo_root,
+                        &blocker.snapshot_hash,
+                        &blocker.blocker_key,
+                    )
+                    .await
+                    .unwrap_or(0);
+                if count >= 2 {
+                    continue;
+                }
+                let verify_files = if blocker.unverified_files.is_empty() {
+                    blocker.files.clone()
                 } else {
-                    turn_stats.changed_code_files.clone()
+                    blocker.unverified_files.clone()
                 };
                 let radar = oc_tools::code_map::collect_post_edit_radar(
-                    std::path::Path::new(&turn.directory),
+                    std::path::Path::new(&blocker.repo_root),
                     &verify_files,
                     true,
                 )
                 .await;
-                state.pending_verify_nudge = Some(verify::build_verification_nudge_with_radar(
+                let Some(_) =
+                    verify::record_verification_nudge(self, session, &turn.directory, &blocker)
+                        .await
+                else {
+                    continue;
+                };
+                state.pending_verify_nudge = Some(verify::build_repo_verification_nudge(
+                    &blocker.repo_root,
                     &verify_files,
+                    &blocker.failed_verifications,
                     Some(&radar),
                 ));
                 state.step_number += 1;

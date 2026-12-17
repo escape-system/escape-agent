@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::shell_parse::extract_shell_c_script;
+use super::shell_parse::{extract_shell_c_script, xargs_command_start};
 use super::{strip_command_wrappers, tokenize_shell};
 
 /// Extracts nested shell scripts/commands hidden inside command substitutions
@@ -160,43 +160,4 @@ fn scan_backtick_sub(segment: &str, start: usize, nested: &mut Vec<String>) -> u
         j += clen;
     }
     j
-}
-
-fn xargs_command_start(args: &[String]) -> Option<usize> {
-    let mut i = 0usize;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--" {
-            return (i + 1 < args.len()).then_some(i + 1);
-        }
-        if matches!(
-            arg,
-            "-a" | "--arg-file"
-                | "-d"
-                | "--delimiter"
-                | "-E"
-                | "-e"
-                | "--eof"
-                | "-I"
-                | "-i"
-                | "--replace"
-                | "-L"
-                | "--max-lines"
-                | "-n"
-                | "--max-args"
-                | "-P"
-                | "--max-procs"
-                | "-s"
-                | "--max-chars"
-        ) {
-            i += 2;
-            continue;
-        }
-        if arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return Some(i);
-    }
-    None
 }
