@@ -6,6 +6,25 @@ use serde_json::{Value, json};
 
 use crate::support::*;
 
+/// Root sessions must run at Complex Level 4 to open/continue an organizer
+/// (frozen harness rule; organizer requires Level >= 4).
+pub(super) async fn enable_l4(harness: &Harness) {
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                metadata: Some(json!({
+                    "subagentMode": "complex",
+                    "flags": { "complex": { "enabled": true, "level": 4 } }
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch organizer L4 flags");
+}
+
 #[derive(Debug)]
 struct AgHook;
 

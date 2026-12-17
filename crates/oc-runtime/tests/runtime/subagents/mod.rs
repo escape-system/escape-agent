@@ -8,6 +8,9 @@ use serde_json::Value;
 
 mod coordinator;
 mod flags_heavy;
+mod harness_helpers;
+mod harness_rules;
+mod harness_talk;
 mod lifecycle;
 mod messaging;
 mod models_keys;

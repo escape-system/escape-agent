@@ -125,6 +125,7 @@ pub(super) struct SpawnContext {
     pub(super) role: oc_subagents::Role,
     pub(super) lane: Option<String>,
     pub(super) group: Option<String>,
+    pub(super) allow_peers: Vec<String>,
 }
 
 impl SpawnContext {

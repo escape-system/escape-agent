@@ -5,7 +5,7 @@ use std::sync::Arc;
 use oc_runtime::SubagentTools;
 use serde_json::json;
 
-use super::helpers::chat_entry;
+use super::helpers::{chat_entry, enable_l4};
 use crate::support::*;
 
 struct DummyLaneTool;
@@ -102,6 +102,7 @@ async fn organizer_denies_lane_queue_while_allowing_lane_status() {
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let jobs = Arc::new(oc_jobs::JobService::new(
         oc_jobs::JobConfig::default(),
         Arc::new(DummyRunner),
@@ -201,6 +202,7 @@ async fn coordinator_spawns_distribute_healthy_keys_and_continue_rotates_model_a
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let custom_catalog = json!({
         "test": {
             "id": "test",

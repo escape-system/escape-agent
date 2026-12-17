@@ -5,7 +5,7 @@ metadata:
   opencode/autoinvoke: true
 ---
 
-# Rust Build & Test — big brother protocol
+# Rust Build & Test — cargo lane protocol
 
 Cargo locks the target directory, not the command. Two agents running
 `cargo test` in one workspace serialize silently, burn minutes, and stall their

@@ -39,6 +39,7 @@ impl Tool for WriteSessionTool {
                 "delivery": { "type": "string", "enum": ["steer", "queue"], "description": "steer (default) wakes the target or joins its active turn at the next step boundary; queue wakes an idle target or runs as the next turn after a busy turn finishes." },
                 "interrupt": { "type": "boolean", "description": "Interrupt the target's current execution first." },
                 "kind": { "type": "string", "enum": ["note", "question", "answer"], "description": "Peer message kind (default `note`), matching `talk`'s vocabulary." },
+                "topic": { "type": "string", "enum": ["build", "test", "conveyor", "deploy", "verification", "job"], "description": "Required structured topic for organizer<->foreman conveyor work; ignored for other targets." },
                 "reply_to": { "type": "string", "description": "Message id of the peer message this one answers. Echoed into the row's metadata as `metadata.replyTo`, which the timeline uses to pair an answer with its question." }
             },
             "required": ["session_id", "text"],
@@ -82,6 +83,29 @@ impl Tool for WriteSessionTool {
         let from_node = load_node(runtime, &caller).await?;
         let to_node = load_node(runtime, &to).await?;
         let tree = load_tree(runtime, &[caller.clone(), to.clone()]).await?;
+        let directory = ctx.directory.to_string_lossy().into_owned();
+        super::rules::check_foreman_direct(
+            runtime,
+            &caller,
+            &directory,
+            "session_write",
+            "WriteScopeError",
+            &from_node,
+            &to_node,
+        )
+        .await?;
+        let topic = optional_str(&input, "topic");
+        super::rules::check_conveyor_topic(
+            runtime,
+            &caller,
+            &directory,
+            "session_write",
+            "WriteScopeError",
+            topic.as_deref(),
+            &from_node,
+            &to_node,
+        )
+        .await?;
         Policy::new(settings.limits.clone())
             .can_write(&from_node, &to_node, &tree)
             .map_err(|error| write_error(&error))?;

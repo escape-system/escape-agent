@@ -75,6 +75,20 @@ pub struct KeyHealthModel {
     pub quota_limited: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHealthSelection {
+    /// Live organizer/foreman session id when present in the caller's tree.
+    pub session_id: Option<String>,
+    /// Current selected model reference (`provider/id[#variant]`).
+    pub model: String,
+    /// Selected or active credential id (never key material).
+    pub credential_id: Option<String>,
+    /// Human label of the selected/active credential.
+    pub credential_label: Option<String>,
+    /// `env` when the provider environment key supplies the credential.
+    pub credential_source: Option<String>,
+}
+
 /// Combined provider-key, verified-model, and configured preference snapshot.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyHealthReport {
@@ -84,6 +98,8 @@ pub struct KeyHealthReport {
     pub chain: Vec<String>,
     pub chains: BTreeMap<String, Vec<String>>,
     pub favorites: Vec<String>,
+    /// Runtime-resolved current selection for organizer/foreman sessions.
+    pub agent_selections: BTreeMap<String, KeyHealthSelection>,
 }
 
 /// Host-supplied credential state for `key_health`.
@@ -117,6 +133,19 @@ pub trait KeyHealthSource: Send + Sync {
             providers,
             ..KeyHealthReport::default()
         })
+    }
+
+    /// Full report enriched for the calling session (organizer/foreman model
+    /// and active credential visibility). Defaults to [`KeyHealthSource::report`].
+    async fn report_for_session(
+        &self,
+        session_id: Option<&str>,
+        provider: Option<&str>,
+        include_models: bool,
+        now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        let _ = session_id;
+        self.report(provider, include_models, now_ms).await
     }
 }
 
@@ -173,7 +202,7 @@ impl Tool for KeyHealthTool {
         })
     }
 
-    async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
+    async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let provider = match input.get("provider") {
             None | Some(Value::Null) => None,
             Some(Value::String(value)) if !value.trim().is_empty() => Some(value.trim().to_owned()),
@@ -194,7 +223,12 @@ impl Tool for KeyHealthTool {
         };
         let now = now_ms();
         let mut report = source
-            .report(provider.as_deref(), include_models, now)
+            .report_for_session(
+                Some(&ctx.session_id),
+                provider.as_deref(),
+                include_models,
+                now,
+            )
             .await
             .map_err(ToolError::new)?;
         report
@@ -240,6 +274,30 @@ impl Tool for KeyHealthTool {
                     agent_map.insert(agent.clone(), Value::String(reference.clone()));
                 }
                 payload.insert("agentModels".to_owned(), Value::Object(agent_map));
+            }
+            if !report.agent_selections.is_empty() {
+                let mut selections = Map::new();
+                for (agent, selection) in &report.agent_selections {
+                    let mut entry = Map::new();
+                    entry.insert("model".to_owned(), Value::String(selection.model.clone()));
+                    if let Some(session_id) = &selection.session_id {
+                        entry.insert("sessionID".to_owned(), Value::String(session_id.clone()));
+                    }
+                    if let Some(credential_id) = &selection.credential_id {
+                        entry.insert(
+                            "credentialID".to_owned(),
+                            Value::String(credential_id.clone()),
+                        );
+                    }
+                    if let Some(label) = &selection.credential_label {
+                        entry.insert("credentialLabel".to_owned(), Value::String(label.clone()));
+                    }
+                    if let Some(source) = &selection.credential_source {
+                        entry.insert("credentialSource".to_owned(), Value::String(source.clone()));
+                    }
+                    selections.insert(agent.clone(), Value::Object(entry));
+                }
+                payload.insert("agentSelections".to_owned(), Value::Object(selections));
             }
         }
         let payload = Value::Object(payload);

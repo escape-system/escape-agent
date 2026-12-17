@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::support::*;
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn talk_allows_siblings_parent_and_child_but_rejects_strangers() {
     let harness = Harness::new(
         vec![],
@@ -21,6 +22,45 @@ async fn talk_allows_siblings_parent_and_child_but_rejects_strangers() {
     create_unrelated_root(&harness, "ses_other_root").await;
     let stranger = create_child(&harness, "ses_other_root", "ses_stranger", "general").await;
     let tool = subagent_tool(&harness, "talk");
+
+    // Sibling subagent <-> subagent talk is default-deny without an explicit
+    // organizer `allow_peers` grant.
+    let denied = tool
+        .execute(
+            &tool_context(&harness, &a),
+            json!({"to": b, "kind": "note", "text": "hello sibling"}),
+        )
+        .await
+        .expect_err("siblings need an explicit allow_peers grant");
+    assert!(
+        denied.message.contains("SiblingScopeError"),
+        "{}",
+        denied.message
+    );
+    assert!(
+        denied.message.contains("reason_code=peer_messaging_denied"),
+        "{}",
+        denied.message
+    );
+    assert_eq!(
+        denied
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.pointer("/policy/reasonCode"))
+            .and_then(Value::as_str),
+        Some("peer_messaging_denied")
+    );
+    harness
+        .store
+        .patch_session(
+            &a,
+            oc_store::SessionPatch {
+                metadata: Some(json!({"subagent": {"allowPeers": [b]}})),
+                ..oc_store::SessionPatch::default()
+            },
+        )
+        .await
+        .expect("grant sibling peer messaging");
 
     tool.execute(
         &tool_context(&harness, &a),

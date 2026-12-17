@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 
 /// Highest supported grading level for `flags.complex.level`.
 pub const MAX_COMPLEX_LEVEL: u8 = 4;
+/// Minimum Complex grade required to open or continue an `organizer`.
+pub const ORGANIZER_MIN_COMPLEX_LEVEL: u8 = 4;
 /// Default level activated when `complex` is toggled on without an explicit grade.
 pub const DEFAULT_COMPLEX_LEVEL: u8 = 2;
 /// Hard ceiling accepted for an explicit `maxDepth` override.
@@ -94,6 +96,13 @@ impl ComplexFlag {
     #[must_use]
     pub fn restricts_root_tools(self) -> bool {
         self.enabled && self.level >= 2
+    }
+
+    /// Whether this flag state satisfies the organizer complexity gate
+    /// (`flags.complex.enabled && flags.complex.level >= ORGANIZER_MIN_COMPLEX_LEVEL`).
+    #[must_use]
+    pub fn allows_organizer(self) -> bool {
+        self.enabled && self.level >= ORGANIZER_MIN_COMPLEX_LEVEL
     }
 }
 
@@ -451,5 +460,18 @@ mod tests {
             "flags": { "complex": { "enabled": true, "level": 3 } }
         }));
         assert_eq!(layered.complex.effective_max_depth(), 4);
+    }
+
+    #[test]
+    fn organizer_gate_requires_enabled_complex_level_four() {
+        let mut flags = ComplexFlag::default();
+        assert!(!flags.allows_organizer());
+        flags.enabled = true;
+        flags.level = 3;
+        assert!(!flags.allows_organizer());
+        flags.level = ORGANIZER_MIN_COMPLEX_LEVEL;
+        assert!(flags.allows_organizer());
+        flags.enabled = false;
+        assert!(!flags.allows_organizer());
     }
 }

@@ -279,8 +279,69 @@ impl KeyHealthSource for TestModelSource {
             chain: vec!["opencode-go/fast-1".to_owned()],
             chains,
             favorites: vec!["opencode-go/fast-1".to_owned()],
+            agent_selections: BTreeMap::new(),
         })
     }
+}
+
+#[derive(Debug)]
+struct SelectionSource;
+
+#[async_trait]
+impl KeyHealthSource for SelectionSource {
+    async fn providers(
+        &self,
+        _provider: Option<&str>,
+        _now_ms: i64,
+    ) -> Result<Vec<KeyHealthProvider>, String> {
+        Ok(vec![KeyHealthProvider {
+            provider_id: "test".to_owned(),
+            keys: vec![healthy("cred_active", "Active key", true)],
+        }])
+    }
+
+    async fn report_for_session(
+        &self,
+        session_id: Option<&str>,
+        _provider: Option<&str>,
+        include_models: bool,
+        _now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        let mut report = KeyHealthReport {
+            providers: self.providers(None, 0).await?,
+            ..KeyHealthReport::default()
+        };
+        if include_models {
+            report.agent_selections.insert(
+                "organizer".to_owned(),
+                KeyHealthSelection {
+                    session_id: session_id.map(str::to_owned),
+                    model: "test/beta".to_owned(),
+                    credential_id: Some("cred_active".to_owned()),
+                    credential_label: Some("Active key".to_owned()),
+                    credential_source: None,
+                },
+            );
+        }
+        Ok(report)
+    }
+}
+
+#[tokio::test]
+async fn include_models_reports_agent_selections_without_key_material() {
+    let result = with_key_health_source(
+        Some(Arc::new(SelectionSource)),
+        KeyHealthTool.execute(&ctx(), json!({"include_models": true})),
+    )
+    .await
+    .expect("selection report");
+    let payload = result.metadata.expect("metadata");
+    let organizer = &payload["agentSelections"]["organizer"];
+    assert_eq!(organizer["model"], json!("test/beta"));
+    assert_eq!(organizer["sessionID"], json!("ses_test"));
+    assert_eq!(organizer["credentialID"], json!("cred_active"));
+    assert_eq!(organizer["credentialLabel"], json!("Active key"));
+    assert!(!result.output.unwrap_or_default().contains("sk-"));
 }
 
 #[tokio::test]

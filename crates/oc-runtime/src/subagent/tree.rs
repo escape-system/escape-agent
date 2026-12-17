@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::runtime::Runtime;
 
 use super::digest::{DIGEST_ANCESTOR_STEPS, MAX_ANCESTOR_STEPS};
+use super::rules::allow_peers_for_session;
 
 fn node_from_row(row: &SessionNodeRow) -> oc_subagents::SessionNode {
     oc_subagents::SessionNode {
@@ -22,6 +23,7 @@ fn node_from_row(row: &SessionNodeRow) -> oc_subagents::SessionNode {
         agent: row.agent.clone(),
         model: row.model.clone(),
         state: NodeState::from_status(&row.status).unwrap_or(NodeState::Idle),
+        allow_peers: Vec::new(),
     }
 }
 
@@ -29,7 +31,7 @@ pub(crate) async fn load_node(
     runtime: &Runtime,
     id: &str,
 ) -> Result<oc_subagents::SessionNode, ToolError> {
-    runtime
+    let row = runtime
         .inner
         .config
         .store
@@ -38,7 +40,12 @@ pub(crate) async fn load_node(
         .map_err(|error| store_error(&error))?
         .as_ref()
         .map(node_from_row)
-        .ok_or_else(|| ToolError::new(format!("SessionNotFoundError: session {id} does not exist")))
+        .ok_or_else(|| {
+            ToolError::new(format!("SessionNotFoundError: session {id} does not exist"))
+        })?;
+    let mut node = row;
+    node.allow_peers = allow_peers_for_session(runtime, id).await?;
+    Ok(node)
 }
 
 pub(crate) async fn load_info(runtime: &Runtime, id: &str) -> Result<SessionInfo, ToolError> {
@@ -136,6 +143,27 @@ pub(crate) async fn load_tree(
 }
 
 pub(super) fn spawn_error(error: &SpawnError) -> ToolError {
+    if let SpawnError::OrganizerNestingDenied { child, .. } = error {
+        let denial = oc_types::PolicyDenial::new(
+            "organizer_nesting_denied",
+            "subagent.spawn",
+            child,
+            oc_types::PolicyAlternative::delegate(
+                "engineer",
+                "Delegate to the root session or parent coordinator, which may open an organizer.",
+            ),
+            error.to_string(),
+            "builtin",
+        )
+        .with_tool("subagent");
+        return ToolError::new(format!(
+            "SpawnForbiddenError: {error} [reason_code=organizer_nesting_denied; {}]",
+            denial.alternative.description
+        ))
+        .with_metadata(serde_json::json!({
+            "policy": serde_json::to_value(&denial).unwrap_or(Value::Null),
+        }));
+    }
     ToolError::new(format!("SpawnForbiddenError: {error}"))
 }
 

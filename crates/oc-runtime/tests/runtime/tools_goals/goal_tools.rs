@@ -108,6 +108,19 @@ async fn spawn_organizer_and_get_assistant_msg(
     harness: &Harness,
     runtime: &oc_runtime::Runtime,
 ) -> (String, String) {
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": { "complex": { "enabled": true, "level": 4 } }
+                })),
+                ..oc_store::SessionPatch::default()
+            },
+        )
+        .await
+        .expect("patch organizer L4 flags");
     let spawn = SubagentTools::new(runtime.clone())
         .registry()
         .get("subagent")

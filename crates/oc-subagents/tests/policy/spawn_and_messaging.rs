@@ -110,19 +110,32 @@ fn spawn_rejects_unknown_and_primary_only_agents() {
 #[test]
 fn sibling_messaging_respects_the_switch() {
     let parent = root();
-    let a = child("a", &parent, Role::Subagent);
+    let mut a = child("a", &parent, Role::Subagent);
     let b = child("b", &parent, Role::Subagent);
     let nodes = [parent.clone(), a.clone(), b.clone()];
-    let tree = tree(&nodes);
+    let plain_tree = tree(&nodes);
 
-    assert!(Policy::default().can_message(&a, &b, &tree).is_ok());
+    // Sibling subagent <-> subagent messaging is default-deny without an
+    // explicit organizer grant.
+    assert_eq!(
+        Policy::default().can_message(&a, &b, &plain_tree),
+        Err(MessageError::PeerMessagingDenied {
+            from: "a".to_owned(),
+            to: "b".to_owned(),
+        })
+    );
+
+    a.allow_peers = vec!["b".to_owned()];
+    let nodes = [parent.clone(), a.clone(), b.clone()];
+    let granted_tree = tree(&nodes);
+    assert!(Policy::default().can_message(&a, &b, &granted_tree).is_ok());
 
     let disabled = Policy::new(Limits {
         siblings_enabled: false,
         ..Limits::default()
     });
     assert_eq!(
-        disabled.can_message(&a, &b, &tree),
+        disabled.can_message(&a, &b, &granted_tree),
         Err(MessageError::SiblingsDisabled)
     );
 }

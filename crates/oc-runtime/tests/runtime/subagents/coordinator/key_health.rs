@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::helpers::{
-    curated_test_config, seed_curated_catalog_and_creds, seed_google_oauth_without_hook,
+    curated_test_config, enable_l4, seed_curated_catalog_and_creds, seed_google_oauth_without_hook,
     seed_selectable_catalog_and_creds,
 };
 use crate::support::*;
@@ -26,6 +26,7 @@ async fn organizer_defaults_to_coordinator_resolves_configured_model_and_sees_ke
         None,
     )
     .await;
+    enable_l4(&harness).await;
     harness
         .store
         .create_credential(oc_store::NewCredential {
@@ -195,6 +196,7 @@ async fn curated_lists_restrict_coordinator_spawns() {
     )
     .await;
     seed_curated_catalog_and_creds(&harness).await;
+    enable_l4(&harness).await;
 
     let spawn = subagent_tool(&harness, "subagent");
     let coord_out = spawn

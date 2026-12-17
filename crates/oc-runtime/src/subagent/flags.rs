@@ -182,14 +182,14 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
     let level = flags.complex.level;
     if !flags.complex.restricts_root_tools() {
         let assisted_worker_note = if flags.heavy.enabled {
-            " `organizer` can dispatch `heavy` for deep whole-file analysis/refactors, `explore` for fast searches, and `foreman` for conveyor build/test/schedule/restart gates."
+            " `explore` handles fast searches, `heavy` deep whole-file analysis/refactors, and `foreman` conveyor build/test/schedule/restart gates; `organizer` becomes available at Complex Level 4."
         } else {
-            " `organizer` can dispatch `explore` for read-only searches and `foreman` for conveyor build/test/schedule/restart gates (`heavy` subagents are currently disabled via flags)."
+            " `explore` handles read-only searches and `foreman` conveyor build/test/schedule/restart gates (`heavy` subagents are currently disabled via flags); `organizer` becomes available at Complex Level 4."
         };
         return format!(
             "[Execution Flags: Complex Level {level}/4 (Assisted) — max_depth = {max_depth}]\n\
              - Multi-level orchestration is enabled up to depth {max_depth} (`max_depth = {max_depth}`), while direct root tools remain available for rapid checks.\n\
-             - Delegate parallel or multi-module work via `organizer` or worker subagents (`background: true` / `partitions`).{assisted_worker_note}"
+             - Delegate parallel or multi-module work via worker subagents (`background: true` / `partitions`).{assisted_worker_note}"
         );
     }
     let worker_pool = if flags.heavy.enabled {
@@ -197,14 +197,20 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
     } else {
         "`general`, `explore`, `ui`, `docs`, `foreman`"
     };
-    let direct_rule = if level >= 3 {
+    let direct_rule = if level >= oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL {
         format!(
             "At Complex Level {level}, ALWAYS open or reuse persistent coordinator `agent: \"organizer\"` for investigation, coding, refactoring, and verification tasks — do NOT bypass `organizer` by spawning `heavy` or other workers directly from root."
         )
     } else if ctx.is_harness {
-        "For small single-focus tasks you may spawn a worker directly with `background: true` (serialized on the external ACP harness); for multi-step, investigative, or multi-file tasks, delegate to `agent: \"organizer\"` first.".to_owned()
+        format!(
+            "`organizer` requires Complex Level {organizer_level} (currently level {level}); spawn workers directly with `background: true` (serialized on the external ACP harness) or enable `/complex {organizer_level}` to open an organizer.",
+            organizer_level = oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL
+        )
     } else {
-        "For small single-focus tasks you may spawn a worker directly (`background: false` or up to 16 parallel calls in one step, using `foreman` for conveyor/build/test/schedule gates); for multi-step, investigative, or multi-file tasks, delegate to `agent: \"organizer\"` first.".to_owned()
+        format!(
+            "Spawn workers directly (`background: false` or up to 16 parallel calls in one step, using `foreman` for conveyor/build/test/schedule gates); `organizer` requires Complex Level {organizer_level} (currently level {level}).",
+            organizer_level = oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL
+        )
     };
     let heavy_note = if flags.heavy.primary && flags.heavy.enabled {
         format!(
@@ -221,7 +227,7 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
         "[Execution Flags: Complex Level {level}/4 — {max_depth}-Level Multi-Agent Orchestrator]\n\
          - Hierarchy depth limit: max_depth = {max_depth} (Root = depth 0; workers reach depth {max_depth}).\n\
          - You are the Root Primary Orchestrator (depth = 0). Core read/search/verify/coordinate capabilities stay available directly (`read`, `glob`, `grep`, `code_intel`, `shell`, `job`, `lane`, `subagent`, `roster`, `talk`, `goal_*`, `box_*`, `skill_*`); ONLY side-effecting direct mutation tools (`write`, `edit`, `patch`, `symbol_edit`) are restricted here and fail with `reason_code=complex_side_effect_denied` + delegate alternative.\n\
-         - Preferred pattern: delegate edits and multi-step work cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`, placed as a `peerID` peer at your level; open it via `subagent(agent=\"organizer\", description=..., prompt=..., background=true)`, and reuse its `sessionID` across subsequent waves via `subagent(sessionID=\"<organizer_id>\", description=..., prompt=..., background=true)` — prefer `subagent(sessionID=...)` over `talk` for new work waves so completion wakes root automatically). State what you want achieved concisely without calling `key_health` yourself; `organizer` inspects `key_health(include_models=true)`, selects selectable models & healthy keys, attaches worker subagents ({worker_pool}) onto your main session while managing retries/`roster`, and wakes you once with ONE consolidated synthesis.\n\
+         - Preferred pattern: at Complex Level 4+ delegate edits and multi-step work cleanly to persistent coordinator `agent: \"organizer\"` (defaults to `role: \"coordinator\"`, placed as a `peerID` peer at your level; open it via `subagent(agent=\"organizer\", description=..., prompt=..., background=true)`, and reuse its `sessionID` across subsequent waves via `subagent(sessionID=\"<organizer_id>\", description=..., prompt=..., background=true)` — prefer `subagent(sessionID=...)` over `talk` for new work waves so completion wakes root automatically). State what you want achieved concisely: the runtime owns spawn policy, depth/budget limits, default model and healthy-key selection (same-model rotation, no model fallback), completion watchers, retries, and `roster` waits mechanically; `organizer` attaches worker subagents ({worker_pool}) onto your main session and wakes you once with ONE consolidated synthesis. Organizers cannot spawn another organizer; root may open separate organizer instances per phase and cross-phase handoff goes through shared tree context boxes (`box_write`/`box_read`).\n\
          - {direct_rule}\n\
          - Once `organizer` (or background workers) is running, FINISH YOUR STEP cleanly so completion wakes you automatically — do NOT sit in repeated `roster` polling loops from root.\n\
          - Strict file ownership: Assign disjoint file paths to concurrent subagents. Never spawn a second writer for a file while an earlier writer is still `busy`.\n\
@@ -248,9 +254,15 @@ fn complex_non_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String 
     let worker_discipline = if ctx.can_spawn
         && ctx.role == ModeSessionRole::Worker
         && depth < max_depth
+        && level >= oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL
     {
         format!(
             "\n- Because you are running without a coordinator in Complex Level {level}, do NOT grind through broad exploration or repeated `shell` build/test commands alone: open persistent coordinator `agent: \"organizer\"` (or delegate searches to `explore` and compile/lint/test/conveyor pipelines to `foreman`) when the task spans multiple files or verification cycles."
+        )
+    } else if ctx.can_spawn && ctx.role == ModeSessionRole::Worker && depth < max_depth {
+        format!(
+            "\n- Because you are running without a coordinator at Complex Level {level}, delegate searches to `explore`, compile/lint/test/conveyor pipelines to `foreman`, and parallel code work to worker subagents; `organizer` requires Complex Level {}.",
+            oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL
         )
     } else {
         String::new()

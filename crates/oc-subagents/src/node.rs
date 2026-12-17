@@ -95,6 +95,10 @@ pub struct SessionNode {
     pub agent: String,
     pub model: Option<String>,
     pub state: NodeState,
+    /// Explicit sibling-messaging grants (`ses_...`, `agent:<id>`, or `*`)
+    /// recorded by the spawning organizer/coordinator/root in session metadata
+    /// (`subagent.allowPeers`). Empty means siblings cannot message this sender.
+    pub allow_peers: Vec<String>,
 }
 
 impl SessionNode {
@@ -113,6 +117,7 @@ impl SessionNode {
             agent: agent.into(),
             model: None,
             state: NodeState::Idle,
+            allow_peers: Vec::new(),
         }
     }
 
@@ -135,6 +140,7 @@ impl SessionNode {
             agent: agent.into(),
             model: None,
             state: NodeState::Idle,
+            allow_peers: Vec::new(),
         }
     }
 

@@ -19,6 +19,7 @@ pub(super) fn node(
         agent: "general".to_owned(),
         model: None,
         state: NodeState::Idle,
+        allow_peers: Vec::new(),
     }
 }
 

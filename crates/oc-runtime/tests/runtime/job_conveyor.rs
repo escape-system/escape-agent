@@ -181,6 +181,19 @@ async fn organizer_spawning_foreman_attaches_under_root_as_coordinator() {
         None,
     )
     .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": { "complex": { "enabled": true, "level": 4 } }
+                })),
+                ..oc_store::SessionPatch::default()
+            },
+        )
+        .await
+        .expect("patch L4 for organizer");
     let spawn = subagent_tool(&harness, "subagent");
 
     let org_res = spawn

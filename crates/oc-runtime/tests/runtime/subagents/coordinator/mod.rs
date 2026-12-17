@@ -2,6 +2,7 @@
 
 mod acp;
 mod complex_mode;
+mod harness_visibility;
 mod helpers;
 mod key_health;
 mod peer_session;

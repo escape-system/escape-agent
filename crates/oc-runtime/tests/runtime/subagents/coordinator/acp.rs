@@ -6,6 +6,7 @@ use std::time::Duration;
 use oc_runtime::SubagentTools;
 use serde_json::json;
 
+use super::helpers::enable_l4;
 use crate::support::*;
 
 struct CoordinatorAcpHarness {
@@ -130,6 +131,7 @@ async fn acp_coordinator_waits_for_worker_and_turn_two_synthesis_before_completi
         None,
     )
     .await;
+    enable_l4(&harness).await;
 
     let runtime_cell = Arc::new(std::sync::OnceLock::new());
     let _ = runtime_cell.set((harness.runtime.clone(), harness.work.clone()));

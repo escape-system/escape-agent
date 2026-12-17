@@ -210,6 +210,7 @@ pub(super) async fn prepare_spawn_context(
     input: &Value,
     warm: &crate::subagent::state::WarmCallerData,
 ) -> Result<SpawnContext, ToolError> {
+    let agent = oc_config::normalize_agent_id(agent);
     let settings = &warm.settings;
     let caller_node = &warm.parent;
     if agent == "heavy" && !warm.flags.heavy.enabled {
@@ -218,6 +219,51 @@ pub(super) async fn prepare_spawn_context(
         ));
     }
     let role = requested_role(input, settings, agent, caller_node.role);
+    let directory = warm.parent_info.location.directory.clone();
+    if crate::subagent::rules::is_organizer_agent(&caller_node.agent)
+        && (crate::subagent::rules::is_organizer_agent(agent)
+            || (role == oc_subagents::Role::Coordinator
+                && !crate::subagent::rules::is_foreman_agent(agent)))
+    {
+        return Err(crate::subagent::rules::organizer_nesting_denied(
+            runtime,
+            caller,
+            &directory,
+            &caller_node.agent,
+            agent,
+            role,
+        )
+        .await);
+    }
+    if crate::subagent::rules::is_organizer_agent(agent)
+        && !crate::subagent::rules::organizer_level_ok(warm.flags)
+    {
+        return Err(crate::subagent::rules::organizer_level_required(
+            runtime,
+            caller,
+            &directory,
+            warm.flags.complex.level,
+        )
+        .await);
+    }
+    if crate::subagent::rules::is_foreman_agent(agent)
+        && let Some(existing) =
+            crate::subagent::rules::existing_foreman(runtime, &caller_node.root_id, None).await?
+    {
+        return Err(
+            crate::subagent::rules::foreman_exists(runtime, caller, &directory, &existing).await,
+        );
+    }
+    let allow_peers = crate::subagent::rules::parse_allow_peers(
+        runtime,
+        caller,
+        &directory,
+        caller_node,
+        &caller_node.root_id,
+        input,
+    )
+    .await?
+    .unwrap_or_default();
     let mut limits = settings.limits.clone();
     if !limits.enabled {
         return Err(spawn_error(&SpawnError::Disabled));
@@ -464,5 +510,6 @@ pub(super) async fn prepare_spawn_context(
         role,
         lane,
         group,
+        allow_peers,
     })
 }

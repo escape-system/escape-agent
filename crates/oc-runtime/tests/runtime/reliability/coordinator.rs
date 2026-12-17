@@ -34,6 +34,19 @@ async fn coordinator_talk_answer_prevents_duplicate_subagent_completed_wake() {
         None,
     )
     .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            oc_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": { "complex": { "enabled": true, "level": 4 } }
+                })),
+                ..oc_store::SessionPatch::default()
+            },
+        )
+        .await
+        .expect("patch L4 for organizer");
 
     let tools = SubagentTools::new(harness.runtime.clone()).registry();
     let spawn = tools.get("subagent").expect("subagent tool").clone();

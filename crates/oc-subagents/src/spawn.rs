@@ -3,6 +3,12 @@
 use crate::node::{Role, SessionNode};
 use crate::{Limits, SpawnError};
 
+/// Normalize an agent id for the organizer nesting rule. `organizer` has no
+/// legacy alias, but callers may vary whitespace/casing; treat it canonically.
+fn is_organizer_agent(agent: &str) -> bool {
+    agent.trim().eq_ignore_ascii_case("organizer")
+}
+
 /// Built-in agents whose config mode is `primary` (or hidden). They cannot be
 /// spawned; custom primary agents are filtered by the caller's
 /// `available_agents` list, which should contain spawnable ids only.
@@ -39,6 +45,13 @@ pub(crate) fn spawn_decision(
     if !parent.spawn_allowed {
         return Err(SpawnError::SpawnNotAllowed {
             id: parent.id.clone(),
+        });
+    }
+    // Organizers are peer coordinators: they must never nest another organizer.
+    if is_organizer_agent(&parent.agent) && is_organizer_agent(requested_agent) {
+        return Err(SpawnError::OrganizerNestingDenied {
+            parent: parent.id.clone(),
+            child: requested_agent.to_owned(),
         });
     }
 

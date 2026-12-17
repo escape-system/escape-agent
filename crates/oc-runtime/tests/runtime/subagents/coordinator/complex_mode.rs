@@ -6,6 +6,7 @@ use oc_runtime::SubagentTools;
 use serde_json::{Value, json};
 
 use super::super::session_messages;
+use super::helpers::enable_l4;
 use crate::support::*;
 
 #[allow(clippy::too_many_lines)]
@@ -20,17 +21,7 @@ async fn organizer_peer_keeps_tools_and_coordinator_prompt_in_complex_mode_and_r
         None,
     )
     .await;
-    harness
-        .store
-        .patch_session(
-            &harness.session,
-            oc_store::SessionPatch {
-                metadata: Some(json!({"subagentMode": "complex"})),
-                ..oc_store::SessionPatch::default()
-            },
-        )
-        .await
-        .expect("patch complex mode");
+    enable_l4(&harness).await;
 
     let registry = SubagentTools::new(harness.runtime.clone()).registry();
     let spawn = registry.get("subagent").expect("subagent");

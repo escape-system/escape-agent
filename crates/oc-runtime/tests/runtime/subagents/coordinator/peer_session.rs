@@ -6,6 +6,7 @@ use std::time::Duration;
 use oc_runtime::SubagentTools;
 use serde_json::json;
 
+use super::helpers::enable_l4;
 use crate::support::*;
 
 #[tokio::test]
@@ -46,6 +47,7 @@ async fn parent_interrupt_also_interrupts_peer_coordinator_session() {
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let model = Arc::new(BlockingCoordinatorModel {
         started: Mutex::new(Some(started_tx)),
     });
@@ -101,6 +103,7 @@ async fn subagent_accepts_omitted_description_with_fallback() {
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let spawn = subagent_tool(&harness, "subagent");
 
     let created = spawn
@@ -163,6 +166,7 @@ async fn depth_zero_peer_organizer_does_not_receive_project_boxes() {
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let project_id = harness
         .store
         .get_session(&harness.session)

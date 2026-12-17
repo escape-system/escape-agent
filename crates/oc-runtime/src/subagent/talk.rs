@@ -11,8 +11,8 @@ use crate::runtime::Runtime;
 use super::protocol::SubagentPeerMessage;
 use super::settings::settings_for_session;
 use super::tree::{
-    budget_error, load_info, load_node, load_tree, message_error, optional_bool, optional_str,
-    required_str, runtime_error,
+    budget_error, load_info, load_node, load_tree, optional_bool, optional_str, required_str,
+    runtime_error,
 };
 
 #[derive(Debug, Clone)]
@@ -37,6 +37,7 @@ impl Tool for TalkTool {
                 "to": { "type": "string", "description": "Target session id." },
                 "kind": { "type": "string", "enum": ["note", "question", "answer"] },
                 "text": { "type": "string" },
+                "topic": { "type": "string", "enum": ["build", "test", "conveyor", "deploy", "verification", "job"], "description": "Required structured topic for organizer<->foreman conveyor work; ignored for other targets." },
                 "request_reply": { "type": "boolean", "description": "Ask the target to answer when it replies." },
                 "reply_to": { "type": "string", "description": "Message id of the peer message this one answers. Echoed into the row's metadata as `metadata.replyTo`, which the timeline uses to pair an answer with its question." }
             },
@@ -102,9 +103,37 @@ impl Tool for TalkTool {
         let to_node = load_node(runtime, &to).await?;
         let to_info = load_info(runtime, &to).await?;
         let tree = load_tree(runtime, &[caller.clone(), to.clone()]).await?;
-        Policy::new(settings.limits.clone())
-            .can_message(&from_node, &to_node, &tree)
-            .map_err(|error| message_error(&error))?;
+        let directory = from_info.location.directory.clone();
+        super::rules::check_foreman_direct(
+            runtime,
+            &caller,
+            &directory,
+            "talk",
+            "SiblingScopeError",
+            &from_node,
+            &to_node,
+        )
+        .await?;
+        let topic = optional_str(&input, "topic");
+        super::rules::check_conveyor_topic(
+            runtime,
+            &caller,
+            &directory,
+            "talk",
+            "SiblingScopeError",
+            topic.as_deref(),
+            &from_node,
+            &to_node,
+        )
+        .await?;
+        if let Err(error) =
+            Policy::new(settings.limits.clone()).can_message(&from_node, &to_node, &tree)
+        {
+            return Err(super::rules::message_denial(
+                runtime, &caller, &directory, "talk", error, &to,
+            )
+            .await);
+        }
 
         loop {
             let result = {

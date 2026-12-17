@@ -7,6 +7,7 @@ use oc_runtime::SubagentTools;
 use serde_json::{Value, json};
 
 use super::super::session_messages;
+use super::helpers::enable_l4;
 use crate::support::*;
 
 struct SingleGateModel {
@@ -70,19 +71,9 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         None,
     )
     .await;
-    // Switch root to /basic (`max_depth = 1`) to prove coordinator parent-attachment
-    // works even when depth-2 nesting is prohibited.
-    harness
-        .store
-        .patch_session(
-            &harness.session,
-            oc_store::SessionPatch {
-                metadata: Some(json!({"subagentMode": "basic"})),
-                ..oc_store::SessionPatch::default()
-            },
-        )
-        .await
-        .expect("patch basic mode");
+    // Organizer requires Complex Level 4; coordinator parent-attachment places
+    // workers directly onto the root session (depth 1) with coordinatorID.
+    enable_l4(&harness).await;
 
     let model = Arc::new(SingleGateModel {
         gate: std::sync::Mutex::new(Some(gate_rx)),
@@ -152,7 +143,7 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
     assert_eq!(org_entry["depth"], 0);
 
     // 2. Organizer spawns a worker: automatically attaches onto the main session
-    // (`depth = 1`) even under `/basic`, carrying `coordinatorID = org_id`.
+    // (`depth = 1`), carrying `coordinatorID = org_id`.
     let worker_res = spawn
         .execute(
             &tool_context(&harness, &org_id),
@@ -223,11 +214,12 @@ async fn organizer_attaches_workers_to_upper_session_and_routes_reporting() {
         "{peer_err}"
     );
 
-    // 3. Coordinated worker talks upward: omitted `to` routes to organizer, while
-    // explicit `to = root` is rejected while coordinator is active.
+    // 3. Coordinated worker (legacy `builder` alias -> foreman) talks upward:
+    // omitted `to` routes to organizer with the conveyor topic, while explicit
+    // `to = root` is rejected while coordinator is active.
     talk.execute(
         &tool_context(&harness, &worker_id),
-        json!({"kind": "note", "text": "progress to leader"}),
+        json!({"kind": "note", "text": "progress to leader", "topic": "conveyor"}),
     )
     .await
     .expect("default talk routes to coordinator");

@@ -24,10 +24,12 @@ use oc_tools::ToolRegistry;
 
 use crate::runtime::Runtime;
 
+pub(crate) mod allow_peers;
 mod digest;
 pub(crate) mod flags;
 pub(crate) mod protocol;
 mod roster;
+pub(crate) mod rules;
 pub(crate) mod settings;
 mod spawn;
 mod state;

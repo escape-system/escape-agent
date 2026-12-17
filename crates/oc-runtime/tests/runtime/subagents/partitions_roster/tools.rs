@@ -27,6 +27,7 @@ async fn subagent_schemas_match_the_documented_keys() {
         keys("subagent"),
         [
             "agent",
+            "allow_peers",
             "background",
             "description",
             "group",
@@ -44,7 +45,7 @@ async fn subagent_schemas_match_the_documented_keys() {
     );
     assert_eq!(
         keys("talk"),
-        ["kind", "reply_to", "request_reply", "text", "to"]
+        ["kind", "reply_to", "request_reply", "text", "to", "topic"]
     );
     assert_eq!(
         keys("roster"),
@@ -63,7 +64,8 @@ async fn subagent_schemas_match_the_documented_keys() {
             "kind",
             "reply_to",
             "session_id",
-            "text"
+            "text",
+            "topic"
         ]
     );
     assert_eq!(

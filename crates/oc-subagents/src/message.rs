@@ -117,6 +117,37 @@ fn in_coordinator_scope(
     has_ancestor(tree, target, root)
 }
 
+/// Canonical agent id for grant matching (`builder` is the legacy alias of
+/// `foreman`; the other aliases mirror `oc-config::normalize_agent_id` without
+/// adding a config dependency to this pure policy crate).
+fn canonical_agent(agent: &str) -> String {
+    let trimmed = agent.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "build" => "engineer".to_owned(),
+        "plan" => "architect".to_owned(),
+        "reviewer" => "review".to_owned(),
+        "builder" => "foreman".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Whether the sender's explicit `allow_peers` grants authorize messaging `to`.
+fn peer_grant_matches(from: &SessionNode, to: &SessionNode) -> bool {
+    let target_agent = canonical_agent(&to.agent);
+    from.allow_peers.iter().any(|grant| {
+        let grant = grant.trim();
+        if grant == "*" {
+            return true;
+        }
+        if grant.eq_ignore_ascii_case(&to.id) {
+            return true;
+        }
+        grant
+            .strip_prefix("agent:")
+            .is_some_and(|agent| canonical_agent(agent) == target_agent)
+    })
+}
+
 pub(crate) fn message_decision(
     limits: &Limits,
     from: &SessionNode,
@@ -160,13 +191,21 @@ pub(crate) fn message_decision(
             Err(MessageError::SiblingsDisabled)
         };
     }
-    // Siblings share a non-null parent.
+    // Siblings share a non-null parent. Subagent <-> subagent messaging is
+    // default-deny: the organizer must explicitly grant it through the
+    // child's `allow_peers` metadata.
     let from_parent = tree.parent_id(&from.id);
     if from_parent.is_some() && from_parent == tree.parent_id(&to.id) {
-        return if limits.siblings_enabled {
+        if !limits.siblings_enabled {
+            return Err(MessageError::SiblingsDisabled);
+        }
+        return if peer_grant_matches(from, to) {
             Ok(())
         } else {
-            Err(MessageError::SiblingsDisabled)
+            Err(MessageError::PeerMessagingDenied {
+                from: from.id.clone(),
+                to: to.id.clone(),
+            })
         };
     }
     if from.role == Role::Coordinator {

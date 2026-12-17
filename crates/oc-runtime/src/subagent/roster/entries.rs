@@ -5,6 +5,7 @@ use oc_tools::ToolError;
 use serde_json::{Map, Value, json};
 
 use crate::runtime::Runtime;
+use crate::subagent::rules::{is_foreman_agent, is_organizer_agent};
 use crate::subagent::tree::{load_node, store_error};
 
 use super::inbox::caller_inbox_summary;
@@ -227,6 +228,9 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
         if let Some(time) = session_obj.get("time").filter(|v| v.is_object()) {
             value.insert("time".to_owned(), time.clone());
         }
+        if is_organizer_agent(&node.agent) || is_foreman_agent(&node.agent) {
+            add_credential_visibility(runtime, session_obj, &mut value).await;
+        }
     }
     if let Ok(inbox) = store.list_inbox(&node.id).await
         && !inbox.is_empty()
@@ -253,6 +257,47 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
         value.insert("lastError".to_owned(), Value::String(err_msg));
     }
     Ok(Value::Object(value))
+}
+
+async fn add_credential_visibility(
+    runtime: &Runtime,
+    session_obj: &Value,
+    value: &mut Map<String, Value>,
+) {
+    let store = &runtime.inner.config.store;
+    let Some(model_obj) = session_obj.get("model") else {
+        return;
+    };
+    let Some(provider) = model_obj
+        .get("providerID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty())
+    else {
+        return;
+    };
+    let pinned = model_obj
+        .get("credentialID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let rows = store.credential_pool(provider).await.unwrap_or_default();
+    let credential_row = pinned
+        .and_then(|id| rows.iter().find(|row| row.id == id))
+        .or_else(|| rows.iter().find(|row| row.active))
+        .or_else(|| rows.first());
+    if let Some(row) = credential_row {
+        value.insert("credentialID".to_owned(), Value::String(row.id.clone()));
+        value.insert(
+            "credentialLabel".to_owned(),
+            Value::String(row.label.clone()),
+        );
+    } else if pinned.is_some_and(|id| id.eq_ignore_ascii_case("env")) {
+        value.insert(
+            "credentialSource".to_owned(),
+            Value::String("env".to_owned()),
+        );
+    }
 }
 
 fn children_counts(children: &[SessionNodeRow]) -> Value {

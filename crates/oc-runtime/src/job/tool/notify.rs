@@ -7,7 +7,7 @@ use oc_types::MessageId;
 use serde_json::{Value, json};
 
 use crate::subagent::settings::settings_for_session;
-use crate::subagent::tree::{load_info, load_node, load_tree, message_error, runtime_error};
+use crate::subagent::tree::{load_info, load_node, load_tree, runtime_error};
 
 use super::JobTool;
 use super::helpers::ok_json;
@@ -32,9 +32,28 @@ impl JobTool {
         let to_node = load_node(&self.runtime, &session_id).await?;
         let to_info = load_info(&self.runtime, &session_id).await?;
         let tree = load_tree(&self.runtime, &[ctx.session_id.clone(), session_id.clone()]).await?;
-        Policy::new(settings.limits)
-            .can_message(&from_node, &to_node, &tree)
-            .map_err(|error| message_error(&error))?;
+        let directory = ctx.directory.to_string_lossy().into_owned();
+        crate::subagent::rules::check_foreman_direct(
+            &self.runtime,
+            &ctx.session_id,
+            &directory,
+            "job",
+            "SiblingScopeError",
+            &from_node,
+            &to_node,
+        )
+        .await?;
+        if let Err(error) = Policy::new(settings.limits).can_message(&from_node, &to_node, &tree) {
+            return Err(crate::subagent::rules::message_denial(
+                &self.runtime,
+                &ctx.session_id,
+                &directory,
+                "job",
+                error,
+                &session_id,
+            )
+            .await);
+        }
 
         let message_id = MessageId::new().into_inner();
         let metadata = json!({

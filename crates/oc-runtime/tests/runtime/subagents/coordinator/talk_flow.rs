@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::session_messages;
+use super::helpers::enable_l4;
 use crate::support::*;
 
 #[tokio::test]
@@ -22,6 +23,7 @@ async fn talk_to_coordinator_wakes_caller_when_coordinator_stops_without_talk() 
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let spawn = subagent_tool(&harness, "subagent");
     let talk = subagent_tool(&harness, "talk");
 
@@ -111,6 +113,7 @@ async fn talk_to_coordinator_does_not_double_deliver_when_coordinator_talks_back
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let spawn = subagent_tool(&harness, "subagent");
     let talk = subagent_tool(&harness, "talk");
 
@@ -197,6 +200,7 @@ async fn talk_defaults_omitted_kind_and_accepts_message_alias() {
         None,
     )
     .await;
+    enable_l4(&harness).await;
     let spawn = subagent_tool(&harness, "subagent");
     let talk = subagent_tool(&harness, "talk");
 

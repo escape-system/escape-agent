@@ -125,6 +125,11 @@ impl Tool for SubagentTool {
                     "minimum": 2,
                     "maximum": 16,
                     "description": "Single-worker manual slice: total slice count paired with `partition_index` (omit when using `partitions`)."
+                },
+                "allow_peers": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Organizer/coordinator/root only: explicit sibling-messaging grants for the child (`ses_...`, `agent:<id>`, or `*`); stored in child metadata `subagent.allowPeers`."
                 }
             },
             "required": ["description", "prompt"],
@@ -180,6 +185,20 @@ impl Tool for SubagentTool {
         }
 
         let plan = normalize_partition_args(partitions, partition_index, partition_count)?;
+        if super::super::rules::is_foreman_agent(&agent)
+            && (partitions.is_some() || partition_index.is_some() || partition_count.is_some())
+        {
+            let existing =
+                super::super::rules::existing_foreman(runtime, &warm.parent.root_id, None).await?;
+            let directory = ctx.directory.to_string_lossy().into_owned();
+            return Err(super::super::rules::foreman_partition_denied(
+                runtime,
+                &caller,
+                &directory,
+                existing.as_deref(),
+            )
+            .await);
+        }
         let (partitions, manual_slice) = match plan {
             PartitionPlan::None => (None, None),
             PartitionPlan::Auto(count) => (Some(count), None),

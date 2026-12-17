@@ -103,6 +103,7 @@ pub(in crate::subagent::spawn) async fn reserve_spawn_slots(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(in crate::subagent::spawn) async fn create_and_notify_child(
     ctx_spawn: &SpawnContext,
     description: &str,
@@ -128,6 +129,9 @@ pub(in crate::subagent::spawn) async fn create_and_notify_child(
         meta.insert("partition_index".to_owned(), json!(part.index));
         meta.insert("partition_count".to_owned(), json!(part.count));
         meta.insert("partition_files".to_owned(), json!(part.files));
+    }
+    if !ctx_spawn.allow_peers.is_empty() {
+        crate::subagent::rules::write_allow_peers_metadata(&mut meta, &ctx_spawn.allow_peers);
     }
     let metadata = if meta.is_empty() {
         None

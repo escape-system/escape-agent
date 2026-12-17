@@ -18,6 +18,7 @@ use oc_llm::KeyHealthEntry;
 use oc_llm::KeyPool;
 use oc_store::{CredentialRow, Store, StoreError};
 mod inventory;
+mod selections;
 #[cfg(test)]
 mod tests;
 
@@ -91,7 +92,27 @@ impl KeyHealthSource for RuntimeKeyHealth {
             chain: inventory.chain,
             chains: inventory.chains,
             favorites: inventory.favorites,
+            ..KeyHealthReport::default()
         })
+    }
+
+    async fn report_for_session(
+        &self,
+        session_id: Option<&str>,
+        provider: Option<&str>,
+        include_models: bool,
+        now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        let mut report = self.report(provider, include_models, now_ms).await?;
+        if include_models && let Some(session_id) = session_id {
+            report.agent_selections = selections::collect_agent_selections(
+                &self.runtime,
+                session_id,
+                &report.agent_models,
+            )
+            .await;
+        }
+        Ok(report)
     }
 }
 

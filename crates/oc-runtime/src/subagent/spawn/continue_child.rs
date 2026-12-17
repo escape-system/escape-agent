@@ -61,6 +61,68 @@ pub(super) async fn continue_child(
         .clone()
         .unwrap_or_else(|| oc_config::normalize_agent_id(&target_node.agent).to_owned());
 
+    let directory = target_info.location.directory.clone();
+    let requested_role = optional_str(input, "role");
+    let effective_is_organizer = crate::subagent::rules::is_organizer_agent(&effective_agent);
+    let target_is_organizer = crate::subagent::rules::is_organizer_agent(&target_node.agent);
+    let role_promotes_organizer = requested_role
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|role| role.eq_ignore_ascii_case("coordinator"))
+        && !crate::subagent::rules::is_foreman_agent(&effective_agent);
+    if crate::subagent::rules::is_organizer_agent(&caller_node.agent)
+        && (effective_is_organizer || target_is_organizer || role_promotes_organizer)
+    {
+        let role = if requested_role
+            .as_deref()
+            .is_some_and(|role| role.trim().eq_ignore_ascii_case("coordinator"))
+        {
+            oc_subagents::Role::Coordinator
+        } else if requested_role.as_deref().is_some_and(|role| {
+            role.trim().eq_ignore_ascii_case("worker") || role.trim() == "subagent"
+        }) {
+            oc_subagents::Role::Subagent
+        } else {
+            target_node.role
+        };
+        return Err(crate::subagent::rules::organizer_nesting_denied(
+            runtime,
+            caller,
+            &directory,
+            &caller_node.agent,
+            &effective_agent,
+            role,
+        )
+        .await);
+    }
+    if effective_is_organizer && !crate::subagent::rules::organizer_level_ok(warm.flags) {
+        return Err(crate::subagent::rules::organizer_level_required(
+            runtime,
+            caller,
+            &directory,
+            warm.flags.complex.level,
+        )
+        .await);
+    }
+    if crate::subagent::rules::is_foreman_agent(&effective_agent)
+        && let Some(existing) =
+            crate::subagent::rules::existing_foreman(runtime, &target_node.root_id, Some(target))
+                .await?
+    {
+        return Err(
+            crate::subagent::rules::foreman_exists(runtime, caller, &directory, &existing).await,
+        );
+    }
+    let updated_allow_peers = crate::subagent::rules::parse_allow_peers(
+        runtime,
+        caller,
+        &directory,
+        &caller_node,
+        &caller_node.root_id,
+        input,
+    )
+    .await?;
+
     let model_override = super::prepare::model_select::resolve_continuation_model(
         runtime,
         warm,
@@ -116,18 +178,22 @@ pub(super) async fn continue_child(
             Some(trimmed.to_owned())
         }
     });
-    let metadata_patch = if requested_lane.is_some() || requested_group.is_some() {
-        let mut map = target_info.metadata.clone().unwrap_or_default();
-        if let Some(lane) = requested_lane {
-            map.insert("lane".to_owned(), Value::String(lane));
-        }
-        if let Some(group) = requested_group {
-            map.insert("group".to_owned(), Value::String(group));
-        }
-        Some(Value::Object(map))
-    } else {
-        None
-    };
+    let metadata_patch =
+        if requested_lane.is_some() || requested_group.is_some() || updated_allow_peers.is_some() {
+            let mut map = target_info.metadata.clone().unwrap_or_default();
+            if let Some(lane) = requested_lane {
+                map.insert("lane".to_owned(), Value::String(lane));
+            }
+            if let Some(group) = requested_group {
+                map.insert("group".to_owned(), Value::String(group));
+            }
+            if let Some(allow_peers) = &updated_allow_peers {
+                crate::subagent::rules::write_allow_peers_metadata(&mut map, allow_peers);
+            }
+            Some(Value::Object(map))
+        } else {
+            None
+        };
 
     if requested_agent.is_some() || model_override.is_some() || metadata_patch.is_some() {
         runtime

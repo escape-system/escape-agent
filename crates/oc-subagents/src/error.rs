@@ -18,6 +18,8 @@ pub enum SpawnError {
     UnknownAgent { agent: String },
     #[error("agent {agent} is primary-only and cannot be spawned")]
     PrimaryOnlyAgent { agent: String },
+    #[error("organizer session {parent} may not spawn another organizer (requested {child})")]
+    OrganizerNestingDenied { parent: String, child: String },
 }
 
 /// Why a `talk` message was refused.
@@ -31,6 +33,10 @@ pub enum MessageError {
     SelfMessage,
     #[error("sibling messaging is disabled")]
     SiblingsDisabled,
+    #[error(
+        "session {from} has no peer-messaging grant for {to}; ask your organizer to spawn you with allow_peers targeting {to}"
+    )]
+    PeerMessagingDenied { from: String, to: String },
     #[error("sessions {from} and {to} are not siblings")]
     NotSibling { from: String, to: String },
     #[error("messaging the parent is disabled")]

@@ -68,7 +68,8 @@ pub(crate) fn team_role_instructions(
         };
         return Some(format!(
             "[Coordinator Placement]\n\
-             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you deliver ONE consolidated synthesis to `{logical_parent}` (end cleanly when driven by `subagent`, or call `talk(to=\"{logical_parent}\", kind=\"answer\", ...)` when replying to a direct `<peer>` wakeup).{heavy_pref}",
+             - {placement}. Worker subagents you spawn ({worker_list}) automatically attach onto `{logical_parent}` (`coordinatorID: \"{}\"`) while completion notifications, `roster` barriers, `digest`, and `talk` updates route back to you until you deliver ONE consolidated synthesis to `{logical_parent}` (end cleanly when driven by `subagent`, or call `talk(to=\"{logical_parent}\", kind=\"answer\", ...)` when replying to a direct `<peer>` wakeup).\n\
+             - Runtime mechanical rules: spawn policy, budgets, default model/healthy-key resolution (same-model rotation, no fallback), completion watchers, retries, and roster waits apply automatically; honor your role boundary (organizer does not spawn another organizer; one foreman per tree), use tree context boxes (`box_write`/`box_read`) for cross-phase handoff, grant sibling talk explicitly with `allow_peers`, and message `foreman` only with a conveyor `topic` (`build|test|conveyor|deploy|verification|job`).{heavy_pref}",
             node.id
         ));
     }

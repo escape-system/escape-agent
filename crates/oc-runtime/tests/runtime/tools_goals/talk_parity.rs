@@ -17,6 +17,7 @@ async fn talk_publishes_the_peer_message_event_after_the_inbox_row() {
     .await;
     let a = create_child(&harness, &harness.session, "ses_peer_a", "general").await;
     let b = create_child(&harness, &harness.session, "ses_peer_b", "general").await;
+    grant_peer(&harness, &a, &b).await;
     let tool = subagent_tool(&harness, "talk");
     tool.execute(
         &tool_context(&harness, &a),
@@ -76,6 +77,7 @@ async fn peer_reply_to_round_trips_and_is_omitted_when_absent() {
     .await;
     let a = create_child(&harness, &harness.session, "ses_reply_a", "general").await;
     let b = create_child(&harness, &harness.session, "ses_reply_b", "general").await;
+    grant_peer(&harness, &a, &b).await;
 
     subagent_tool(&harness, "talk")
         .execute(
@@ -175,4 +177,18 @@ async fn peer_reply_to_round_trips_and_is_omitted_when_absent() {
         2,
         "the rejected write created no row"
     );
+}
+
+async fn grant_peer(harness: &Harness, sender: &str, target: &str) {
+    harness
+        .store
+        .patch_session(
+            sender,
+            oc_store::SessionPatch {
+                metadata: Some(json!({"subagent": {"allowPeers": [target]}})),
+                ..oc_store::SessionPatch::default()
+            },
+        )
+        .await
+        .expect("grant allow_peers");
 }
