@@ -342,10 +342,127 @@ for an unknown one, writing nothing. `PATCH /api/experimental/config` answers
 `PUT /api/config/models` does **not**: it publishes the new block to the live
 `models` cell and answers `x-opencode-config-reloaded: models`, so the policy
 applies to the next spawn/turn. Only external edits to a config file need a
-restart. `.escape-agent/workspace.json` is read only by the P1 recipe loader
-(`oc_config::load_workspace_recipes`: top-level `verification` +
-`repos[].verification`); full manifest keys (protected/live paths, services,
-budgets) remain P2 design target.
+restart. `.escape-agent/workspace.json` is read by two loaders:
+`oc_config::load_workspace_recipes` (lenient P1 view: top-level `verification` +
+`repos[].verification`) and strict `oc_config::load_workspace_manifest` (full
+P2 manifest: repos, protected/live paths, services, budgets); see *Workspace
+manifest* below.
+
+### Workspace manifest (`.escape-agent/workspace.json`)
+
+Shipped P2 (Wave D `ea74265`, `99d5257`). Optional JSONC file discovered at the
+session/project directory or nearest ancestor; absent -> safe empty default
+(`present:false`, no path restrictions, default budgets). Loader
+`oc_config::load_workspace_manifest(start) -> Result<WorkspaceManifest,
+WorkspaceError>` (`crates/oc-config/src/workspace_manifest.rs` + `workspace.rs`);
+legacy `load_workspace_recipes` stays lenient. `WorkspaceError::{Io,Validation}`
+displays as `failed to read workspace manifest: ...` /
+`invalid workspace manifest: ...`.
+
+```jsonc
+{
+  "version": 1,                         // optional when absent (=1); present must be 1
+  "repos": [{
+    "id": "escape",                     // unique non-empty id
+    "root": ".",                        // relative to manifest root or absolute inside it
+    "languages": ["rust"],
+    "verification": [                   // recipes per §5.3
+      { "id": "verify-unit", "command": "cargo test --workspace", "scope": "root" }
+    ],
+    "protectedPaths": ["docs/secrets/**"],
+    "services": ["api"]                 // service ids
+  }],
+  "protectedPaths": ["**/*.pem"],
+  "livePaths": ["var/lib/escape/**", "web/dist/**"],
+  "services": [{
+    "id": "api",
+    "repoID": "escape",
+    "livePath": "var/lib/escape",
+    "artifactPath": "target/release/escape",
+    "health": { "command": "curl -fsS http://127.0.0.1:4096/api/info",
+                "url": "http://127.0.0.1:4096/api/info",   // command and/or url
+                "timeoutMs": 5000, "retries": 5 },
+    "restart": { "stop": "systemctl stop escape", "start": "systemctl start escape" },
+    "stop": "systemctl stop escape",    // flat aliases accepted; restart.* wins per field
+    "start": "systemctl start escape"
+  }],
+  "budgets": {
+    "diskMinFreeGb": 5, "ramMinFreeMb": 512,
+    "maxParallelHeavyJobs": 2, "maxParallelCargoTargets": 1,
+    "targetDir": "target"               // must resolve inside workspace root
+  }
+}
+```
+
+| Path/field | Meaning |
+|---|---|
+| `version` | Missing accepted as 1; present must be `1`. |
+| `repos[].{id,root,languages?,verification,protectedPaths?,services?}` | Repo roots resolve to absolute paths inside the workspace root; `root` defaults `"."`; repo `protectedPaths` are prefixed by the repo root relative path for PDP matching; `services` reference `services[].id`. |
+| `protectedPaths` (top-level + per repo) | Globs denied to ordinary side-effect tools (PDP), fed to audit. |
+| `livePaths` | Globs only a deploy job may write; also deny ordinary side-effect tools. |
+| `services[].{id,repoID,livePath,artifactPath?,health?,restart?,stop?,start?}` | Deploy/health definitions; `health` requires a non-empty `command` or `url` (`timeoutMs` default 5000, `retries` default 5, both rejected when empty strings); hooks must be non-empty when present; `restart.{stop,start}` wins field-wise over top-level `stop`/`start` via `effective_hooks()`. |
+| `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,maxParallelCargoTargets?,targetDir?}` | Binary GiB/MiB disk/RAM floors, heavy/cargo concurrency caps, target dir reported by audit; `targetDir` must resolve inside the workspace root. |
+
+Strict validation rejects: unsupported `version`; duplicate/empty repo ids,
+service ids or per-array recipe ids; empty recipe commands; dangling
+`repo.services`, `service.repoID` or `recipes[].services` references; repo
+roots, `service.livePath`/`artifactPath` or `budgets.targetDir` escaping the
+workspace root (lexical normalization plus canonical symlink containment);
+invalid globs (empty, NUL, `..` segment, nested `[`, unmatched `]`/unclosed
+bracket); empty health command/url or empty hooks. Unknown fields are ignored.
+There is no `depends_on` field and no cycle validation. P1
+`load_workspace_recipes` intentionally stays lenient for recipe-only shapes.
+
+**HTTP.** Protected `GET /api/workspace` returns `200` with the effective
+manifest summary envelope
+`{present, manifestPath?, root, version:1, repos, verification?,
+protectedPaths, livePaths, services, budgets}` (optional fields omitted, never
+`null`; absent -> `present:false`, empty arrays, `budgets:{}`). Invalid manifest
+returns `500 WorkspaceManifestError` with the loader message; auth-enabled
+servers return `401` first. No caching; the route/profile read the file per
+request.
+
+**PDP integration.** `WorkspaceManifestPolicy`
+(`oc-runtime/src/capability/manifest.rs`) is loaded from the session directory
+in `capability/profile.rs::workspace_policy_for_session` and attached to
+`EffectiveCapabilityProfile.workspace`. A present manifest contributes
+`livePaths`, service `livePath` + `livePath/**`, top-level repo
+`protectedPaths` (repo patterns prefixed), default DB sidecar patterns `*.db`,
+`*.db-wal`, `*.db-shm`, and service ids. Path normalization/canonicalization
+and glob matching are anchored at the manifest root. Any side-effect intent
+(`fs.write`/`process.exec` from write/edit/patch/`symbol_edit`/shell/job
+commands) touching these paths denies with `reasonCode:"live_path_protected"`,
+`source:"manifest_live_path"`, action/resource/tool, alternative
+`{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}`,
+message suffix, `metadata.policy`, one durable `policy.denied` and a
+`policy_denied` audit row. Read-only core actions (`fs.read`/`fs.search`/
+`git.read`/`verify`/`delegate`) and ordinary reads remain allowed; mission
+profile `protectedPaths` keep `capability_not_in_profile` (source
+`capability_profile`). Invalid manifest in runtime profile computation logs a
+warning and falls back to an empty policy (fail-open for tool auth; `GET
+/api/workspace` still answers 500). Deploy (`job` action `deploy`) is allowed
+iff the profile grants `deploy` AND the manifest configures at least one
+service; otherwise `capability_not_in_profile`/`capability_profile` with
+delegate-organizer alternative (message names the workspace manifest service).
+Subagents inherit the manifest policy from the session workspace root.
+`profile_wire_json`/ACP still carry only the mission profile (residual parity
+gap).
+
+**Budgets.** `oc-jobs/src/budget.rs` provides `ResourceProbe` (`SystemResourceProbe`
+reads `/proc/meminfo` `MemAvailable` and runs `df -Pk` with bounded 2 s timeout),
+`check_budgets`, `budgets_configured`, `active_target_dirs` (manifest
+`targetDir` + `CARGO_TARGET_DIR`), and `JobService::{set_budgets,
+preflight_budgets, preflight_budgets_with, ...}`. Preflight applies before
+enqueue to heavy/cargo `Command` jobs and deploy route/tool/runner; resource
+floors (GiB/MiB converted to bytes) apply to heavy/cargo lanes and non-Command
+kinds; concurrency caps count active `Queued|Running` `Command` jobs on
+heavy/cargo lanes; unknown probe samples skip that check. Refusals return
+`JobError::BudgetExceeded {resource, required, available}` (`"disk"|"ram"|
+"maxParallelHeavyJobs"|"maxParallelCargoTargets"`, concurrency
+`required=active+1`, `available=cap`), mapped by `POST /api/job` and
+`POST /api/job/deploy` to `409 ConflictError` with those extras. CLI bootstrap
+attaches manifest budgets when configured. Recipe repo scoping uses the strict
+manifest repo map; `verify_async` keeps per-repo routing.
 
 ## Permissions
 
@@ -361,16 +478,19 @@ Global document `permissions` are pushed onto every agent first, then per-agent
 rules are appended (agent wins). Saved rules are appended after config rules for
 ask/allow resolution, but a config `deny` cannot be lifted.
 
-Shipped P1 single PDP (`oc-runtime/src/capability/pdp.rs`) layers in order:
-sandbox protected artifact → mission capability profile (non-core missing/out-of-
-scope/deploy/protected path denies `capability_not_in_profile`, source
-`capability_profile`) → agent/builtin/session rules (last-match-wins) → Complex
-side-effect restriction → shell guard/Ask. Every denial returns a structured
-`reasonCode` + allowed alternative (`[reason_code=...; ...]` message suffix,
-`metadata.policy`, one durable `policy.denied`). Primary core actions
-`fs.read`/`fs.search`/`git.read`/`verify`/`delegate` are never removed by
-Complex/role/flag/profile; builtin shell-search denies for `explore`/`heavy`
-remain with the rationale in `docs/34` §4.5.2.
+Shipped P1 single PDP (`oc-runtime/src/capability/pdp.rs`) with P2 manifest
+integration layers in order: sandbox protected artifact → mission capability
+profile (non-core missing/out-of-scope/deploy-missing-service/mission protected
+path denies `capability_not_in_profile`, source `capability_profile`) →
+manifest live/protected/DB side-effect path check (`live_path_protected`,
+source `manifest_live_path`) → agent/builtin/session rules (last-match-wins) →
+Complex side-effect restriction → shell guard/Ask. Every denial returns a
+structured `reasonCode` + allowed alternative (`[reason_code=...; ...]` message
+suffix, `metadata.policy`, one durable `policy.denied`, plus `policy_denied`
+audit row). Primary core actions `fs.read`/`fs.search`/`git.read`/`verify`/
+`delegate` are never removed by Complex/role/flag/profile or manifest path
+protection; builtin shell-search denies for `explore`/`heavy` remain with the
+rationale in `docs/34` §4.5.2.
 
 Defaults:
 

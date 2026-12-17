@@ -52,6 +52,18 @@ tool; Code Mode is a tool transport, not an extra loop.
 Our additions: `talk`, `roster`, `session_write`, `digest`, `box_*`,
 `goal_*`, `job`, `skill_write`, `skill_lint`, `code_intel` (alias `code_map`), `symbol_edit` — see their docs ([33](33-jobs.md)).
 
+**P2 shipped additions (Wave D):** the `job` tool gains an optional `deploy`
+action (`serviceID` required; `repoID?`, `recipeID?`, `artifactPath?`,
+`targetPath?`, `version?`, `dryRun?`, `sessionID?`; camelCase primary with
+snake_case aliases) gated by the single PDP (profile `deploy` grant + configured
+workspace manifest service). Workspace manifest `livePaths`, top-level/repo
+`protectedPaths` and default `*.db`/`*.db-wal`/`*.db-shm` patterns deny ordinary
+side-effect tools (`write`/`edit`/`patch`/`symbol_edit`/`shell`/`job`) with
+`reasonCode: "live_path_protected"` (`source: "manifest_live_path"`, alternative
+`{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}`) and a
+durable `policy.denied`; reads stay allowed and only a deploy job may write live
+paths. See [14](14-config-permissions.md) and [34](34-mission-runtime.md) §6.1.
+
 ## Input repair and validation
 
 Before schema validation, a repair pass (max depth 6) coerces stringified

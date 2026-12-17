@@ -304,14 +304,15 @@ P1 adds mission/checkpoint rehydration, verification reconciliation/watcher
 reattach, pending-retry restore and idempotent continuation scheduling
 (`oc-runtime/src/recover/**`; see Mission Runtime below).
 
-## Mission Runtime (P0 + P1 shipped; P2 design target)
+## Mission Runtime (P0 + P1 + P2 shipped)
 
 P0 behavior is shipped in Wave B (commits `4501e7b`..`fa9d04a`); P1 behavior is
 shipped in Wave C (commits `bf21f8a`, `00e41f3`, `423510c`, `0ecaf34`, `f79e716`,
-`9970e89`, `4821bab`, plus harness rules `1a20e88`); P2 remains design target —
-not yet implemented. Design details live in [34](34-mission-runtime.md) §4–§5
-and P2 §6, and shipped API names in
-[17](17-interfaces.md#mission-runtime-p0p1-shipped-p2-design-target).
+`9970e89`, `4821bab`, plus harness rules `1a20e88`); P2 behavior is shipped in
+Wave D (commits `ea74265`, `d81fa37`, `99d5257`, `94a1b95`, `5f7360a`,
+`2a36eec`). Design details live in [34](34-mission-runtime.md) §4–§6, and
+shipped API names in
+[17](17-interfaces.md#mission-runtime-p0p1p2-shipped).
 
 ### Wait Manager and real background (P0 — shipped)
 
@@ -402,8 +403,8 @@ and P2 §6, and shipped API names in
   durably once as `policy.denied`; implemented codes are `protected_artifact`,
   `permission_rule_denied`, `user_denied`, `shell_search_builtin_deny`,
   `external_directory_denied`, `shell_guard_denied`,
-  `complex_side_effect_denied` (`live_path_protected` remains P2; P1 broker ships
-  `capability_not_in_profile` below). Builtin shell-search denies stay for `explore` and `heavy`
+  `complex_side_effect_denied` (the P1 broker ships `capability_not_in_profile`
+  and P2 ships `live_path_protected` below). Builtin shell-search denies stay for `explore` and `heavy`
   (rationale in doc 34 §4.5.2), piped stream shapers stay allowed, and a
   session override can allow. MCP and ACP hooks have structured parity;
   `AcpSessionPolicy.restrict_direct_tools` is now `false` (blanket block removed;
@@ -414,9 +415,17 @@ and P2 §6, and shipped API names in
   (primary core actions `fs.read`/`fs.search`/`git.read`/`verify`/`delegate`
   exempt); one PDP (`PolicyContext`, `PdpDecision`, `evaluate_pdp`) authorizes
   tool execution + MCP bridge with structured `capability_not_in_profile`
-  denials (`deploy` and `protectedPaths` included; P2 manifest/live paths
-  target), `subagent` `capabilities` delegation, computed tool lists, and ACP
-  hook parity (native ACP hook remains tracing-only).
+  denials (`deploy` missing grant/service and mission `protectedPaths`
+  included), `subagent` `capabilities` delegation, computed tool lists, and ACP
+  hook parity (native ACP hook remains tracing-only). P2 adds
+  `WorkspaceManifestPolicy` from the session workspace manifest containing
+  manifest `livePaths`, top-level/repo `protectedPaths`, service `livePath`/
+  `livePath/**` and default `*.db`/`*.db-wal`/`*.db-shm` patterns; side-effect
+  intents touching them deny `live_path_protected` (source
+  `manifest_live_path`, job-deploy alternative, durable `policy.denied` +
+  audit row) while read-only core stays allowed. Deploy (`job` action `deploy`)
+  is allowed iff the profile grants `deploy` and the manifest configures a
+  service; invalid manifests fail open for runtime tool auth (warning logged).
 
 ### Mission ledger, checkpoints and recovery (P1 — shipped)
 
@@ -508,6 +517,59 @@ and P2 §6, and shipped API names in
   `restore_pending_retries` rehydrates/cleans consumed/duplicate jobs. Residual:
   at-least-once prompt wakeup in the tiny window before the synthetic inbox row
   commits (deterministic `msg_{job}_{run}` prevents duplicate transcript rows).
+
+### Workspace manifest, Safe deploy and Session Audit (P2 — shipped)
+
+- **Workspace manifest** (`docs/34` §6.1, `docs/14`): strict
+  `oc_config::load_workspace_manifest` parses `.escape-agent/workspace.json`
+  JSONC (repos, recipes, protected/live paths, services with health/hooks,
+  budgets); absent -> safe empty default; invalid -> `WorkspaceError` (HTTP
+  `GET /api/workspace` returns `500 WorkspaceManifestError`, runtime PDP/audit
+  log warn and fall back to empty/default budgets). Manifest live/protected/DB
+  sidecar paths feed the single PDP (`live_path_protected`, alternative job
+  deploy); deploy gate requires `deploy` grant + configured service; budgets
+  drive `oc-jobs` preflight (`ResourceProbe`, `JobError::BudgetExceeded`,
+  disk/RAM floors + heavy/cargo caps, `targetDir`).
+- **Safe deploy lifecycle** (`docs/34` §6.2, `docs/33` §5.1):
+  `JobKind::Deploy` (`"deploy"`) + `DeployRunner` seam executes
+  `pending -> staging -> staged -> swapping -> restarting? -> verifying ->
+  succeeded` (or `dryRun`: `pending -> staging -> staged -> verifying ->
+  succeeded`). Staging isolates copy/build under
+  `.escape-agent/deploy-staging/<job_id>` excluding `.git`/`target`/live+
+  protected paths/DB sidecars; staged validates version/artifact and records a
+  raw sha256 digest; swap backs up an existing target to
+  `.<name>.deploy-rollback-<job_id>` (retained on success), fsyncs and renames
+  atomically on the same filesystem; hooks run stop/start (60 s); verifying
+  runs health command/URL (defaults 5000 ms, 5 retries) + post-deploy recipes.
+  Pre-swap failure -> `failed` with live untouched; later failure ->
+  `rolling_back -> rolled_back` (or `rollback_failed` critical error). Every
+  transition persists `deploy_run` synchronously then appends ledger-only
+  `deploy.phase` `mission_event` (when session/active mission resolves) and
+  publishes ephemeral `job.deploy.phase`; live DB/WAL/SHM are never staged,
+  swapped or rewritten. Kill -9 recovery at boot (`recover_deploy_runs`) fails
+  pre-swap open phases (cleanup staging) and restores backup for post-swap
+  open phases (`rolling_back -> rolled_back|rollback_failed`), idempotently,
+  syncing job message via `JobService::fail_job`.
+- **Session Audit self-diagnostics** (`docs/34` §6.3, `api/session/{sid}/audit`):
+  `Runtime::session_audit_report` / `session_audit_report_with` builds the on-
+  demand `SessionAuditReport` from bounded indexed store queries (`audit_*`),
+  manifest budgets and an injectable `ResourceProbe`: policy denials/patterns/
+  recent, verification nudges/loops/derived unverified/recent, background wait
+  counters, observer repairs/cancellations/checkpoints, retained job counts and
+  lock-wait total/max/p95, durable step/token/extension/limit/compaction usage,
+  live resources + target dirs, and 8 deterministic warnings
+  (`verify_nudge_loop`, `background_noop`, `observer_cancellations`,
+  `policy_denial_pattern`, `job_lock_wait`, `resources_low` critical,
+  `unverified_changes`, `step_limit_hits`) controlled by `AuditThresholds`.
+  `GET` defaults `scope=tree` (bounded 200 sessions), optional `since` epoch
+  ms; `400 SchemaError`/`404 SessionNotFoundError`/`503 ServiceUnavailableError`;
+  bare report JSON (camelCase, optional fields omitted). UI dialog is shipped
+  (`docs/13`); this is diagnostic/read-only and never a gate.
+- **Fault-injection and replay** (`docs/34` §6.4): offline
+  `oc-server/tests/fault_injection` suite (17 tests covering scenarios 1–8)
+  and constructed/anonymized `oc-testkit/fixtures/mission-runtime/incident.jsonl`
+  replay asserting 0 capability loss, 0 effective no-op detach after dedupe,
+  and progressing tools not observer-cancelled.
 
 ## Extension seams (ours)
 

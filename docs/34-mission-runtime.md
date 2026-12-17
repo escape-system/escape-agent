@@ -3,12 +3,17 @@
 Status: **P0 (§4.1–§4.5) is implemented and shipped (Wave B, commits
 `4501e7b`..`fa9d04a`); P1 (§5) is implemented and shipped (Wave C, commits
 `bf21f8a`, `00e41f3`, `423510c`, `0ecaf34`, `f79e716`, `9970e89`, `4821bab`,
-plus harness rules `1a20e88`); P2 (§6) remains design target — not yet
-implemented.** "Current behavior (defect)" paragraphs preserve the pre-P0
-historical baseline and name the old code paths; each phase section's
-"Shipped (Wave ...)" paragraph and the source are normative for landed
-behavior. `docs/17-interfaces.md` and the source win when prose disagrees. P2
-tables, routes and migrations below are design targets, not shipped claims.
+plus harness rules `1a20e88`); P2 (§6) is implemented and shipped (Wave D,
+commits `ea74265` foundation/types/store/migration 0021/workspace manifest,
+`d81fa37` Session Audit UI panel, `99d5257` manifest integration/PDP/budget
+preflight, `94a1b95` Safe deploy `JobKind::Deploy`, `5f7360a` Session Audit API,
+`2a36eec` fault-injection/replay suite).** "Current behavior (defect)"
+paragraphs preserve the pre-P0 historical baseline and name the old code paths;
+each phase section's "Shipped (Wave ...)" paragraph and the source are normative
+for landed behavior. `docs/17-interfaces.md` and the source win when prose
+disagrees. Wave D did not change the sibling generated wire types/openapi
+(`../opencode` is not present in this checkout); P2 wire shapes are exported
+from `oc-types` and documented below.
 
 The Mission Runtime turns a long-running session tree into a continuous,
 durable, observable **mission**: one event-sourced ledger is the single source
@@ -233,10 +238,10 @@ A single mission ran as a 52-session tree for roughly 16 hours, consumed about
 | Mission Ledger | `oc-store` + `oc-runtime` | Migration `0020`: mission, event, plan node, delivery; 0019 checkpoint/mutation/verification reused; event-sourced projections; checkpoints; kill -9 recovery/resume. | Shipped (P1; `oc-store/src/mission/**`, `oc-runtime/src/mission/**`, `recover/**`) |
 | Async verification | `oc-runtime` + `oc-jobs` + `oc-config` | `.escape-agent/workspace.json` recipe loader, recipe scheduling/coalescing, job watch/metadata, ledger statuses, nudge suppression, boot reattach. | Shipped (P1; `turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`) |
 | Continuity | `oc-runtime` | Mission-aware step extension, typed compaction state block, durable same-model retry with persisted attempts. | Shipped (P1; `turn/budget/mission.rs`, `turn/compaction/mission_state.rs`, `reliability/retry.rs`) |
-| Workspace manifest | `oc-config` | `.escape-agent/workspace.json` parse/validate/discover; repos, recipes, protected/live paths, services, budgets. | Target (P2; recipe subset shipped P1) |
-| Safe deploy | `oc-jobs` + `oc-runtime` + `oc-store` | `JobKind::Deploy` phases, `deploy_run`, atomic swap, health gate, rollback, kill -9 recovery. | Target (P2) |
-| Session Audit | `oc-server` + `oc-runtime` | On-demand bounded report from indexed durable tables; thresholds; UI panel. | Target (P2) |
-| Fault suite | `oc-server` tests + `oc-testkit` | Offline fault-injection + anonymized incident replay fixtures. | Target (P2) |
+| Workspace manifest | `oc-config` + `oc-runtime` + `oc-jobs` + `oc-server` | `.escape-agent/workspace.json` parse/validate/discover; repos, recipes, protected/live paths, services, budgets; PDP live/protected path policy; budget preflight; `GET /api/workspace`. | Shipped (P2; `oc-config/src/{workspace,workspace_manifest}.rs`, `oc-runtime/src/capability/manifest.rs`, `oc-jobs/src/budget.rs`, `oc-server/src/data/workspace.rs`) |
+| Safe deploy | `oc-jobs` + `oc-runtime` + `oc-store` + `oc-server` | `JobKind::Deploy` phases, `deploy_run`, atomic swap, health gate, rollback, kill -9 recovery; `POST /api/job/deploy`; `job` deploy action. | Shipped (P2; `oc-runtime/src/job/deploy/**`, `oc-store/src/deploy.rs`, `oc-server/src/data/job_deploy.rs`) |
+| Session Audit | `oc-store` + `oc-runtime` + `oc-server` + UI | On-demand bounded report from indexed durable tables; thresholds; `GET /api/session/{sid}/audit`; UI panel. | Shipped (P2; `oc-store/src/audit*`, `oc-runtime/src/audit/**`, `oc-server/src/data/session/audit.rs`, UI `src/session/audit/**`) |
+| Fault suite | `oc-server` tests + `oc-testkit` | Offline fault-injection + anonymized incident replay fixtures. | Shipped (P2; `oc-server/tests/fault_injection/**`, `oc-testkit/fixtures/mission-runtime/`) |
 
 ### 3.3 Data flow (one mission step)
 
@@ -271,14 +276,14 @@ queries over the ledger, never in-memory counters that reset on boot.
 | Area | Owning crate(s) | Expected files |
 |---|---|---|
 | Wire types, ids, payloads | `oc-types` | `src/id.rs`, `src/payload/*`, `src/message/*` |
-| Migrations, repos | `oc-store` | `src/schema/mod.rs`, `src/schema/extensions.rs` (0019/0020 shipped), `src/verification.rs`, `src/mission/**`, `src/event/project_mission.rs`; P2 target `src/deploy.rs` |
-| Manifest, permissions context | `oc-config` | `src/workspace.rs` (P1 recipe loader shipped; full P2 manifest target), `src/permissions.rs`, `src/agents/*` |
+| Migrations, repos | `oc-store` | `src/schema/mod.rs`, `src/schema/extensions.rs` (0019/0020/0021 shipped), `src/verification.rs`, `src/mission/**`, `src/deploy.rs`, `src/audit.rs` + `src/audit/{verify,jobs,usage}.rs`, `src/event/project_mission.rs` |
+| Manifest, permissions context | `oc-config` | `src/workspace.rs` (recipe loader + shared validation), `src/workspace_manifest.rs` (full P2 manifest), `src/permissions.rs`, `src/agents/*` |
 | Sandbox/parser/PDP parse/code_intel | `oc-tools` | `src/sandbox/*`, `src/shell_parse.rs`, `src/code_map/radar/*`, `src/capability*` (shipped P1) |
 | WaitManager, verification, liveness, repair, ledger coordinator | `oc-runtime` | `src/runtime/{waits,liveness,checkpoint}.rs`, `src/turn/verify/*`, `src/observer/*`, `src/mission/**`, `src/capability/**`, `src/recover/**` |
 | Observer strip/liveness/verdict | `oc-observer` | `src/registry/strip.rs`, `src/verdict/mod.rs`, `src/engine/*` |
-| Jobs/deploy | `oc-jobs`, `oc-runtime/src/job` | `src/service/*`, `src/deploy.rs` |
-| Routes, SSE, audit | `oc-server` | `src/data/session/*`, new `src/data/mission.rs`, `workspace.rs`, `audit.rs`, `src/observer_host/*` |
-| UI | `ui/vendor/opencode/packages/app` | `src/session/requests/*`, `composer/*`, `session/agent-panels/*` |
+| Jobs/deploy | `oc-jobs`, `oc-runtime/src/job` | `src/service/*`, `src/budget.rs`, `src/job/deploy/**` |
+| Routes, SSE, audit | `oc-server` | `src/data/session/*`, `src/data/mission.rs`, `src/data/workspace.rs`, `src/data/job_deploy.rs`, `src/data/session/audit.rs`, `src/observer_host/*` |
+| UI | `ui/vendor/opencode/packages/app` | `src/session/requests/*`, `src/session/audit/*`, `composer/*`, `session/agent-panels/*` |
 
 ## 4. P0 — Correctness and orchestration foundations
 
@@ -659,7 +664,8 @@ for the given scope/root/snapshot even if parsing cannot classify it.
   snapshot is built from ledger-tracked mutation files plus explicit extra files
   (content SHA-256), not a full VCS worktree scan; script recognition remains a
   conservative keyword fallback when no manifest recipe applies (P1 recipe loader
-  shipped; full manifest remains P2 target).
+  and P2 full manifest shipped; `load_workspace_manifest` supplies repo roots
+  and live/protected paths while verification scoping stays recipe/repo based).
 
 #### 4.3.3 Durable ledger (migration `0019_verification_ledger`)
 
@@ -900,8 +906,9 @@ reason code, alternative, or event.
   idempotent `[reason_code=<code>; <alternative.description>]` suffix; durable
   `policy.denied` v1 is emitted once per denied call (`missionID` omitted in
   P0; resolved from the active mission since P1). `capability_not_in_profile`
-  is shipped in the P1 broker (`capability/denial.rs`); `live_path_protected`
-  remains a reserved P2 code.
+  is shipped in the P1 broker (`capability/denial.rs`); `live_path_protected` is
+  shipped in P2 (`capability/denial.rs` + `capability/manifest.rs`, source
+  `manifest_live_path`, alternative job deploy).
 - MCP bridge (`turn/mcp_bridge.rs`) normalizes secret/complex/auth/shell-guard
   denials to `ToolError` with suffixed message + `metadata.policy` and emits
   `policy.denied`; direct tools (`shell/job/lane`) stay exposed at L4 when
@@ -988,7 +995,7 @@ Frozen `reasonCode` values and alternatives:
 | `external_directory_denied` | Path outside allowed roots | `{kind:"permission", ...}` |
 | `complex_side_effect_denied` | Complex Level ≥ 2 mutation restriction | `{kind:"delegate", agent:"organizer", description:"Delegate the edit."}` |
 | `capability_not_in_profile` | P1 (shipped): action not in mission capability profile, deploy, or protected path | `{kind:"delegate", agent:"organizer", ...}` |
-| `live_path_protected` | P2: manifest live/protected path | `{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}` |
+| `live_path_protected` | P2 (shipped): manifest live/protected path or DB sidecar | `{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}` |
 
 Attachment and event:
 
@@ -1023,8 +1030,8 @@ recovery/resume/detached-shell bridge, `0ecaf34` capability broker/PDP,
 durable provider retry). P1 turns the P0 point fixes into a single durable
 model: the ledger is migration `0020_mission_ledger`; capability decisions move
 into one PDP; async verification uses the job conveyor; step/compaction/provider
-continuity is mission-aware. Shipped details below are normative; P2 (§6)
-remains design target.
+continuity is mission-aware. Shipped details below are normative; P2 (§6) is
+shipped too.
 
 ### 5.1 Mission/Work Ledger
 
@@ -1075,8 +1082,8 @@ through `mission/waits.rs` only when an active mission resolves.
 #### 5.1.1 Event-sourced model
 
 `mission_event` is the append-only log with dense per-mission `seq`
-(`UNIQUE(mission_id, seq)`). Typed kind list (all shipped P1 except
-`deploy.phase`, which is P2 target):
+(`UNIQUE(mission_id, seq)`). Typed kind list (all shipped: P1 kinds plus P2
+`deploy.phase`, appended directly as ledger-only `durable=false` mission events):
 
 ```
 mission.created              mission.status.changed        mission.goal.updated
@@ -1148,8 +1155,10 @@ computed deterministically from the ledger (`turn/verify/derive.rs`,
 - compaction pre and post (`compaction`, `turn/compaction/execute.rs`);
 - kill -9 boot recovery (`recovery`, `recover/mission.rs`);
 - mission status transitions (`status`, best-effort);
-- explicit `POST /api/session/{sid}/mission/checkpoint` (`manual`);
-- deploy phases (P2 target).
+- explicit `POST /api/session/{sid}/mission/checkpoint` (`manual`).
+
+Deploy runs do not write mission checkpoints; they persist `deploy_run` phase
+rows and append ledger-only `deploy.phase` mission events (see §6.2).
 
 `Runtime::write_checkpoint(session, trigger, step)` resolves the active mission
 and uses `write_checkpoint_for_mission` for explicit/terminal missions;
@@ -1325,12 +1334,15 @@ falls back to the default full profile. Effective profile rules (shipped):
   (`primary` agent mode and role `primary`/none)
   (`EffectiveCapabilityProfile::check_intent`); non-primary children/workers are
   constrained by profile + role/session rules.
-- Deploy is always denied `capability_not_in_profile` with source
-  `capability_profile` and delegate-organizer alternative; the message states
-  deploy requires a configured workspace manifest service (P2 manifest absent).
-  Network is profile-gated plus existing permission rules. `protectedPaths` deny
-  `capability_not_in_profile` naming the protected path; `live_path_protected`
-  awaits the P2 manifest/deploy work.
+- Deploy passes only when the profile grants `deploy` AND the workspace manifest
+  configures at least one service; missing grant or no configured service denies
+  `capability_not_in_profile` with source `capability_profile` and delegate
+  organizer alternative (the message states deploy requires a configured
+  workspace manifest service). Network is profile-gated plus existing permission
+  rules. Mission-profile `protectedPaths` deny `capability_not_in_profile` naming
+  the protected path; manifest live/protected paths and DB sidecar patterns deny
+  side-effect intents with `live_path_protected` (source `manifest_live_path`,
+  alternative job deploy) as documented in §6.1.
 - `subagent` input `capabilities` (array of dotted actions or
   `{action, paths?, commands?}`; empty array = no delegation; partitions inherit
   context capabilities) is validated in `subagent/spawn/**`, recorded as
@@ -1370,6 +1382,8 @@ Precedence (first deciding rule):
 ```
 sandbox protected artifact
   -> capability profile missing (non-core; capability_not_in_profile)
+     / deploy gate / mission protectedPaths
+  -> manifest side-effect live/protected/DB path check (live_path_protected)
   -> agent/builtin/session rule (last-match-wins; specific shell-search reason)
   -> Complex side-effect restriction
   -> shell guard / Ask / saved rule / user decision
@@ -1427,9 +1441,10 @@ verification }`; top-level `verification` and `repos[].verification` parse into
 `scope` `"root"|"subtree"|{"paths":[...]}`, `timeout_ms_or_default()`
 1_800_000, `env`, `services`); repo roots resolve relative to the manifest root
 (default `"."`). `recipes_for_repo_root` uses a matching repo's non-empty recipes
-else the top-level fallback; `recipes_for_repo_id`; `is_empty()`. **Only the
-recipe subset of `.escape-agent/workspace.json` ships in P1; protected/live
-paths, services and budgets remain P2 target.**
+else the top-level fallback; `recipes_for_repo_id`; `is_empty()`. The recipe
+subset shipped in P1; the full manifest (protected/live paths, services,
+budgets) shipped in P2 via strict `load_workspace_manifest` while
+`load_workspace_recipes` remains the lenient P1 view.
 
 `oc-jobs` additions (`crates/oc-jobs/src/service/{watch.rs,metadata.rs,enqueue.rs}`):
 `JobService::watch(id) -> Result<JobWatch, JobError>` (`JobWatch::{current,
@@ -1462,9 +1477,10 @@ pub struct VerificationRecipe {
 ```
 
 Recipes live in `.escape-agent/workspace.json` under `repos[].verification` or
-top-level `verification`. The P1 loader accepts `version`, `repos[].{id,root?,
-verification}`, top-level `verification` and ignores unknown full-manifest keys;
-the rest of the manifest (Section 6.1) is P2 target.
+top-level `verification`. The lenient P1 loader accepts `version`,
+`repos[].{id,root?,verification}` and top-level `verification` and ignores
+unknown full-manifest keys; the strict P2 loader `load_workspace_manifest`
+parses and validates the full manifest (Section 6.1).
 
 ```jsonc
 {
@@ -1689,22 +1705,37 @@ suites remain green.
 
 ## 6. P2 — Manifest, Safe deploy, Session Audit, fault suite
 
+**Status: shipped in Wave D (commits `ea74265` foundation, `d81fa37` UI panel,
+`99d5257` manifest integration, `94a1b95` Safe deploy, `5f7360a` Session Audit
+API, `2a36eec` fault suite/replay).** Source and tests are normative; this
+section records the shipped contracts.
+
 ### 6.1 Workspace manifest
 
-The canonical optional file is `.escape-agent/workspace.json` (JSON/JSONC via
-the existing config loader), discovered from the session/project root. When
-absent, defaults apply and nothing changes. Validation rejects duplicate ids,
-paths outside allowed roots, invalid globs, dangling service/repo references
-and cyclic `depends_on`.
+Shipped in D0 (`ea74265`) and D1 (`99d5257`). The canonical optional file is
+`.escape-agent/workspace.json` (JSON/JSONC via `oc_config::parse_jsonc`),
+discovered at the session/project start directory or nearest ancestor. When
+absent, defaults apply and nothing changes (safe empty policy, `present:false`,
+root = normalized start directory).
+
+Types and loader (`crates/oc-config/src/workspace_manifest.rs`, discovery and
+shared validation in `crates/oc-config/src/workspace.rs`, root-exported):
+`WorkspaceManifest`, `WorkspaceRepo`, `WorkspaceService`, `ServiceHealth`,
+`ServiceHooks`, `WorkspaceBudgets`, constants `DEFAULT_HEALTH_TIMEOUT_MS = 5000`
+and `DEFAULT_HEALTH_RETRIES = 5`, loader
+`load_workspace_manifest(start) -> Result<WorkspaceManifest, WorkspaceError>`,
+and the legacy lenient `load_workspace_recipes` view (P1 tests and shapes keep
+passing). `WorkspaceError::{Io,Validation}` displays as
+`failed to read workspace manifest: ...` / `invalid workspace manifest: ...`.
 
 ```jsonc
 {
-  // schema version (required, must be 1)
+  // optional when absent (accepted as 1); when present must be 1
   "version": 1,
   "repos": [
     {
       "id": "escape",
-      "root": ".",                     // relative to manifest dir or absolute
+      "root": ".",                       // relative to manifest root or absolute inside it
       "languages": ["rust"],
       "verification": [
         { "id": "verify-unit", "command": "cargo test --workspace", "scope": "root" }
@@ -1714,23 +1745,35 @@ and cyclic `depends_on`.
     },
     {
       "id": "web",
-      "root": "../web",
+      "root": "web",
       "verification": [
-        { "id": "web-build", "command": "bun run build", "cwd": "../web" }
-      ]
+        { "id": "web-build", "command": "bun run build", "cwd": "web" }
+      ],
+      "protectedPaths": ["secrets/**"]
     }
   ],
   "protectedPaths": ["**/*.pem"],
-  "livePaths": ["var/lib/escape/escape.sqlite", "var/lib/escape/escape.sqlite-wal",
-                "var/lib/escape/escape.sqlite-shm", "web/dist/**"],
+  "livePaths": [
+    "var/lib/escape/escape.sqlite",
+    "var/lib/escape/escape.sqlite-wal",
+    "var/lib/escape/escape.sqlite-shm",
+    "web/dist/**"
+  ],
   "services": [
     {
       "id": "api",
       "repoID": "escape",
       "livePath": "var/lib/escape",
       "artifactPath": "target/release/escape",
-      "health": { "command": "curl -fsS http://127.0.0.1:4096/api/info", "timeoutMs": 5000, "retries": 5 },
-      "restart": { "stop": "systemctl stop escape", "start": "systemctl start escape" }
+      "health": {
+        "command": "curl -fsS http://127.0.0.1:4096/api/info",
+        "url": "http://127.0.0.1:4096/api/info",   // command and/or url (at least one)
+        "timeoutMs": 5000,
+        "retries": 5
+      },
+      "restart": { "stop": "systemctl stop escape", "start": "systemctl start escape" },
+      "stop": "systemctl stop escape",             // legacy/flat aliases; restart.* wins per field
+      "start": "systemctl start escape"
     }
   ],
   "budgets": {
@@ -1738,7 +1781,7 @@ and cyclic `depends_on`.
     "ramMinFreeMb": 512,
     "maxParallelHeavyJobs": 2,
     "maxParallelCargoTargets": 1,
-    "targetDir": "/root/escape-agent/target"
+    "targetDir": "target"
   }
 }
 ```
@@ -1747,43 +1790,189 @@ Field summary:
 
 | Field | Meaning |
 |---|---|
-| `version` | Must be `1`. |
-| `repos[].{id,root,languages?,verification,protectedPaths?,services?}` | Multi-repo roots; maps file/workdir paths to a repo id. `verification` holds recipes (Section 5.3). |
-| `protectedPaths` (top-level + per repo) | Globs protected from ordinary tool writes; feed PDP and audit. |
+| `version` | Optional; absent accepted as `1`, present must be `1`. |
+| `repos[].{id,root,languages?,verification,protectedPaths?,services?}` | Unique non-empty `id`; `root` default `"."` resolves to an absolute path inside the workspace root; `verification` holds recipes (§5.3); `services` are service ids; repo `protectedPaths` are prefixed by the repo root relative path for matching. |
+| `protectedPaths` (top-level + per repo) | Globs protected from ordinary side-effect tools; feed PDP and audit. |
 | `livePaths` | Globs for live service databases/artifacts/web dist that only a deploy job may modify. |
-| `services[].{id,repoID,livePath,artifactPath?,health?,restart?,stop?,start?}` | Service definition for deploy and health gates. |
-| `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,maxParallelCargoTargets?,targetDir?}` | Preflight and concurrency budgets. |
+| `services[].{id,repoID,livePath,artifactPath?,health?,restart?,stop?,start?}` | Unique non-empty `id`; `repoID` must name a repo; `livePath`/`artifactPath` stay inside the workspace root; `health` requires at least one non-empty `command` or `url` and rejects empty values; `restart.{stop,start}` wins field-wise over top-level `stop`/`start` (`effective_hooks()`); hooks must be non-empty when present. |
+| `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,maxParallelCargoTargets?,targetDir?}` | Preflight/concurrency budgets; binary GiB/MiB; `targetDir` must resolve inside the workspace root. |
 
-HTTP: `GET /api/workspace` → `200` effective manifest summary (optional fields
-omitted) or an empty default envelope when no manifest exists; `404` is not
-used for "absent" (an absent manifest is a valid empty workspace). Config-driven
-protected/live paths feed the PDP (`live_path_protected`), job preflight,
-verification scope, deploy and audit.
+Validation (strict `load_workspace_manifest`): version when present must be 1;
+unique non-empty repo ids and service ids; unique non-empty recipe ids per
+array with non-empty command; `repo.services`, `service.repoID` and
+`recipes[].services` references must resolve; repo roots, service
+`livePath`/`artifactPath` and `budgets.targetDir` must stay inside the workspace
+root (lexical normalization plus canonical symlink containment, rejecting `..`
+escapes/absolute outside paths); globs must be non-empty, contain no NUL and no
+`..` path segment, and have balanced brackets (nested `[` / unmatched `]`
+rejected); malformed JSONC/schema is `WorkspaceError::Validation`. Unknown
+fields are ignored. The schema has no `depends_on` / dependency graph field, so
+there is no cycle claim or cycle validation. `load_workspace_recipes` stays
+intentionally lenient for P1 recipe-only shapes (for example dangling recipe
+services or roots outside the manifest root pass in that view).
+
+`WorkspaceManifest` helpers (root-exported): `present()`, `manifest_root()`,
+`resolve_workspace_path`, `repo(id)`, `service(id)`, `resolve_repo_root(id)`,
+`repo_for_path(path)` (longest root prefix), `effective_service_hooks(id)`,
+`effective_recipes_for_repo(id)` (repo recipes when non-empty else top-level),
+`resolve_service_live_path(service)`. Its `Serialize` emits the HTTP summary
+envelope directly.
+
+HTTP: `GET /api/workspace` (protected; `crates/oc-server/src/data/workspace.rs`)
+loads from `AppState::directory()`. `200` summary envelope:
+`{present, manifestPath?, root, version:1, repos:[...], verification?,
+protectedPaths:[...], livePaths:[...], services:[...], budgets:{...}}` with
+optional fields omitted (never `null`; `verification` only when non-empty;
+repo `root` is the resolved absolute path; service `livePath`/`artifactPath`
+remain declared strings and `budgets.targetDir` stays a declared string).
+Absent manifest -> `200 {"present":false,"root":"<normalized start>","version":1,
+"repos":[],"protectedPaths":[],"livePaths":[],"services":[],"budgets":{}}`.
+Invalid manifest -> `500` `{_tag:"WorkspaceManifestError", message:"invalid
+workspace manifest: ..."}` (IO/parse/validation message from the loader).
+Auth-enabled servers answer `401 UnauthorizedError` first. The route reads the
+loader per request (no cache); runtime profile computation reads it per
+profile computation.
+
+PDP integration (`crates/oc-runtime/src/capability/manifest.rs`
+`WorkspaceManifestPolicy`, wired from session `/location/directory` in
+`capability/profile.rs::workspace_policy_for_session`): a present manifest
+supplies `livePaths` + each service `livePath` (and `livePath/**`), top-level
+`protectedPaths`, repo `protectedPaths` prefixed relative to the manifest root,
+default DB sidecar patterns `*.db`, `*.db-wal`, `*.db-shm`, and configured
+service ids. An invalid manifest logs a warning and uses an empty policy
+(fail-open for tool authorization; `GET /api/workspace` still returns 500).
+Matching normalizes/canonicalizes paths against the tool directory and anchors
+globs at the manifest root. Side-effect intents (`fs.write`, `process.exec` from
+parsed shell/job commands, write/edit/patch/`symbol_edit` paths) that touch a
+live/protected/DB path deny with `reasonCode: "live_path_protected"`,
+`source: "manifest_live_path"`, action/resource/tool, alternative
+`{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}`,
+message suffix `[reason_code=live_path_protected; ...]`, `metadata.policy`, one
+durable `policy.denied` event and `policy_denied` audit row. Read-only core
+(`fs.read`, `fs.search`, `git.read`, `verify`, `delegate`) stays allowed even on
+protected/live paths; ordinary reads stay allowed. Mission-profile
+`protectedPaths` keep their existing `capability_not_in_profile` /
+`capability_profile` denial. Subagents inherit the manifest policy from the
+same session workspace root.
+
+Deploy gate: `job` action `deploy` is allowed iff the mission profile grants
+`deploy` AND the manifest configures at least one service; missing grant or no
+manifest service denies `capability_not_in_profile` (`source:
+"capability_profile"`, delegate-organizer alternative; message names the
+workspace manifest service). This preserves the P1 `DeployUnavailable` mapping.
+
+Budgets/preflight (`crates/oc-jobs/src/budget.rs`, root-exported):
+`ResourceAvailability {diskFreeBytes?, ramAvailableBytes?}`, `trait
+ResourceProbe`, `SystemResourceProbe` (`/proc/meminfo` `MemAvailable` +
+`df -Pk` via safe `std::process` with bounded 2 s timeout; parse/timeout
+failures yield `None`), `check_budgets`, `budgets_configured`, `is_heavy_lane`
+(`cargo`, `cargo:*`, `heavy`), `is_cargo_lane`, `active_target_dirs` (manifest
+`targetDir` plus `CARGO_TARGET_DIR`), `probe_path`, `GIB_BYTES`/`MIB_BYTES`.
+`JobService` exposes `set_budgets`, `with_budgets`, `budgets`,
+`set_resource_probe`, `with_resource_probe`, `target_dir`,
+`active_target_dirs`, `preflight_budgets(lane, kind)` and
+`preflight_budgets_with(&budgets, lane, kind)`. `JobError::BudgetExceeded
+{resource, required, available}` (`resource` is `"disk"|"ram"|
+"maxParallelHeavyJobs"|"maxParallelCargoTargets"`; disk/RAM values are bytes
+after GiB/MiB conversion; concurrency `required = active + 1`, `available =
+cap`; Display `job budget exceeded for \`{resource}\`: requires {required},
+available {available}`). Preflight runs before insert for heavy/cargo `Command`
+jobs in `enqueue_inner` and for deploy route/tool/runner; resource checks cover
+heavy/cargo lanes and non-`Command` kinds, concurrency caps count active
+`Queued|Running` `Command` jobs on heavy/cargo lanes (held/scheduled/
+waiting-dep/coalesced subscribers and deploy jobs are not counted). An unknown
+probe sample skips only that resource check. `POST /api/job` and the deploy
+route map `BudgetExceeded` to `409 ConflictError` with extras
+`resource`/`required`/`available` and message
+`Job budget exceeded for \`{resource}\`: requires {required}, available
+{available}`; nothing is enqueued on refusal. CLI bootstrap
+(`oc-cli/src/bootstrap/runtime.rs::attach_extensions`) attaches manifest
+budgets to `JobService` when configured. Recipe repo scoping uses
+`load_workspace_manifest`/`effective_recipes_for_repo`; the P1 async pipeline
+keeps routing to the repo recipes per repo root.
+
+Audit integration: `oc-runtime/src/audit/resources.rs` discovers the manifest
+from the session directory (invalid manifest logs warn and falls back to
+default budgets), probes disk/RAM at resolved `targetDir` when it exists else
+manifest root/session dir, and reports `activeTargetDirs` from
+`oc_jobs::active_target_dirs`.
+
+**Tests (manifest/PDP/budgets).** `oc-config/tests/workspace_manifest.rs`
+(`full_manifest_parses_jsonc_and_resolves_paths`,
+`manifest_serializes_as_summary_envelope_with_optional_omission`,
+`absent_manifest_returns_defaults_and_empty_summary_envelope`,
+`manifest_is_discovered_from_nested_ancestor_and_accepts_p1_recipe_only_shape`),
+`workspace_manifest_hooks.rs` (`service_hooks_accept_restart_flat_shape_and_field_fallbacks`,
+`restart_and_flat_hooks_parse_from_manifest_and_effective_hooks_normalize`,
+`health_defaults_and_optional_fields`,
+`workspace_manifest_default_is_empty_present_false`),
+`workspace_manifest_paths.rs`
+(`repo_paths_live_artifact_and_target_must_stay_inside_workspace_root`,
+`symlink_escape_is_rejected_canonically`, `invalid_globs_are_rejected`,
+`health_and_hooks_reject_empty_values`,
+`malformed_jsonc_is_a_validation_error`,
+`p1_recipe_loader_remains_lenient_for_p1_only_shapes`),
+`workspace_manifest_validation.rs` (`version_must_be_one_when_present`,
+`duplicate_ids_are_rejected`,
+`dangling_repo_and_service_references_are_rejected`);
+`oc-runtime/tests/runtime/capability_manifest.rs`
+(`manifest_live_and_protected_paths_deny_write_edit_and_allow_read`,
+`manifest_live_paths_deny_shell_job_protected_and_db_sidecars`),
+`capability_deploy_gate.rs` (`deploy_denied_without_manifest_service`,
+`deploy_allowed_with_manifest_service_and_grant_then_denied_when_grant_removed`,
+`mission_profile_protected_paths_keep_capability_not_in_profile`),
+`verify_async_repo_manifest.rs`
+(`workspace_root_manifest_repo_verification_routes_by_repo_root`);
+`oc-jobs/tests/budget.rs` (`low_disk_and_ram_refuse_before_enqueue`,
+`heavy_and_cargo_caps_count_queued_and_running_jobs`,
+`preflight_method_checks_resources_for_deploy_style_jobs_and_target_dir`);
+`oc-server/tests/http/workspace_routes.rs` (absent/present/invalid/auth),
+`workspace_budget.rs` (`job_budget_exceeded_maps_to_409_and_enqueues_nothing`).
 
 ### 6.2 Safe deploy `JobKind::Deploy`
 
+Shipped in D2 (`94a1b95`). `JobKind::Deploy` serializes as `"deploy"`; all
+exhaustive matches (dispatch, timer, enqueue, control/merge/split/coalesce,
+notify, server job, CLI events) include it. Deploy jobs run on lane `"deploy"`,
+may be scheduled/depended/cancelled/held/released, never merge/split/coalesce,
+and terminal deploy events notify via `notify_on_finish` without emitting
+compat `lane.*` events.
+
 #### 6.2.1 Job kind, tool and HTTP
 
-- Add `JobKind::Deploy` serialized as `"deploy"`; every exhaustive match over
-  `JobKind` is updated. The job tool gains an optional `deploy` action.
-- HTTP: `POST /api/job/deploy` body:
+- Tool: `job` action `"deploy"` (`oc-runtime/src/job/tool/deploy.rs`, schema in
+  `job/tool/schema.rs`) with fields `serviceID` (required), `repoID?`,
+  `recipeID?`, `artifactPath?`, `targetPath?`, `version?`, `dryRun?`,
+  `sessionID?` (camelCase primary, snake_case aliases accepted); session must be
+  in the caller's tree; defaults `sessionID` to caller; validates version,
+  manifest/plan, budget preflight, ensures the executor with the runtime
+  store/sink, enqueues a held job, persists `deploy_run(pending)` synchronously,
+  releases, and returns `{job, subscribed:true}`. PDP gates the action.
+- HTTP: protected `POST /api/job/deploy` (`oc-server/src/data/job_deploy.rs`)
+  body:
+  `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?, sessionID?}`
+  with optional `?sessionID=` query (query wins over body; trimmed/empty
+  ignored). Order of checks: query/body parse -> `400 SchemaError`; jobs/store
+  attached -> `503 ServiceUnavailableError`; unknown `sessionID` ->
+  `404 SessionNotFoundError` (`sessionID` extra); invalid `version` -> `409
+  ConflictError`; manifest loaded from the session directory when it loads and
+  is present, otherwise from the server directory -> invalid server manifest
+  `500 WorkspaceManifestError` (an invalid session manifest falls through to
+  the server directory; absent both surfaces as `409 ConflictError` "workspace
+  manifest is not configured" at plan resolution); plan resolution ->
+  `404 ServiceNotFoundError` (`serviceID`) / `404 RepoNotFoundError` (`repoID`)
+  / `409 ConflictError` for invalid/unconfigured/missing livePath/unknown
+  recipe/DB target/version/artifact or target containment; budget preflight ->
+  `409 ConflictError` (`resource`/`required`/`available` extras); enqueue/save/
+  release failures -> structured job errors/500. Success is `201 {job,
+  subscribed:true}` (the shipped route always creates a new job; there is no
+  `200` adopted-existing branch). `POST /api/job` with `kind:"deploy"` answers
+  `400 BadRequestError` pointing at `/api/job/deploy`.
+- Deploy creates the job held with metadata `{"deploy":{...}}`, persists the
+  `deploy_run` row (`phase:"pending"`, `artifact_digest:""`) synchronously
+  before releasing; save/release failure cancels the job.
 
-  ```json
-  {"serviceID":"api","repoID":"escape","recipeID":"verify-unit","artifactPath":"target/release/escape","targetPath":"var/lib/escape/escape","version":"0.6.0","dryRun":false}
-  ```
-
-  (all fields except `serviceID` optional, omitted when absent). Response:
-  `200`/`201` `{ "job": {...}, "subscribed": true }`. `404` for an unknown
-  service/repo or session; `409` when the service is invalid, not configured, or
-  has no live path / deploy recipe.
-- Durable table `deploy_run(id job_ PK, service_id, repo_id, artifact_path,
-  target_path, artifact_digest, previous_target_path?, rollback_path?, phase,
-  error?, created, updated)` plus ledger event `deploy.phase` and ephemeral SSE
-  event `job.deploy.phase` v1
-  `{ "jobID": "job_...", "serviceID": "api", "phase": "staging" }` (with optional
-  `error` on failure). The phase is persisted before and after each transition.
-
-#### 6.2.2 Phases
+#### 6.2.2 Phases and execution
 
 ```
 pending -> staging -> staged -> swapping -> restarting? -> verifying -> succeeded
@@ -1794,166 +1983,387 @@ pending -> staging -> staged -> swapping -> restarting? -> verifying -> succeede
                                   -> rollback_failed (critical error)
 ```
 
-| Phase | Action |
+Dry run: `pending -> staging -> staged -> verifying -> succeeded`; post-deploy
+verification recipes run in the staged repo (when recipe-built) else the repo
+root; no swap, restart hooks or health gate; live is untouched; a verifying
+failure emits `rolling_back -> rolled_back` (no filesystem restore) and fails
+the job. `DeployPhase` (`oc-types::deploy`, root-exported) has 11 variants
+`pending, staging, staged, swapping, restarting, verifying, succeeded, failed,
+rolling_back, rolled_back, rollback_failed` (snake_case wire; `as_str`,
+`FromStr`, `is_terminal`, `is_open`, `ALL`, `OPEN` = 7 non-terminal phases).
+
+| Phase | Shipped action |
 |---|---|
-| `pending` | Job accepted, preflight checks (service configured, budgets `diskMinFreeGb`/`ramMinFreeMb`, target/live resolvable). |
-| `staging` | Isolated staging directory + build via the configured recipe (or copy of `artifactPath`); live paths untouched. |
-| `staged` | Artifact checksum/size/version validation (`artifact_digest` recorded). |
-| `swapping` | Atomic same-filesystem rename or symlink swap; backup of previous target captured (`previous_target_path`, `rollback_path`); fsync; phase persisted synchronously before and after. |
-| `restarting?` | Optional service stop/start hooks from the manifest. |
-| `verifying` | Health gate (URL or command with retries/timeout) plus optional post-deploy verification recipe. |
-| `succeeded` | Done; prior backup retained per retention policy. |
-| `rolling_back` | Restore backup atomically; restart if needed. |
-| `rolled_back` | Job failed; message includes the failing phase and reason. |
-| `rollback_failed` | Critical error surfaced in job message and audit. |
+| `pending` | Job accepted; strict manifest/plan preflight; pending budget re-check via `check_budgets` with `SystemResourceProbe` and manifest budgets (`fail_phase` on refusal). |
+| `staging` | Build/copy into `<workspace>/.escape-agent/deploy-staging/<job_id>`. With `recipeID`: copy repo excluding `.git`, `target`, manifest live/protected paths, `.escape-agent/deploy-staging`, DB sidecars, manifest `targetDir`, and absolute/escaping symlinks; run recipe in staged copy (cwd/env/timeout); locate `artifactPath` relative to staged repo. Without a recipe: copy resolved artifact file/dir (symlink containment, DB sidecars excluded) into staging. Live untouched. |
+| `staged` | Version re-validated (`[A-Za-z0-9._+-]{1,128}`), artifact must exist/non-empty (empty file rejected), no symlink artifact, no escaping tree; `sha256` raw lowercase hex digest (64 chars, directory digest folds relative paths/kinds/contents) and size recorded via `Store::update_deploy_phase`; `artifact_digest` persisted with `staged`. |
+| `swapping` | Resolve destination (`targetPath` override inside service `livePath` or manifest `livePaths`, default service `livePath`; file into existing dir/target `dest/<artifact filename>`, dir artifact replaces target dir; DB path suffixes `.db`, `.db-wal`, `.db-shm`, `.sqlite`, `.sqlite-wal`, `.sqlite-shm` rejected; directory targets containing DB sidecars refused). Persist `swapping` with `previous_target_path`/`rollback_path`; rename existing destination to sibling `.<name>.deploy-rollback-<job_id>` (fsync parent); fsync staged path; atomic same-filesystem rename into destination; fsync parent. |
+| `restarting?` | Only when effective hooks exist: `sh -c` stop then start in workspace root, 60 s timeout each; failure rolls back. |
+| `verifying` | Health gate (`command` and/or `url`, `timeoutMs` default 5000, `retries` default 5, bounded backoff `(attempt+1)*50` ms cap 500; command via `sh -c`; HTTP GET with `http://` only and 200..399 success) plus post-deploy verification recipes (effective repo recipes excluding the staging recipe, sequential in repo root); failure rolls back. |
+| `succeeded` | Staging cleaned; previous target backup retained for rollback (no automatic backup pruning). |
+| `failed` | Pre-swap failure (pending/staging/staged); live untouched; job fails with `deploy failed in <phase>: <reason>`. |
+| `rolling_back` | Later-phase failure (swapping/restarting/verifying): best-effort hooks for restarting/verifying failures, then atomic backup restore (or remove newly installed destination when no prior target); failure path retains failing-phase reason. |
+| `rolled_back` | Restore succeeded; job fails with `deploy failed in <phase>: <reason>; rolled back`. |
+| `rollback_failed` | Restore failed (including injected fault seam); job fails with `deploy failed in <phase>: <reason>; rollback_failed: <critical>`. |
 
-Failures in `staging`/`staged` go to `failed` with the live path untouched.
-Failures in `swapping`/`restarting`/`verifying` go to `rolling_back` then
-`rolled_back`.
+Staging and swap protect live SQLite DB/WAL/SHM: copy/staging excludes sidecars,
+plan rejects DB artifact/target paths, directory swaps refuse destinations
+containing DB files, and verification/rollback never rewrite sidecar files.
 
-#### 6.2.3 Protections
+#### 6.2.3 Persistence, events, recovery and wiring
 
-- Only a deploy job may write live paths. Ordinary tools/shell (including
-  `shell`, `write`, `edit`, `patch`, `symbol_edit`, jobs and subagents) deny
-  manifest live/protected paths with `reasonCode: "live_path_protected"` and the
-  `job` deploy alternative.
-- Never touch the live SQLite DB/WAL/SHM in staging/swap/verify: rollback and
-  validation use a temp copy only; the protected list includes `*.db`,
-  `*.db-wal`, `*.db-shm` and the manifest `livePaths`.
-- Web dist is staged as a sibling directory and swapped atomically.
-- Preflight disk/RAM budgets can refuse the job before staging (`409` or failed
-  job with a budget message; no partial swap).
-- Kill -9 between phases uses the persisted `deploy_run` row + backup marker to
-  finish or roll back idempotently on boot. Progress notifications use the
-  existing `notify_on_finish` delivery.
+- Migration `0021_deploy_audit` (`crates/oc-store/src/schema/extensions.rs`,
+  §7.4) creates `deploy_run`; store repo `crates/oc-store/src/deploy.rs`:
+  `DeployRunRow`, `DeployPhaseUpdate`, `save_deploy_run` (validates non-empty
+  id/service/repo/artifact/target; upsert), `get_deploy_run`,
+  `update_deploy_phase` (phase/error/updated always written; path/digest fields
+  only overwrite when `Some`; `None` when missing), `open_deploy_runs` (7 open
+  phases ordered `created ASC, id ASC`), `list_deploy_runs` (newest first,
+  optional service filter, default 50 cap 500). `DeployRunRow`/`DeployPhaseUpdate`
+  are root-exported.
+- Every transition persists `deploy_run` synchronously (`Store::update_deploy_phase`)
+  before notifying: ledger-only `mission_event` kind `deploy.phase`
+  (`DeployPhasePayload`, `durable=false` v1, appended when `sessionID` resolves
+  to a session node and active mission; skipped otherwise) and ephemeral SSE
+  `job.deploy.phase` v1 `{jobID, serviceID, phase, error?}` (error omitted on
+  success; payload type for the typed payload struct is `deploy.phase`,
+  `DURABLE=false` v1, while the bus event kind is `job.deploy.phase`). No
+  session-log durable `deploy.phase` event is emitted.
+- Boot recovery: `oc-runtime/src/recover/boot.rs` calls `recover_deploy_runs`
+  after verification reattach/retry restore and before mission rehydration;
+  `recover_deploy_runs(store, sink, jobs)` reads open rows: `pending/staging/
+  staged` -> `failed` (staging cleaned; live untouched); `swapping/restarting/
+  verifying/rolling_back` -> `rolling_back` then restore backup (or remove new
+  destination without backup; destination derived from `previous_target_path`
+  or backup naming) -> `rolled_back` or `rollback_failed`; staging leftovers
+  for each processed open row are cleaned when the manifest root is
+  discoverable; terminal rows are skipped; second call processes 0 rows
+  (idempotent); when `JobService` is available,
+  job state/message is synced through `fail_job`. Job/mission rows recover
+  before inbox wake; `JobService::restore` marks an interrupted running deploy
+  job failed and runtime recovery updates its message.
+- Runner seam: `oc-jobs::DeployRunner` trait (`run` +
+  `run_cancellable(CancellationToken)`), `JobService::{set_deploy_runner,
+  with_deploy_runner, has_deploy_runner}`, missing runner fails the job with
+  `deploy runner is not configured for job ...`. `oc-runtime::job::deploy`
+  split modules (`{mod,plan,resolve,paths,stage,copy,process,health,verify,
+  swap,events,recover,actions,engine,live,setup}.rs`) export `DeployRequest`,
+  `DeployPlan`, `DeployPlanError`, `DeployExecutor::{new,without_sink,
+  with_resource_probe,with_rollback_failure}`, `ensure_deploy_executor`,
+  `recover_deploy_runs`, `mark_deploy_run`, `validate_version`, re-export
+  `DeployPhase`. `ensure_deploy_executor` is called lazily by the HTTP route and
+  job tool, and at CLI bootstrap (`attach_extensions`) with `BusSink`; CLI
+  terminal notification delivers `<job-completed>` to the notify session and
+  skips compat `lane.*` events for deploy.
+- Budget preflight uses manifest budgets when configured else `JobService`
+  budgets; deploy route/tool call `preflight_budgets_with(..., "deploy",
+  JobKind::Deploy)`, executor re-checks budgets in `pending` with its probe.
+- Error tags: `404 ServiceNotFoundError` (`serviceID`), `404 RepoNotFoundError`
+  (`repoID`), `404 SessionNotFoundError` (`sessionID`), `409 ConflictError`
+  (invalid/unconfigured/recipe/version/DB/target/budget), `500
+  WorkspaceManifestError` (invalid manifest), `503 ServiceUnavailableError`
+  (jobs/store/runtime missing), `401 UnauthorizedError` (auth). Redeploy
+  destination semantics: existing dir + file artifact -> `dest/<artifact
+  filename>`; dir artifact -> target dir; symlink target cannot be replaced by
+  a directory; backup path `.<name>.deploy-rollback-<job>`.
 
-**Tests (P2 deploy).** Staged failure leaves live untouched; health failure
-rolls back; crash before/after swap recovers; live DB/WAL untouched; protected
-path denial for normal tools; deploy SSE/events/ledger phases; budget preflight
-refusal.
+**Tests (deploy).** `oc-jobs/tests/deploy.rs` (`deploy_kind_serializes_as_deploy`,
+`deploy_dispatches_registered_runner_persists_and_notifies`,
+`missing_deploy_runner_fails_job_with_structured_message`,
+`deploy_cancel_before_dispatch_and_held_state`,
+`deploy_timer_fires_and_dependency_promotes`,
+`deploy_jobs_never_merge_split_or_coalesce`,
+`restore_preserves_deploy_kind_and_fails_interrupted_running`);
+`oc-store/tests/store/deploy_run.rs`
+(`save_get_update_round_trip_and_optional_fields`,
+`save_upsert_replaces_existing_row_and_update_missing_is_none`,
+`open_deploy_runs_filters_terminal_phases_and_orders_by_created`,
+`list_deploy_runs_orders_newest_first_filters_service_and_caps`,
+`deploy_rows_persist_across_store_reopen`,
+`save_rejects_empty_required_fields`); `deploy_run_migrations.rs`
+(`fresh_database_applies_0021_deploy_audit`,
+`database_at_0020_upgrades_to_0021_preserving_audit_checksums_and_rows`);
+`oc-runtime/tests/runtime/deploy.rs`
+(`copy_file_deploy_swaps_backup_and_emits_phases`,
+`copy_directory_deploy_replaces_tree_with_backup`,
+`recipe_deploy_copies_excludes_runs_hooks_and_verifies`,
+`dry_run_stages_verifies_without_swapping_live`,
+`health_url_gate_passes_against_local_listener`,
+`recovery_cleans_leftover_staging_for_terminal_rows`), `deploy_faults.rs`
+(`staging_recipe_failure_leaves_live_untouched`,
+`staged_validation_rejects_empty_artifact_and_invalid_version`,
+`missing_artifact_fails_in_staging`, `health_failure_rolls_back_live_content`,
+`hook_start_failure_rolls_back_and_restores_old_target`,
+`post_deploy_verification_failure_rolls_back`,
+`rollback_failure_surfaces_rollback_failed_critical_error`,
+`database_targets_and_artifacts_are_rejected_by_plan`,
+`directory_swap_onto_target_containing_database_rolls_back`),
+`deploy_crash.rs` (`recovery_fails_pre_swap_phases_and_cleans_staging`,
+`recovery_restores_backup_for_post_swap_phases_idempotently`,
+`recovery_without_previous_target_removes_new_destination`,
+`recovery_marks_rollback_failed_when_restore_fails`,
+`stored_phase_update_preserves_optional_fields`,
+`runtime_start_runs_deploy_recovery`,
+`recovery_syncs_job_service_state_and_message`), `deploy_tool.rs`
+(`job_tool_deploy_action_runs_safe_deploy`,
+`job_tool_deploy_rejects_unconfigured_manifest`);
+`oc-server/tests/http/deploy_routes.rs`
+(`deploy_route_returns_201_and_emits_phases_ledger`,
+`deploy_route_409_for_unconfigured_invalid_db_and_budget`,
+`deploy_route_dry_run_and_fault_scenarios`), `deploy_404.rs`
+(`deploy_route_404_for_unknown_service_repo_and_session`), `deploy_auth.rs`
+(`deploy_route_is_protected_by_auth`); `oc-cli/src/job/events.rs`
+`deploy_terminal_delivers_inbox_and_skips_compat_lane_events`; fault scenario 7
+in §6.4.
 
 ### 6.3 Session Audit and self-diagnostics
 
-HTTP: `GET /api/session/{sid}/audit?scope=tree|session&since=<epoch_ms>` → `200`
-`SessionAuditReport` computed on demand from durable indexed tables with bounded
-queries (no full-history scan). `404` when session is missing. Optional `since`
-filters `created >= since`.
+Shipped in D3 API (`5f7360a`) and UI (`d81fa37`).
+
+HTTP: protected `GET /api/session/{sid}/audit?scope=tree|session&since=<epoch_ms>`
+(`oc-server/src/data/session/audit.rs`). Defaults: `scope=tree` (empty/absent
+also `tree`), no `since`; `scope` accepts `tree` or `session`, `since` is epoch
+ms. Validation order: query parse/scope -> `400 SchemaError` (via
+`query_error`); missing store -> `503 ServiceUnavailableError`; missing session
+-> `404 SessionNotFoundError`; missing runtime -> `503 ServiceUnavailableError`.
+Success returns the **bare `SessionAuditReport`** JSON (camelCase, optional
+fields omitted, never `null`; deterministic `BTreeMap` ordering); unknown
+fields ignored. `scope=tree` resolves the requested session's root
+(`session_node.root_id`) and includes the root-resolved subtree/peers up to
+`AUDIT_TREE_SESSION_LIMIT = 200` sessions; `scope=session` is just `[sid]`;
+`report.sessionID` is the requested id.
 
 ```rust
 pub struct SessionAuditReport {
-    #[serde(rename = "sessionID")] session_id: String,
+    session_id: String,                 // sessionID
     scope: String,                      // "tree" | "session"
-    generated: i64,
-    policy: PolicyAudit,                // denials, byReason: map<code,count>, recent[]
-    verify: VerifyAudit,                // nudges, loops, unverified[], recent[]
+    generated: i64,                     // epoch ms
+    policy: PolicyAudit,                // denials, byReason, recent (<=20)
+    verify: VerifyAudit,                // nudges, loops, unverified[], recent (<=20)
     background: BackgroundAudit,        // requests, noopRequests, detachedWaits, foregroundWaits
     observer: ObserverAudit,            // cancellations, repairs{notify,steer,requeue,checkpoint,cancelTool,restartSubagent,interrupt}, checkpoints
     jobs: JobAudit,                     // queued, running, failed, succeeded, lockWaitMs{total,max,p95}, longestWait?
     usage: UsageAudit,                  // steps{total,perSession,extensions,limitHits}, tokens{input,output,bySession}, context{compactions,peakTokens}
-    resources: ResourceAudit,           // diskFreeBytes?, ramAvailableBytes?, activeTargetDirs?[]
-    warnings: Vec<AuditWarning>,        // {code,severity,message,count?}
+    resources: ResourceAudit,           // diskFreeBytes?, ramAvailableBytes?, activeTargetDirs?
+    warnings: Vec<AuditWarning>,        // {code, severity:"warn"|"critical", message, count?}
 }
 ```
 
-Example (abridged):
+Types live in `crates/oc-types/src/audit.rs` (root-exported), including
+`AuditThresholds {verifyNudgeLoop:3, policyDenialPattern:3, jobLockWaitMs:60_000}`
+with `Default` + `with_*` builders, consts
+`DEFAULT_AUDIT_VERIFY_NUDGE_LOOP=3`,
+`DEFAULT_AUDIT_POLICY_DENIAL_PATTERN=3`,
+`DEFAULT_AUDIT_JOB_LOCK_WAIT_MS=60_000`, `AuditSeverity::Warn|Critical`
+(`as_str` -> `"warn"|"critical"`), `AuditWarning::new(...)`, and all section
+structs (`PolicyAudit`, `PolicyRecentAudit`, `VerifyAudit`,
+`VerificationRecentAudit`, `UnverifiedAudit`, `BackgroundAudit`,
+`ObserverAudit`, `ObserverRepairsAudit`, `JobAudit`, `LockWaitAudit`,
+`LongestWaitAudit`, `UsageAudit`, `StepsAudit`, `TokensAudit`,
+`SessionTokensAudit`, `ContextAudit`, `ResourceAudit`). `PolicyAlternative` is
+reused for `recent[].alternative`.
 
-```jsonc
-{
-  "sessionID": "ses_...",
-  "scope": "tree",
-  "generated": 1760000000000,
-  "policy": {
-    "denials": 25,
-    "byReason": { "shell_search_builtin_deny": 9, "complex_side_effect_denied": 6, "permission_rule_denied": 10 },
-    "recent": [
-      { "reasonCode": "shell_search_builtin_deny", "action": "process.exec", "resource": "rg foo",
-        "tool": "shell", "alternative": { "kind": "tool", "tool": "code_intel" }, "created": 1760000000100 }
-    ]
-  },
-  "verify": { "nudges": 2, "loops": 0, "unverified": [], "recent": [] },
-  "background": { "requests": 3, "noopRequests": 0, "detachedWaits": 1, "foregroundWaits": 0 },
-  "observer": { "cancellations": 0,
-    "repairs": { "notify": 1, "steer": 1, "requeue": 0, "checkpoint": 1,
-                 "cancelTool": 0, "restartSubagent": 0, "interrupt": 0 },
-    "checkpoints": 4 },
-  "jobs": { "queued": 0, "running": 0, "failed": 1, "succeeded": 5,
-            "lockWaitMs": { "total": 120000, "max": 60000, "p95": 60000 },
-            "longestWait": { "jobID": "job_...", "lane": "cargo:...", "waitedMs": 60000 } },
-  "usage": { "steps": { "total": 180, "perSession": { "ses_...": 120 }, "extensions": 2, "limitHits": 0 },
-             "tokens": { "input": 1370000, "output": 42000, "bySession": { "ses_...": 900000 } },
-             "context": { "compactions": 3, "peakTokens": 142000 } },
-  "resources": { "diskFreeBytes": 96636764160, "ramAvailableBytes": 4294967296 },
-  "warnings": [
-    { "code": "policy_denials_duplicate_pattern", "severity": "warn",
-      "message": "9 denials share reason shell_search_builtin_deny", "count": 9 }
-  ]
-}
-```
+Data sources and bounds (`crates/oc-store/src/audit.rs` +
+`src/audit/{verify,jobs,usage}.rs`, `oc-runtime/src/audit/**`; all queries
+parameterized and scoped to a bounded session-id set; `since` is `created >=
+since` on dated rows; recent lists cap at 20; job/observer/mutation/verification
+scans cap at 500 newest; usage scans cap at 500 newest per session/kind):
 
-Default threshold warnings (all configurable):
+- `policy`: `policy_denied` rows scoped by `session_id IN scope`; totals and
+  `byReason` via `GROUP BY reason_code`; patterns via `GROUP BY reason_code,
+  tool` (empty tool normalized to omitted); recent 20 newest
+  (`created DESC, id DESC`) with best-effort parsed `alternative_json`
+  (invalid alternative ignored); `since` filters `created`.
+- `verify`: `verify_nudge` row count + loop count (`count >= threshold`; since
+  filters `last_at >= since`); recent 20 `verification_record` newest
+  (`duration_ms` negative/absent omitted); **unverified** derived from current
+  `mutation_record`/`verification_record` ledger state for repo roots in scope
+  (not filtered by `since`), snapshot hash = sha256 over sorted normalized code
+  files `(path, content sha256 | "missing")`, covering the same
+  `covers`/`subtree|paths` glob rules as `turn/verify/derive.rs`; `files` are
+  the unverified files; `failedVerifications` are newest unsuperseded
+  failed/timeout records (deduped failure signature/command, max 20, omitted
+  when empty). `since` applies only to nudges/recent.
+- `background`: `mission_event` scoped by
+  `(session_id IN scope OR actor_session_id IN scope OR (session_id/actor empty
+  AND mission.root_session_id IN scope))`; `requests` = `wait.background_requested`
+  count; `noopRequests` = those with JSON `noop` true/1; `detachedWaits` =
+  `wait.detached` count; `foregroundWaits` = `wait.registered` count minus
+  distinct `wait.detached` `.wait.id` values (saturating at 0); `since` filters
+  `created`.
+- `observer`: `observer_repair` rows with `root_id IN scope OR target_id IN
+  scope` (newest 500 then `GROUP BY kind`); mapping `notify`, `steer`,
+  `requeue|retry_tool` -> requeue, `checkpoint`, `cancel_tool`,
+  `restart_subagent`, `interrupt`; other kinds (`compact_context`,
+  `switch_model`, `repost`, `request_budget_extension`, unknown) are ignored in
+  per-kind counters, while `cancellations` = `cancel_tool + restart_subagent +
+  interrupt` plus `compact_context` rows; `checkpoints` =
+  `mission_checkpoint` rows scoped by session or mission root; `since` filters
+  `time_created`/`created`.
+- `jobs`: `job` rows bound by
+  `(notify_session_id IN scope OR payload.ownerSession IN scope OR
+  payload.sessionID IN scope)` (newest 500). `queued` counts
+  `queued|scheduled|waiting_dep|held|pending_restart`; `running`/`failed`/
+  `succeeded` are direct; `cancelled`/`merged` ignored. Lock wait =
+  `payload.startedMs - COALESCE(payload.queuedMs, job.queued)` for rows with a
+  started timestamp (non-negative), `total`/`max`/nearest-rank p95
+  (`ceil(0.95*n)-1`, computed `((95*n).div_ceil(100)).max(1)` index-1),
+  `longestWait` max positive wait (first tie by queued/id). `since` compares
+  `COALESCE(payload.queuedMs, job.queued) >= since`. Caveat: terminal job rows
+  are pruned at boot (`delete_terminal_jobs`), so failed/succeeded counts reflect
+  retained rows.
+- `usage`: durable `event` rows `type = '<kind>.1'` scoped by `aggregate_id IN
+  scope`: `session.step.ended` (steps count, input/output tokens, peak
+  input+output), `session.execution.mission_step_extended` (extensions),
+  `session.execution.step_limit` (limitHits), `session.compaction.ended`
+  (compactions); per-session/kind scans capped at newest 500; `since` filters
+  `created`.
+- `resources`: runtime discovers manifest from session directory (invalid
+  manifest logs warn and falls back to default budgets); probe path is resolved
+  `budgets.targetDir` when it exists else manifest root/session dir; disk/RAM
+  bytes from injectable `ResourceProbe` (`SystemResourceProbe` production);
+  `activeTargetDirs` = raw manifest `targetDir` plus `CARGO_TARGET_DIR` when
+  set, omitted when empty.
+- Runtime API (`crates/oc-runtime/src/audit/{mod,resources,warnings}.rs`):
+  `AuditScope {Tree,Session}`, `SessionAuditOptions {scope, since, thresholds,
+  generated?}` (defaults = production thresholds/now), `Runtime::
+  session_audit_report(session_id, scope, since)` and
+  `session_audit_report_with(session_id, &options, &dyn ResourceProbe)`,
+  `build_session_audit_report(store, directory, session_id, &options, probe)`,
+  re-export `ResourceProbe`/`ResourceAvailability`. Server uses default
+  thresholds and `SystemResourceProbe`.
 
-| Warning code | Trigger |
-|---|---|
-| `verify_nudge_loop` | blocker cap hit or repeated nudges for the same snapshot |
-| `background_noop` | any no-op background request |
-| `observer_cancellations` | any observer cancellation (`> 0`) |
-| `policy_denial_pattern` | duplicate policy denial pattern (same reason/tool) |
-| `job_lock_wait` | job lock wait > 60 s |
-| `resources_low` | disk/RAM below manifest budget |
-| `unverified_changes` | unverified files remain |
-| `step_limit_hits` | step-limit hits `> 0` |
+Warnings (`oc-runtime/src/audit/warnings.rs`, deterministic order; all
+thresholds configurable through `AuditThresholds` builder, server uses
+defaults):
 
-Data sources: `policy_denied`, `verification_record`, `verify_nudge`,
-`wait.*`/ledger events, `observer_repair` + observations, `job` queue timestamps
-(`queued -> started`), durable usage/turn stats events, manifest budgets and
-sampled OS resource APIs (no `unsafe`). The server bounds each query and keeps
-response sizes within the SSE/HTTP budgets.
+1. `verify_nudge_loop` (`warn`, count=loops) when `loops > 0` (default loop
+   threshold 3);
+2. `background_noop` (`warn`, count=noopRequests) when `noopRequests > 0`;
+3. `observer_cancellations` (`warn`, count=cancellations) when `cancellations >
+   0`;
+4. `policy_denial_pattern` (`warn`, count=pattern count) one per
+   `(reason_code, tool)` pair with count >= threshold (default 3), sorted by
+   reason then tool; message names reason and tool when present;
+5. `job_lock_wait` (`warn`, no count) when `lockWaitMs.max > threshold` (default
+   60_000 ms);
+6. `resources_low` (`critical`, no count) one warning per breached manifest
+   budget resource (disk first then ram) when sampled bytes <
+   `diskMinFreeGb*GiB` / `ramMinFreeMb*MiB`; message includes resource,
+   available/required bytes and GiB/MiB;
+7. `unverified_changes` (`warn`, count=total files across unverified entries)
+   when unverified is non-empty;
+8. `step_limit_hits` (`warn`, count=limitHits) when `limitHits > 0`.
 
-UI: a **Session Audit** panel/dialog reachable from the session menu/tab; fetches
-on open and refresh; deterministic sections: policy denials with reason
-codes/alternatives, verification/unverified, background/waits, observer
-repairs/cancellations, jobs lock waits, steps/tokens/context, resources, and a
-warning banner. Unknown fields are ignored; no new dependencies.
+UI (`ui/vendor/opencode/packages/app/src/session/audit/`: `audit-wire.ts`,
+`audit-format.ts`, `audit-sections.tsx`, `audit-dialog.tsx`, `open.tsx`,
+`audit-dialog.css`): reachable from the session timeline header `⋯` menu
+(`Session audit…`) and command palette / slash command `session.audit` /
+`/audit` (child sessions too). Fetches `GET /api/session/{sid}/audit?scope=tree`
+with Basic auth on open and explicit Refresh (aborts/supersedes prior request;
+Refresh disabled while loading). States: loading, unavailable (503/405 with
+reason), error (404/500/network/malformed with status and Retry), report.
+Deterministic section order: warnings banner, policy, verify, background,
+observer, jobs, usage, resources; warnings render severity (`warn`/`critical`
+with danger styling and `×count`), optional fields omitted, unknown fields and
+malformed optional rows dropped, bytes/durations/UTC timestamps formatted
+deterministically. No new dependencies or global store; i18n strings added to
+`en.ts` (other locales fall back to English). See `docs/13-ui.md`.
+
+**Tests (audit).** `oc-store/tests/store/audit_queries.rs`
+(`audit_policy_counts_patterns_recent_since_and_scope`,
+`audit_background_counts_noop_detached_and_foreground_waits`,
+`audit_observer_maps_repairs_cancellations_and_checkpoints`),
+`audit_jobs.rs` (`audit_jobs_states_lock_wait_p95_longest_and_since`,
+`audit_jobs_p95_nearest_rank_over_twenty_waits`),
+`audit_verify_usage.rs`
+(`audit_verify_nudges_recent_unverified_and_failed_verifications`,
+`audit_usage_aggregates_steps_tokens_extensions_limits_and_compactions`,
+`audit_verify_recent_rows_are_bounded_to_twenty`);
+`oc-runtime/tests/runtime/audit_warnings.rs`
+(`audit_warnings_cover_all_codes_in_deterministic_order`,
+`audit_threshold_overrides_and_tree_vs_session_scope`,
+`audit_since_filters_sections_and_invalid_manifest_falls_back`);
+`oc-types/tests/audit_report.rs`; `oc-server/tests/http/audit_routes.rs`
+(`audit_route_returns_report_tree_session_since_and_errors`), `audit_errors.rs`
+(`audit_route_without_runtime_is_503_and_auth_is_401`); UI
+`src/session/audit/audit.test.ts` (32 tests) and
+`test-browser/session-audit.test.ts` (2 tests: menu/report/refresh/close and
+404/503/405/network/malformed + Retry).
 
 ### 6.4 Fault-injection and replay tests
 
-A dedicated offline suite (`crates/oc-server/tests/fault_injection.rs` or
-module directory) plus `oc-testkit` helpers (temp dirs/SQLite, `FakeProvider`,
-fake services/health commands, no network/keys). Required scenarios:
+Shipped in D4 (`2a36eec`). Dedicated offline suite
+`crates/oc-server/tests/fault_injection.rs` + 20 split modules under
+`crates/oc-server/tests/fault_injection/` (`support.rs`, `runtime_harness.rs`,
+`server_harness.rs`, `jobs_support.rs`, `server_jobs.rs`, `observer_support.rs`,
+`deploy_fixture.rs`, `replay_seed.rs`, `replay_fold.rs`, and the scenario
+modules below), plus fixture
+`crates/oc-testkit/fixtures/mission-runtime/incident.jsonl` (59 records) and
+`README.md`. All tests are deterministic/offline: temp dirs/SQLite, scripted
+model clients, fake command/health hooks, no network or API keys.
 
-1. **Session scenario** — structured denial -> capability preserved with
-   alternative -> Wait Manager shell detach -> wrapped verification -> observer
-   progress-aware ladder -> mission completion.
-2. **Kill -9 mid-mission** (real SIGKILL or `Harness`/`ServerHarness::restart`)
-   — ledger, checkpoint, verification, inbox, queued job and retry attempt
-   survive; side effects exactly once.
-3. **Provider 429/503** — in-step rotation + durable retry + restart during
-   backoff; same model, no fallback, no duplicate schedule.
-4. **Step limit** — auto-extension on progress, then hard-cap checkpoint and
-   continuation recovery.
-5. **Compaction** — preserves typed mission state and emits exactly one
-   `started -> ended|failed` pair.
-6. **Timeout/detach race** — detach wins, job continues; observer silent-tool
-   escalates non-destructively; a progressing build is not cancelled.
-7. **Deploy fault** — staged rollback and crash before/after swap.
-8. **Anonymized incident replay fixture** — JSONL under
-   `crates/oc-testkit/fixtures/mission-runtime/` matching the incident shape
-   (policy denials, no-op background requests, verify nudges, observer
-   cancellations). Replay through the audit/fold asserts 0 capability loss, 0
-   no-op detach, and progressing tools not cancelled. If the raw transcript is
-   unavailable, a schema-faithful anonymized fixture is constructed; that fact is
-   recorded with the fixture.
+| # | Acceptance scenario | Shipped test(s) |
+|---|---|---|
+| 1 | Session scenario: structured denial/alternative + core tools preserved + live untouched; shell detach returns promptly and completes via inbox; wrapped `flock` verification records passed for repo snapshot; observer notify/steer/checkpoint applied and mission completes | `fault_session_scenario::session_scenario_denial_detach_verify_ladder_completion`, `fault_verification_wrap::wrapped_verification_corpus_records_passed_for_repo_snapshot` |
+| 2 | Kill -9 mid-mission: real child process SIGKILL plus reopen; mission/checkpoint/verification/mutation/inbox/queued+retry jobs survive; exactly one recovery continuation per `(mission, checkpoint)`; retries/inbox not duplicated | `fault_restart_child::kill_child_entry`, `fault_restart_mission::sigkill_preserves_mission_ledger_and_recovers_once` |
+| 3 | Provider 429/503: in-step rotation same model; durable Retry-After retry survives restart on same model/key with no fallback/duplicate; 503 schedules durable retry | `fault_provider_retry::in_step_multi_key_rotation_stays_on_same_model`, `retry_after_durable_retry_survives_restart_and_resumes_same_model`, `service_unavailable_503_schedules_durable_retry_without_fallback` |
+| 4 | Step limit: progress extends to mission cap, hard cap writes checkpoint + one continuation; replay grants no second extension | `fault_step_limit::progress_extends_to_mission_cap_then_hard_cap_continuation`, `replay_grants_no_second_extension` |
+| 5 | Compaction: typed state preserved in request/row; exactly one started→ended pair, zero failed, pre/post checkpoints, restricted profile rehydrated | `fault_compaction::compaction_preserves_typed_mission_state_with_one_pair` |
+| 6 | Timeout/detach race + observer: detach wins and job survives timeout; silent tool escalates ladder in order; progressing build not cancelled | `fault_timeout_observer::detach_wins_timeout_race_and_job_survives`, `silent_tool_escalates_ladder_in_order`, `fault_observer_progress::progressing_build_is_not_cancelled_by_observer` |
+| 7 | Deploy fault: staging/health failures leave live + DB/WAL/SHM untouched; dry-run/DB target rejection; crash after swap recovers rolled back idempotently | `fault_deploy::staging_and_health_failures_leave_live_and_db_sidecars_untouched`, `dry_run_and_db_target_rejection`, `crash_after_swap_recovers_rolled_back_idempotently` |
+| 8 | Incident replay: fixture seeded into temp SQLite, real audit builder + fold; 0 capability loss/all denials alternatives, 0 effective no-op detach after dedupe, progressing tools not cancelled; deterministic repeated replay | `fault_replay_fixture::incident_fixture_replay_zero_capability_loss_and_deterministic` |
+
+(17 tests total, all passing in `cargo test -p oc-server --test fault_injection
+-- --test-threads=1`.)
+
+Fixture (`incident.jsonl`, 59 JSONL records with a `record` discriminator;
+provenance documented in `crates/oc-testkit/fixtures/mission-runtime/README.md`):
+the raw 16-hour/52-session transcript is not available in the repository, so
+the fixture is a **constructed, schema-faithful, anonymized** sample of that
+incident shape (ids `ses_fixture_*`, `msg_fixture_*`, `evt_fixture_*`,
+`ver_fixture_*`, `rep_fixture_*`, `wait_fixture_*`, `call_fixture_*`, path
+`/anon/workspace`). Counts: 4 sessions (root + 3 workers), 1 message, 2 tool
+inventories (listing all primary core tools `read`, `glob`, `grep`,
+`code_intel`, `code_map`, `shell`, `job`, `lane`), 25 policy denials (10
+`live_path_protected/write`, 10 `capability_not_in_profile/write`, 4
+`complex_side_effect_denied/edit`, 1 `protected_artifact/write`; all carry
+structured alternatives), 3 `wait_registered`, 2 `wait_detached`, 5
+`background_request` (2 effective `noop:false` + 3 duplicate `noop:true`), 5
+`verify_nudge` rows (one loop count 3), 3 wrapped passed verification records
+(`flock`, `timeout` + `bash -lc`, `xargs`), 6 `observer_repair` rows (2 notify,
+1 steer, 1 checkpoint, 2 cancel_tool on silent calls), 3 progressing tool
+observations (none cancelled). Replay fold (`replay_fold.rs`) asserts 0
+capability-loss findings, 0 denials without alternative, 0 effective no-op
+detaches after dedupe (raw no-op metrics remain 3 for the `background_noop`
+warning), 0 progressing tools cancelled, and identical audit report JSON/fold
+metrics on repeated fresh-store replay; audit shape asserts 25 denials,
+background requests 5/noop 3/detached 2/foreground 1, nudges 5/loops 1, 3
+wrapped passed records, observer cancellations 2, warnings
+`policy_denial_pattern` counts `[4, 10, 10]`, `verify_nudge_loop` 1,
+`background_noop` 3, `observer_cancellations` 2.
+
+Test-harness notes (no product bugs were exposed; only harness adjustments):
+actual `LlmRequest.tools` has no standalone `lane` tool (asserted listed core
+tools are `read`/`glob`/`grep`/`code_intel`/`shell`/`job`), boot mission
+recovery intentionally suppresses continuation when the root already has a
+deliverable inbox row or live `runtime:auto_retry` wakeup (fixtures put
+inbox/retry rows on a sibling session while checkpoint recovery runs on its own
+root), and the observer ladder runtime worker records durable observer inbox
+notes/checkpoints while `observer_repair` rows are written by the server
+observer host notifier (ladder assertions read durable notes + checkpoint
+ordering + sink event order). The test crate carries scoped test-only clippy
+allows for readable scenario code.
 
 ## 7. Data model and migrations
 
 ### 7.1 Conventions and migration discipline
 
-- Migrations are embedded `&str` entries in `oc-store/src/schema/mod.rs:28-119`
+- Migrations are embedded `&str` entries in `oc-store/src/schema/mod.rs`
   with `Migration { id, sql, column_guard }`; each runs in its own transaction
   and its checksum is verified. `0001_wire` and every prior migration are
   immutable; checksum mismatch refuses to start.
-- Current head is `0020_mission_ledger`; `0019` and `0020` are shipped and
-  `0021_deploy_audit` remains a P2 target:
+- Current head is `0021_deploy_audit`; `0019`, `0020` and `0021` are shipped:
   - `0019_verification_ledger` (shipped) — `verification_record`, `verify_nudge`,
     `mission_checkpoint`, `mutation_record` + event projections.
   - `0020_mission_ledger` (shipped, `bf21f8a`) — `mission`, `mission_event`,
@@ -1962,7 +2372,10 @@ fake services/health commands, no network/keys). Required scenarios:
     `mission_checkpoint`/`mutation_record` as-is (`column_guard: None`); P1
     runtime/projections populate their `mission_id` with resolved `mis_...` ids
     (P0 session-id fallback retained when no active mission exists).
-  - `0021_deploy_audit` (P2 target) — `deploy_run` + audit support indexes.
+  - `0021_deploy_audit` (shipped, `ea74265`) — `deploy_run` plus the corrected
+    audit support indexes `job_audit_lane_queued ON job(lane, queued)` and
+    `event_session_kind_created ON event(aggregate_id, type, created)`;
+    `column_guard: None`.
 - Column additions use `column_guard` (`ALTER TABLE ... ADD COLUMN` only when
   absent). New tables are additive; no existing table is dropped or narrowed.
 - Duplicate primary key -> `Conflict`; list queries cap at 500 rows; timestamps
@@ -2118,7 +2531,7 @@ CREATE TABLE mission_checkpoint (
   id TEXT PRIMARY KEY,              -- chk_...
   mission_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
-  trigger TEXT NOT NULL,            -- turn.settle|step_limit|observer.repair|compaction|recovery|status|deploy|manual
+  trigger TEXT NOT NULL,            -- turn.settle|step_limit|observer.repair|compaction|recovery|status|manual
   step INTEGER,
   state_json TEXT NOT NULL,
   created INTEGER NOT NULL
@@ -2206,10 +2619,23 @@ Store repository surface:
   created) -> Result<bool, StoreError>`, `list_deliveries(mission_id, limit)`,
   `count_delivery_prefix(prefix)` (literal `substr` match). Event projections
   live in `crates/oc-store/src/event/project_mission.rs`.
-- `deploy` (P2 target): `save_deploy_run`, `get_deploy_run`,
-  `update_deploy_phase`, `open_deploy_runs`.
+- `deploy` (P2 — shipped, `crates/oc-store/src/deploy.rs`, root-exported
+  `DeployRunRow`/`DeployPhaseUpdate`): `save_deploy_run` (validates non-empty
+  id/service/repo/artifact/target; upsert), `get_deploy_run`,
+  `update_deploy_phase` (phase/error/updated always written; optional path/
+  digest fields only overwrite when `Some`; returns `None` when missing),
+  `open_deploy_runs` (7 open phases, `created ASC, id ASC`),
+  `list_deploy_runs(service_id?, limit)` (newest first, default 50, cap 500).
+- `audit` (P2 — shipped, `crates/oc-store/src/audit.rs` +
+  `src/audit/{verify,jobs,usage}.rs`, root-exported `PolicyAuditData`/
+  `PolicyPatternCount`): `audit_policy`, `audit_verify`, `audit_background`,
+  `audit_observer`, `audit_jobs`, `audit_usage`; bounded queries consumed by
+  `oc-runtime/src/audit/**`.
 
-### 7.4 `0021_deploy_audit` (P2)
+### 7.4 `0021_deploy_audit` (P2 — shipped, `ea74265`)
+
+Actual DDL (`crates/oc-store/src/schema/extensions.rs` `DEPLOY_AUDIT`,
+`column_guard: None`):
 
 ```sql
 CREATE TABLE deploy_run (
@@ -2218,7 +2644,7 @@ CREATE TABLE deploy_run (
   repo_id TEXT NOT NULL,
   artifact_path TEXT NOT NULL,
   target_path TEXT NOT NULL,
-  artifact_digest TEXT NOT NULL,
+  artifact_digest TEXT NOT NULL,    -- "" until staged; sha256 raw hex (64 chars) after staged
   previous_target_path TEXT,
   rollback_path TEXT,
   phase TEXT NOT NULL,              -- pending|staging|staged|swapping|restarting|verifying|succeeded|failed|rolling_back|rolled_back|rollback_failed
@@ -2230,9 +2656,20 @@ CREATE INDEX deploy_run_service_created ON deploy_run(service_id, created);
 CREATE INDEX deploy_run_phase ON deploy_run(phase);
 
 -- Audit support indexes (bounded on-demand queries; no new audit table).
-CREATE INDEX IF NOT EXISTS job_audit_lane_queued ON job(lane, queued_ms, started_ms);
-CREATE INDEX IF NOT EXISTS event_session_kind_created ON event(aggregate_id, kind, created);
+CREATE INDEX IF NOT EXISTS job_audit_lane_queued ON job(lane, queued);
+CREATE INDEX IF NOT EXISTS event_session_kind_created ON event(aggregate_id, type, created);
 ```
+
+The design draft named `job(lane, queued_ms, started_ms)` and
+`event(aggregate_id, kind, created)`, but those columns do not exist in the
+shipped schema: `job` stores `queued` as epoch ms and keeps started time in
+`payload_json` (`startedMs`), while `event` names its kind column `type`
+(stored as `<kind>.<version>`, e.g. `session.step.ended.1`). The shipped
+indexes above use the real columns and cover the same access paths; the
+0021 migration test asserts their exact column order. `deploy_run` has no
+`version`/`dry_run` columns (both live in the deploy job payload/metadata).
+Upgrading a 0020 database journals 0021 without touching earlier migration
+checksums or existing rows; reopening is idempotent.
 
 The Session Audit report is computed on demand from these indexed tables
 (`policy_denied`, `verification_record`, `verify_nudge`, `mission_event`,
@@ -2269,7 +2706,9 @@ pub enum DeployPhase { Pending, Staging, Staged, Swapping, Restarting, Verifying
 (`oc-types`); P0 emits `passed|failed|timeout|cancelled`. `MissionStatus`,
 `PlanNodeStatus`, `CapabilityAction`, `CapabilityGrant`, `CapabilityProfile`,
 `VerificationRecipe`/`RecipeScope` and `DEFAULT_RECIPE_TIMEOUT_MS` are shipped P1
-types; `DeployPhase` is a P2 design target.
+types. `DeployPhase` (`oc-types::deploy`), `DeployPhasePayload`
+(`payload/deploy.rs`, `TYPE="deploy.phase"`, `DURABLE=false`, v1) and the
+Session Audit report types/thresholds (`oc-types::audit`) are shipped P2.
 
 ## 8. Wire, HTTP and SSE contracts
 
@@ -2278,7 +2717,9 @@ All new response/event JSON follows repo conventions: camelCase, acronyms kept
 `snapshotHash`, `recipeID`, `jobID`, `reasonCode`), optional fields omitted
 (never `null`), epoch-ms timestamps, prefixed ids. Existing routes and payloads
 stay unchanged unless explicitly listed as additive optional fields. **Status:**
-P0 and P1 rows below are shipped; P2 rows are design targets — not yet implemented.
+P0, P1 and P2 rows below are shipped. The generated wire types/openapi in
+`../opencode` were not modified in Wave D (that sibling tree is not present in
+this checkout); P2 wire shapes are the root-exported `oc-types` types below.
 
 ### 8.1 New and extended HTTP routes
 
@@ -2288,9 +2729,9 @@ P0 and P1 rows below are shipped; P2 rows are design targets — not yet impleme
 | `GET /api/session/{sid}/waits` | P0 (shipped; `data/session/waits.rs`) | — | `200 {"waits":[WaitInfo...]}` | `404`, `503` |
 | `GET /api/session/{sid}/mission` | P1 (shipped; `data/session/mission.rs`) | — | `200 {mission, plan:{nodes}, unverified:[...], checkpoint?}`; child resolves root mission | `404 SessionNotFoundError` / `404 MissionNotFoundError` (with `sessionID`), `503 ServiceUnavailableError` |
 | `POST /api/session/{sid}/mission/checkpoint` | P1 (shipped; `data/session/mission.rs`) | no body | `200 {"id":"chk_...","trigger":"manual","created":...}` | same `404`/`503` |
-| `GET /api/workspace` | P2 (target) | — | `200` effective manifest summary (empty default when absent) | `500` invalid manifest (validation error envelope) |
-| `POST /api/job/deploy` | P2 (target) | `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?}` | `200`/`201` `{job, subscribed}` | `404` unknown service/repo/session, `409` invalid/unconfigured/live, `503` jobs unavailable |
-| `GET /api/session/{sid}/audit` | P2 (target) | `?scope=tree\|session&since=<epoch_ms>` | `200 SessionAuditReport` | `404` missing session, `503` runtime/store absent |
+| `GET /api/workspace` | P2 (shipped; `data/workspace.rs`) | — | `200` effective manifest summary (empty default `present:false` envelope when absent; optional fields omitted) | `500 WorkspaceManifestError` invalid manifest, `401` auth |
+| `POST /api/job/deploy` | P2 (shipped; `data/job_deploy.rs`) | `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?, sessionID?}`; `?sessionID=` query also accepted | `201 {job, subscribed:true}` | `400 SchemaError` bad query/body, `404 ServiceNotFoundError`/`RepoNotFoundError`/`SessionNotFoundError`, `409 ConflictError` invalid/unconfigured/DB/version/recipe/target/budget (`resource`/`required`/`available`), `500 WorkspaceManifestError`, `503 ServiceUnavailableError`, `401` auth |
+| `GET /api/session/{sid}/audit` | P2 (shipped; `data/session/audit.rs`) | `?scope=tree\|session&since=<epoch_ms>` (default `tree`, no since) | `200 SessionAuditReport` (bare report) | `400 SchemaError` bad scope/since, `404 SessionNotFoundError` missing session, `503 ServiceUnavailableError` store/runtime absent, `401` auth |
 
 `WaitInfo` JSON example:
 
@@ -2307,7 +2748,12 @@ Optional `detached`, `settled`, `reason` appear only when set. The shipped
 `mission_checkpoint` handlers); both resolve the root mission for child
 sessions, omit absent optional fields, and answer `MissionNotFoundError` (404
 with `sessionID`) when no mission exists. `POST /mission/checkpoint` calls
-`Runtime::mission_checkpoint(session, "manual", None)`.
+`Runtime::mission_checkpoint(session, "manual", None)`. `POST /api/job` with
+`kind:"deploy"` answers `400 BadRequestError` pointing to `POST /api/job/deploy`;
+the `job` tool action `deploy` is the model-facing path. The workspace route
+returns the `WorkspaceManifest` summary envelope (`present`, optional
+`manifestPath`/`verification`); the audit route returns the bare report without
+an envelope wrapper.
 
 ### 8.2 SSE / event stream
 
@@ -2320,7 +2766,8 @@ with `sessionID`) when no mission exists. `POST /mission/checkpoint` calls
 | `checkpoint.created` | durable v1 | P0 (shipped) | `{sessionID, checkpointID, missionID?, trigger, step?, state}` (`state` is a JSON object; optional fields omitted) |
 | `mutation.recorded` | durable v1 | P0 (shipped) | `{sessionID, actorSessionID?, toolCallID?, tool, action, repoRoot, snapshotHash, files, missionID?}` |
 | `verification.queued` / `verification.started` | durable v1 | P1 (shipped) | `{sessionID, id, repoRoot, snapshotHash, scope, paths?, recipeID?, jobID?}` |
-| `job.deploy.phase` | ephemeral v1 | P2 (target) | `{jobID, serviceID, phase, error?}` |
+| `deploy.phase` | ledger-only `durable=false` v1 (appended to `mission_event` when session/active mission resolves) | P2 (shipped) | `{jobID, serviceID, phase, error?}` |
+| `job.deploy.phase` | ephemeral v1 | P2 (shipped) | `{jobID, serviceID, phase, error?}` (same `DeployPhasePayload` shape; `error` omitted when absent) |
 
 P0 durable events (`verification.recorded`, `verification.nudge`,
 `policy.denied`, `checkpoint.created`, `mutation.recorded`) commit to `event`
@@ -2330,9 +2777,15 @@ kinds into `mission_event`: `mission.*`/`plan.*` and `wait.*` are appended
 directly by the runtime (`append_mission_event`; ledger-only `durable=false`
 payloads), while `policy.denied`, `verification.*`, `checkpoint.created` and
 `mutation.recorded` mirror from the store projection when a mission resolves.
-`deploy.phase` remains P2 target. Ephemeral events (`session.wait.updated`,
-`job.deploy.phase`) are not persisted and are not replayed; clients resync with
-the corresponding GET route (`GET /waits` for waits).
+P2 adds ledger-only `deploy.phase` (`DeployPhasePayload`, `DURABLE=false` v1,
+appended directly to `mission_event` by the deploy executor, skipped when no
+session/active mission resolves) and the ephemeral SSE `job.deploy.phase`
+emitted on every persisted phase transition (after `Store::update_deploy_phase`,
+before notify). No durable session-log `deploy.phase` event is emitted.
+Ephemeral events (`session.wait.updated`, `job.deploy.phase`) are not persisted
+and are not replayed; clients resync with the corresponding GET route
+(`GET /waits` for waits; deploy state can be read through job status /
+`deploy_run`).
 
 Existing `/api/event` filtering by `?types=` continues to work; clients ignore
 unknown event types and fields.
@@ -2363,11 +2816,14 @@ All new payload structs implement `impl_event_payload!` with
 `MissionCapabilityDelegated`, `MissionBudgetUpdated`), `plan.rs`
 (`PlanNodeUpserted`, `PlanNodeStatusChanged`) and `wait.rs` additions
 (`WaitRegistered`, `WaitDetached`, `WaitSettled`, `WaitBackgroundRequested`).
-P2 target: `deploy.rs` (`job.deploy.phase`) and audit report types. Shipped
-shared wire types exported at the crate root: `WaitInfo`, `PolicyDenial`,
-`PolicyAlternative`, `VerifyScope`, `VerifyStatus`; P1 adds `CapabilityAction`,
-`CapabilityGrant`, `CapabilityProfile`, `MissionStatus`, `PlanNodeStatus`,
-`RecipeScope`, `VerificationRecipe`, `DEFAULT_RECIPE_TIMEOUT_MS`.
+P2 adds `payload/deploy.rs` (`DeployPhasePayload`, `TYPE = "deploy.phase"`,
+`DURABLE = false`, v1) and `audit.rs` (the report/threshold/warning types in
+§6.3, root-exported). Shipped shared wire types exported at the crate root:
+`WaitInfo`, `PolicyDenial`, `PolicyAlternative`, `VerifyScope`, `VerifyStatus`;
+P1 adds `CapabilityAction`, `CapabilityGrant`, `CapabilityProfile`,
+`MissionStatus`, `PlanNodeStatus`, `RecipeScope`, `VerificationRecipe`,
+`DEFAULT_RECIPE_TIMEOUT_MS`; P2 adds `DeployPhase`, `SessionAuditReport` and
+its section/threshold/warning types (`oc_types::audit`).
 
 ### 8.5 Errors
 
@@ -2376,11 +2832,16 @@ shared wire types exported at the crate root: `WaitInfo`, `PolicyDenial`,
   (MCP/CLI may normalize) and add the structured `metadata.policy` plus the
   reason text in `message`.
 - New routes use the standard error envelope with existing tags:
-  `session_not_found`, `runtime_unavailable`, `service_unavailable`,
-  `validation_error`. Shipped mission routes add `MissionNotFoundError` (`404`
-  with `sessionID` when a session has no mission) and reuse
-  `SessionNotFoundError` (`404`) / `ServiceUnavailableError` (`503`). No route
-  returns an empty success for an unimplemented feature.
+  `BadRequestError`, `SchemaError` (400 query/body validation), `ConflictError`
+  (409), `NotFoundError`-style tags, `ServiceUnavailableError` (`503`),
+  `UnauthorizedError` (`401`). Shipped mission routes add
+  `MissionNotFoundError` (`404` with `sessionID` when a session has no mission)
+  and reuse `SessionNotFoundError` (`404`) / `ServiceUnavailableError` (`503`).
+  P2 adds `WorkspaceManifestError` (`500` with the manifest loader message),
+  `ServiceNotFoundError` (`404`) and `RepoNotFoundError` (`404` for deploy).
+  Budget refusals reuse `ConflictError` with `resource`/`required`/`available`
+  extras. All structured error bodies omit null fields; no route returns an
+  empty success for an unimplemented feature.
 
 ## 9. State machines
 
@@ -2460,11 +2921,32 @@ cancels the running job). Foreground tool/job evidence records
 `passed|failed|timeout|cancelled` directly with `source` and optional
 `toolCallID`/`jobID`.
 
-### 9.5 Deploy
+### 9.5 Deploy (P2 — shipped)
 
-See Section 6.2.2: `pending -> staging -> staged -> swapping -> restarting? ->
-verifying -> succeeded`, with `failed` from `staging`/`staged` and
-`rolling_back -> rolled_back|rollback_failed` from later phases.
+```
+pending -> staging -> staged -> swapping -> restarting? -> verifying -> succeeded
+               |          |           |            |             |
+               v          v           v            v             v
+             failed    failed    rolling_back <- rolling_back  rolling_back
+                                  -> rolled_back | rollback_failed
+```
+
+Normal path: `pending -> staging -> staged -> swapping` (with persisted
+`previous_target_path`/`rollback_path`) -> `restarting` only when effective stop/
+start hooks exist -> `verifying` -> `succeeded`. `dryRun` uses `pending ->
+staging -> staged -> verifying -> succeeded` without swap/restart/health (live
+untouched; verifying failure emits `rolling_back -> rolled_back` as a job
+failure). Failures in `staging`/`staged` (and pending preflight/plan cancellation)
+go to `failed` with live untouched; failures in `swapping`/`restarting`/
+`verifying` emit `rolling_back` then restore the backup (or remove a newly
+installed target without prior target) -> `rolled_back`, or `rollback_failed`
+when restoration fails. Every transition is persisted to `deploy_run` before
+the ledger/SSE notification. Boot recovery treats `pending/staging/staged` as
+`failed` (cleanup staging) and `swapping/restarting/verifying/rolling_back` as
+`rolling_back -> rolled_back|rollback_failed` restoring backup; terminal rows
+are skipped, making repeated recovery idempotent. Staging root is
+`<workspace>/.escape-agent/deploy-staging/<job_id>`, backup sibling is
+`.<name>.deploy-rollback-<job_id>`, and the backup is retained on success.
 
 ### 9.6 Repair ordering
 
@@ -2492,9 +2974,12 @@ A failed checkpoint transaction blocks the destructive action and downgrades to
   persisted `flags`/`subagentMode`/`maxDepth` metadata, permission routes/events,
   job routes/events, existing SSE frames.
 - New routes, events and fields are additive; optional fields omitted; existing
-  fields never renamed/narrowed. Wire sources updated deliberately in
+  fields never renamed/narrowed. The wire sources are
   `../opencode/packages/client/src/promise/generated/types.ts` and
-  `../opencode/packages/protocol/openapi.json` during the implementation wave.
+  `../opencode/packages/protocol/openapi.json`; Wave D did not modify them
+  (the sibling checkout is absent here), so P2 wire shapes are defined by the
+  root-exported `oc-types` structs and the manifests/contracts in this doc and
+  `docs/17-interfaces.md`.
 - Old flags/actors JSON still parses. `ActorHandle.background` was in-memory
   only; removing it has no persisted dependency. Complex core-tool preservation
   is a documented semantic change (Section 4.5); no persisted data changes.
@@ -2511,7 +2996,11 @@ A failed checkpoint transaction blocks the destructive action and downgrades to
   and replayed without data loss. `verify_on_stop` stops consulting in-memory
   `TurnStats`/`ReliabilityState` heuristics after P0-3.
 - `run`/`job` rows created before the upgrade keep working; deploy runs and
-  mission rows only appear for new work.
+  mission rows only appear for new work. `0021_deploy_audit` is additive:
+  upgrading a 0020 database adds `deploy_run` plus the two audit support
+  indexes, preserves earlier migration checksums and existing job rows, and
+  reopening is a no-op. `deploy_run` rows are durable and not pruned; terminal
+  job rows remain subject to boot cleanup (`delete_terminal_jobs`).
 
 ### 10.3 Client behavior
 
@@ -2524,8 +3013,8 @@ A failed checkpoint transaction blocks the destructive action and downgrades to
 
 Implementation lands in waves with independent gates and no stubs. **P0 items
 below are shipped in Wave B (commits `4501e7b`..`fa9d04a`); P1 items are
-shipped in Wave C (`bf21f8a`..`4821bab`); P2 items remain design target — not
-yet implemented.**
+shipped in Wave C (`bf21f8a`..`4821bab`); P2 items are shipped in Wave D
+(`ea74265`, `d81fa37`, `99d5257`, `94a1b95`, `5f7360a`, `2a36eec`).**
 
 1. **P0-1 / P0-5 — done** (`d1ed7a1`, `d8fadcc`) — path-aware secret guard +
    structured `PolicyDenial` types, `policy.denied` event, capability
@@ -2549,15 +3038,21 @@ yet implemented.**
    watch/metadata APIs, ledger statuses, nudge suppression, boot reattach.
 8. **P1 continuity — done** (`9970e89`, `4821bab`) — mission-aware step
    extension, typed compaction state, durable same-model retry.
-9. **P2 manifest (target)** — full `.escape-agent/workspace.json` (protected/live
-   paths, services, budgets), `GET /api/workspace`, protected/live path feeds.
-10. **P2 deploy (target)** — `JobKind::Deploy`, `deploy_run`, phases, rollback,
-    kill -9.
-11. **P2 audit + fault suite (target)** — `SessionAuditReport`, UI panel,
-    `fault_injection` scenarios and anonymized fixture.
-12. **Final gates** — `cargo fmt --all --check`, `cargo clippy --workspace
-    --all-targets -- -D warnings`, `cargo test --workspace`; docs-to-shipped
-    reconciliation; perf budgets.
+9. **P2 manifest — done** (`ea74265` types/store/migration/loader, `99d5257`
+   manifest integration) — strict `.escape-agent/workspace.json`, `GET
+   /api/workspace`, PDP `live_path_protected`/deploy gate/DB patterns, budget
+   preflight, recipe repo scoping.
+10. **P2 deploy — done** (`94a1b95`) — `JobKind::Deploy`, `deploy_run` repo,
+    staged atomic swap/health/rollback, dry run, boot recovery, HTTP/tool/SSE/
+    ledger, CLI wiring.
+11. **P2 audit + fault suite — done** (`d81fa37` UI, `5f7360a` API, `2a36eec`
+    suite/fixture) — `SessionAuditReport`/thresholds/warnings, UI panel,
+    `fault_injection` scenarios 1–8, anonymized incident fixture.
+12. **Final gates** — run by the fresh verifier after this docs commit:
+    `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+    warnings`, `cargo test --workspace`, UI unit/browser/typecheck/build
+    checks, perf budgets. Wave D targeted gates are recorded in the worker
+    handoffs; docs reconciliation is this commit.
 
 Feature defaults are safe: new behaviors are on where they fix a reported
 defect; manifest-driven deploy is opt-in by manifest. No phase ships a stub or
@@ -2576,7 +3071,7 @@ fake success; a missing capability returns a structured error.
 | Deploy data loss | Broken live service or DB corruption | Staged build; same-filesystem atomic swap; backup + persisted rollback marker; health gate; live DB/WAL/SHM excluded from staging/verify; kill -9 recovery tests; preflight budgets. |
 | Provider retry duplication | Duplicate turns or wrong model | `mission_delivery` idempotency keys; persisted attempt count; no model fallback; `Retry-After` honored; restart-mid-backoff fault test. |
 | UI regression from removing message scanning | Missing spinner/blocking state | Server waits as truth + legacy tool-part metadata fallback + fold unit tests; existing Playwright coverage extended. |
-| Compatibility break for existing routes | External clients fail | Preserve every existing route/event/field; additive optional fields only; wire sources updated deliberately; docs/17 marks P0+P1 interfaces shipped and P2 design target. |
+| Compatibility break for existing routes | External clients fail | Preserve every existing route/event/field; additive optional fields only; new P2 routes/events are additive and documented in docs/17; generated wire sources in `../opencode` were not modified in Wave D. |
 
 ## 13. Test plan and acceptance matrix
 
@@ -2603,43 +3098,78 @@ fault tests use `ServerHarness` / the fault-injection module. UI tests are unit
 | **P1 broker** (landed) | Profile computation root/child/worker, explicit delegation, survives restart; single PDP with AST/path rules; precedence; computed tool list; reason codes/alternatives/events/audit; core never denied; ACP/MCP parity. | `tests/runtime/capability_{profile,pdp,delegation}.rs` (`root_child_worker_profiles_delegation_and_restart_persistence`, `computed_tool_lists_follow_profile_and_preserve_primary_core`, `capability_denial_emits_once_with_metadata_and_audit_row`, `root_core_actions_survive_stripped_profiles_and_non_core_is_gated`, `profile_scoped_write_and_patch_gating_on_paths_and_network`, `primary_core_tools_survive_complex_l4_with_structured_mutation_denial`, `spawn_capabilities_*`); `oc-tools` capability units; ACP hook tests; existing permission suites. |
 | **P1 async verification** (landed) | Recipe enqueue/coalesce/idempotency; queued/running/terminal events; status mapping; stale snapshot keeps newer unverified; async suppresses nudge; job restart/kill -9 persistence; per-repo routing. | `oc-config/tests/workspace_recipes.rs`; `oc-jobs/tests/watch_metadata.rs`; `tests/runtime/verify_async_{pipeline,snapshot,recipes,restart}.rs` (`enqueue_emits_queued_started_recorded_and_maps_success`, `duplicate_enqueue_is_idempotent_and_per_recipe_keys_coalesce`, `failed_and_cancelled_jobs_map_to_terminal_statuses`, `recipe_timeout_cancels_job_and_records_timeout`, `stale_snapshot_records_its_own_evidence_only`, `auto_enqueues_recipe_and_suppresses_nudge`, `pending_verification_suppresses_nudge_on_next_turn`, `per_repo_recipe_routing_enqueues_each_repo_recipe`, `sync_recipe_does_not_auto_enqueue_and_nudge_cap_applies`, `restart_reattaches_queued_verification_and_records_once`). |
 | **P1 continuity** (landed) | Step extension on progress; hard-cap checkpoint + resume; replay no double grant; thrash stops; compaction preserves typed state + one started→ended pair; provider 429/503 durable same-model retry with restart mid-backoff. | `turn_core/mission_budget.rs`, `mission_budget_resume.rs`, `mission_compaction.rs` (`mission_extension_extends_mid_plan_on_progress`, `mission_extension_clamps_to_max_steps`, `mission_extension_does_not_override_thrashing_with_open_plan`, `restarted_turn_replays_mission_grants_without_double_grant`, `hard_cap_checkpoint_schedules_idempotent_continuation_and_resumes`, `step_limit_continuation_is_bounded_and_yields_visibly_at_the_cap`, `compaction_preserves_typed_mission_state_and_rehydrates_profile`); `reliability/durable_retry*.rs` (`restart_mid_backoff_resumes_same_model_without_duplicate`, `restart_preserves_attempt_count_and_backoff_escalation`, `interrupt_cancels_restored_pending_retry`, `progress_clears_retry_streak_and_next_failure_starts_at_attempt_one`, `explicit_retry_after_is_honored_and_resumes_same_model`, `backoff_schedule_and_max_attempts_are_preserved`, `consumed_restored_retry_job_is_cleaned_up_without_rehydration`). |
-| **P2 manifest** (target) | `.escape-agent/workspace.json` parse/validate; multi-repo roots, recipes, protected/live paths, services, budgets; `GET /api/workspace`. | `oc-config` manifest unit tests (valid/invalid/cycle/duplicate); server workspace route test. |
-| **P2 deploy** (target) | `JobKind::Deploy` phases; staged failure leaves live untouched; health failure rolls back; crash before/after swap recovery; live DB/WAL untouched; protected path denial for normal tools; deploy SSE/events/ledger phases; budget preflight refusal. | `oc-jobs` deploy tests; `oc-store` `deploy_run` tests; `oc-server` deploy HTTP/SSE scenario; fault scenario 7; kill -9 test. |
-| **P2 audit** (target) | `GET /api/session/{sid}/audit` schema, scope tree/session, bounded queries; threshold warnings (nudge loop, background noop, observer cancellations, duplicate policy denial, job lock wait > 60 s, low disk/RAM, unverified, step-limit); UI panel renders sections and ignores unknown fields; 404 missing session. | `oc-server` audit route tests seeded from temp SQLite; UI unit test for deterministic rendering; Playwright smoke for panel. |
-| **P2 fault/replay** (target) | Scenarios (1)–(8) in Section 6.4; anonymized fixture asserts 0 capability loss, 0 no-op detach, progressing tools not cancelled. | `crates/oc-server/tests/fault_injection.rs` (or module dir); `crates/oc-testkit/fixtures/mission-runtime/`; `oc-testkit` helpers. |
-| **Gates** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` green; docs-to-shipped reconciliation; perf budgets not regressed. | CI + final wave E gate; `oc-bench` idle-rss; `ui/perf/check-dist-budget.mjs`. |
+| **P2 manifest** (shipped, `ea74265`+`99d5257`) | `.escape-agent/workspace.json` parse/validate; multi-repo roots, recipes, protected/live paths, services, budgets; `GET /api/workspace`; `live_path_protected` + deploy gate + DB/WAL/SHM patterns; budget preflight refusal; recipe repo scoping. | `oc-config/tests/workspace_manifest{,_hooks,_paths,_validation}.rs` (`full_manifest_parses_jsonc_and_resolves_paths`, `manifest_serializes_as_summary_envelope_with_optional_omission`, `absent_manifest_returns_defaults_and_empty_summary_envelope`, `service_hooks_accept_restart_flat_shape_and_field_fallbacks`, `repo_paths_live_artifact_and_target_must_stay_inside_workspace_root`, `invalid_globs_are_rejected`, `version_must_be_one_when_present`, `duplicate_ids_are_rejected`, `dangling_repo_and_service_references_are_rejected`); `oc-runtime/tests/runtime/capability_manifest.rs` (`manifest_live_and_protected_paths_deny_write_edit_and_allow_read`, `manifest_live_paths_deny_shell_job_protected_and_db_sidecars`), `capability_deploy_gate.rs` (`deploy_denied_without_manifest_service`, `deploy_allowed_with_manifest_service_and_grant_then_denied_when_grant_removed`, `mission_profile_protected_paths_keep_capability_not_in_profile`), `verify_async_repo_manifest.rs` (`workspace_root_manifest_repo_verification_routes_by_repo_root`); `oc-jobs/tests/budget.rs`; `oc-server/tests/http/workspace_routes.rs`, `workspace_budget.rs`. |
+| **P2 deploy** (shipped, `94a1b95`) | `JobKind::Deploy` phases; staged failure leaves live untouched; health/hook/verify failure rolls back; crash before/after swap recovery; live DB/WAL/SHM untouched; protected path denial for normal tools; deploy HTTP/tool/SSE/ledger phases; dry-run; budget preflight refusal. | `oc-jobs/tests/deploy.rs` (`deploy_kind_serializes_as_deploy`, `deploy_dispatches_registered_runner_persists_and_notifies`, `missing_deploy_runner_fails_job_with_structured_message`, `deploy_cancel_before_dispatch_and_held_state`, `deploy_timer_fires_and_dependency_promotes`, `deploy_jobs_never_merge_split_or_coalesce`, `restore_preserves_deploy_kind_and_fails_interrupted_running`); `oc-store/tests/store/deploy_run{,_migrations}.rs`; `oc-runtime/tests/runtime/deploy{,_faults,_crash,_tool}.rs`; `oc-server/tests/http/deploy_{routes,404,auth}.rs`; `fault_deploy::*` (scenario 7). |
+| **P2 audit** (shipped, `5f7360a`+`d81fa37`) | `GET /api/session/{sid}/audit` schema, scope tree/session, since, bounded queries; all 8 threshold warnings; 400/404/503/401; UI panel renders deterministic sections, warning banner, refresh and errors, ignores unknown fields. | `oc-store/tests/store/audit_{queries,jobs,verify_usage}.rs`; `oc-runtime/tests/runtime/audit_warnings.rs`; `oc-types/tests/audit_report.rs`; `oc-server/tests/http/audit_{routes,errors}.rs`; UI `src/session/audit/audit.test.ts` (32 tests) and `test-browser/session-audit.test.ts` (2 tests). |
+| **P2 fault/replay** (shipped, `2a36eec`) | Scenarios (1)–(8) in Section 6.4; anonymized fixture asserts 0 capability loss, 0 effective no-op detach after dedupe, progressing tools not cancelled; deterministic replay. | `crates/oc-server/tests/fault_injection.rs` + 20 modules (17 tests listed in §6.4); `crates/oc-testkit/fixtures/mission-runtime/{incident.jsonl,README.md}`. |
+| **Gates** | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` green; UI unit/browser/typecheck/build; docs-to-shipped reconciliation; perf budgets not regressed. | Fresh verifier after this docs commit; `oc-bench` idle-rss; `ui/perf/check-dist-budget.mjs` (Wave D build 85.7 MiB / 193.9 KiB entry gzip / 73 preloads). |
 
-### 13.3 Scenario-level assertions (fault suite, P2 target)
+### 13.3 Scenario-level assertions (fault suite — shipped, `2a36eec`)
 
 Wave B P0 and Wave C P1 matrix rows above are landed and covered by the cited
-tests; the full fault-injection/replay suite scenarios in this subsection
-remain P2 design-target acceptance (P1 behavior pieces are covered by the module
-tests cited above; the full replay fixture arrives with P2).
+tests; the fault-injection/replay suite (`crates/oc-server/tests/fault_injection.rs`
++ 20 modules, 17 tests) is landed and covers scenarios (1)–(8):
 
-1. **Session scenario**: denial returns reason+alternative and core tools remain
-   listed; shell detach returns JSON `{background:true,...}` and the job
-   completes via inbox; wrapped `flock ... cargo test` records a passed
-   verification for the repo snapshot; observer ladder notifies/steers before
-   any cancel; mission completes with checkpoint.
-2. **Kill -9 mid-mission**: after restart the mission row/checkpoint/verification
-   rows/inbox rows/queued job survive; exactly one recovery continuation exists
-   per `(mission, checkpoint)`; no duplicated tool side effects.
-3. **Provider 429/503**: same model is retried across keys and durable retry;
-   restart during backoff resumes same model with remaining attempts; no
-   fallback attempt appears in events.
-4. **Step limit**: progress extends up to the mission cap; hard cap writes a
-   checkpoint and schedules one continuation; replay grants no second extension.
-5. **Compaction**: typed state block preserved; exactly one `started` and one
-   terminal `ended|failed` with the authoritative trigger.
-6. **Timeout/detach race**: detach wins, timeout does not cancel the job; a
-   silent tool escalates the ladder in order; a progressing build is not
-   cancelled by the observer.
-7. **Deploy fault**: staged failure leaves live files unchanged; health gate
-   failure triggers `rolling_back -> rolled_back`; crash between `swapping` and
-   `verifying` recovers from `deploy_run` + backup marker.
-8. **Replay**: fixture folding through audit produces zero capability-loss
-   findings, zero no-op background requests (after dedupe), and confirms
-   progressing tools were not observer-cancelled.
+1. **Session scenario** — `fault_session_scenario::session_scenario_denial_detach_verify_ladder_completion`,
+   `fault_verification_wrap::wrapped_verification_corpus_records_passed_for_repo_snapshot`:
+   denial returns reason+alternative and core tools remain listed (live file
+   untouched); foreground shell detach returns promptly and the job completes
+   via durable inbox `<job-completed>`; wrapped `flock ... cargo test` (plus
+   `timeout`/`bash -lc`/`sh -c`/`xargs` corpus) records a passed verification
+   for the repo snapshot with no nudge; observer ladder applies notify/steer/
+   checkpoint durable notes in order (destructive-first refused); mission
+   completes with checkpoint.
+2. **Kill -9 mid-mission** — `fault_restart_child::kill_child_entry` (real child
+   commits state, parent SIGKILLs with `/bin/kill -9`, asserts signal 9) +
+   `fault_restart_mission::sigkill_preserves_mission_ledger_and_recovers_once`:
+   after SQLite reopen the mission/checkpoint/verification/mutation/inbox/
+   queued job/retry job survive; exactly one recovery continuation per
+   `(mission, checkpoint)` (sibling inbox row used because recovery skips a
+   root that already has deliverable inbox/live auto-retry wakeup); second
+   restart keeps one continuation/claim/checkpoint with no duplicate inbox.
+3. **Provider 429/503** — `fault_provider_retry::in_step_multi_key_rotation_stays_on_same_model`,
+   `retry_after_durable_retry_survives_restart_and_resumes_same_model`,
+   `service_unavailable_503_schedules_durable_retry_without_fallback`: 429
+   rotates primary→backup on the same model with one assistant row and no
+   fallback; explicit Retry-After 120 s persists a delayed retry job and
+   restart resumes same model/key with attempt 1 and no duplicate schedule;
+   three bounded 503 transport attempts schedule a durable retry with no
+   fallback.
+4. **Step limit** — `fault_step_limit::progress_extends_to_mission_cap_then_hard_cap_continuation`,
+   `replay_grants_no_second_extension`: base grant 1 + mission grant 1 reach
+   cap 4/maxSteps clamp, hard cap writes `step_limit` checkpoint + one
+   continuation keyed `continue:{mission}:{checkpoint}`; replay of recorded
+   grants caps at 4 with no new grant events.
+5. **Compaction** — `fault_compaction::compaction_preserves_typed_mission_state_with_one_pair`:
+   `<mission-state>` carried in compaction request, compaction row keeps typed
+   `missionState`, exactly one `started`+`ended` pair with zero failed, two
+   distinct pre/post `compaction` checkpoints, post-compaction request uses
+   the restricted profile.
+6. **Timeout/detach race** — `fault_timeout_observer::detach_wins_timeout_race_and_job_survives`,
+   `silent_tool_escalates_ladder_in_order`,
+   `fault_observer_progress::progressing_build_is_not_cancelled_by_observer`:
+   detach wins and the wait stays detached past the 300 ms timeout while the
+   job completes; silent tool escalates ladder in order with durable
+   observer notes/checkpoints and `checkpoint.created` before
+   `session.tool.failed`; progressing build produces no observer cancel.
+7. **Deploy fault** — `fault_deploy::staging_and_health_failures_leave_live_and_db_sidecars_untouched`,
+   `dry_run_and_db_target_rejection`,
+   `crash_after_swap_recovers_rolled_back_idempotently`: staging failure phases
+   `pending/staging/failed` with live+DB/WAL/SHM unchanged; health failure
+   phases `...rolling_back/rolled_back` restoring live with sidecars untouched;
+   dry-run succeeds without backup/live change; `.db`/`.sqlite-wal`/
+   `.sqlite-shm` targets/artifacts rejected; seeded `swapping/verifying` run
+   recovers `rolled_back` restoring backup/removing staging, DB untouched,
+   second call 0 changes.
+8. **Replay** — `fault_replay_fixture::incident_fixture_replay_zero_capability_loss_and_deterministic`:
+   fixture seeded through real projections into temp SQLite, real
+   `build_session_audit_report` (tree scope, fixed generated, high fake probe)
+   + fold asserts 0 capability loss/0 denials without alternative/0 effective
+   no-op detach after dedupe/0 progressing tools cancelled; audit asserts 25
+   denials, background 5/3/2/1, nudges 5/loops 1/3 wrapped passed, observer
+   cancellations 2, warning counts `[4,10,10]` policy patterns + nudge loop 1 +
+   background noop 3 + cancellations 2; repeated fresh-store replay produces
+   identical report JSON and fold metrics.
 
 ## 14. Performance
 
@@ -2660,10 +3190,25 @@ projections (`event/project_mission.rs`); `mission_delivery` claims are one
 (plan nodes, unverified states, waits, open jobs/children, checkpoint rows);
 async verification reuses the job conveyor with one watcher task per
 verification id (`JobService::watch`, job metadata); durable retry sync-persists
-only the Scheduled/Cancelled job snapshot (`Store::save_job`). P2 rows below
-(audit aggregation, deploy) remain design targets; no new perf numbers were
-measured in the Wave C implementation handoffs — workspace gate results are
-recorded in the Wave C final handoff.
+only the Scheduled/Cancelled job snapshot (`Store::save_job`).
+
+**Wave D (P2) shipped notes:** manifest discovery/validation is a local JSONC
+read per profile computation/route request and is not cached; PDP path checks
+are in-memory glob/normalization matches; budget preflight samples `/proc/meminfo`
+and `df -Pk` only for heavy/cargo/deploy enqueue paths (bounded 2 s subprocess
+timeout, skipped on unknown probe samples); deploy staging/swap/health runs off
+the turn loop in the job worker with synchronous `deploy_run` phase writes at
+transition boundaries and copy filtering that excludes `.git`, `target`,
+live/protected paths and DB sidecars; Session Audit executes bounded indexed
+`COUNT/GROUP BY/MAX/LIMIT` queries (recent ≤ 20; jobs/observer/mutations/
+verifications ≤ 500 newest; per-session usage events ≤ 500 newest) with no
+mutable counter table and no full-history scan; the UI audit panel fetches on
+demand only. Wave D UI build (`bash ui/build.sh`) passed the dist budget at
+**85.7 MiB total, 0 maps, 193.9 KiB entry gzip, 73 preloads, 1.38 MiB SW
+precache** (budgets: 110 MiB, 220 KiB, ≤75 preloads, 3 MiB). No `oc-bench`
+benchmark regression was reported by Wave D (the fresh verifier records the
+workspace gate run after this docs commit); Wave C recorded the full workspace
+gate (112 suites, 2057 passed, 2 ignored).
 
 | Area | Risk | Design constraint | Budget impact |
 |---|---|---|---|
@@ -2686,22 +3231,23 @@ doubles as a smoke check that no per-step full-history read was introduced.
 When this design lands (per wave), the following docs are updated in the same
 change so prose matches shipped behavior. Wave B P0 reconciled docs 17, 04, 13,
 33 and README; Wave C P1 reconciled docs 17, 04, 33, 05, 14, AGENTS/README and
-this document. Follow-ups for docs 03/08/12/15/29 remain.
+this document; Wave D P2 reconciled docs 17, 04, 13, 33, 14, 03, 08, 12, 15,
+29, 05, AGENTS, README (root and docs index) and this document.
 
 | Doc | Update |
 |---|---|
-| [17 — interfaces](17-interfaces.md) | `## Mission Runtime (P0/P1 shipped; P2 design target)` marks P0+P1 interfaces shipped (ids/types/payloads, `0019`/`0020` tables/repos, runtime mission/capability/verify/continuity APIs, mission routes/SSE, harness rules with reason codes) and P2 design target. |
-| [04 — agent runtime](04-agent-runtime.md) | P0+P1 sections marked shipped (Wait Manager/background, verification ledger + async recipes, liveness/repair, capability preservation + P1 broker, mission ledger/checkpoints/recovery, continuity/retry); P2 remains design target. |
-| [13 — UI](13-ui.md) | Server wait truth shipped (waits fold, legacy fallback, child/worker button, residual stop note); P2 Session Audit panel and deploy-phase rendering remain design target. |
-| [33 — jobs](33-jobs.md) | P0 job wait/notification + verification metadata shipped; P1 shipped covers `JobService::watch`/`set_metadata`/`enqueue_with_metadata`, recipe jobs (`verify:<recipe>`), mission continuation/retry Prompt jobs; P2 `JobKind::Deploy`/SSE/HTTP, lock-wait audit, manifest budgets remain design target. |
+| [17 — interfaces](17-interfaces.md) | `## Mission Runtime (P0/P1/P2 shipped)` marks P0/P1/P2 interfaces shipped: ids/types/payloads including `DeployPhase`/`DeployPhasePayload`/audit types, `0019`/`0020`/`0021` tables/repos, runtime deploy/audit APIs, workspace manifest types, routes/SSE, harness rules, residual/compat notes (generated wire types/openapi not modified). |
+| [04 — agent runtime](04-agent-runtime.md) | P0+P1+P2 sections marked shipped; P2 adds workspace manifest protections, Safe deploy lifecycle/recovery/crash rollback, audit self-diagnostics. |
+| [13 — UI](13-ui.md) | Server wait truth shipped; Session Audit panel shipped (menu/command, sections, warnings, error states, unit/browser tests, build budget); deploy phase backend events shipped, focused UI phase display not implemented (residual). |
+| [33 — jobs](33-jobs.md) | P0/P1/P2 shipped: `JobKind::Deploy` phases/runner/recovery/dryRun/route/tool/SSE/ledger/preflight/DB protection, lock-wait audit index/p95, manifest budgets/protected paths, retention/pruning note. |
 | [05 — subagents](05-subagents.md) | Harness orchestration rules shipped (`1a20e88`): organizer Level 4 gate/nesting, foreman singleton, sibling `allow_peers`, foreman direct/topic, key-health selections; cargo lane protocol heading. |
-| [14 — config & permissions](14-config-permissions.md) | Complex restriction corrected to side-effect mutation tools only; organizer Level 4 gate; capability profile/PDP precedence, builtin shell-search deny rationale, workspace recipe loader (full manifest P2). |
-| [03 — storage](03-storage.md) | Follow-up: migration list `0019_verification_ledger` + `0020_mission_ledger` shipped; `0021_deploy_audit` design target. |
-| [08 — goals & observer](08-goals-observer.md) | Non-destructive repair ladder and progress-aware liveness replace elapsed-only expectations; checkpoint-before-destructive. |
-| [12 — tools](12-tools.md) | Path-aware secret guard, structured denials, shell background detach through Wait Manager (replaces unsupported note). |
-| [15 — performance](15-performance.md) | Ledger/heartbeat/audit resource notes and measured results once implemented. |
-| [29 — step budget](29-step-budget.md) | Mission-aware budget extension (`session.execution.mission_step_extended`) and hard-cap checkpoint continuation. |
-| [README](README.md) | Row 34 describes P0+P1 shipped / P2 design target. |
+| [14 — config & permissions](14-config-permissions.md) | Complex restriction corrected to side-effect mutation tools only; organizer Level 4 gate; capability profile/PDP precedence, builtin shell-search deny rationale; full workspace manifest paths/protected/live/services/budgets, PDP `live_path_protected`/DB-WAL-SHM/deploy gate, validation/errors. |
+| [03 — storage](03-storage.md) | Migration list updated through `0021_deploy_audit` with actual `0019`/`0020`/`0021` tables/indexes (corrected `job(lane, queued)` and `event(aggregate_id, type, created)` audit indexes). |
+| [08 — goals & observer](08-goals-observer.md) | Non-destructive repair ladder and progress-aware liveness replace elapsed-only expectations; checkpoint-before-destructive; observer repair/audit source note. |
+| [12 — tools](12-tools.md) | Path-aware secret guard, structured denials, shell background detach through Wait Manager; P2 `job` deploy action and manifest live/protected path denials. |
+| [15 — performance](15-performance.md) | Ledger/heartbeat/audit resource notes, deploy/audit bounded-query notes and Wave D measured UI build/Audit/benchmark status. |
+| [29 — step budget](29-step-budget.md) | Mission-aware budget extension (`session.execution.mission_step_extended`), hard-cap checkpoint continuation and follow-up notes. |
+| [README](README.md) | Row 34 describes P0+P1+P2 shipped; root README refreshed with shipped mission runtime capabilities, workspace crates, build/test commands and docs links. |
 
 Doc rules from `docs/README.md` continue to apply: wire compatibility is
 defined by the generated types/openapi, optional fields are omitted, ids are

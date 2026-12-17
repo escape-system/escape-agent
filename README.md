@@ -14,19 +14,23 @@
 ### Overview
 **Escape Agent** is a high-performance, asynchronous Rust server and runtime designed for autonomous agent execution, interactive code assistance, and developer workflows. Built as a wire-compatible Rust reimplementation and extension of core OpenCode server protocols, it pairs a native Rust backend with a branded, glass-themed SolidJS web client.
 
-> **Status:** Active Developer Preview (Alpha). Core session lifecycle, tools, persistent memory, and observer loops are fully functional with 800+ automated tests. Advanced features (such as Code Mode, V1 session imports, and JS sidecar bridge execution) are under active development and return truthful 501/503 statuses.
+> **Status:** Active Developer Preview (Alpha). Core session lifecycle, tools, observer loops, the local Mission Runtime (workspace manifest, durable mission ledger, Safe deploy, Session Audit) and the job conveyor are implemented with an offline test suite (including fault-injection and incident replay tests). Unfinished features (such as Code Mode, V1 session imports and JS sidecar bridge execution) return truthful 501/503 statuses.
 
 ### Key Capabilities & Highlights
 - **High-Performance Asynchronous Runtime**: Built on Tokio and Axum with zero `unsafe_code`, deterministic error handling, and crash-resilient persistence (survives process kills without state corruption).
-- **Multi-Agent Orchestration & Lanes**: Hierarchical subagent spawning, concurrency control, isolated workspaces, and execution lanes (`oc-lanes` / `oc-subagents`).
-- **Resilient Tool Sandbox**: Sandboxed execution of core engineering tools (`read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`) with strict input size enforcement and output limits.
+- **Multi-Agent Orchestration & Job Conveyor**: Hierarchical subagent spawning with organizer/foreman coordination, concurrency control and the durable job conveyor belt (`oc-jobs`: timers, dependencies, merge/split/hold, self-restart, build/test lanes).
+- **Resilient Tool Sandbox**: Sandboxed execution of core engineering tools (`read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`, `job`, `code_intel`) with path-aware secret guard, strict input size enforcement and output limits.
 - **Protocol & Integration Support**:
   - **MCP (Model Context Protocol)**: stdio, HTTP, and OAuth client support.
   - **LSP (Language Server Protocol)**: Diagnostic integration and multi-language tool operations.
   - **Plugins**: Extensible native host interface with JavaScript sidecar bridge contracts.
-- **Autonomous Memory & Observer Loop**:
-  - Persistent SQLite + FTS5 full-text search memory layer with auto-scribe capabilities.
-  - Goal-tracking and self-healing observer loops (`oc-observer`) to detect and recover from task stalls or loops.
+- **Mission Runtime (P0–P2 shipped)**:
+  - Durable event-sourced mission ledger with checkpoints, idempotent kill -9 recovery, Wait Manager/background detach, capability broker/single PDP with structured denials (`capability_not_in_profile`, `live_path_protected`), verification ledger with wrapper-aware classification and async recipes, progress-aware non-destructive observer repair, mission-aware step budget, typed compaction state and durable same-model provider retry (no automatic model fallback).
+  - Workspace manifest (`.escape-agent/workspace.json`) with multi-repo roots, verification recipes, protected/live paths, services, health/restart hooks and budgets; manifest live/protected/DB paths are protected from ordinary tools (`live_path_protected`) with deploy-only writes.
+  - **Safe deploy** (`JobKind::Deploy`, `POST /api/job/deploy`): staged build/copy, version/digest validation, atomic same-filesystem swap with retained backup, service hooks, health gate, post-deploy verification, rollback and boot crash recovery; live SQLite DB/WAL/SHM are never touched.
+  - **Session Audit** (`GET /api/session/{sid}/audit` + UI dialog): bounded on-demand report of policy denials, verification/unverified state, background waits, observer repairs/cancellations, job lock waits, step/token/context usage, resources and deterministic threshold warnings.
+  - Offline fault-injection and constructed anonymized incident replay suite (`oc-server/tests/fault_injection.rs`, `oc-testkit/fixtures/mission-runtime/`).
+- **Observer & Goals**: Goal-tracking and self-healing observer loops (`oc-observer`) with progress-aware liveness and checkpoint-before-destructive repair; durable context boxes for cross-session knowledge.
 - **Tailored Modern Web UI**: Adapted from OpenCode's SolidJS client with custom Escape Agent aurora/glass aesthetics, integrated SSE streaming, and Playwright verification suites.
 - **Conflict-Free Storage**: Stores SQLite state in a dedicated directory (`~/.local/share/escape-agent/escape.db`), preventing database or migration collisions with upstream OpenCode.
 
@@ -35,23 +39,24 @@ The project is organized as a modular Cargo workspace:
 
 | Crate | Purpose |
 |---|---|
-| [`oc-types`](crates/oc-types) | Core wire protocols, typed event payloads, and API domain types |
-| [`oc-store`](crates/oc-store) | SQLite-backed persistence, event log replay, and sequence allocation |
-| [`oc-config`](crates/oc-config) | Configuration discovery, JSONC parsing, layered merging, and permission rules |
-| [`oc-llm`](crates/oc-llm) | Streaming client integrations (OpenAI, Anthropic, Gemini, local providers) |
-| [`oc-tools`](crates/oc-tools) | Sandboxed filesystem, search, patch, and shell tool executors |
-| [`oc-runtime`](crates/oc-runtime) | Turn loop, actor sessions, prompt assembly, and auto-compaction |
-| [`oc-lanes`](crates/oc-lanes) | Task classification, queue scheduling, and execution lanes |
-| [`oc-subagents`](crates/oc-subagents) | Subagent lifecycle, permissions, and delegation hierarchy |
-| [`oc-memory`](crates/oc-memory) | SQLite + FTS long-term memory retrieval and auto-scribe engine |
-| [`oc-observer`](crates/oc-observer) | Expectation matching, goal tracking, and automated failure repair |
+| [`oc-types`](crates/oc-types) | Core wire protocols, typed event payloads, deploy/audit/mission types |
+| [`oc-alloc`](crates/oc-alloc) | Global allocator wrapper (`yimalloc`) |
+| [`oc-store`](crates/oc-store) | SQLite persistence, migrations 0001–0021, event log, mission/deploy/audit repos |
+| [`oc-config`](crates/oc-config) | Configuration discovery, JSONC parsing, layered merge, permissions, agents, workspace manifest |
+| [`oc-llm`](crates/oc-llm) | Catalog, key pool and streaming providers (OpenAI, Anthropic, Gemini, Antigravity gateway) |
+| [`oc-tools`](crates/oc-tools) | Sandboxed filesystem, search, patch, shell and capability parsing tools |
+| [`oc-runtime`](crates/oc-runtime) | Turn loop, sessions, prompt assembly, mission ledger, capability PDP, verification, deploy executor, audit |
+| [`oc-observer`](crates/oc-observer) | Expectation matching, progress-aware liveness and non-destructive repair ladder |
+| [`oc-subagents`](crates/oc-subagents) | Subagent lifecycle, spawn/sibling policy, delegation hierarchy |
+| [`oc-jobs`](crates/oc-jobs) | Job conveyor belt, timers/deps, merge/split/hold, deploy runner seam, budgets, self-restart |
 | [`oc-mcp`](crates/oc-mcp) | Model Context Protocol client (stdio / HTTP / OAuth) |
-| [`oc-lsp`](crates/oc-lsp) | Language Server supervisor, diagnostics, and code intelligence |
+| [`oc-lsp`](crates/oc-lsp) | Language Server supervisor, diagnostics and code intelligence |
 | [`oc-plugin`](crates/oc-plugin) | Native host and JS sidecar plugin runtime |
+| [`oc-antigravity`](crates/oc-antigravity) | Antigravity OAuth, multi-account pool, Cloud Code gateway and ACP control plane |
 | [`oc-pty`](crates/oc-pty) | Pseudo-terminal process daemon |
-| [`oc-server`](crates/oc-server) | Axum web server, HTTP REST endpoints, Server-Sent Events (SSE), and static asset hosting |
+| [`oc-server`](crates/oc-server) | Axum web server, HTTP routes, SSE, auth and static asset hosting |
 | [`oc-cli`](crates/oc-cli) | Command-line interface and daemon supervisor (`opencode serve`) |
-| [`oc-testkit`](crates/oc-testkit) | Offline test fixtures, mock servers, and scenario harnesses |
+| [`oc-testkit`](crates/oc-testkit) | Offline test fixtures, fake providers, scenario harnesses and `oc-bench` |
 
 ### Documentation
 Detailed architecture and interface specifications are available in the [`docs/`](docs/README.md) directory:
@@ -60,11 +65,16 @@ Detailed architecture and interface specifications are available in the [`docs/`
 - [02 — Protocol, Envelopes & SSE](docs/02-protocol.md)
 - [03 — Storage & Crash Recovery](docs/03-storage.md)
 - [04 — Agent Runtime & Turn Loop](docs/04-agent-runtime.md)
-- [06 — Persistent Memory & Retrieval](docs/06-memory.md)
 - [08 — Goals & Observer Loop](docs/08-goals-observer.md)
+- [13 — UI & Session Audit Panel](docs/13-ui.md)
+- [14 — Config, Permissions & Workspace Manifest](docs/14-config-permissions.md)
+- [15 — Performance & Budgets](docs/15-performance.md)
 - [17 — Interfaces & Module Map](docs/17-interfaces.md)
 - [18 — Live Implementation Status](docs/18-status.md)
 - [20 — Engineering Guide](docs/20-handoff.md)
+- [23 — Release & Archive Layout](docs/23-release.md)
+- [33 — Job Conveyor, Foreman & Self-Restart](docs/33-jobs.md)
+- [34 — Mission Runtime (P0–P2: ledger, manifest, Safe deploy, audit, fault suite)](docs/34-mission-runtime.md)
 
 ### Prebuilt Binaries
 
@@ -106,13 +116,20 @@ The compiled UI assets are written to `web/dist` and automatically served by `oc
 
 #### Testing & Verification
 ```sh
-# Run workspace unit and integration tests (800+ tests)
+# Formatting, lint and workspace tests (offline; temp dirs/SQLite, no API keys)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Linting and formatting checks
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all --check
+# UI build (checks bundle budgets and writes web/dist)
+bash ui/build.sh
+# Optional UI unit/browser suites from ui/vendor/opencode/packages/app:
+#   bun run test:unit
+#   bun run test:browser
 ```
+The mission-runtime fault suite runs as part of `cargo test --workspace`
+(`oc-server/tests/fault_injection.rs`) and uses the constructed anonymized
+fixture under `crates/oc-testkit/fixtures/mission-runtime/`.
 
 ### License
 This project is licensed under the [MIT License](LICENSE). Portions of the web UI and wire contracts are adapted from [OpenCode](https://github.com/opencode-ai/opencode) under the MIT License.
@@ -125,19 +142,23 @@ This project is licensed under the [MIT License](LICENSE). Portions of the web U
 ### Genel Bakış
 **Escape Agent**, otonom yazılım geliştirme ajanları, etkileşimli kod asistanları ve geliştirici iş akışları için tasarlanmış yüksek performanslı, asenkron bir Rust sunucusu ve çalışma zamanıdır (runtime). Temel OpenCode sunucu protokollerinin wire-uyumlu, bellek güvenli ve modüler bir Rust uygulamasıdır; koyu/cam (aurora/glass) temalı SolidJS web arayüzü ile birlikte çalışır.
 
-> **Durum:** Geliştirici Önizlemesi (Alfa). Oturum yaşam döngüsü, araçlar, kalıcı bellek ve gözlemci döngüleri 800+ otomatik test ile doğrulanmış olarak çalışmaktadır. Henüz tamamlanmamış gelişmiş özellikler (Code Mode, V1 oturum aktarımı, JS sidecar bridge çalıştırması vb.) aktif geliştirme aşamasındadır ve gerçeğe uygun şekilde 501/503 yanıtları döndürür.
+> **Durum:** Geliştirici Önizlemesi (Alfa). Oturum yaşam döngüsü, araçlar, gözlemci döngüleri, yerel Mission Runtime (çalışma alanı manifesti, kalıcı görev defteri, Safe deploy, Session Audit) ve iş konveyörü çevrimdışı test paketiyle (fault-injection ve olay tekrar oynatma testleri dahil) uygulanmıştır. Henüz tamamlanmamış gelişmiş özellikler (Code Mode, V1 oturum aktarımı, JS sidecar köprüsü vb.) gerçeğe uygun 501/503 yanıtları döndürür.
 
 ### Temel Özellikler ve Yetenekler
 - **Yüksek Performanslı Asenkron Mimari**: Tokio ve Axum üzerine kurulu; `unsafe_code` içermeyen, deterministik hata yönetimi sunan ve ani süreç sonlandırmalarına (`kill -9`) karşı dayanıklı kalıcılık mimarisi.
-- **Çoklu Ajan ve Kulvar (Lanes) Yönetimi**: Alt ajanların hiyerarşik yönetimi, iş parçacığı/görev kulvarları (`oc-lanes`), eşzamanlılık kontrolü ve izole çalışma alanları.
-- **Güvenli Araç Yürütme (Tools)**: Kod okuma, yazma, akıllı düzenleme (edit/patch), dosya arama (glob/grep) ve kabuk komutları için boyut kotalı ve güvenli araç altyapısı.
+- **Çoklu Ajan Orkestrasyonu ve İş Konveyörü**: Organizer/foreman koordinasyonuyla hiyerarşik alt ajan yönetimi, eşzamanlılık kontrolü ve kalıcı iş konveyörü (`oc-jobs`: zamanlayıcılar, bağımlılıklar, birleştirme/bölme/bekletme, kendini yeniden başlatma, derleme/test kulvarları).
+- **Güvenli Araç Yürütme (Tools)**: Kod okuma, yazma, akıllı düzenleme (edit/patch), dosya arama (glob/grep), kabuk, iş ve kod zekâsı araçları için yol farkındalıklı gizli bilgi koruması, boyut kotası ve güvenli yürütme.
 - **Protokol ve Genişleme Desteği**:
   - **MCP (Model Context Protocol)**: stdio, HTTP ve OAuth desteği.
   - **LSP (Language Server Protocol)**: Dil sunucusu gözetimi, tanılama ve kod zekası.
   - **Eklenti (Plugin) Sistemi**: Yerel Rust arayüzü ve JavaScript yan süreç (sidecar) köprü sözleşmeleri.
-- **Kalıcı Bellek ve Gözlemci Döngüsü (Memory & Observer)**:
-  - SQLite + FTS5 tam metin aramalı uzun vadeli bellek ve otomatik kayıt (auto-scribe) yeteneği.
-  - Görev kilitlenmelerini, döngüleri ve hataları tespit edip kendi kendini onaran gözlemci döngüsü (`oc-observer`).
+- **Mission Runtime (P0–P2 uygulandı)**:
+  - Olay kaynaklı kalıcı görev defteri, kontrol noktaları, `kill -9` sonrası idempotent kurtarma, Wait Manager/arka plana ayırma, yetenek aracısı/tek PDP ve yapılandırılmış ret kodları (`capability_not_in_profile`, `live_path_protected`), sarmalayıcı farkındalıklı doğrulama defteri ve asenkron tarifler, ilerleme farkındalıklı yıkıcı olmayan gözlemci onarımı, görev farkındalıklı adım bütçesi, tiplenmiş sıkıştırma durumu ve aynı modelde kalıcı sağlayıcı yeniden denemesi (otomatik model geri dönüşü yok).
+  - Çalışma alanı manifesti (`.escape-agent/workspace.json`): çoklu depo kökleri, doğrulama tarifleri, korumalı/canlı yollar, servisler, sağlık/yeniden başlatma kancaları ve bütçeler; canlı/korumalı/DB yolları normal araçlara kapalıdır (`live_path_protected`), yalnızca deploy yazabilir.
+  - **Safe deploy** (`JobKind::Deploy`, `POST /api/job/deploy`): aşamalı derleme/kopyalama, sürüm/özet doğrulaması, atomik takas + saklanan yedek, servis kancaları, sağlık kapısı, deploy sonrası doğrulama, geri alma ve açılışta çökme kurtarma; canlı SQLite DB/WAL/SHM dosyalarına dokunulmaz.
+  - **Session Audit** (`GET /api/session/{sid}/audit` + UI penceresi): politika retleri, doğrulama/doğrulanmamış durum, arka plan beklemeleri, gözlemci onarımları/iptalleri, iş kilidi bekleme süreleri, adım/token/bağlam kullanımı, kaynaklar ve deterministik eşik uyarılarının sınırlı çevrimiçi raporu.
+  - Çevrimdışı fault-injection ve yapılandırılmış anonimleştirilmiş olay tekrar oynatma paketi (`oc-server/tests/fault_injection.rs`, `oc-testkit/fixtures/mission-runtime/`).
+- **Gözlemci ve Hedefler**: İlerleme farkındalıklı canlılık ve yıkıcı işlem öncesi kontrol noktası ile kendi kendini onaran gözlemci döngüsü (`oc-observer`); oturumlar arası bilgi için kalıcı bağlam kutuları.
 - **Özelleştirilmiş Modern Web Arayüzü**: OpenCode SolidJS istemcisi temel alınarak hazırlanan Escape Agent aurora/cam temalı arayüz, SSE üzerinden canlı akış ve Playwright testleri.
 - **Çakışmasız Veri Depolama**: Varsayılan SQLite veritabanı ayrılmış bir dizinde (`~/.local/share/escape-agent/escape.db`) saklanır; upstream OpenCode şemalarıyla çakışma yaşanmaz.
 
@@ -145,23 +166,24 @@ This project is licensed under the [MIT License](LICENSE). Portions of the web U
 
 | Crate | Açıklama |
 |---|---|
-| [`oc-types`](crates/oc-types) | Protokol veri modelleri, tiplenmiş olay yükleri ve API tanımları |
-| [`oc-store`](crates/oc-store) | SQLite kalıcılık katmanı, olay günlüğü ve sıra yönetimi |
-| [`oc-config`](crates/oc-config) | Konfigürasyon yönetimi, JSONC ayrıştırma ve izin hiyerarşisi |
-| [`oc-llm`](crates/oc-llm) | LLM sağlayıcı entegrasyonları (OpenAI, Anthropic, Gemini vb.) |
-| [`oc-tools`](crates/oc-tools) | Dosya sistemi, düzenleme, arama ve kabuk yürütücüleri |
-| [`oc-runtime`](crates/oc-runtime) | Oturum aktörleri, tur döngüsü, prompt montajı ve mesaj sıkıştırma |
-| [`oc-lanes`](crates/oc-lanes) | Görev sınıflandırma, kuyruk yönetimi ve yürütme kulvarları |
-| [`oc-subagents`](crates/oc-subagents) | Alt ajan yaşam döngüsü, yetki denetimi ve delegasyon |
-| [`oc-memory`](crates/oc-memory) | SQLite + FTS bellek arama ve otomatik hafıza kaydı |
-| [`oc-observer`](crates/oc-observer) | Beklenti denetimi, hedef takibi ve otomatik onarım mekanizması |
+| [`oc-types`](crates/oc-types) | Protokol veri modelleri, tiplenmiş olay yükleri, deploy/audit/mission tipleri |
+| [`oc-alloc`](crates/oc-alloc) | Global ayırıcı sarmalayıcısı (`yimalloc`) |
+| [`oc-store`](crates/oc-store) | SQLite kalıcılık, 0001–0021 göçleri, olay günlüğü, mission/deploy/audit depoları |
+| [`oc-config`](crates/oc-config) | Konfigürasyon keşfi, JSONC, katmanlı birleştirme, izinler, ajanlar, çalışma alanı manifesti |
+| [`oc-llm`](crates/oc-llm) | Katalog, anahtar havuzu ve akış sağlayıcıları (OpenAI, Anthropic, Gemini, Antigravity ağ geçidi) |
+| [`oc-tools`](crates/oc-tools) | Korumalı dosya sistemi, arama, yama, kabuk ve yetenek ayrıştırma araçları |
+| [`oc-runtime`](crates/oc-runtime) | Tur döngüsü, oturumlar, prompt montajı, görev defteri, yetenek PDP'si, doğrulama, deploy yürütücüsü, denetim |
+| [`oc-observer`](crates/oc-observer) | Beklenti eşleme, ilerleme farkındalıklı canlılık ve yıkıcı olmayan onarım merdiveni |
+| [`oc-subagents`](crates/oc-subagents) | Alt ajan yaşam döngüsü, başlatma/kardeş politikası, delegasyon hiyerarşisi |
+| [`oc-jobs`](crates/oc-jobs) | İş konveyörü, zamanlayıcı/bağımlılıklar, birleştirme/bölme/bekletme, deploy çalıştırıcı arayüzü, bütçeler, kendini yeniden başlatma |
 | [`oc-mcp`](crates/oc-mcp) | Model Context Protocol istemcisi (stdio / HTTP / OAuth) |
-| [`oc-lsp`](crates/oc-lsp) | Dil sunucusu gözetimi, tanılama ve kod zekası |
+| [`oc-lsp`](crates/oc-lsp) | Dil sunucusu gözetimi, tanılama ve kod zekâsı |
 | [`oc-plugin`](crates/oc-plugin) | Yerel ve JS yan süreç tabanlı eklenti çalışma zamanı |
+| [`oc-antigravity`](crates/oc-antigravity) | Antigravity OAuth, çoklu hesap havuzu, Cloud Code ağ geçidi ve ACP kontrol düzlemi |
 | [`oc-pty`](crates/oc-pty) | Sözde terminal (PTY) süreç yönetimi |
-| [`oc-server`](crates/oc-server) | Axum tabanlı HTTP sunucusu, SSE akışı ve statik web sunumu |
+| [`oc-server`](crates/oc-server) | Axum HTTP sunucusu, rotalar, SSE, kimlik doğrulama ve statik varlık sunumu |
 | [`oc-cli`](crates/oc-cli) | Komut satırı arayüzü ve sunucu başlatıcı (`opencode serve`) |
-| [`oc-testkit`](crates/oc-testkit) | Çevrimdışı test araçları, sahte sunucular ve senaryo testleri |
+| [`oc-testkit`](crates/oc-testkit) | Çevrimdışı test araçları, sahte sağlayıcılar, senaryo koşucuları ve `oc-bench` |
 
 ### Detaylı Dokümantasyon
 Mimarinin derinlemesine incelendiği teknik şartnameler [`docs/`](docs/README.md) dizininde yer almaktadır:
@@ -170,11 +192,16 @@ Mimarinin derinlemesine incelendiği teknik şartnameler [`docs/`](docs/README.m
 - [02 — Protokol ve SSE Arayüzü](docs/02-protocol.md)
 - [03 — Kalıcı Depolama ve Kurtarma](docs/03-storage.md)
 - [04 — Ajan Çalışma Zamanı (Runtime)](docs/04-agent-runtime.md)
-- [06 — Kalıcı Bellek Katmanı](docs/06-memory.md)
 - [08 — Hedefler ve Gözlemci Döngüsü](docs/08-goals-observer.md)
+- [13 — Arayüz ve Session Audit Paneli](docs/13-ui.md)
+- [14 — Yapılandırma, İzinler ve Çalışma Alanı Manifesti](docs/14-config-permissions.md)
+- [15 — Performans ve Bütçeler](docs/15-performance.md)
 - [17 — Arayüzler ve Modül Haritası](docs/17-interfaces.md)
 - [18 — Güncel Uygulama Durumu](docs/18-status.md)
 - [20 — Mühendislik Rehberi](docs/20-handoff.md)
+- [23 — Sürüm ve Arşiv Düzeni](docs/23-release.md)
+- [33 — İş Konveyörü, Foreman ve Kendini Yeniden Başlatma](docs/33-jobs.md)
+- [34 — Mission Runtime (P0–P2: defter, manifest, Safe deploy, audit, fault paketi)](docs/34-mission-runtime.md)
 
 ### Hazır Derlenmiş Paketler
 
@@ -216,13 +243,20 @@ Derlenen arayüz dosyaları `web/dist` içerisine aktarılır ve `oc-server` tar
 
 #### Test ve Doğrulama
 ```sh
-# Çalışma alanı birim ve entegrasyon testleri (800+ test)
+# Biçimlendirme, statik analiz ve çalışma alanı testleri (çevrimdışı; geçici dizin/SQLite, API anahtarı yok)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Biçimlendirme ve statik analiz kontrolleri
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all --check
+# Web arayüzü derlemesi (paket bütçelerini denetler, web/dist üretir)
+bash ui/build.sh
+# İsteğe bağlı arayüz birim/tarayıcı testleri (ui/vendor/opencode/packages/app):
+#   bun run test:unit
+#   bun run test:browser
 ```
+Mission-runtime fault paketi `cargo test --workspace` kapsamında çalışır
+(`oc-server/tests/fault_injection.rs`) ve `crates/oc-testkit/fixtures/mission-runtime/`
+altındaki yapılandırılmış anonimleştirilmiş fixture'ı kullanır.
 
 ### Lisans
 Bu proje [MIT Lisansı](LICENSE) altında lisanslanmıştır. Web arayüzü ve protokol sözleşmelerinin ilgili kısımları MIT Lisansı kapsamında [OpenCode](https://github.com/opencode-ai/opencode) projesinden uyarlanmıştır.

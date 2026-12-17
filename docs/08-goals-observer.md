@@ -342,6 +342,16 @@ real message/tool ids. A `wait` verdict schedules a re-check with backoff; a
 The goal is supervised **by the same observer loop** that supervises tool
 strips: one actor, one budget, one audit trail.
 
+**P2 audit note (shipped `5f7360a`):** `observer_repair` rows are written by the
+server observer host notifier; the runtime repair worker records durable
+observer inbox notes and `checkpoint.created` (`observer.repair`) checkpoints.
+Session Audit (`GET /api/session/{sid}/audit`) aggregates `observer_repair`
+(newest 500 in scope) into per-kind `repairs` counts, `cancellations`
+(`cancel_tool + restart_subagent + interrupt` plus `compact_context` rows) and
+`checkpoints` (`mission_checkpoint` rows); `observer_cancellations` warns when
+cancellations > 0. `fault_injection` ladder assertions read durable observer
+notes/checkpoint ordering and sink event order for the same reason.
+
 ## 8. Configuration
 
 ```jsonc

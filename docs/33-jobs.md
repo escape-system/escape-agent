@@ -1,6 +1,6 @@
 # 33 — Job Conveyor, Scheduler, Foreman Coordinator & Self-Restart (`oc-jobs`)
 
-Status: Active spec (replaces legacy `oc-lanes`; legacy `builder` id normalizes to built-in `foreman`). P0 and P1 Mission Runtime extensions are shipped; P2 targets are marked below.
+Status: Active spec (replaces legacy `oc-lanes`; legacy `builder` id normalizes to built-in `foreman`). P0, P1 and P2 Mission Runtime extensions are shipped (P2 Wave D commits `ea74265`, `99d5257`, `94a1b95`, `5f7360a`).
 
 ## 1. Goals
 
@@ -32,6 +32,7 @@ Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durabl
 - `command`: runs a shell script in `cwd` via `JobRunner` under lane semaphore concurrency (`cargo:*`=1, `node:*`=1, `gpu`=1, `network`=4, `restart`=1, `default`=8).
 - `prompt`: timed/cron/dependency wakeup delivering `prompt` to `notify_session_id`.
 - `restart`: triggers controlled server restart and resumes `notify_session_id` after boot with `resume_prompt`.
+- `deploy`: safe workspace deploy (`"deploy"`, P2 shipped) executing staged build/copy, atomic swap, optional hooks/health gate, post-deploy verification and rollback against a workspace manifest service; see §5.1.
 
 ### `JobState`
 
@@ -68,12 +69,13 @@ Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durabl
 ## 4. Tool & HTTP Contracts
 
 - **LLM `job` tool**:
-  - Actions: `"queue"`, `"schedule"`, `"status"`, `"list"`, `"wait"`, `"order"`, `"hold"`, `"release"`, `"merge"`, `"split"`, `"cancel"`, `"restart"`, `"notify"`.
+  - Actions: `"queue"`, `"schedule"`, `"status"`, `"list"`, `"wait"`, `"order"`, `"hold"`, `"release"`, `"merge"`, `"split"`, `"cancel"`, `"restart"`, `"notify"`, `"deploy"`. The `deploy` action takes `serviceID` (required), `repoID?`, `recipeID?`, `artifactPath?`, `targetPath?`, `version?`, `dryRun?`, `sessionID?` (camelCase primary, snake_case aliases accepted), is PDP-gated, and returns `{job, subscribed:true}`.
 - **HTTP Routes (`/api/job/*` + legacy `/api/experimental/lane*` aliases)**:
   - `GET /api/job` (`lane?`, `state?`, `kind?`, `include_terminal?`) -> `{ data: LaneStatus[], jobs: Job[], terminalCount? }` (terminal records cleaned automatically at boot via `delete_terminal_jobs` and pruned past the in-memory cap)
   - `POST /api/job` -> enqueue/schedule a job (`200`/`201` `{ job, subscribed }`)
   - `POST /api/job/cleanup` and `DELETE /api/job/terminal` (`{ lane? }`) -> purge terminal finished/failed/cancelled/merged jobs and return removed count
   - `POST /api/job/restart` -> `{ sessionID?, reason?, resumePrompt?, delayMs?, dependsOn? }` -> `{ job, status: "restarting" | "scheduled" | "waiting_dep" }`
+  - `POST /api/job/deploy` -> `{ serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?, sessionID? }` (plus optional `?sessionID=`) -> `201 { job, subscribed: true }`; `404 ServiceNotFoundError`/`RepoNotFoundError`/`SessionNotFoundError`; `409 ConflictError` (invalid/unconfigured/DB/version/recipe/target/budget with extras `resource`/`required`/`available`); `500 WorkspaceManifestError`; `503 ServiceUnavailableError`; `400 SchemaError`; `401` auth. `POST /api/job` with `kind:"deploy"` returns `400 BadRequestError` pointing to this route.
   - `POST /api/job/merge` -> `{ jobIDs, command?, separator?, priority?, label? }` -> `{ job, mergedIDs }`
   - `POST /api/job/{id}/split` -> `{ commands, sequential?, priority?, reason? }` -> `{ parentID, jobs }`
   - `POST /api/job/{id}/order` -> `{ priority }` -> `204`
@@ -82,9 +84,9 @@ Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durabl
   - `POST /api/job/{id}/cancel` -> `204`
   - Compat aliases preserved on `JobService`: `GET /api/experimental/lane`, `POST /api/experimental/lane/{id}/{order,cancel}`, plus `GET/POST/PATCH/DELETE /api/experimental/schedule*`.
 - **SSE Events**:
-  - `job.queued`, `job.scheduled`, `job.held`, `job.started`, `job.merged`, `job.split`, `job.finished`, `job.cancelled`, `job.restarting`, `job.restart_resumed` (alongside compatible `lane.*` payloads on command transitions so existing UI subscribers stay live).
+  - `job.queued`, `job.scheduled`, `job.held`, `job.started`, `job.merged`, `job.split`, `job.finished`, `job.cancelled`, `job.restarting`, `job.restart_resumed`, plus P2 ephemeral `job.deploy.phase` `{jobID, serviceID, phase, error?}` (alongside compatible `lane.*` payloads on command transitions so existing UI subscribers stay live; deploy terminal notifications use `notify_on_finish` but skip compat `lane.*` events).
 
-## 5. Mission Runtime extensions (P0 + P1 shipped; P2 design target)
+## 5. Mission Runtime extensions (P0 + P1 + P2 shipped)
 
 **P0 shipped (Wave B, commits `4501e7b`..`fa9d04a`):** foreground conveyor
 shell jobs register with the Wait Manager (`crates/oc-runtime/src/runtime/waits.rs`) as
@@ -103,38 +105,111 @@ preserved unchanged.
 **P1 shipped (Wave C, commits `f79e716`, `423510c`, `9970e89`, `4821bab`):**
 `JobService::watch`/`set_metadata`/`enqueue_with_metadata`, async verification
 recipe jobs (`verify:<recipe>`), and mission continuation/retry Prompt jobs are
-specified in §5.2. **P2 items in §5.1, §5.3 and §5.4 remain design targets —
-not yet implemented** (see [34](34-mission-runtime.md) §6.2 Safe deploy, §6.1
-full workspace manifest, §6.3 Session Audit).
+specified in §5.2. **P2 shipped (Wave D):** `JobKind::Deploy`/runner/recovery/
+HTTP/tool/SSE/ledger (§5.1), lock-wait audit inputs/indexes (§5.3), manifest
+budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
+(§5.5). Full contracts: [34](34-mission-runtime.md) §6.1–§6.3.
 
-### 5.1 `JobKind::Deploy` (P2 target)
+### 5.1 `JobKind::Deploy` (P2 shipped, `94a1b95`)
 
-- New variant `JobKind::Deploy` serialized as `"deploy"` (every exhaustive
-  match over `JobKind` updated). The `job` tool gains an optional `deploy`
-  action.
-- HTTP `POST /api/job/deploy` with body
-  `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?}`
-  (optional fields omitted, never `null`) → `200`/`201` `{job, subscribed}`;
-  `404` unknown service/repo/session; `409` invalid/unconfigured/live;
-  `503` jobs unavailable. Existing `/api/job/*` routes and payloads are
-  unchanged.
-- Durable state: table `deploy_run(id job_ PK, service_id, repo_id,
-  artifact_path, target_path, artifact_digest, previous_target_path?,
-  rollback_path?, phase, error?, created, updated)` in migration
-  `0021_deploy_audit`; ledger event `deploy.phase`.
-- Phases: `pending -> staging -> staged -> swapping -> restarting? -> verifying
-  -> succeeded`; failures in `staging`/`staged` go to `failed` (live untouched);
-  failures in `swapping`/`restarting`/`verifying` go to `rolling_back ->
-  rolled_back` (job failed) or `rollback_failed`.
-- SSE ephemeral v1 `job.deploy.phase` `{jobID, serviceID, phase, error?}`; the
-  phase is persisted synchronously before and after each transition so kill -9
-  recovery can finish or roll back idempotently from `deploy_run` plus the
-  backup marker.
-- Engine protections: only a deploy job may write manifest live paths; ordinary
-  tools/shell/jobs deny them with `live_path_protected`; staging/verify never
-  touch live SQLite DB/WAL/SHM (`*.db`, `*.db-wal`, `*.db-shm`); web dist is
-  staged as a sibling directory and swapped atomically; preflight disk/RAM
-  budgets can refuse the job before staging.
+- **Job kind and API.** `JobKind::Deploy` serializes as `"deploy"` and is
+  handled by every exhaustive `JobKind` match (dispatch/timer/enqueue/control/
+  merge_split/coalesce/notify/server/CLI). Deploy jobs run on lane
+  `"deploy"`, support scheduling/dependencies/cancel/hold/release, never merge/
+  split/coalesce, and notify terminal state via `notify_on_finish` (CLI inbox
+  `<job-completed>`) without compat `lane.*` events. `job` tool action `deploy`
+  and protected `POST /api/job/deploy` are specified in §4; success is
+  `201 {job, subscribed:true}` (the shipped route always creates a new job).
+  The route/tool create a held job with metadata `{"deploy":{...}}`, persist
+  `deploy_run(pending)` synchronously, then release the job; save/release
+  failure cancels it. Unknown `sessionID` resolves `404
+  SessionNotFoundError`; unknown service/repo `404 ServiceNotFoundError`/
+  `RepoNotFoundError`; invalid/unconfigured/no livePath/unknown recipe/DB path/
+  version/containment/budget `409 ConflictError`; invalid manifest `500
+  WorkspaceManifestError`; missing jobs/store `503 ServiceUnavailableError`.
+  `?sessionID=` query overrides body (empty ignored); `POST /api/job` with
+  `kind:"deploy"` returns `400 BadRequestError`.
+- **Durable state.** Migration `0021_deploy_audit` creates `deploy_run(id job_
+  PK, service_id, repo_id, artifact_path, target_path, artifact_digest,
+  previous_target_path?, rollback_path?, phase, error?, created, updated)` plus
+  `deploy_run_service_created(service_id, created)` and
+  `deploy_run_phase(phase)`. Store repo `crates/oc-store/src/deploy.rs`
+  (`DeployRunRow`, `DeployPhaseUpdate`): `save_deploy_run` (validates non-empty
+  id/service/repo/artifact/target; upsert), `get_deploy_run`,
+  `update_deploy_phase` (phase/error/updated always written; path/digest fields
+  overwrite only when `Some`), `open_deploy_runs` (7 open phases ordered
+  `created ASC, id ASC`), `list_deploy_runs(service_id?, limit)` (newest first,
+  default 50, cap 500). `artifact_digest` starts `""` and becomes raw sha256
+  hex (64 chars) at `staged`; version/dryRun live in job payload/metadata, not
+  columns.
+- **Phases.** `pending -> staging -> staged -> swapping -> restarting? ->
+  verifying -> succeeded`; dry run `pending -> staging -> staged -> verifying
+  -> succeeded` (verification runs in staged repo when recipe-built else repo
+  root; no swap/hooks/health; live untouched; verifying failure emits
+  `rolling_back -> rolled_back` as a job failure). Failures in `staging`/
+  `staged` (and pending preflight) -> `failed` with live untouched; failures in
+  `swapping`/`restarting`/`verifying` -> `rolling_back -> rolled_back` (job
+  failed; message `deploy failed in <phase>: <reason>; rolled back`) or
+  `rollback_failed` (critical error in job message/audit). `staging` copies
+  repo excluding `.git`, `target`, manifest live/protected paths,
+  `.escape-agent/deploy-staging`, DB sidecars and manifest `targetDir` (or
+  copies the artifact without a recipe) into
+  `<workspace>/.escape-agent/deploy-staging/<job_id>`; runs staging recipe in
+  the copy or copies artifact file/dir. `staged` validates version
+  `[A-Za-z0-9._+-]{1,128}`, non-empty/non-symlink artifact, tree containment
+  and records sha256 digest. `swapping` moves an existing destination to
+  sibling `.<name>.deploy-rollback-<job_id>` (fsync parent), fsyncs staged
+  path and renames atomically on the same filesystem; file artifact into an
+  existing dir (or service livePath default) becomes `dest/<artifact filename>`,
+  dir artifact replaces target dir (symlink target refused). `restarting?` runs
+  effective stop then start hooks via `sh -c` (60 s timeout each); `verifying`
+  runs health gate (`command` and/or HTTP URL, timeoutMs default 5000, retries
+  default 5, bounded backoff, 200..399) plus post-deploy verification recipes
+  (effective repo recipes excluding staging recipe, sequential in repo root).
+  Backup is retained on success; staging is cleaned on terminal states.
+- **Protections.** Only a deploy job may write manifest live paths; ordinary
+  tools/shell/jobs deny manifest live/protected paths and `*.db`/`*.db-wal`/
+  `*.db-shm` with `live_path_protected` (`source manifest_live_path`,
+  alternative job deploy). Deploy plan rejects DB targets/artifacts (`.db`,
+  `.db-wal`, `.db-shm`, `.sqlite`, `.sqlite-wal`, `.sqlite-shm`), staging/copy
+  excludes them, and directory swap refuses targets containing any DB sidecar;
+  verification/rollback never modify live DB/WAL/SHM.
+- **Runner seam, events and recovery.** `oc-jobs` exports `DeployRunner {run,
+  run_cancellable(CancellationToken)}`, `JobService::{set_deploy_runner,
+  with_deploy_runner, has_deploy_runner}`; a missing runner fails the job
+  structured. `oc-runtime::job::deploy` split modules export `DeployRequest`,
+  `DeployPlan`, `DeployPlanError`, `DeployExecutor::{new,without_sink,
+  with_resource_probe,with_rollback_failure}`, `ensure_deploy_executor`,
+  `recover_deploy_runs`, `mark_deploy_run`, `validate_version`, and re-export
+  `DeployPhase`. Wiring: HTTP route and job tool lazily register the executor;
+  CLI bootstrap (`attach_extensions`) registers it with `BusSink`.
+  `oc-cli/src/job/events.rs` delivers deploy terminal notifications and skips
+  compat lane events. Each transition persists `deploy_run` synchronously,
+  then appends ledger-only `mission_event` `deploy.phase`
+  (`DeployPhasePayload {jobID, serviceID, phase, error?}`, `DURABLE=false` v1,
+  skipped when no session/active mission resolves) and publishes ephemeral SSE
+  `job.deploy.phase` (bus kind; payload type for the typed struct is
+  `deploy.phase`). No durable session-log `deploy.phase` event exists. Boot
+  (`recover/boot.rs` after verification/retry steps, before mission rehydration)
+  calls `recover_deploy_runs`: `pending/staging/staged` -> `failed` (staging
+  cleaned; live untouched); `swapping/restarting/verifying/rolling_back` ->
+  `rolling_back` then restore backup (or remove newly swapped target without
+  backup) -> `rolled_back`/`rollback_failed`; terminal rows skipped; second
+  call processes 0 rows (idempotent); job state/message synced through
+  `JobService::fail_job`. JobService restore marks an interrupted running
+  deploy job failed; runtime recovery updates the message.
+- **Budgets.** Deploy enqueue route/tool runs `preflight_budgets_with` with
+  manifest budgets when configured else `JobService` budgets; executor
+  re-checks budgets in `pending`; refusal maps to `409 ConflictError` with
+  `resource`/`required`/`available`.
+- **Tests.** `oc-jobs/tests/deploy.rs` (kind serde, dispatch/notification,
+  missing runner, cancel/held, timer/dependency, merge/split/coalesce
+  exclusion, restore interrupted); `oc-store/tests/store/deploy_run{,_migrations}.rs`;
+  `oc-runtime/tests/runtime/deploy{,_faults,_crash,_tool}.rs` (copy file/dir,
+  recipe exclusions/hooks/verify, dry run, health URL, recovery/idempotency,
+  rollback faults, DB protections, job tool action);
+  `oc-server/tests/http/deploy_{routes,404,auth}.rs`; fault scenario 7 in
+  `oc-server/tests/fault_injection/fault_deploy.rs`.
 
 ### 5.2 Verification recipe jobs and P1 job APIs (shipped)
 
@@ -159,8 +234,9 @@ full workspace manifest, §6.3 Session Audit).
 - **Async verification recipe jobs** (`turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`):
   - Recipes come from `oc_config::load_workspace_recipes` (`.escape-agent/
     workspace.json` JSONC top-level `verification` + `repos[].verification`,
-    `async` default true, `timeoutMs` default 1_800_000; full manifest fields
-    remain P2 target).
+    `async` default true, `timeoutMs` default 1_800_000; the full manifest is
+    shipped P2 via strict `load_workspace_manifest`, while this lenient recipe
+    view stays compatible).
   - `Runtime::enqueue_verification_recipe` ensures the active mission, claims
     `mission_delivery` key `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}`
     (`direction "out"`, ref `ver_...`; duplicate → `Ok(None)`), and enqueues or
@@ -233,21 +309,68 @@ full workspace manifest, §6.3 Session Audit).
     and cleans terminal/missing entries. Tests `tests/runtime/reliability/
     durable_retry*.rs`.
 
-### 5.3 Job lock wait audit (P2 target)
+### 5.3 Job lock wait audit (P2 shipped, `ea74265` + `5f7360a`)
 
-- `job` queue timestamps (`queued_ms`, `started_ms`) feed the P2 Session Audit
-  report: `jobs.lockWaitMs {total,max,p95}`, `jobs.longestWait
-  {jobID,lane,waitedMs}`, and the `job_lock_wait` warning when a wait exceeds
-  60 s (configurable). Additive index `job_audit_lane_queued` in
-  `0021_deploy_audit`; no behavior change to scheduling or notifications.
+- Shipped Session Audit input: `Store::audit_jobs` reads retained `job` rows
+  bound to the audit session scope (`notify_session_id`, payload
+  `ownerSession`, or payload `sessionID`), newest 500. The `job` table stores
+  `queued` as epoch ms; started time lives in `payload_json` (`startedMs`) and
+  queue time in `queuedMs` with fallback to `queued`. Waits are
+  `startedMs - COALESCE(queuedMs, queued)` for rows with a started timestamp;
+  the report exposes `jobs.lockWaitMs {total,max,p95}` (nearest-rank p95
+  `ceil(0.95*n)-1`), `jobs.longestWait {jobID,lane,waitedMs}` (omitted when no
+  wait > 0), and the `job_lock_wait` warning when `max` exceeds 60 s
+  (`AuditThresholds::job_lock_wait_ms`, configurable). `since` filters
+  `COALESCE(queuedMs, queued) >= since`.
+- Migration `0021_deploy_audit` adds the corrected index
+  `job_audit_lane_queued ON job(lane, queued)` (the design draft named
+  nonexistent `queued_ms`/`started_ms` columns). No scheduling or notification
+  behavior changed. Terminal job rows are pruned at boot
+  (`delete_terminal_jobs`), so failed/succeeded counts reflect retained rows.
+  Tests `oc-store/tests/store/audit_jobs.rs`
+  (`audit_jobs_states_lock_wait_p95_longest_and_since`,
+  `audit_jobs_p95_nearest_rank_over_twenty_waits`).
 
-### 5.4 Manifest budgets and protected paths (P2 target)
+### 5.4 Manifest budgets and protected paths (P2 shipped, `99d5257`)
 
-- The `.escape-agent/workspace.json` manifest (`docs/34` §6.1) supplies
+- The strict `.escape-agent/workspace.json` manifest ([34](34-mission-runtime.md)
+  §6.1, [14](14-config-permissions.md)) supplies
   `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,
-  maxParallelCargoTargets?,targetDir?}` for job preflight/concurrency checks and
-  `protectedPaths`/`livePaths` globs that feed the PDP (`live_path_protected`)
-  and deploy. Absent manifest → current defaults.
+  maxParallelCargoTargets?,targetDir?}` and `protectedPaths`/`livePaths`/
+  service `livePath` globs. `oc-jobs/src/budget.rs` exports `ResourceProbe`,
+  `ResourceAvailability {diskFreeBytes?, ramAvailableBytes?}`,
+  `SystemResourceProbe` (`/proc/meminfo` `MemAvailable` + `df -Pk`, 2 s
+  bound, safe std), `check_budgets`, `budgets_configured`, `is_heavy_lane`
+  (`cargo`/`cargo:*`/`heavy`), `is_cargo_lane`, `active_target_dirs` (manifest
+  `targetDir` + `CARGO_TARGET_DIR`), `probe_path`, `GIB_BYTES`/`MIB_BYTES`.
+  `JobService::{set_budgets, with_budgets, budgets, set_resource_probe,
+  with_resource_probe, target_dir, active_target_dirs, preflight_budgets,
+  preflight_budgets_with}`; `JobError::BudgetExceeded {resource, required,
+  available}` (`resource` `"disk"|"ram"|"maxParallelHeavyJobs"|
+  "maxParallelCargoTargets"`, disk/RAM bytes, concurrency `required=active+1`,
+  `available=cap`). Preflight runs before enqueue for heavy/cargo `Command`
+  jobs and for deploy route/tool/runner (manifest budgets when configured else
+  service budgets); resource checks cover heavy/cargo lanes and non-Command
+  kinds; concurrency caps count active `Queued|Running` `Command` jobs on
+  heavy/cargo lanes only; unknown probe samples skip that resource check;
+  refusal enqueues nothing and maps to `409 ConflictError` with
+  `resource`/`required`/`available` extras. CLI bootstrap attaches manifest
+  budgets when configured. Manifest live/protected/DB paths deny ordinary
+  tool/shell/job side effects with `live_path_protected` (alternative job
+  deploy), and deploy gate requires a profile `deploy` grant plus a configured
+  service. Tests `oc-jobs/tests/budget.rs`,
+  `oc-server/tests/http/workspace_budget.rs`.
 - Existing `job.*`/`lane.*` SSE events, notification delivery (deterministic
   `msg_job_{job}_{sid}` ids), restore semantics and self-restart behavior are
   unchanged.
+
+### 5.5 Retention and pruning
+
+- Terminal job rows are deleted at boot (`delete_terminal_jobs`) and can be
+  purged with `POST /api/job/cleanup` / `DELETE /api/job/terminal` (plus the
+  in-memory cap); audit job counts/lock waits reflect retained rows only.
+  `deploy_run` rows are durable and have no automatic pruning API (`list_deploy_runs`
+  default 50 cap 500); staging directories are removed on terminal states and
+  boot recovery; the rollback backup sibling `.<name>.deploy-rollback-<job_id>`
+  is retained after a successful deploy (operator cleanup, no automatic backup
+  pruning).

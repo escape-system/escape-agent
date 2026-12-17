@@ -141,3 +141,32 @@ budget.
 
 Measured 2026-11-07 (see `ui/perf/baseline.json`): dist 88,493,398 B (84.4 MiB), 0 maps,
 entry gzip 201,297 B (197.1 KiB), 71 preloads, SW precache 1,447,817 B (1.38 MiB), 0 favicon hits.
+
+Measured during Wave D (`bash ui/build.sh` after the Session Audit panel): **85.7 MiB total, 0 maps, 193.9 KiB entry gzip, 73 preloads, 1.38 MiB
+service-worker precache** — within all budgets (110 MiB / 220 KiB / ≤75
+preloads / 3 MiB). The added audit dialog is lazy-loaded (not in the entry
+preload graph beyond its small chunk) and adds no dependency.
+
+## Mission Runtime additions (P0–P2 shipped)
+
+- Durable commit paths add only small indexed rows/projections in the existing
+  transaction (one per durable event; ephemeral events write nothing);
+  progress heartbeats are in-memory and throttled ≤ 1/s; WaitManager is
+  in-memory per session.
+- Mission ledger/delivery reads are bounded (plan nodes, unverified states,
+  waits, open jobs/children, checkpoint rows, `list` cap 500); `mission_delivery`
+  claims are a primary-key `INSERT OR IGNORE`.
+- Session Audit (`GET /api/session/{sid}/audit`) is on-demand and bounded:
+  recent lists ≤ 20, job/observer/mutation/verification scans ≤ 500 newest,
+  per-session usage event scans ≤ 500 newest, tree scope ≤ 200 sessions, no
+  mutable counter table, no full-history scan; manifest budget sampling runs
+  only on demand. It adds no hot-path work to turns streaming.
+- Safe deploy runs off the turn loop in a job worker; `deploy_run` phase writes
+  are synchronous at transition boundaries (one row update + one ledger event +
+  one ephemeral SSE frame); staging copy excludes `.git`/`target`/live+
+  protected paths/DB sidecars and uses atomic same-filesystem rename.
+- UI build/budget numbers are recorded above; `oc-bench` results are compared
+  against `bench/baseline.json` with the same >10 % regression rule. Wave D
+  reported no benchmark regression; full workspace gates are run by the fresh
+  verifier after the docs commit (Wave C recorded 112 suites / 2,057 passed /
+  2 ignored).

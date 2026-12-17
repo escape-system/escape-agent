@@ -27,7 +27,10 @@ internal model for our features.
   `0006_lane_ticket_message`, `0007_lane_ticket_output_path`,
   `0008_lane_ticket_queued_idx`, `0009_schedule`, `0010_snapshot`,
   `0011_context_box`, `0012_session_idle_reason`, `0013_context_box_scope`,
-  `0014_inbox_coalesce`, `0015_context_box_project_and_reset_memory`.
+  `0014_inbox_coalesce`, `0015_context_box_project_and_reset_memory`,
+  `0016_job`, `0017_goal_wait_started`, `0018_goal_wait_until`,
+  `0019_verification_ledger`, `0020_mission_ledger`, `0021_deploy_audit`.
+  Current head is `0021_deploy_audit`.
 
 ## Where sessions are stored
 
@@ -316,6 +319,64 @@ content, and capture failure never fails the tool call. Boundaries are
 inclusive (`seq >= boundary`) because the snapshot is taken before the
 message's own write. Ids are `snap_…`.
 
+## Mission Runtime migrations (`0019`–`0021`, shipped)
+
+- **`0019_verification_ledger`** (`crates/oc-store/src/schema/extensions.rs`,
+  `column_guard: None`): `verification_record(id PK, created, session_id,
+  actor_agent?, repo_root, snapshot_hash, scope, paths_json?, command,
+  recipe_id?, job_id?, tool_call_id?, source, status, exit_code?, duration_ms?,
+  failure_signature?, event_id UNIQUE, mission_id?)` with indexes
+  `verification_repo_snapshot(repo_root, snapshot_hash, created)`,
+  `verification_session_created(session_id, created)`,
+  `verification_mission(mission_id)`; `verify_nudge(session_id, repo_root,
+  snapshot_hash, blocker_key, count, first_at, last_at, PK(session_id,
+  repo_root, snapshot_hash, blocker_key))`; `mission_checkpoint(id PK,
+  mission_id, session_id, trigger, step?, state_json, created)` with
+  `mission_checkpoint_mission_created(mission_id, created)`;
+  `mutation_record(event_id PK, mission_id, session_id, actor_session_id,
+  tool_call_id, tool, action, repo_root, snapshot_hash, files_json, created)`
+  with `mutation_mission_repo_created(mission_id, repo_root, created)` and
+  `mutation_repo_snapshot(repo_root, snapshot_hash)`.
+- **`0020_mission_ledger`** (`bf21f8a`, `column_guard: None`): `mission(id PK,
+  root_session_id, parent_mission_id?, status, objective, constraints_json,
+  capability_profile_json, budget_json, inbox_watermark?, outbox_watermark?,
+  created, updated, version)` with unique partial index
+  `mission_root_active(root_session_id) WHERE status = 'active'` and
+  `mission_parent(parent_mission_id)`; `mission_event(id PK, mission_id, seq,
+  created, kind, session_id?, actor_session_id?, repo_root?, snapshot_hash?,
+  data_json, UNIQUE(mission_id, seq))` with
+  `mission_event_mission_created(mission_id, created)` and
+  `mission_event_kind_created(kind, created)`; `mission_plan_node(id PK,
+  mission_id, title, status, depends_on_json, owner_session_id?, parent_id?,
+  created, updated)` with `mission_plan_mission_status(mission_id, status)`;
+  `policy_denied(id PK, mission_id?, session_id, actor_agent?, tool_call_id?,
+  tool?, action, resource, reason_code, alternative_json?, source, message,
+  created)` with `policy_denied_session_created(session_id, created)` and
+  `policy_denied_mission_reason(mission_id, reason_code)`;
+  `mission_delivery(idempotency_key PK, mission_id, direction, session_id?,
+  ref_id, created)` with `mission_delivery_mission(mission_id, created)`. It
+  reuses `0019`'s `verification_record`/`verify_nudge`/`mission_checkpoint`/
+  `mutation_record` as-is.
+- **`0021_deploy_audit`** (`ea74265`, `column_guard: None`): `deploy_run(id PK
+  [job id], service_id NOT NULL, repo_id NOT NULL, artifact_path NOT NULL,
+  target_path NOT NULL, artifact_digest NOT NULL, previous_target_path?,
+  rollback_path?, phase NOT NULL, error?, created NOT NULL, updated NOT NULL)`
+  with `deploy_run_service_created(service_id, created)` and
+  `deploy_run_phase(phase)`; plus audit support indexes
+  `job_audit_lane_queued ON job(lane, queued)` and
+  `event_session_kind_created ON event(aggregate_id, type, created)` (corrected
+  from the design draft's nonexistent `queued_ms`/`started_ms` and `kind`
+  columns: `job.queued` is epoch ms, started time lives in `payload_json`
+  `startedMs`, and `event.type` stores `<kind>.<version>`). No audit counter
+  table is added: Session Audit is computed on demand from indexed tables
+  (`policy_denied`, `verification_record`, `verify_nudge`, `mission_event`,
+  `observer_repair`, `job`, `event`, `mission_checkpoint`). Upgrading a 0020 DB
+  journals 0021 without altering earlier checksums or rows (`oc-store/tests/
+  store/deploy_run_migrations.rs`). Deploy staging lives under
+  `<workspace>/.escape-agent/deploy-staging/<job_id>` (transient, cleaned on
+  terminal/recovery) and rollback backups are siblings
+  `.<name>.deploy-rollback-<job_id>` (retained on success; no auto-prune).
+
 ## IDs
 
 `Identifier` = 26 chars: 6 bytes of `(unix_ms * 0x1000 + counter24)` encoded
@@ -452,9 +513,10 @@ injected at read time by `oc-store/src/message.rs:335-354` and are not stored in
 the turn already recorded (a zero catalog price stays zero unless
 `models.pricing` overrides it, `docs/14-config-permissions.md`).
 
-The only optional schema change is an index for that scan, proposed as the
-optional migration `0013_message_time` (not frozen; the last shipped migration
-is `0012_session_idle_reason`, and the rollup is correct without it):
+The optional index for that scan (`0013_message_time` in older notes) was not
+needed; the message index actually shipped as `0014_message_assistant_time_idx`
+(`message_assistant_time_idx`), and the current migration head is
+`0021_deploy_audit`. The rollup is correct with or without the extra index:
 `CREATE INDEX message_time ON session_message(time_created) WHERE
 type='assistant';`. Existing indices do not help a cross-session time filter
 (`message_session_time` leads with `session_id`). `session_part` is unused by

@@ -252,3 +252,29 @@ the session log because `oc-store` has no reverse `seq` query.
   Wire shapes are unchanged; the generated wire types in
   `../opencode/packages/client/src/promise/generated/types.ts` and
   `../opencode/packages/protocol/openapi.json` win if prose here ever conflicts.
+
+## Mission-aware extension and continuation (P1 shipped; P2 notes)
+
+- The deterministic base policy above remains the floor. With an active mission
+  and an open plan node, a base-policy deny may emit runtime-local durable
+  `session.execution.mission_step_extended {sessionID, missionID, steps,
+  totalSteps, grantIndex, reason}` up to the mission budget
+  (`maxAutoExtensions` default 2, optional `maxSteps` clamp; no thrash/recent
+  success; replay accepts only active-mission grants up to current caps
+  fail-closed so a restarted turn never double-grants).
+- Exhausting the hard cap writes a durable `step_limit` checkpoint and at most
+  one idempotent continuation Prompt job (`runtime:mission_resume`, key
+  `continue:{mission_id}:{checkpoint_id}`, bounded prefix cap 3), or yields
+  visibly. Tests live in `tests/runtime/turn_core/mission_budget*.rs` and the
+  fault suite (`fault_step_limit::progress_extends_to_mission_cap_then_hard_cap_continuation`,
+  `fault_step_limit::replay_grants_no_second_extension`).
+- Session Audit (`GET /api/session/{sid}/audit`, P2 shipped) reports step totals
+  from durable `session.step.ended`, `steps.extensions` from
+  `session.execution.mission_step_extended`, `steps.limitHits` from
+  `session.execution.step_limit`, and raises `step_limit_hits` when any hard cap
+  was hit (`AuditThresholds` configurable via the runtime builder; server uses
+  defaults).
+- Follow-up note: the legacy `step_budget.*` normalization/override caveat in
+  *Out of scope* above is unchanged by Wave D; mission extensions use the
+  mission budget payload (`mission.budget_json`) and are not affected by
+  `step_budget` config keys.
