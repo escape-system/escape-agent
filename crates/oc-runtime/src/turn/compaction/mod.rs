@@ -10,6 +10,7 @@ mod failure;
 mod harness;
 mod inbox;
 mod keep;
+mod mission_state;
 mod prepare;
 mod stream;
 mod types;

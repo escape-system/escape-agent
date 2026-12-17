@@ -40,7 +40,7 @@ use serde_json::Value;
 
 use crate::runtime::{Runtime, RuntimeError};
 
-use super::budget::BudgetPolicy;
+use super::budget::{BudgetPolicy, MissionBudgetLimits};
 
 /// Durable execution events that close an execution window.
 const TERMINALS: [&str; 3] = [
@@ -49,39 +49,69 @@ const TERMINALS: [&str; 3] = [
     "session.execution.interrupted",
 ];
 
-/// The grant event this module replays.
+/// The base-policy grant event this module replays.
 const GRANT: &str = "session.execution.step_extended";
+/// The mission-budget grant event, emitted when the base policy is exhausted
+/// while the active mission still has open plan nodes and recent progress.
+const MISSION_GRANT: &str = "session.execution.mission_step_extended";
 
 /// Grants that still apply to the session's open execution window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReplayedGrants {
-    /// Granted step counts, in grant order.
+    /// Granted base-policy step counts, in grant order.
     pub(super) steps: Vec<usize>,
-    /// Effective cap: the initial cap plus every applied grant.
+    /// Granted mission-budget step counts, in grant order.
+    pub(super) mission_steps: Vec<usize>,
+    /// Effective cap: the initial cap plus every applied base and mission grant.
     pub(super) cap: usize,
-    /// Recorded grants the current policy no longer allows.
+    /// Recorded grants the current policy or mission budget no longer allows.
     pub(super) dropped: usize,
 }
 
+/// Grant events read once from the session's open execution window.
+struct RecordedGrants {
+    base: Vec<usize>,
+    mission: Vec<(String, usize)>,
+}
+
 /// Re-derive the effective step cap from the durable grant log.
+///
+/// Base grants are clamped by the current `step_budget` policy exactly as
+/// before. Mission grants are clamped by the active mission epoch id and its
+/// `maxAutoExtensions` / optional `maxSteps` budget; a grant recorded for a
+/// different epoch or beyond a shrunk budget is dropped (fail closed).
 pub(super) async fn replay(
     runtime: &Runtime,
     session: &str,
     initial_cap: usize,
     policy: &BudgetPolicy,
 ) -> Result<ReplayedGrants, RuntimeError> {
-    let recorded = recorded_steps(runtime, session).await?;
-    Ok(effective(&recorded, initial_cap, policy))
+    let recorded = recorded_grants(runtime, session).await?;
+    let active = runtime.active_mission(session).await?;
+    let (active_id, limits) = match &active {
+        Some(mission) => (
+            Some(mission.id.as_str()),
+            MissionBudgetLimits::from_budget(&mission.budget),
+        ),
+        None => (None, MissionBudgetLimits::default()),
+    };
+    Ok(effective_with_mission(
+        &recorded,
+        active_id,
+        limits,
+        initial_cap,
+        policy,
+    ))
 }
 
 /// The `steps` values of the grants in the open window, oldest first.
-async fn recorded_steps(runtime: &Runtime, session: &str) -> Result<Vec<usize>, RuntimeError> {
+async fn recorded_grants(runtime: &Runtime, session: &str) -> Result<RecordedGrants, RuntimeError> {
     let store = &runtime.inner.config.store;
-    let events = store
+    let base_events = store
         .events_in_open_window(session, &TERMINALS, GRANT)
         .await?;
-    let mut recorded: Vec<usize> = Vec::with_capacity(events.len());
-    for event in &events {
+    let mut base: Vec<usize> = Vec::with_capacity(base_events.len());
+    for event in &base_events {
         if event.kind != GRANT {
             continue;
         }
@@ -93,9 +123,57 @@ async fn recorded_steps(runtime: &Runtime, session: &str) -> Result<Vec<usize>, 
             );
             continue;
         };
-        recorded.push(steps);
+        base.push(steps);
     }
-    Ok(recorded)
+    let mission_events = store
+        .events_in_open_window(session, &TERMINALS, MISSION_GRANT)
+        .await?;
+    let mut mission: Vec<(String, usize)> = Vec::with_capacity(mission_events.len());
+    for event in &mission_events {
+        if event.kind != MISSION_GRANT {
+            continue;
+        }
+        let Some(steps) = grant_steps(&event.data) else {
+            tracing::warn!(
+                session = %session,
+                event = %event.id,
+                "mission step grant carries no usable `steps` value; ignoring it"
+            );
+            continue;
+        };
+        let Some(mission_id) = event.data.get("missionID").and_then(Value::as_str) else {
+            tracing::warn!(
+                session = %session,
+                event = %event.id,
+                "mission step grant carries no `missionID`; ignoring it"
+            );
+            continue;
+        };
+        mission.push((mission_id.to_owned(), steps));
+    }
+    Ok(RecordedGrants { base, mission })
+}
+
+/// Counts recorded mission-budget grants for `mission_id` in the open window.
+pub(in crate::turn) async fn mission_grants_recorded(
+    runtime: &Runtime,
+    session: &str,
+    mission_id: &str,
+) -> Result<usize, RuntimeError> {
+    let recorded = recorded_grants(runtime, session).await?;
+    Ok(recorded
+        .mission
+        .iter()
+        .filter(|(id, _)| id == mission_id)
+        .count())
+}
+
+/// Counts recorded base-policy grants in the open window.
+pub(in crate::turn) async fn base_grants_recorded(
+    runtime: &Runtime,
+    session: &str,
+) -> Result<usize, RuntimeError> {
+    Ok(recorded_grants(runtime, session).await?.base.len())
 }
 
 /// The granted step count of one `session.execution.step_extended` payload.
@@ -128,7 +206,47 @@ fn effective(recorded: &[usize], initial_cap: usize, policy: &BudgetPolicy) -> R
     ReplayedGrants {
         dropped: recorded.len().saturating_sub(steps.len()),
         steps,
+        mission_steps: Vec::new(),
         cap,
+    }
+}
+
+/// Apply base-policy grants, then mission-budget grants for the active epoch.
+///
+/// Mission grants are honored only in order, only for `active_mission_id`, up
+/// to `limits.max_auto_extensions`, and only while the cumulative cap stays at
+/// or below the optional `max_steps` cap. Anything else is dropped (fail
+/// closed) so a shrunk budget or a different mission epoch never inherits
+/// budget that was not granted to it.
+fn effective_with_mission(
+    recorded: &RecordedGrants,
+    active_mission_id: Option<&str>,
+    limits: MissionBudgetLimits,
+    initial_cap: usize,
+    policy: &BudgetPolicy,
+) -> ReplayedGrants {
+    let base = effective(&recorded.base, initial_cap, policy);
+    let mut mission_steps: Vec<usize> = Vec::new();
+    let mut dropped = base.dropped;
+    let mut cap = base.cap;
+    for (mission_id, grant) in &recorded.mission {
+        let allowed = active_mission_id == Some(mission_id.as_str())
+            && mission_steps.len() < limits.max_auto_extensions
+            && limits
+                .max_steps
+                .is_none_or(|max_steps| cap.saturating_add(*grant) <= max_steps);
+        if !allowed {
+            dropped = dropped.saturating_add(1);
+            continue;
+        }
+        cap = cap.saturating_add(*grant);
+        mission_steps.push(*grant);
+    }
+    ReplayedGrants {
+        steps: base.steps,
+        mission_steps,
+        cap,
+        dropped,
     }
 }
 

@@ -9,6 +9,7 @@
 //! contract.
 
 mod evaluate;
+mod mission;
 mod observe;
 mod policy;
 
@@ -16,7 +17,13 @@ mod policy;
 mod tests;
 
 pub(super) use evaluate::{
-    can_extend_with_policy, evaluate_with_policy, remaining_ceiling_with_policy,
+    can_extend_with_policy, evaluate_mission_extension, evaluate_with_policy,
+    remaining_ceiling_with_policy,
+};
+#[allow(unused_imports)]
+pub(in crate::turn) use mission::plan_node_is_open;
+pub(in crate::turn) use mission::{
+    MissionBudgetLimits, MissionExtensionContext, SessionExecutionMissionStepExtended,
 };
 pub(crate) use policy::BudgetPolicy;
 // Kept at the original module path even though callers infer it from

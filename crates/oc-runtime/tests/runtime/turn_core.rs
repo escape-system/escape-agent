@@ -8,6 +8,12 @@ mod compaction;
 mod compaction_lifecycle;
 #[path = "turn_core/loop_guards.rs"]
 mod loop_guards;
+#[path = "turn_core/mission_budget.rs"]
+mod mission_budget;
+#[path = "turn_core/mission_budget_resume.rs"]
+mod mission_budget_resume;
+#[path = "turn_core/mission_compaction.rs"]
+mod mission_compaction;
 #[path = "turn_core/recovery.rs"]
 mod recovery;
 #[path = "turn_core/step_limits.rs"]

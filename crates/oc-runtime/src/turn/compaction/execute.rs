@@ -13,7 +13,7 @@ use crate::tokens;
 use super::super::types::ResolvedTurn;
 use super::failure::compaction_error_kind;
 use super::microcompact_stale_tool_results;
-use super::prepare::compaction_summary_instruction_with_options;
+use super::prepare::compaction_summary_instruction_with_mission_state;
 use super::types::{
     COMPACTION_MAX_ATTEMPTS, CompactionAttempt, CompactionOutcome, CompactionRequest, RecordPolicy,
     event_reason, trigger_wire,
@@ -56,6 +56,22 @@ impl Runtime {
             ceiling_tokens,
         } = request;
         let reason = event_reason(trigger);
+        let compaction_step = self.current_step(session).filter(|step| *step > 0);
+        // Durable pre-compaction checkpoint (best effort): recovery/audit can
+        // see the typed mission state before the summary replaces the context.
+        if let Err(error) = self
+            .write_checkpoint(session, "compaction", compaction_step)
+            .await
+        {
+            tracing::warn!(
+                session = %session,
+                %error,
+                "failed to write pre-compaction checkpoint"
+            );
+        }
+        // Typed mission state comes from the durable ledger (including the
+        // checkpoint just written), never from summary prose.
+        let mission_state = self.compaction_mission_state(session).await;
         // Resolve the tree root and `keepID` before writing the durable
         // `"running"` compaction row, so pre-start store errors leave no
         // orphaned running row and are reported via `record_prestart_compaction_failure`.
@@ -83,7 +99,8 @@ impl Runtime {
             "status": "running",
             "reason": reason,
             "trigger": trigger,
-            "summary": ""
+            "summary": "",
+            "missionState": mission_state.clone()
         });
         if level != CompactionLevel::Standard {
             running["level"] = json!(level.as_str());
@@ -172,13 +189,14 @@ impl Runtime {
                 String::new()
             }
         };
-        let summary_instruction = compaction_summary_instruction_with_options(
+        let summary_instruction = compaction_summary_instruction_with_mission_state(
             keep_id.as_deref(),
             trigger_wire(trigger),
             keep_tokens,
             &box_index,
             note,
             level,
+            Some(&mission_state),
         );
         let (micro_keep_recent, micro_min_chars) = level.microcompact_params();
         let mut messages =
@@ -342,7 +360,8 @@ impl Runtime {
             "reason": reason,
             "trigger": trigger,
             "model": model_ref,
-            "summary": summary
+            "summary": summary,
+            "missionState": mission_state.clone()
         });
         if level != CompactionLevel::Standard {
             completed["level"] = json!(level.as_str());
@@ -473,6 +492,20 @@ impl Runtime {
             },
         )
         .await?;
+        // Durable post-compaction checkpoint (best effort) captures the state
+        // after the summary replaced context. Failure paths never reach here,
+        // so a failed compaction has exactly one pre checkpoint and one failed
+        // lifecycle event pair.
+        if let Err(error) = self
+            .write_checkpoint(session, "compaction", compaction_step)
+            .await
+        {
+            tracing::warn!(
+                session = %session,
+                %error,
+                "failed to write post-compaction checkpoint"
+            );
+        }
         Ok(())
     }
 }

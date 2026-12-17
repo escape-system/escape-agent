@@ -8,6 +8,7 @@ use super::super::SessionExecutionStepExtended;
 use super::super::budget;
 use super::super::request_envelope::{self, RequestEnvelopeSeed};
 use super::super::stats::TurnStats;
+use super::super::step_grants;
 use super::super::types::ResolvedTurn;
 use super::state::RunState;
 
@@ -68,6 +69,46 @@ impl Runtime {
                     },
                 )
                 .await?;
+            } else if let Some(context) = self.mission_extension_context(session).await? {
+                let mission_decision = budget::evaluate_mission_extension(
+                    &state.observations,
+                    turn_stats.tool_calls,
+                    context.recorded_mission_grants,
+                    state.cap,
+                    &state.policy,
+                    context.limits,
+                );
+                if let Some(granted) = mission_decision.grant.filter(|granted| *granted > 0) {
+                    state.cap = state.cap.saturating_add(granted);
+                    let published_cap = u32::try_from(state.cap).unwrap_or(u32::MAX);
+                    self.set_step_budget(session, published_cap);
+                    let grant_index = state
+                        .grants
+                        .len()
+                        .saturating_add(context.recorded_mission_grants)
+                        .saturating_add(1);
+                    tracing::info!(
+                        session = %session,
+                        mission = %context.mission_id,
+                        granted,
+                        cap = state.cap,
+                        reason = mission_decision.reason,
+                        "mission step budget extended"
+                    );
+                    self.emit(
+                        session,
+                        &turn.directory,
+                        budget::SessionExecutionMissionStepExtended {
+                            session_id: session.to_owned(),
+                            mission_id: context.mission_id,
+                            steps: granted,
+                            total_steps: state.cap,
+                            grant_index,
+                            reason: mission_decision.reason,
+                        },
+                    )
+                    .await?;
+                }
             }
         }
 
@@ -161,5 +202,31 @@ impl Runtime {
             messages,
             envelope,
         })
+    }
+
+    /// Loads the active mission's step-extension context when it still has at
+    /// least one non-terminal plan node. Returns `None` when no mission exists,
+    /// the plan is empty/finished, or the query fails closed.
+    async fn mission_extension_context(
+        &self,
+        session: &str,
+    ) -> Result<Option<budget::MissionExtensionContext>, RuntimeError> {
+        let Some(mission) = self.active_mission(session).await? else {
+            return Ok(None);
+        };
+        let nodes = self.list_plan_nodes(&mission.id).await?;
+        if !nodes
+            .iter()
+            .any(|node| budget::plan_node_is_open(&node.status))
+        {
+            return Ok(None);
+        }
+        let recorded_mission_grants =
+            step_grants::mission_grants_recorded(self, session, &mission.id).await?;
+        Ok(Some(budget::MissionExtensionContext {
+            mission_id: mission.id,
+            limits: budget::MissionBudgetLimits::from_budget(&mission.budget),
+            recorded_mission_grants,
+        }))
     }
 }

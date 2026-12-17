@@ -58,6 +58,14 @@ impl Runtime {
             );
         }
         let cap = replayed.cap;
+        if !replayed.mission_steps.is_empty() {
+            tracing::info!(
+                session = %session,
+                mission_grants = replayed.mission_steps.len(),
+                cap,
+                "inherited mission-budget step grants from the durable log"
+            );
+        }
         // Grants already committed to the log count against `max_extensions` and
         // the ceiling, so a resumed turn cannot grant a second time for an
         // extension the previous process already recorded.

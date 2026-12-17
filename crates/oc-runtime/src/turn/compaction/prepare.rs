@@ -39,6 +39,44 @@ pub(super) fn compaction_summary_instruction_with_note(
     )
 }
 
+/// Compaction request instruction with the typed mission state block attached.
+///
+/// The block comes from the durable mission ledger/checkpoint state (never from
+/// summary prose) and is rendered after the preservation guidance and box
+/// index so the summarizer keeps goal, constraints, plan DAG, capability
+/// profile, budget remaining, repo snapshots/unverified state, checkpoints,
+/// open waits/jobs/children and watermarks intact.
+pub(super) fn compaction_summary_instruction_with_mission_state(
+    keep_id: Option<&str>,
+    reason: &str,
+    keep_tokens: u64,
+    box_index: &str,
+    note: Option<&str>,
+    level: CompactionLevel,
+    mission_state: Option<&serde_json::Value>,
+) -> String {
+    let mut instruction = compaction_summary_instruction_with_options(
+        keep_id,
+        reason,
+        keep_tokens,
+        box_index,
+        note,
+        level,
+    );
+    if let Some(state) = mission_state
+        && let Ok(json) = serde_json::to_string(state)
+    {
+        let _ = write!(
+            instruction,
+            "\n\nDurable mission state (typed ledger snapshot; preserve goal, constraints, plan \
+             DAG, capability profile, budget remaining, repo snapshots/unverified state, \
+             checkpoints, open waits/jobs/children and inbox/outbox watermarks without \
+             inventing changes):\n<mission-state>\n{json}\n</mission-state>"
+        );
+    }
+    instruction
+}
+
 pub(super) fn compaction_summary_instruction_with_options(
     keep_id: Option<&str>,
     reason: &str,

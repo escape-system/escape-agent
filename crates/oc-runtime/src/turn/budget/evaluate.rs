@@ -1,5 +1,6 @@
 //! Policy evaluation: observed tool outcomes, decisions, and ceiling helpers.
 
+use super::mission::MissionBudgetLimits;
 use super::policy::BudgetPolicy;
 
 /// Outcome of a single observed tool call, reduced to what the policy needs.
@@ -72,6 +73,47 @@ pub(in crate::turn) fn evaluate_with_policy(
         return BudgetDecision::deny("no recent successful tool call");
     }
     BudgetDecision::grant_with("recent tool progress", policy.extension_steps)
+}
+
+/// Mission-aware evaluator used only after the base policy could not grant.
+///
+/// It keeps every progress rule of the base policy (no tool calls, thrash
+/// detection and recent success all fail closed) and bounds grants by the
+/// mission epoch's `maxAutoExtensions` count and optional `maxSteps` cap. The
+/// caller is responsible for confirming the mission has open plan nodes and
+/// that the cap clears the policy extension floor.
+pub(in crate::turn) fn evaluate_mission_extension(
+    observations: &[ToolObservation],
+    tool_calls: usize,
+    mission_grants: usize,
+    cap: usize,
+    policy: &BudgetPolicy,
+    limits: MissionBudgetLimits,
+) -> BudgetDecision {
+    if mission_grants >= limits.max_auto_extensions {
+        return BudgetDecision::deny("mission extension limit reached");
+    }
+    if limits.max_steps.is_some_and(|max_steps| cap >= max_steps) {
+        return BudgetDecision::deny("mission step cap reached");
+    }
+    if tool_calls == 0 {
+        return BudgetDecision::deny("no tool calls in this turn");
+    }
+    if is_thrashing(observations, policy) {
+        return BudgetDecision::deny("repeated identical tool failure");
+    }
+    if !has_recent_success(observations, policy) {
+        return BudgetDecision::deny("no recent successful tool call");
+    }
+    let grant = limits
+        .max_steps
+        .map_or(policy.extension_steps, |max_steps| {
+            policy.extension_steps.min(max_steps.saturating_sub(cap))
+        });
+    if grant == 0 {
+        return BudgetDecision::deny("mission step cap reached");
+    }
+    BudgetDecision::grant_with("mission plan progress", grant)
 }
 
 fn is_thrashing(observations: &[ToolObservation], policy: &BudgetPolicy) -> bool {
