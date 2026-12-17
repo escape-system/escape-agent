@@ -70,10 +70,16 @@ impl Runtime {
     /// The waits keep running and settle on their real terminal state.
     pub fn request_background(&self, session_id: &str) -> Result<bool, RuntimeError> {
         let detached = self.detach_session_waits(session_id);
-        if detached {
+        let noop = detached.is_empty();
+        let detached_ids: Vec<String> = detached
+            .iter()
+            .map(|wait| wait.id.as_str().to_owned())
+            .collect();
+        self.spawn_wait_background_requested(session_id.to_owned(), detached_ids, noop);
+        if !noop {
             self.inner.roster_wake.notify_waiters();
         }
-        Ok(detached)
+        Ok(!noop)
     }
 
     pub(crate) fn is_actor_running(&self, session_id: &str) -> bool {

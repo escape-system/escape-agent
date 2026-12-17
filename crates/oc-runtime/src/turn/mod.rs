@@ -225,6 +225,7 @@ pub(crate) async fn run_execution(
     if !begin_execution(runtime, session, &directory, inbox_id, handle).await? {
         return Ok(());
     }
+    runtime.ensure_turn_mission(session, item).await;
     runtime.prime_progress_links(session).await;
     runtime.note_progress_from(session, None, "turn");
     runtime.mark_retry_attempt_executing(session);
@@ -340,6 +341,73 @@ async fn settle_harness_execution(
 }
 
 impl Runtime {
+    /// Creates/reuses the root session's active mission on turn start.
+    ///
+    /// Child turns do not open epochs on their own; they share the root
+    /// mission. The objective comes from the prompt payload text, falling back
+    /// to the session title.
+    pub(crate) async fn ensure_turn_mission(&self, session: &str, item: &Value) {
+        let root = self.session_root_id(session).await;
+        if root != session {
+            return;
+        }
+        let objective = item
+            .pointer("/payload/text")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Err(error) = self
+            .ensure_active_mission(session, objective.as_deref())
+            .await
+        {
+            tracing::warn!(session = %session, %error, "failed to ensure active mission at turn start");
+        }
+    }
+
+    /// Ensures a mission exists before a tool call (including policy checks and
+    /// mutation/verification ledger writes) for any session in the tree.
+    pub(crate) async fn ensure_tool_mission(&self, session: &str) {
+        if matches!(self.active_mission(session).await, Ok(Some(_))) {
+            return;
+        }
+        let root = self.session_root_id(session).await;
+        let title = self
+            .inner
+            .config
+            .store
+            .get_session(&root)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|session| {
+                session
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        if let Err(error) = self.ensure_active_mission(&root, title.as_deref()).await {
+            tracing::warn!(session = %session, %error, "failed to ensure active mission before tool call");
+        }
+    }
+
+    /// Derived per-repository unverified ledger state for the session tree.
+    /// Shared by mission HTTP responses and checkpoint state.
+    pub async fn mission_unverified_states(
+        &self,
+        session_id: &str,
+    ) -> Vec<crate::mission::MissionRepoState> {
+        self.derived_unverified_states(session_id)
+            .await
+            .into_iter()
+            .map(|state| crate::mission::MissionRepoState {
+                repo_root: state.repo_root,
+                snapshot_hash: state.snapshot_hash,
+                dirty_files: state.files,
+                unverified_files: state.unverified_files,
+                failed_verifications: state.failed_verifications,
+            })
+            .collect()
+    }
+
     /// Terminal repair after an error escaped the drain loop.
     ///
     /// The turn died before `settle` could run, so two things are missing: the

@@ -276,16 +276,20 @@ impl Runtime {
             settled: None,
             reason: None,
         };
-        let mut waits = self.inner.waits.lock().expect("wait manager");
-        let detach = waits.register(session_id, &directory, info.clone());
-        self.publish_ephemeral(
-            &directory,
-            &SessionWaitUpdated {
-                session_id: session_id.to_owned(),
-                wait: info,
-            },
-        );
-        drop(waits);
+        let detach = {
+            let mut waits = self.inner.waits.lock().expect("wait manager");
+            let detach = waits.register(session_id, &directory, info.clone());
+            self.publish_ephemeral(
+                &directory,
+                &SessionWaitUpdated {
+                    session_id: session_id.to_owned(),
+                    wait: info.clone(),
+                },
+            );
+            detach
+        };
+        self.record_wait_ledger(session_id, "wait.registered", &info)
+            .await;
         Ok(WaitHandle {
             runtime: self.clone(),
             session_id: session_id.to_owned(),
@@ -318,37 +322,52 @@ impl Runtime {
         reason: Option<&str>,
         only_foreground: bool,
     ) -> Option<WaitStatus> {
-        let mut waits = self.inner.waits.lock().expect("wait manager");
-        let now = now_millis();
-        let (directory, info, previous) =
-            waits.settle(session_id, wait_id, status, reason, now, only_foreground)?;
+        let (directory, info, previous) = {
+            let mut waits = self.inner.waits.lock().expect("wait manager");
+            let now = now_millis();
+            waits.settle(session_id, wait_id, status, reason, now, only_foreground)?
+        };
         self.publish_ephemeral(
             &directory,
             &SessionWaitUpdated {
                 session_id: session_id.to_owned(),
-                wait: info,
+                wait: info.clone(),
             },
         );
+        let ledger_kind = if status == WaitStatus::Detached {
+            Some("wait.detached")
+        } else if status.is_terminal() {
+            Some("wait.settled")
+        } else {
+            None
+        };
+        if let Some(kind) = ledger_kind {
+            self.spawn_wait_ledger(session_id.to_owned(), kind, info);
+        }
         Some(previous)
     }
 
-    /// Detach every backgroundable foreground wait for `session_id`. Returns
-    /// `true` iff at least one wait transitioned to `detached`.
-    pub(crate) fn detach_session_waits(&self, session_id: &str) -> bool {
-        let mut waits = self.inner.waits.lock().expect("wait manager");
-        let now = now_millis();
-        let Some((directory, detached)) = waits.detach_session(session_id, now) else {
-            return false;
+    /// Detach every backgroundable foreground wait for `session_id`, preserving
+    /// creation order. Returns the detached waits.
+    pub(crate) fn detach_session_waits(&self, session_id: &str) -> Vec<WaitInfo> {
+        let (directory, detached) = {
+            let mut waits = self.inner.waits.lock().expect("wait manager");
+            let now = now_millis();
+            let Some((directory, detached)) = waits.detach_session(session_id, now) else {
+                return Vec::new();
+            };
+            (directory, detached)
         };
-        for wait in detached {
+        for wait in &detached {
             self.publish_ephemeral(
                 &directory,
                 &SessionWaitUpdated {
                     session_id: session_id.to_owned(),
-                    wait,
+                    wait: wait.clone(),
                 },
             );
+            self.spawn_wait_ledger(session_id.to_owned(), "wait.detached", wait.clone());
         }
-        true
+        detached
     }
 }

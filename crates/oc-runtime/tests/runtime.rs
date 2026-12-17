@@ -19,6 +19,14 @@ mod key_pool;
 mod lane_subscriber;
 #[path = "runtime/materialized_delivery.rs"]
 mod materialized_delivery;
+#[path = "runtime/mission_lifecycle.rs"]
+mod mission_lifecycle;
+#[path = "runtime/mission_mirror.rs"]
+mod mission_mirror;
+#[path = "runtime/mission_plan.rs"]
+mod mission_plan;
+#[path = "runtime/mission_wait_ledger.rs"]
+mod mission_wait_ledger;
 #[path = "runtime/models_policy.rs"]
 mod models_policy;
 #[path = "runtime/observer.rs"]

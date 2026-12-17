@@ -6,6 +6,12 @@ mod agents;
 mod auth;
 #[path = "http/info.rs"]
 mod info;
+#[path = "http/mission_errors.rs"]
+mod mission_errors;
+#[path = "http/mission_routes.rs"]
+mod mission_routes;
+#[path = "http/mission_support.rs"]
+mod mission_support;
 #[path = "http/models.rs"]
 mod models;
 #[path = "http/pairing.rs"]

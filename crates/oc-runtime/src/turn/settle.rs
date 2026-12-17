@@ -135,6 +135,17 @@ impl Runtime {
             // a grant continues the loop instead of returning `StepLimited`.
             self.note_observer_execution(session, false).await;
         }
+        if first_outcome && should_check_goal {
+            let root = self.session_root_id(session).await;
+            if root == session {
+                if let Err(error) = self.write_checkpoint(session, "turn.settle", None).await {
+                    tracing::warn!(session = %session, %error, "failed to write turn.settle checkpoint");
+                }
+                if let Err(error) = self.sync_mission_from_goal(session).await {
+                    tracing::warn!(session = %session, %error, "failed to sync mission from goal status");
+                }
+            }
+        }
         if should_check_goal {
             self.spawn_post_settle_goal_check(session);
         }

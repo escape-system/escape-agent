@@ -47,6 +47,8 @@ pub(in crate::turn::tools) async fn run_tool(
         };
     }
 
+    runtime.ensure_tool_mission(turn.info.id.as_ref()).await;
+
     if crate::turn::session::is_root_restricted_tool_for(&call.name, turn.flags)
         && !turn.tool_names.iter().any(|name| name == &call.name)
     {
@@ -283,6 +285,7 @@ pub(in crate::turn::tools) async fn run_tool(
                 &mut tool_parts,
                 &mut tool_metadata,
                 &context.session_id,
+                Some(&call.id),
             )
             .await;
             record_tree_verification_for_tool(

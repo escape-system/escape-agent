@@ -1,15 +1,20 @@
-//! Durable checkpoint writer (`docs/34` §4.4.2 / §5.1.3).
+//! Durable checkpoint writer (`docs/34-mission-runtime.md` §4.4.2 / §5.1.3).
 //!
 //! A checkpoint is one durable `checkpoint.created` event; the store projects
 //! it into `mission_checkpoint` in the same SQLite transaction. Destructive
 //! observer repairs call [`Runtime::write_checkpoint`] and await the commit
 //! before touching the target; if the write fails the action is aborted.
+//!
+//! When the session's root has an active mission, `missionID` carries the real
+//! `mis_…` id and the row is projected under that mission. Without a mission
+//! (P0 paths and early startup) `missionID` stays `None` and the store keys the
+//! row by `sessionID` as the documented fallback.
 
 use std::sync::atomic::Ordering;
 
 use oc_types::CheckpointId;
 use oc_types::payload::CheckpointCreated;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 use super::{Runtime, RuntimeError};
 
@@ -25,15 +30,37 @@ pub struct CheckpointInfo {
 impl Runtime {
     /// Write a durable checkpoint for `session` and await its commit.
     ///
-    /// Minimal P0 state fields: `schemaVersion`, `trigger`, optional `step`,
-    /// `activeChildren` and `openJobs` (omitted when empty). `activeWaits` and
-    /// the richer mission fields land with the P1 ledger; optional fields are
-    /// omitted, never `null`. `missionID` is left `None` so the P0 store
-    /// projection keys the row by `sessionID` (documented fallback until P1
-    /// missions exist).
+    /// Optional state fields are omitted, never `null`. Resolution of the
+    /// active mission, the typed state and row read-back live here so the
+    /// observer repair ladder and turn settlement share one writer.
     pub async fn write_checkpoint(
         &self,
         session: &str,
+        trigger: &str,
+        step: Option<u32>,
+    ) -> Result<CheckpointInfo, RuntimeError> {
+        let mission_id = self.active_mission_id(session).await?;
+        self.write_checkpoint_inner(session, mission_id.as_deref(), trigger, step)
+            .await
+    }
+
+    /// Writes a checkpoint bound to an explicit mission id (used by mission
+    /// status transitions even after the mission became terminal).
+    pub(crate) async fn write_checkpoint_for_mission(
+        &self,
+        session: &str,
+        mission_id: &str,
+        trigger: &str,
+        step: Option<u32>,
+    ) -> Result<CheckpointInfo, RuntimeError> {
+        self.write_checkpoint_inner(session, Some(mission_id), trigger, step)
+            .await
+    }
+
+    async fn write_checkpoint_inner(
+        &self,
+        session: &str,
+        mission_id: Option<&str>,
         trigger: &str,
         step: Option<u32>,
     ) -> Result<CheckpointInfo, RuntimeError> {
@@ -43,7 +70,9 @@ impl Runtime {
             ));
         }
         let id = CheckpointId::new();
-        let state = self.checkpoint_state(session, trigger, step).await?;
+        let state = self
+            .mission_checkpoint_state(session, mission_id, trigger, step)
+            .await?;
         let directory = self
             .inner
             .config
@@ -63,7 +92,7 @@ impl Runtime {
             CheckpointCreated {
                 session_id: session.to_owned(),
                 checkpoint_id: id.clone(),
-                mission_id: None,
+                mission_id: mission_id.map(str::to_owned),
                 trigger: trigger.to_owned(),
                 step,
                 state,
@@ -77,7 +106,7 @@ impl Runtime {
             .inner
             .config
             .store
-            .checkpoints_for_session(session, 8)
+            .checkpoints_for_session(session, 16)
             .await?;
         let stored = rows
             .into_iter()
@@ -92,52 +121,6 @@ impl Runtime {
             id,
             created: stored.created,
         })
-    }
-
-    async fn checkpoint_state(
-        &self,
-        session: &str,
-        trigger: &str,
-        step: Option<u32>,
-    ) -> Result<Value, RuntimeError> {
-        let mut state = Map::new();
-        state.insert("schemaVersion".to_owned(), json!(1));
-        state.insert("trigger".to_owned(), json!(trigger));
-        if let Some(step) = step {
-            state.insert("step".to_owned(), json!(step));
-        }
-        let children = self.inner.config.store.children(session).await?;
-        let active_children: Vec<String> = children
-            .into_iter()
-            .filter(|child| {
-                matches!(child.status.as_str(), "busy" | "waiting_permission")
-                    || self.is_actor_running(&child.id)
-            })
-            .map(|child| child.id)
-            .collect();
-        if !active_children.is_empty() {
-            state.insert("activeChildren".to_owned(), json!(active_children));
-        }
-        if let Some(jobs) = self.jobs() {
-            let open_jobs: Vec<String> = jobs
-                .jobs(None, false)
-                .await
-                .into_iter()
-                .filter(|job| {
-                    job.owner_session.as_deref() == Some(session)
-                        || job.notify_session_id.as_deref() == Some(session)
-                        || job
-                            .subscribers
-                            .iter()
-                            .any(|subscriber| subscriber == session)
-                })
-                .map(|job| job.id)
-                .collect();
-            if !open_jobs.is_empty() {
-                state.insert("openJobs".to_owned(), json!(open_jobs));
-            }
-        }
-        Ok(Value::Object(state))
     }
 
     /// Fault-injection seam for checkpoint failures (tests/self-diagnostics).

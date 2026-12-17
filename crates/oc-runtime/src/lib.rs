@@ -77,6 +77,7 @@ mod goal_store;
 pub mod instructions;
 pub mod job;
 mod key_health;
+pub mod mission;
 mod observer;
 pub mod prompt;
 mod recover;

@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::runtime::Runtime;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn maybe_attach_post_edit_intelligence(
     runtime: &Runtime,
     directory: &str,
@@ -13,6 +14,7 @@ pub(super) async fn maybe_attach_post_edit_intelligence(
     parts: &mut Vec<ToolContent>,
     metadata: &mut Option<Map<String, Value>>,
     session_id: &str,
+    tool_call_id: Option<&str>,
 ) {
     let root = Path::new(directory);
     let changed = collect_mutated_code_files(root, tool_name, input, metadata.as_ref());
@@ -21,8 +23,25 @@ pub(super) async fn maybe_attach_post_edit_intelligence(
     }
     runtime.record_session_mutation(session_id, &changed).await;
     let groups = crate::turn::verify::group_changed_files(root, &changed);
-    crate::turn::verify::record_mutation_groups(runtime, session_id, directory, tool_name, &groups)
+    if let Some(call_id) = tool_call_id {
+        for group in &groups {
+            crate::mission::record_mutation_group(
+                runtime,
+                session_id,
+                directory,
+                tool_name,
+                Some(call_id),
+                &group.repo_root,
+                &group.files,
+            )
+            .await;
+        }
+    } else {
+        crate::turn::verify::record_mutation_groups(
+            runtime, session_id, directory, tool_name, &groups,
+        )
         .await;
+    }
 
     let hook = runtime.edit_diagnostics();
     let lsp_fut = async {

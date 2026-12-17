@@ -98,6 +98,11 @@ pub fn router(state: AppState) -> Router {
             post(data::session::background),
         )
         .route("/api/session/{sid}/waits", get(data::session::waits))
+        .route("/api/session/{sid}/mission", get(data::session::mission))
+        .route(
+            "/api/session/{sid}/mission/checkpoint",
+            post(data::session::mission_checkpoint),
+        )
         .route("/api/session/{sid}/prompt", post(data::session::prompt))
         .route(
             "/api/session/{sid}/synthetic",
