@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod capability;
 pub mod code_map;
 pub mod diff;
 pub mod edit;

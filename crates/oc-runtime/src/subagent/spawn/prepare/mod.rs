@@ -264,6 +264,23 @@ pub(super) async fn prepare_spawn_context(
     )
     .await?
     .unwrap_or_default();
+    let capabilities =
+        match crate::capability::parse_capabilities_input(runtime, caller, input).await {
+            Ok(caps) => caps,
+            Err(crate::capability::CapabilityInputError::Invalid(message)) => {
+                return Err(ToolError::new(format!("InvalidToolInput: {message}")));
+            }
+            Err(crate::capability::CapabilityInputError::Denied(denial)) => {
+                return Err(crate::subagent::rules::deny(
+                    runtime,
+                    caller,
+                    &directory,
+                    "PermissionDeniedError",
+                    *denial,
+                )
+                .await);
+            }
+        };
     let mut limits = settings.limits.clone();
     if !limits.enabled {
         return Err(spawn_error(&SpawnError::Disabled));
@@ -511,5 +528,6 @@ pub(super) async fn prepare_spawn_context(
         lane,
         group,
         allow_peers,
+        capabilities,
     })
 }

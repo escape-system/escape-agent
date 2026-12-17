@@ -126,6 +126,7 @@ pub(super) struct SpawnContext {
     pub(super) lane: Option<String>,
     pub(super) group: Option<String>,
     pub(super) allow_peers: Vec<String>,
+    pub(super) capabilities: Option<Vec<oc_types::CapabilityGrant>>,
 }
 
 impl SpawnContext {

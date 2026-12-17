@@ -69,6 +69,7 @@
 //! providers are merged between [`RuntimeConfig::tools`] and the runtime tool
 //! sets on every execution.
 
+pub mod capability;
 pub mod compaction;
 mod context_box;
 pub mod expectation;

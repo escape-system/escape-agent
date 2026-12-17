@@ -312,14 +312,30 @@ impl Runtime {
         let root_restricted = policy.root_restricted;
         turn.heavy_mode = turn.agent_id == "heavy"
             || (policy.is_primary_session && policy.flags.heavy.primary && !root_restricted);
+        let profile =
+            crate::capability::profile_for_session(self, session, Some(&turn.agent_id)).await;
         if !turn.tools_built || policy.flags != turn.flags || was_heavy != turn.heavy_mode {
             turn.flags = policy.flags;
-            let (registry, tools, tool_names) =
-                self.build_session_tools(&info, &turn.agent_id, &turn.session_rules, policy.flags);
+            let (registry, tools, tool_names) = self.build_session_tools_with_profile(
+                &info,
+                &turn.agent_id,
+                &turn.session_rules,
+                policy.flags,
+                Some(&profile),
+            );
             turn.registry = registry;
             turn.tools = tools;
             turn.tool_names = tool_names;
             turn.tools_built = true;
+        } else {
+            let (tools, tool_names) = self.render_session_tools(
+                &turn.registry,
+                &turn.agent_id,
+                &turn.session_rules,
+                Some(&profile),
+            );
+            turn.tools = tools;
+            turn.tool_names = tool_names;
         }
         if root_restricted {
             turn.tools.retain(|tool| {

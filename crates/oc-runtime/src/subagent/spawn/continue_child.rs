@@ -62,6 +62,23 @@ pub(super) async fn continue_child(
         .unwrap_or_else(|| oc_config::normalize_agent_id(&target_node.agent).to_owned());
 
     let directory = target_info.location.directory.clone();
+    let delegated_capabilities =
+        match crate::capability::parse_capabilities_input(runtime, caller, input).await {
+            Ok(caps) => caps,
+            Err(crate::capability::CapabilityInputError::Invalid(message)) => {
+                return Err(ToolError::new(format!("InvalidToolInput: {message}")));
+            }
+            Err(crate::capability::CapabilityInputError::Denied(denial)) => {
+                return Err(crate::subagent::rules::deny(
+                    runtime,
+                    caller,
+                    &directory,
+                    "PermissionDeniedError",
+                    *denial,
+                )
+                .await);
+            }
+        };
     let requested_role = optional_str(input, "role");
     let effective_is_organizer = crate::subagent::rules::is_organizer_agent(&effective_agent);
     let target_is_organizer = crate::subagent::rules::is_organizer_agent(&target_node.agent);
@@ -211,6 +228,12 @@ pub(super) async fn continue_child(
             )
             .await
             .map_err(|error| store_error(&error))?;
+    }
+
+    if let Some(grants) = &delegated_capabilities {
+        crate::capability::record_delegation(runtime, caller, target, grants)
+            .await
+            .map_err(ToolError::new)?;
     }
 
     let coordinator_ref = target_info

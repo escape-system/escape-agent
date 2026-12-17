@@ -18,7 +18,7 @@ use crate::runtime::{CancelToken, Runtime, RuntimeError};
 
 use super::permissions::{
     authorize_tool_call, denied_by_complex_side_effect, emit_policy_denied, policy_tool_error,
-    shell_guard_denial, tool_action,
+    tool_action,
 };
 use super::session::is_complex_root_restricted_tool;
 use super::tools::{
@@ -26,6 +26,7 @@ use super::tools::{
     redact_structured_error, strip_expectation, tool_content_with_limit,
 };
 use super::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
+use crate::capability;
 
 struct PreparedBridgeTool {
     turn: ResolvedTurn,
@@ -113,8 +114,14 @@ impl Runtime {
                 None,
             )
             .await?;
-        let (registry, _, _) =
-            self.build_session_tools(&info, &turn.agent_id, &turn.session_rules, policy.flags);
+        let profile = capability::profile_for_session(self, session_id, Some(&turn.agent_id)).await;
+        let (registry, _, _) = self.build_session_tools_with_profile(
+            &info,
+            &turn.agent_id,
+            &turn.session_rules,
+            policy.flags,
+            Some(&profile),
+        );
         Ok(registry
             .definitions()
             .into_iter()
@@ -126,6 +133,7 @@ impl Runtime {
                         tool_action(&def.name),
                         "*",
                     ) != ConfigEffect::Deny
+                    && capability::tool_visible_with_profile(&profile, &def.name)
             })
             .collect())
     }
@@ -256,8 +264,14 @@ impl Runtime {
             ))));
         }
 
-        let (registry, _, _) =
-            self.build_session_tools(&info, &turn.agent_id, &turn.session_rules, policy.flags);
+        let profile = capability::profile_for_session(self, session_id, Some(&turn.agent_id)).await;
+        let (registry, _, _) = self.build_session_tools_with_profile(
+            &info,
+            &turn.agent_id,
+            &turn.session_rules,
+            policy.flags,
+            Some(&profile),
+        );
         let Some(tool) = registry.get(tool_name).cloned() else {
             return Ok(Err(ToolError::new(format!(
                 "Tool `{tool_name}` is not registered in this runtime session."
@@ -272,21 +286,6 @@ impl Runtime {
             return Ok(Err(ToolError::new(err.message)));
         }
         let call_id = format!("mcp_{}", oc_types::MessageId::new().as_str());
-        if let Err(denial) =
-            oc_tools::sandbox::pre_tool_use_secret_guard_denial(tool_name, &input_map)
-        {
-            emit_policy_denied(
-                self,
-                session_id,
-                &turn.directory,
-                None,
-                Some(&call_id),
-                tool_name,
-                &denial,
-            )
-            .await;
-            return Ok(Err(policy_tool_error(&denial)));
-        }
         let sanitized_input = Value::Object(input_map.clone());
 
         let pending = PendingToolCall {
@@ -322,19 +321,6 @@ impl Runtime {
                     return Ok(Err(ToolError::new(err.message)));
                 }
             }
-        }
-        if let Some(denial) = shell_guard_denial(tool_name, &input_map) {
-            emit_policy_denied(
-                self,
-                session_id,
-                &turn.directory,
-                None,
-                Some(&call_id),
-                tool_name,
-                &denial,
-            )
-            .await;
-            return Ok(Err(policy_tool_error(&denial)));
         }
 
         Ok(Ok(PreparedBridgeTool {

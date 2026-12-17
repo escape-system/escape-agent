@@ -158,6 +158,17 @@ impl Runtime {
         session_rules: &[PermissionRule],
         flags: SessionFlags,
     ) -> (Arc<ToolRegistry>, Vec<ToolDef>, Vec<String>) {
+        self.build_session_tools_with_profile(info, agent_id, session_rules, flags, None)
+    }
+
+    pub(in crate::turn) fn build_session_tools_with_profile(
+        &self,
+        info: &SessionInfo,
+        agent_id: &str,
+        session_rules: &[PermissionRule],
+        flags: SessionFlags,
+        profile: Option<&crate::capability::EffectiveCapabilityProfile>,
+    ) -> (Arc<ToolRegistry>, Vec<ToolDef>, Vec<String>) {
         let mut merged = ToolRegistry::new();
         merged.extend(&self.inner.config.tools);
         for tool in self.provider_tools(info, agent_id) {
@@ -172,7 +183,18 @@ impl Runtime {
         merged.register(Arc::new(oc_tools::KeyHealthTool));
         merged.extend(&crate::job::JobTools::new(self.clone()).registry());
         let registry = Arc::new(merged);
+        let (tools, tool_names) =
+            self.render_session_tools(&registry, agent_id, session_rules, profile);
+        (registry, tools, tool_names)
+    }
 
+    pub(in crate::turn) fn render_session_tools(
+        &self,
+        registry: &ToolRegistry,
+        agent_id: &str,
+        session_rules: &[PermissionRule],
+        profile: Option<&crate::capability::EffectiveCapabilityProfile>,
+    ) -> (Vec<ToolDef>, Vec<String>) {
         let mut tools = Vec::new();
         let mut tool_names = Vec::new();
         for definition in registry.definitions() {
@@ -187,6 +209,11 @@ impl Runtime {
             {
                 continue;
             }
+            if let Some(profile) = profile
+                && !crate::capability::tool_visible_with_profile(profile, &definition.name)
+            {
+                continue;
+            }
             let mut schema = definition.parameters;
             expectation::inject(&mut schema);
             tool_names.push(definition.name.clone());
@@ -196,6 +223,6 @@ impl Runtime {
                 schema,
             ));
         }
-        (registry, tools, tool_names)
+        (tools, tool_names)
     }
 }

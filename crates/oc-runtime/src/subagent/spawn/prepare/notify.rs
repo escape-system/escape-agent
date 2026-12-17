@@ -167,6 +167,12 @@ pub(in crate::subagent::spawn) async fn create_and_notify_child(
         .await
         .map_err(|error| store_error(&error))?;
 
+    if let Some(grants) = &ctx_spawn.capabilities {
+        crate::capability::record_delegation(runtime, &ctx_spawn.caller, &child, grants)
+            .await
+            .map_err(ToolError::new)?;
+    }
+
     runtime
         .emit(
             &child,

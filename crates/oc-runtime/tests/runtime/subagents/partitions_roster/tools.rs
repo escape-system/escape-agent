@@ -29,6 +29,7 @@ async fn subagent_schemas_match_the_documented_keys() {
             "agent",
             "allow_peers",
             "background",
+            "capabilities",
             "description",
             "group",
             "key",

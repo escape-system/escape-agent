@@ -7,6 +7,12 @@
 mod actor_death;
 #[path = "runtime/actor_error_terminal.rs"]
 mod actor_error_terminal;
+#[path = "runtime/capability_delegation.rs"]
+mod capability_delegation;
+#[path = "runtime/capability_pdp.rs"]
+mod capability_pdp;
+#[path = "runtime/capability_profile.rs"]
+mod capability_profile;
 #[path = "runtime/context_boxes.rs"]
 mod context_boxes;
 #[path = "runtime/instruction_scope.rs"]

@@ -1,6 +1,9 @@
 //! ACP permission policy evaluation and auto-allow/deny decisions.
 
 use oc_antigravity::acp::PendingPermissionSnapshot;
+use oc_runtime::capability::acp::{
+    AcpPermissionInput, evaluate_acp_capability, parse_profile_block,
+};
 use oc_runtime::{HarnessTurnRequest, PermissionAsk, PermissionDecision};
 
 fn is_our_mcp_server(perm: &PendingPermissionSnapshot) -> bool {
@@ -85,6 +88,35 @@ fn is_coordinator_blocked_permission(perm: &PendingPermissionSnapshot) -> bool {
         || title.contains("write_to_file")
 }
 
+fn capability_profile_blocks(req: &HarnessTurnRequest, perm: &PendingPermissionSnapshot) -> bool {
+    let Some((profile, primary)) = parse_profile_block(req.system_append.as_deref()) else {
+        return false;
+    };
+    let input = AcpPermissionInput {
+        directory: &req.directory,
+        is_orchestration_mcp: is_our_mcp_server(perm),
+        mcp_tool_name: perm.mcp_tool_name.as_deref(),
+        kind: perm.kind.as_deref(),
+        title: perm.title.as_deref(),
+        command: perm.command.as_deref(),
+    };
+    let Some(denial) = evaluate_acp_capability(&profile, primary, &input) else {
+        return false;
+    };
+    tracing::info!(
+        session_id = %req.session_id,
+        agent_id = %req.agent_id,
+        tool = %denial.tool.as_deref().unwrap_or("acp"),
+        action = %denial.action,
+        resource = %denial.resource,
+        reason_code = %denial.reason_code,
+        alternative = %denial.alternative.description,
+        source = %denial.source,
+        "blocked ACP permission request by mission capability profile"
+    );
+    true
+}
+
 pub(super) async fn decide_acp_permission(
     req: &HarnessTurnRequest,
     perm: &PendingPermissionSnapshot,
@@ -101,6 +133,9 @@ pub(super) async fn decide_acp_permission(
         .map(|o| o.option_id.clone());
 
     let orchestration_mcp = is_orchestration_mcp_permission(perm);
+    if capability_profile_blocks(req, perm) {
+        return reject_opt;
+    }
     if complex_root_blocks_permission(req.restricts_root_tools, perm) {
         let tool = perm
             .mcp_tool_name
@@ -266,5 +301,49 @@ mod tests {
         assert!(is_orchestration_mcp_permission(&mcp_read));
         assert!(is_orchestration_mcp_permission(&mcp_shell));
         assert!(!is_orchestration_mcp_permission(&mcp_write));
+    }
+
+    #[test]
+    fn capability_profile_marker_blocks_network_and_mutation_in_acp_hook() {
+        let block = "[Mission Capability Profile]\nEffective mission capability profile (server-enforced by the capability PDP):\nJSON: {\"profile\":{\"version\":1,\"grants\":[{\"action\":\"fs.read\"}]},\"primary\":false}";
+        let (profile, primary) = parse_profile_block(Some(block)).expect("profile block parses");
+        assert!(!primary);
+        let write = AcpPermissionInput {
+            directory: "/repo",
+            is_orchestration_mcp: true,
+            mcp_tool_name: Some("write"),
+            kind: Some("other"),
+            title: Some("Call write"),
+            command: None,
+        };
+        let denial = evaluate_acp_capability(&profile, primary, &write).expect("write denied");
+        assert_eq!(denial.reason_code, "capability_not_in_profile");
+        assert_eq!(denial.source, "capability_profile");
+        assert_eq!(denial.action, "fs.write");
+        assert_eq!(denial.alternative.kind, "delegate");
+        assert_eq!(denial.alternative.agent.as_deref(), Some("organizer"));
+
+        let network = AcpPermissionInput {
+            directory: "/repo",
+            is_orchestration_mcp: false,
+            mcp_tool_name: None,
+            kind: Some("execute"),
+            title: Some("run_command"),
+            command: Some("curl https://example.invalid"),
+        };
+        let denial = evaluate_acp_capability(&profile, primary, &network).expect("curl denied");
+        assert_eq!(denial.reason_code, "capability_not_in_profile");
+        assert_eq!(denial.action, "network");
+
+        let read = AcpPermissionInput {
+            directory: "/repo",
+            is_orchestration_mcp: true,
+            mcp_tool_name: Some("read"),
+            kind: Some("other"),
+            title: Some("Call read"),
+            command: None,
+        };
+        assert!(evaluate_acp_capability(&profile, primary, &read).is_none());
+        assert!(parse_profile_block(None).is_none());
     }
 }

@@ -7,10 +7,7 @@ use oc_types::message::StructuredError;
 use serde_json::Value;
 
 use crate::runtime::{CancelToken, Runtime};
-use crate::turn::permissions::{
-    authorize_tool_call, denied_by_complex_side_effect, emit_policy_denied, policy_failure_outcome,
-    shell_guard_denial,
-};
+use crate::turn::permissions::{authorize_tool_call, emit_policy_denied, policy_failure_outcome};
 use crate::turn::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
 
 use super::super::StripStartContext;
@@ -49,46 +46,8 @@ pub(in crate::turn::tools) async fn run_tool(
 
     runtime.ensure_tool_mission(turn.info.id.as_ref()).await;
 
-    if crate::turn::session::is_root_restricted_tool_for(&call.name, turn.flags)
-        && !turn.tool_names.iter().any(|name| name == &call.name)
-    {
-        let denial = denied_by_complex_side_effect(
-            &call.name,
-            &call.input,
-            &turn.directory,
-            turn.flags.complex.level,
-        );
-        emit_policy_denied(
-            &runtime,
-            turn.info.id.as_ref(),
-            &turn.directory,
-            Some(message_id.as_ref()),
-            Some(&call.id),
-            &call.name,
-            &denial,
-        )
-        .await;
-        return policy_failure_outcome(call, "ComplexModePolicyError", &denial, false);
-    }
-
-    // Deterministic `pre_tool_use` secret-exfiltration policy gate (never
-    // delegated to model instructions).
-    if let Err(denial) =
-        oc_tools::sandbox::pre_tool_use_secret_guard_denial(&call.name, &call.input)
-    {
-        emit_policy_denied(
-            &runtime,
-            turn.info.id.as_ref(),
-            &turn.directory,
-            Some(message_id.as_ref()),
-            Some(&call.id),
-            &call.name,
-            &denial,
-        )
-        .await;
-        return policy_failure_outcome(call, "PolicyGuardError", &denial, false);
-    }
-
+    // Single PDP: sandbox protected artifact -> capability profile ->
+    // agent/builtin/session rules -> Complex side-effect -> shell guard -> Ask.
     if let Err(rejection) = authorize_tool_call(&runtime, &turn, &message_id, &call, &cancel).await
     {
         let crate::turn::types::AuthorizationFailure { failure, policy } = rejection;
@@ -111,20 +70,6 @@ pub(in crate::turn::tools) async fn run_tool(
                 return auth_outcome(AuthFailure::Denied(error), call);
             }
         }
-    }
-
-    if let Some(denial) = shell_guard_denial(&call.name, &call.input) {
-        emit_policy_denied(
-            &runtime,
-            turn.info.id.as_ref(),
-            &turn.directory,
-            Some(message_id.as_ref()),
-            Some(&call.id),
-            &call.name,
-            &denial,
-        )
-        .await;
-        return policy_failure_outcome(call, "PolicyGuardError", &denial, false);
     }
 
     let Some(tool) = turn.registry.get(&call.name).cloned() else {

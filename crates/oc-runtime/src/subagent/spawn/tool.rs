@@ -130,6 +130,25 @@ impl Tool for SubagentTool {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Organizer/coordinator/root only: explicit sibling-messaging grants for the child (`ses_...`, `agent:<id>`, or `*`); stored in child metadata `subagent.allowPeers`."
+                },
+                "capabilities": {
+                    "type": "array",
+                    "items": {
+                        "oneOf": [
+                            { "type": "string", "description": "Dotted capability action such as fs.write, process.exec, verify or network." },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "action": { "type": "string" },
+                                    "paths": { "type": "array", "items": { "type": "string" } },
+                                    "commands": { "type": "array", "items": { "type": "string" } }
+                                },
+                                "required": ["action"],
+                                "additionalProperties": false
+                            }
+                        ]
+                    },
+                    "description": "Optional mission capability grants delegated to this child (intersected with the mission profile; only actions the caller holds are allowed and recorded as mission.capability.delegated)."
                 }
             },
             "required": ["description", "prompt"],

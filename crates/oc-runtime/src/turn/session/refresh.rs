@@ -205,14 +205,30 @@ impl Runtime {
         } else {
             turn.base_max_steps
         };
+        let profile =
+            crate::capability::profile_for_session(self, session, Some(&turn.agent_id)).await;
         if !turn.tools_built || flags != turn.flags || was_heavy != turn.heavy_mode {
             turn.flags = flags;
-            let (registry, tools, tool_names) =
-                self.build_session_tools(info, &turn.agent_id, &turn.session_rules, flags);
+            let (registry, tools, tool_names) = self.build_session_tools_with_profile(
+                info,
+                &turn.agent_id,
+                &turn.session_rules,
+                flags,
+                Some(&profile),
+            );
             turn.registry = registry;
             turn.tools = tools;
             turn.tool_names = tool_names;
             turn.tools_built = true;
+        } else {
+            let (tools, tool_names) = self.render_session_tools(
+                &turn.registry,
+                &turn.agent_id,
+                &turn.session_rules,
+                Some(&profile),
+            );
+            turn.tools = tools;
+            turn.tool_names = tool_names;
         }
         if root_restricted {
             turn.tools
@@ -239,6 +255,9 @@ impl Runtime {
             })
         {
             turn.system.push(mode_block);
+        }
+        if let Some(block) = crate::capability::acp::profile_prompt_block(&profile) {
+            turn.system.push(block);
         }
         if let Some(coord_block) = team_role_instructions(policy.node.as_ref(), info, flags) {
             turn.system.push(coord_block);
