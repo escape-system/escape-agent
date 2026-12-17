@@ -217,6 +217,11 @@ pub async fn enqueue(
             "command job requires non-empty `command`",
         )));
     }
+    if kind == JobKind::Deploy {
+        return Err(ErrorResponse::from(ApiError::bad_request(
+            "use POST /api/job/deploy for deploy jobs",
+        )));
+    }
     let lane = body
         .lane
         .filter(|l| !l.trim().is_empty())
@@ -437,7 +442,7 @@ pub async fn cancel(
     Ok(no_content())
 }
 
-fn job_error(error: JobError) -> ApiError {
+pub(crate) fn job_error(error: JobError) -> ApiError {
     match error {
         JobError::UnknownJob(id) => {
             ApiError::not_found("JobNotFoundError", format!("Job not found: {id}"))

@@ -9,6 +9,7 @@ use crate::types::{Job, JobKind, JobState, NewJob};
 struct RepeatCommand {
     lane: String,
     job: NewJob,
+    metadata: Option<serde_json::Value>,
     run_at_ms: i64,
     run_count: u32,
 }
@@ -99,7 +100,7 @@ impl super::Inner {
                 batch.changed_events.push(snap.clone());
                 batch.prompt_fires.push((snap, next_runs, due_ms));
             }
-            JobKind::Command => {
+            JobKind::Command | JobKind::Deploy => {
                 if let Ok(start) =
                     self.queue_runnable_job(state, id.to_owned(), &lane, priority, seq)
                 {
@@ -110,7 +111,7 @@ impl super::Inner {
                         batch.repeat_commands.push(RepeatCommand {
                             lane: lane.clone(),
                             job: NewJob {
-                                kind: JobKind::Command,
+                                kind,
                                 command: src.command.clone(),
                                 cwd: src.cwd.clone(),
                                 priority,
@@ -125,6 +126,7 @@ impl super::Inner {
                                 hold: false,
                                 schedule: Some(spec),
                             },
+                            metadata: src.metadata.clone(),
                             run_at_ms: next_ms,
                             run_count: next_runs,
                         });
@@ -205,7 +207,7 @@ impl super::JobService {
                     None,
                     None,
                     now,
-                    None,
+                    repeat.metadata,
                 ) {
                     let snap = if let Some(entry) = state.jobs.get_mut(&scheduled.id) {
                         entry.job.run_count = repeat.run_count;

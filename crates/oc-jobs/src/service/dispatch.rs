@@ -55,12 +55,29 @@ impl super::Inner {
                 };
                 self.events.changed(&job);
                 let runner = self.runner.clone();
+                let deploy_runner = self.deploy_runner();
+                let cancel = self.tokens.get(&job.id).unwrap_or_default();
                 let job_for_run = Arc::new(job);
                 let job_id = job_for_run.id.clone();
                 let finish_lane = lane_name.clone();
                 let this = self.clone();
                 tokio::spawn(async move {
-                    let run = async { runner.run(&job_for_run).await };
+                    let this = this;
+                    let run = async {
+                        match job_for_run.kind {
+                            JobKind::Deploy => match deploy_runner {
+                                Some(deploy) => deploy.run_cancellable(&job_for_run, cancel).await,
+                                None => RunnerResult::failure(
+                                    -1,
+                                    format!(
+                                        "deploy runner is not configured for job `{}`",
+                                        job_for_run.id
+                                    ),
+                                ),
+                            },
+                            _ => runner.run(&job_for_run).await,
+                        }
+                    };
                     let result = AssertUnwindSafe(run)
                         .catch_unwind()
                         .await
@@ -145,6 +162,9 @@ impl super::Inner {
             super::jobs::prune_terminal_excess(&mut state, super::jobs::IN_MEMORY_TERMINAL_CAP);
             snap
         };
+        if changed.kind == JobKind::Deploy {
+            let _ = self.events.persist_sync(&changed).await;
+        }
         self.events.changed(&changed);
         self.resolve_dependents(id, exit == 0).await;
     }
@@ -244,7 +264,7 @@ impl super::Inner {
             return;
         }
         match kind {
-            JobKind::Command => {
+            JobKind::Command | JobKind::Deploy => {
                 self.promote_ready_command(state, wid, lane, priority, seq, now, effects);
             }
             JobKind::Prompt => {

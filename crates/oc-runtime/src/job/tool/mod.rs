@@ -1,6 +1,6 @@
 //! Supervisor & agent `job` conveyor tool (`queue`, `schedule`, `status`,
 //! `list`, `wait`, `order`, `hold`, `release`, `merge`, `split`, `cancel`,
-//! `restart`, `notify`).
+//! `restart`, `notify`, `deploy`).
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use serde_json::Value;
 
 mod auth;
 mod control;
+mod deploy;
 mod helpers;
 mod notify;
 mod query;
@@ -47,7 +48,7 @@ impl Tool for JobTool {
     }
 
     fn description(&self) -> &'static str {
-        "Supervise and schedule the durable `job` conveyor belt (`queue`, `schedule`, `status`/`list`, `wait`, `order`, `hold`, `release`, `merge`, `split`, `cancel`, `restart`, `notify`). Supports delayed/interval/cron timers, `depends_on` pipelines, merging duplicate jobs, splitting coarse jobs, automatic LLM completion notifications, and safe self-restart with post-boot wakeup."
+        "Supervise and schedule the durable `job` conveyor belt (`queue`, `schedule`, `status`/`list`, `wait`, `order`, `hold`, `release`, `merge`, `split`, `cancel`, `restart`, `notify`, `deploy`). Supports delayed/interval/cron timers, `depends_on` pipelines, merging duplicate jobs, splitting coarse jobs, automatic LLM completion notifications, safe self-restart with post-boot wakeup, and staged safe deploy with health gate and rollback."
     }
 
     fn schema(&self) -> Value {
@@ -69,6 +70,7 @@ impl Tool for JobTool {
             "cancel" => self.cancel(ctx, &input).await,
             "restart" => self.restart(ctx, &input).await,
             "notify" => self.notify(ctx, &input).await,
+            "deploy" => self.deploy(ctx, &input).await,
             other => Err(ToolError::new(format!(
                 "Invalid arguments: unknown job action `{other}`"
             ))),

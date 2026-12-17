@@ -36,7 +36,7 @@ use crate::{
 use coalesce::CoalesceKey;
 
 pub use tokens::CancellationTokens;
-pub use traits::{BoxFuture, JobEvents, JobRunner, JobSource, RestartHook};
+pub use traits::{BoxFuture, DeployRunner, JobEvents, JobRunner, JobSource, RestartHook};
 pub use watch::JobWatch;
 
 /// Conveyor-belt job service and scheduler.
@@ -102,6 +102,7 @@ impl JobService {
             inner: Arc::new(Inner {
                 config,
                 runner,
+                deploy_runner: StdMutex::new(None),
                 events,
                 restart_hook: StdMutex::new(None),
                 clock,
@@ -173,6 +174,32 @@ impl JobService {
         self
     }
 
+    /// Registers the executor used for `JobKind::Deploy` jobs.
+    pub fn set_deploy_runner(&self, runner: Arc<dyn DeployRunner>) {
+        *self
+            .inner
+            .deploy_runner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(runner);
+    }
+
+    /// Builder form of [`Self::set_deploy_runner`].
+    #[must_use]
+    pub fn with_deploy_runner(self, runner: Arc<dyn DeployRunner>) -> Self {
+        self.set_deploy_runner(runner);
+        self
+    }
+
+    /// Whether a deploy executor is registered.
+    #[must_use]
+    pub fn has_deploy_runner(&self) -> bool {
+        self.inner
+            .deploy_runner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Configured manifest `targetDir` (raw string), for audit/deploy.
     #[must_use]
     pub fn target_dir(&self) -> Option<String> {
@@ -207,13 +234,24 @@ impl JobService {
         (heavy, cargo)
     }
 
-    /// Checks configured workspace budgets (disk/RAM plus heavy/cargo
+    /// Checks the configured workspace budgets (disk/RAM plus heavy/cargo
     /// concurrency caps) for a prospective job. Called automatically on enqueue
-    /// for command jobs in `cargo:*`/`heavy` lanes and exposed for deploy
-    /// route/runner preflight.
+    /// for deploy and heavy/cargo jobs and exposed for deploy route/runner
+    /// preflight.
     pub async fn preflight_budgets(&self, lane: &str, kind: JobKind) -> Result<(), JobError> {
         let budgets = self.budgets();
-        if !crate::budget::budgets_configured(&budgets) {
+        self.preflight_budgets_with(&budgets, lane, kind).await
+    }
+
+    /// Checks explicit `budgets` (for example the manifest budgets) with the
+    /// attached resource probe and active-heap/cargo job counts.
+    pub async fn preflight_budgets_with(
+        &self,
+        budgets: &WorkspaceBudgets,
+        lane: &str,
+        kind: JobKind,
+    ) -> Result<(), JobError> {
+        if !crate::budget::budgets_configured(budgets) {
             return Ok(());
         }
         let (active_heavy, active_cargo) = self.active_heavy_cargo_counts().await;
@@ -223,9 +261,9 @@ impl JobService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let path = crate::budget::probe_path(&budgets);
+        let path = crate::budget::probe_path(budgets);
         crate::budget::check_budgets(
-            &budgets,
+            budgets,
             probe.as_ref(),
             &path,
             lane,
@@ -246,6 +284,7 @@ pub(super) fn timeout_error(id: &str, timeout: Duration) -> JobError {
 pub(super) struct Inner {
     config: JobConfig,
     runner: Arc<dyn JobRunner>,
+    deploy_runner: StdMutex<Option<Arc<dyn DeployRunner>>>,
     events: Arc<dyn JobEvents>,
     restart_hook: StdMutex<Option<Arc<dyn RestartHook>>>,
     clock: Arc<dyn Clock>,
@@ -258,6 +297,13 @@ pub(super) struct Inner {
 }
 
 impl Inner {
+    pub(super) fn deploy_runner(&self) -> Option<Arc<dyn DeployRunner>> {
+        self.deploy_runner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub(super) fn restart_hook(&self) -> Option<Arc<dyn RestartHook>> {
         self.restart_hook
             .lock()

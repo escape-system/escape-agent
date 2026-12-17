@@ -76,12 +76,13 @@ async fn deploy_allowed_with_manifest_service_and_grant_then_denied_when_grant_r
         .mcp_bridge_call_tool(&harness.session, true, "job", json!({"action": "deploy"}))
         .await
         .expect("bridge infrastructure");
-    // D1 wires the policy gate; the deploy job action itself lands in D2, so
-    // the call must pass PDP and fail only at action dispatch without a policy
-    // denial.
-    let error = result.expect_err("job deploy action not implemented in D1");
+    // D2 implements the deploy action: the call passes PDP and fails only on
+    // missing required arguments without a policy denial.
+    let error = result.expect_err("job deploy action requires serviceID");
     assert!(
-        error.message.contains("unknown job action `deploy`"),
+        error
+            .message
+            .contains("missing required argument `serviceID`"),
         "{}",
         error.message
     );

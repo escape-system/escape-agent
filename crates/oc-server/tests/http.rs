@@ -4,6 +4,12 @@
 mod agents;
 #[path = "http/auth.rs"]
 mod auth;
+#[path = "http/deploy_404.rs"]
+mod deploy_404;
+#[path = "http/deploy_auth.rs"]
+mod deploy_auth;
+#[path = "http/deploy_routes.rs"]
+mod deploy_routes;
 #[path = "http/info.rs"]
 mod info;
 #[path = "http/mission_errors.rs"]

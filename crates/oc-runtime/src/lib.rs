@@ -100,8 +100,9 @@ pub use instructions::{
     InstructionDelta, InstructionSet, InstructionSource, SourceKind, hash_text, render,
 };
 pub use job::{
-    JobTools, LaneTools, ProcessJobRunner, ProcessLaneRunner, cleanup_stale_job_logs,
-    cleanup_stale_lane_logs,
+    DeployExecutor, DeployPlan, DeployPlanError, DeployRequest, JobTools, LaneTools,
+    ProcessJobRunner, ProcessLaneRunner, cleanup_stale_job_logs, cleanup_stale_lane_logs,
+    recover_deploy_runs, request_from_job, resolve_deploy_plan, session_for_job, validate_version,
 };
 pub use observer::{ObserverBinding, RepairChannel, RepairCommand};
 pub use prompt::{

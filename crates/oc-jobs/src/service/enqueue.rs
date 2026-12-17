@@ -184,7 +184,9 @@ impl super::JobService {
                 "prompt job requires a non-empty prompt".to_owned(),
             ));
         }
-        if new.kind == JobKind::Command && crate::budget::is_heavy_lane(&lane) {
+        if new.kind == JobKind::Deploy
+            || (new.kind == JobKind::Command && crate::budget::is_heavy_lane(&lane))
+        {
             self.preflight_budgets(&lane, new.kind).await?;
         }
 

@@ -29,6 +29,8 @@ pub enum JobKind {
     Prompt,
     /// Self-restart the server cleanly and resume `notify_session_id` after boot.
     Restart,
+    /// Safe deploy of a workspace manifest service with staging and rollback.
+    Deploy,
 }
 
 /// Optional timer / repeating / cron schedule attached to a job.

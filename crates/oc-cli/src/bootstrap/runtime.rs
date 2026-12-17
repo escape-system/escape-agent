@@ -183,6 +183,16 @@ pub(crate) async fn attach_extensions(
         .context("restore job service")?,
     );
     runner.bind(jobs.as_ref());
+    oc_runtime::job::deploy::ensure_deploy_executor(
+        &jobs,
+        Arc::clone(&services.store),
+        Arc::new(oc_server::BusSink::from_state(&state)),
+    );
+    if let Ok(manifest) = oc_config::load_workspace_manifest(directory)
+        && oc_jobs::budgets_configured(&manifest.budgets)
+    {
+        jobs.set_budgets(manifest.budgets);
+    }
     if let Ok(cleaned) = services.store.delete_terminal_jobs(None).await
         && cleaned > 0
     {

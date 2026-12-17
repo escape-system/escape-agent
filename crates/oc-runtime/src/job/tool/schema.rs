@@ -28,7 +28,7 @@ pub(super) fn job_schema() -> Value {
                 "type": "string",
                 "enum": [
                     "queue", "schedule", "status", "list", "wait", "order",
-                    "hold", "release", "merge", "split", "cancel", "restart", "notify"
+                    "hold", "release", "merge", "split", "cancel", "restart", "notify", "deploy"
                 ],
                 "description": "Conveyor operation to perform (`list` aliases `status`)."
             },
@@ -48,7 +48,15 @@ pub(super) fn job_schema() -> Value {
             "priority": { "type": "integer", "description": "Dispatch priority (higher runs first)." },
             "owner": { "type": "string", "description": "Owning session id (defaults to caller session)." },
             "notify": { "type": "boolean", "description": "Automatically notify the owning/requester session when the job finishes (defaults to true for `queue`/`schedule`)." },
-            "hold": { "type": "boolean", "description": "Place a newly created `queue` or `merge` job in `held` state until `release`." }
+            "hold": { "type": "boolean", "description": "Place a newly created `queue` or `merge` job in `held` state until `release`." },
+            "serviceID": { "type": "string", "description": "Workspace manifest service id for `deploy`." },
+            "repoID": { "type": "string", "description": "Repository id for `deploy` (must match the service repository)." },
+            "recipeID": { "type": "string", "description": "Staging/build verification recipe id for `deploy`." },
+            "artifactPath": { "type": "string", "description": "Artifact path relative to the repository root for `deploy`." },
+            "targetPath": { "type": "string", "description": "Live target path override inside service livePath/livePaths for `deploy`." },
+            "version": { "type": "string", "description": "Deploy version `[A-Za-z0-9._+-]{1,128}`." },
+            "dryRun": { "type": "boolean", "description": "Stage and verify without swapping the live target (`deploy`)." },
+            "sessionID": { "type": "string", "description": "Owning/notified session id for `deploy` (defaults to caller session)." }
         },
         "required": ["action"],
         "additionalProperties": false

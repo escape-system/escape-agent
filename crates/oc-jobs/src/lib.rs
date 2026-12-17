@@ -13,15 +13,15 @@ pub use oc_observer::{Clock, SystemClock};
 
 pub use budget::{
     GIB_BYTES, MIB_BYTES, ResourceAvailability, ResourceProbe, SystemResourceProbe,
-    active_target_dirs, budgets_configured, is_cargo_lane, is_heavy_lane, parse_df_available_bytes,
-    parse_mem_available_bytes, probe_path,
+    active_target_dirs, budgets_configured, check_budgets, is_cargo_lane, is_heavy_lane,
+    parse_df_available_bytes, parse_mem_available_bytes, probe_path,
 };
 pub use classifier::classify;
 pub use config::{DEFAULT_CONCURRENCY, DEFAULT_MAX_QUEUE, JobConfig, LaneConfig};
 pub use error::{JobError, LaneError, RestoreError};
 pub use service::{
-    BoxFuture, CancellationTokens, JobEvents, JobRunner, JobService, JobSource, JobWatch,
-    RestartHook,
+    BoxFuture, CancellationTokens, DeployRunner, JobEvents, JobRunner, JobService, JobSource,
+    JobWatch, RestartHook,
 };
 pub use types::{
     EnqueueResult, Job, JobId, JobKind, JobRecord, JobScheduleSpec, JobState, LaneRequest,

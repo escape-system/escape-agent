@@ -21,6 +21,21 @@ pub trait JobRunner: Send + Sync {
     fn run<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, RunnerResult>;
 }
 
+/// Executes one safe deploy job (`JobKind::Deploy`).
+pub trait DeployRunner: Send + Sync {
+    /// Runs the staged deploy and persists its phase transitions.
+    fn run<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, RunnerResult>;
+
+    /// Cancellable variant used by the dispatcher; defaults to [`Self::run`].
+    fn run_cancellable<'a>(
+        &'a self,
+        job: &'a Job,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'a, RunnerResult> {
+        self.run(job)
+    }
+}
+
 /// Receives conveyor lifecycle changes, prompt fires, and sync persistence flushes.
 pub trait JobEvents: Send + Sync {
     /// Called without the service lock whenever a job changes state or priority.

@@ -212,3 +212,113 @@ fn compat_lane_event_kind(state: &JobState) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use oc_jobs::{Job, JobEvents, JobKind, JobState};
+    use oc_store::{NewSession, Store};
+
+    use super::BusJobEvents;
+
+    fn job(id: &str, kind: JobKind) -> Job {
+        Job {
+            id: id.to_owned(),
+            kind,
+            lane: "deploy".to_owned(),
+            command: "deploy api".to_owned(),
+            cwd: std::path::PathBuf::from("/repo"),
+            priority: 0,
+            owner_session: Some("ses_cli_deploy".to_owned()),
+            notify_session_id: Some("ses_cli_deploy".to_owned()),
+            notify_on_finish: true,
+            prompt: None,
+            reason: None,
+            label: Some("deploy api".to_owned()),
+            state: JobState::Succeeded { exit: 0 },
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            merged_into: None,
+            merged_from: Vec::new(),
+            schedule: None,
+            run_count: 0,
+            queued_ms: 1,
+            started_ms: Some(1),
+            finished_ms: Some(2),
+            output_path: None,
+            tree_rev: None,
+            subscribers: Vec::new(),
+            metadata: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn deploy_terminal_delivers_inbox_and_skips_compat_lane_events() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let store = Arc::new(
+            Store::open(root.path().join("db.sqlite"))
+                .await
+                .expect("store"),
+        );
+        store
+            .create_session(NewSession {
+                id: "ses_cli_deploy".to_owned(),
+                parent_id: None,
+                project_id: "prj_cli".to_owned(),
+                directory: root.path().to_string_lossy().into_owned(),
+                title: Some("cli deploy".to_owned()),
+                agent: Some("engineer".to_owned()),
+                model: None,
+                metadata: None,
+                permissions: None,
+                time_created: oc_types::now_millis(),
+            })
+            .await
+            .expect("session");
+        let (bus, mut rx) = tokio::sync::broadcast::channel(64);
+        let events = BusJobEvents::new(
+            bus,
+            root.path().to_string_lossy().into_owned(),
+            Some(Arc::clone(&store)),
+        );
+        events.changed(&job("job_cli_deploy", JobKind::Deploy));
+        let mut kinds = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            kinds.push(event.kind.clone());
+        }
+        assert!(kinds.iter().any(|kind| kind == "job.finished"), "{kinds:?}");
+        assert!(
+            !kinds.iter().any(|kind| kind.starts_with("lane.")),
+            "deploy must not emit compat lane events: {kinds:?}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let inbox = store.list_inbox("ses_cli_deploy").await.expect("inbox");
+            if let Some(item) = inbox.first() {
+                let text = item["payload"]["text"].as_str().unwrap_or_default();
+                assert!(text.contains("<job-completed"), "{text}");
+                assert!(text.contains("job_cli_deploy"), "{text}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "deploy notification never arrived"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut command = job("job_cli_cmd", JobKind::Command);
+        command.notify_on_finish = false;
+        events.changed(&command);
+        let mut command_kinds = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            command_kinds.push(event.kind.clone());
+        }
+        assert!(
+            command_kinds.iter().any(|kind| kind == "lane.finished"),
+            "command compat event missing: {command_kinds:?}"
+        );
+        assert!(!command_kinds.iter().any(|kind| kind == "lane.held"));
+    }
+}

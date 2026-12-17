@@ -253,6 +253,7 @@ impl JobKindExt for JobKind {
             Self::Command => "command",
             Self::Prompt => "prompt",
             Self::Restart => "restart",
+            Self::Deploy => "deploy",
         }
     }
 }

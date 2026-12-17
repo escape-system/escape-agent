@@ -21,6 +21,7 @@ pub mod goal;
 pub mod inbox;
 pub mod integration;
 pub mod job;
+pub mod job_deploy;
 pub mod lists;
 pub mod location;
 pub mod log;

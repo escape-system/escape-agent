@@ -213,6 +213,7 @@ pub fn router(state: AppState) -> Router {
         .merge(data::lsp::routes())
         .merge(data::plugin::routes())
         .merge(data::job::routes())
+        .merge(data::job_deploy::routes())
         .merge(data::integration::routes())
         .merge(data::antigravity::routes())
         .merge(data::antigravity_acp::routes())

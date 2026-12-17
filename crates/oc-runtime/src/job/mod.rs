@@ -7,11 +7,16 @@ use std::time::Duration;
 use oc_tools::{ToolError, ToolRegistry};
 use serde_json::Value;
 
+pub mod deploy;
 pub mod output;
 mod runner;
 mod shell_tool;
 mod tool;
 
+pub use deploy::{
+    DeployExecutor, DeployPlan, DeployPlanError, DeployRequest, recover_deploy_runs,
+    request_from_job, resolve_deploy_plan, session_for_job, validate_version,
+};
 pub use runner::{
     ProcessJobRunner, ProcessLaneRunner, cleanup_stale_job_logs, cleanup_stale_lane_logs,
 };

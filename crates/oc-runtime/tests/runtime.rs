@@ -19,6 +19,16 @@ mod capability_pdp;
 mod capability_profile;
 #[path = "runtime/context_boxes.rs"]
 mod context_boxes;
+#[path = "runtime/deploy.rs"]
+mod deploy;
+#[path = "runtime/deploy_crash.rs"]
+mod deploy_crash;
+#[path = "runtime/deploy_faults.rs"]
+mod deploy_faults;
+#[path = "runtime/deploy_support.rs"]
+mod deploy_support;
+#[path = "runtime/deploy_tool.rs"]
+mod deploy_tool;
 #[path = "runtime/instruction_scope.rs"]
 mod instruction_scope;
 #[path = "runtime/job_conveyor.rs"]
