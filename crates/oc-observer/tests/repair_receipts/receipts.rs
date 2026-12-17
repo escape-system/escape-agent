@@ -8,8 +8,7 @@ use oc_observer::{
 
 use super::helpers::{
     AnsweringExecutor, FakeClock, MuteExecutor, RecordingNotifier, ScriptedModel, SlowExecutor,
-    cancel_repair, cfg, harness, harness_with, inspect_verdict, retry_repair, strip,
-    switch_model_unknown, tree,
+    cfg, harness, harness_with, inspect_verdict, retry_repair, strip, switch_model_unknown, tree,
 };
 
 // ---------------------------------------------------------------------------
@@ -68,9 +67,8 @@ async fn t2_a_mute_host_times_out_as_failure_not_success() {
         repair_ack_timeout_ms: 20,
         ..cfg()
     };
-    let h = harness_with(cfg, &cancel_repair(), Arc::new(MuteExecutor));
+    let h = harness_with(cfg, &switch_model_unknown(), Arc::new(MuteExecutor));
     h.clock.set(10_000);
-    h.engine.observe_start(strip("tc_1", 10));
 
     let run = h.engine.check_now("ses_root", tree(), None).await;
     assert!(
@@ -102,11 +100,10 @@ async fn t2_a_dropped_reply_sender_is_a_failure() {
     // surfaces as an executor error. Either way it must never be success.
     let h = harness(
         cfg(),
-        &cancel_repair(),
+        &switch_model_unknown(),
         AnsweringExecutor::failed("repair receipt channel closed before the runtime answered"),
     );
     h.clock.set(10_000);
-    h.engine.observe_start(strip("tc_1", 10));
 
     let run = h.engine.check_now("ses_root", tree(), None).await;
     assert!(
@@ -212,11 +209,16 @@ async fn t4_a_cancel_tool_that_cancelled_nothing_is_a_failure() {
     // The runtime cancels zero tool calls (no matching running tool) and used
     // to return success anyway; the honest answer is a refusal.
     let h = harness(
-        cfg(),
-        &cancel_repair(),
+        ObserverConfig {
+            hard_deadline_s: 20,
+            ..cfg()
+        },
+        r#"{"action":"repair","target":"tc_1",
+            "reason":"the shell is wedged",
+            "repair":{"kind":"cancel_tool","args":{}}}"#,
         AnsweringExecutor::refused("cancel_tool found no running tool call"),
     );
-    h.clock.set(10_000);
+    h.clock.set(20_000);
     h.engine.observe_start(strip("tc_1", 10));
 
     let run = h.engine.check_now("ses_root", tree(), None).await;
@@ -251,6 +253,8 @@ async fn a_refused_compaction_does_not_hold_the_compact_cooldown() {
         ObserverConfig {
             min_interval_ms: 0,
             compact_cooldown_ms: 600_000,
+            hard_no_progress_s: 5,
+            hard_deadline_s: 5,
             ..cfg()
         },
         clock.clone(),
@@ -259,6 +263,8 @@ async fn a_refused_compaction_does_not_hold_the_compact_cooldown() {
         notifier.clone(),
     );
 
+    // Seed a progress baseline at t=0 so the hard no-progress window can expire.
+    engine.note_progress("ses_root", None);
     clock.set(10_000);
     let first = engine.check_now("ses_root", tree(), None).await;
     assert!(

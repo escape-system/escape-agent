@@ -44,6 +44,19 @@ pub struct ObserverConfig {
     pub budget_window_ms: i64,
     /// Minimum gap between `observer.unavailable` notices per root.
     pub unavailable_notice_interval_ms: i64,
+    /// Hard no-progress window (seconds) required before a destructive repair
+    /// (`cancel_tool`, `restart_subagent`, `compact_context`) may be accepted.
+    ///
+    /// `0` derives `2 × intervene_s` for a tool strip (always strictly larger
+    /// than `intervene_s`); a positive value smaller than `intervene_s` still
+    /// falls back to `2 × intervene_s`. For a session target with no running
+    /// strip, `0` falls back to 120 s.
+    pub hard_no_progress_s: i64,
+    /// Optional absolute no-progress deadline (seconds) after which a
+    /// destructive repair no longer requires a prior non-destructive ladder
+    /// attempt. `0` disables this escape hatch: a recorded
+    /// `notify`/`steer`/`requeue`/`checkpoint` attempt is then always required.
+    pub hard_deadline_s: i64,
     /// How long a repair waits for the host's receipt before it is reported as
     /// unconfirmed. `0` waits forever (a host that implements
     /// [`crate::RepairExecutor`]'s contract always answers).
@@ -73,8 +86,49 @@ impl Default for ObserverConfig {
             compact_cooldown_ms: 600_000,
             budget_window_ms: 600_000,
             unavailable_notice_interval_ms: 300_000,
+            hard_no_progress_s: 0,
+            hard_deadline_s: 0,
             repair_ack_timeout_ms: 5_000,
         }
+    }
+}
+
+impl ObserverConfig {
+    /// Hard no-progress window in milliseconds for a target.
+    ///
+    /// For a tool strip with `intervene_s`, the window is strictly larger than
+    /// `intervene_s`: `0` derives `2 × intervene_s`; a positive configured
+    /// value wins only when it is larger than `intervene_s`. For a session
+    /// target with no running strip, `0` falls back to 120 s.
+    #[must_use]
+    pub fn hard_no_progress_ms(&self, intervene_s: Option<u32>) -> i64 {
+        let configured = self.hard_no_progress_s.max(0).saturating_mul(1_000);
+        match intervene_s {
+            Some(intervene_s) => {
+                let deadline_window_ms = i64::from(intervene_s).saturating_mul(1_000);
+                let derived = deadline_window_ms.saturating_mul(2);
+                let window = if configured > deadline_window_ms {
+                    configured
+                } else {
+                    derived
+                };
+                window.max(deadline_window_ms.saturating_add(1))
+            }
+            None => {
+                if configured > 0 {
+                    configured
+                } else {
+                    120_000
+                }
+            }
+        }
+    }
+
+    /// Hard deadline after which a destructive repair no longer requires a
+    /// recorded non-destructive ladder attempt, in milliseconds.
+    #[must_use]
+    pub fn hard_deadline_ms(&self) -> Option<i64> {
+        (self.hard_deadline_s > 0).then(|| self.hard_deadline_s.saturating_mul(1_000))
     }
 }
 

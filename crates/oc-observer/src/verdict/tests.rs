@@ -52,6 +52,52 @@ fn parses_valid_verdicts_and_fences() {
 }
 
 #[test]
+fn ladder_repair_kinds_parse_and_round_trip() {
+    for (name, kind) in [
+        ("notify", RepairKind::Notify),
+        ("steer", RepairKind::Steer),
+        ("requeue", RepairKind::Requeue),
+        ("checkpoint", RepairKind::Checkpoint),
+        ("retry_tool", RepairKind::RetryTool),
+        ("cancel_tool", RepairKind::CancelTool),
+        ("restart_subagent", RepairKind::RestartSubagent),
+        ("compact_context", RepairKind::CompactContext),
+    ] {
+        assert_eq!(kind.as_str(), name);
+        let wire = serde_json::to_value(kind).expect("kind serializes");
+        assert_eq!(wire, json!(name), "serde wire name for {name}");
+        let decoded: RepairKind = serde_json::from_value(wire).expect("kind deserializes");
+        assert_eq!(decoded, kind);
+
+        let verdict = parse_verdict(
+            &json!({
+                "action": "repair",
+                "target": "tc_1",
+                "reason": "escalate the repair ladder",
+                "repair": {"kind": name, "args": {}}
+            })
+            .to_string(),
+            &cfg(),
+        )
+        .expect("repair verdict parses");
+        assert_eq!(
+            verdict.repair.as_ref().and_then(|repair| repair.kind),
+            Some(kind)
+        );
+    }
+    assert!(RepairKind::Notify.is_ladder_non_destructive());
+    assert!(RepairKind::Steer.is_ladder_non_destructive());
+    assert!(RepairKind::Requeue.is_ladder_non_destructive());
+    assert!(RepairKind::Checkpoint.is_ladder_non_destructive());
+    assert!(RepairKind::RetryTool.is_ladder_non_destructive());
+    assert!(!RepairKind::Notify.is_destructive());
+    assert!(RepairKind::CancelTool.is_destructive());
+    assert!(RepairKind::RestartSubagent.is_destructive());
+    assert!(RepairKind::CompactContext.is_destructive());
+    assert!(!RepairKind::Repost.is_destructive());
+}
+
+#[test]
 fn rejects_invalid_verdicts() {
     assert!(matches!(
         parse_verdict(r#"{"action":"launch_missiles"}"#, &cfg()),

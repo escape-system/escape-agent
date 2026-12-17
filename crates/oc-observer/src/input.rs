@@ -112,7 +112,8 @@ pub struct ActiveStrip {
     pub intervene_s: u32,
     /// Running state (normally `running`).
     pub state: StripState,
-    /// True when `age_s >= intervene_s`.
+    /// True when elapsed time since `max(started, last_progress)` is at least
+    /// `intervene_s` (or the strip is waiting on a busy child).
     pub overdue: bool,
 }
 

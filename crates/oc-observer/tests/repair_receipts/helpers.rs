@@ -249,13 +249,6 @@ pub(super) fn switch_model_unknown() -> String {
         .to_owned()
 }
 
-pub(super) fn cancel_repair() -> String {
-    r#"{"action":"repair","target":"tc_1",
-        "reason":"the shell is wedged",
-        "repair":{"kind":"cancel_tool","args":{}}}"#
-        .to_owned()
-}
-
 pub(super) fn retry_repair() -> String {
     r#"{"action":"repair","target":"tc_1",
         "reason":"the failed test can be retried",

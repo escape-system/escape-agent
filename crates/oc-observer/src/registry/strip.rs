@@ -85,6 +85,14 @@ pub struct FlightStrip {
     /// to the wall-clock path when it is absent.
     #[serde(skip)]
     pub started_mono_ms: Option<i64>,
+    /// Last progress heartbeat on the process-monotonic clock.
+    ///
+    /// Reported by the host for stream deltas, tool output, job log writes,
+    /// progress updates and child activity. `None` means no progress has been
+    /// reported since the strip opened; the serde default keeps legacy
+    /// serialized strips (which predate the field) deserializable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_progress_ms: Option<i64>,
     /// Settle time on the process-monotonic clock.
     ///
     /// Used for the retention TTL and for settled elapsed time, so neither is
@@ -120,6 +128,7 @@ impl Default for FlightStrip {
             started_ms: 0,
             settled_ms: None,
             started_mono_ms: None,
+            last_progress_ms: None,
             settled_mono_ms: None,
             state: StripState::Running,
             outcome: None,
@@ -150,10 +159,26 @@ impl FlightStrip {
     }
 
     /// Monotonic deadline, when the strip carries a monotonic start stamp.
+    ///
+    /// Progress resets the deadline: the base is `max(started, last_progress)`.
     #[must_use]
     pub fn deadline_mono_ms(&self) -> Option<i64> {
-        self.started_mono_ms
-            .map(|started| started.saturating_add(self.intervene_ms()))
+        self.progress_base_mono_ms()
+            .map(|base| base.saturating_add(self.intervene_ms()))
+    }
+
+    /// Reference instant for deadline decisions: `max(started, last_progress)`.
+    ///
+    /// Returns `None` when the strip carries neither a monotonic start stamp
+    /// nor a progress stamp (an unstamped fixture).
+    #[must_use]
+    pub fn progress_base_mono_ms(&self) -> Option<i64> {
+        match (self.started_mono_ms, self.last_progress_ms) {
+            (Some(started), Some(progress)) => Some(started.max(progress)),
+            (Some(started), None) => Some(started),
+            (None, Some(progress)) => Some(progress),
+            (None, None) => None,
+        }
     }
 
     /// Elapsed milliseconds on the monotonic clock, clamped at zero.
@@ -164,6 +189,9 @@ impl FlightStrip {
     /// when the strip is settled, otherwise **zero** — an unstamped running
     /// strip yields no deadline evidence rather than comparing a wall origin
     /// against a monotonic now.
+    ///
+    /// This is the total age since start (published in observer input and
+    /// audit). Deadline decisions use [`Self::progress_elapsed_mono_ms`].
     #[must_use]
     pub fn elapsed_mono_ms(&self, now_mono_ms: i64) -> i64 {
         match (self.started_mono_ms, self.settled_mono_ms) {
@@ -175,24 +203,43 @@ impl FlightStrip {
         }
     }
 
+    /// Milliseconds since the last progress heartbeat (or start), clamped at
+    /// zero, on the monotonic clock.
+    ///
+    /// The base is `max(started_mono_ms, last_progress_ms)`. An unstamped
+    /// strip with no progress evidence yields zero, so it never looks overdue
+    /// or silent.
+    #[must_use]
+    pub fn progress_elapsed_mono_ms(&self, now_mono_ms: i64) -> i64 {
+        let Some(base) = self.progress_base_mono_ms() else {
+            return 0;
+        };
+        match self.settled_mono_ms {
+            Some(settled) => settled.saturating_sub(base).max(0),
+            None => now_mono_ms.saturating_sub(base).max(0),
+        }
+    }
+
     /// Milliseconds left before the intervention deadline, clamped at zero.
     ///
-    /// Derived from the monotonic elapsed time, so a wall-clock jump cannot
-    /// move it.
+    /// Derived from the monotonic progress-aware elapsed time, so a wall-clock
+    /// jump cannot move it and a progress heartbeat resets it.
     #[must_use]
     pub fn remaining_ms(&self, now_mono_ms: i64) -> i64 {
         self.intervene_ms()
-            .saturating_sub(self.elapsed_mono_ms(now_mono_ms))
+            .saturating_sub(self.progress_elapsed_mono_ms(now_mono_ms))
             .max(0)
     }
 
     /// True when the call is still running past its intervention deadline.
     ///
     /// `now_mono_ms` is a [`crate::clock::Clock::mono_ms`] value, never a wall clock.
+    /// The elapsed time is measured since `max(started, last_progress)`, so a
+    /// progressing call is not overdue.
     #[must_use]
     pub fn is_overdue(&self, now_mono_ms: i64) -> bool {
         self.state == StripState::Running
-            && self.elapsed_mono_ms(now_mono_ms) >= self.intervene_ms()
+            && self.progress_elapsed_mono_ms(now_mono_ms) >= self.intervene_ms()
     }
 
     /// Elapsed seconds, clamped at zero, on the monotonic clock.

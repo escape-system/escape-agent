@@ -69,17 +69,33 @@ impl ObserverAction {
     }
 }
 
-/// Repair command kinds (`docs/08` §4).
+/// Repair command kinds (`docs/08` §4, `docs/34` §4.4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RepairKind {
+    /// Ladder step 1: durable observer note to the target session/parent.
+    /// Non-destructive.
+    Notify,
+    /// Ladder step 2: inject guidance at the next step boundary.
+    /// Non-destructive.
+    Steer,
+    /// Ladder step 3: idempotently requeue a job/tool. Non-destructive;
+    /// non-idempotent tools refuse and fall back to `Notify`.
+    Requeue,
+    /// Ladder step 4: write a durable `checkpoint.created` and await commit.
+    /// Non-destructive.
+    Checkpoint,
     /// Re-run a failed tool call. Idempotent tools only.
+    ///
+    /// Legacy wire name (`retry_tool`) for the requeue ladder step; retained
+    /// for backward compatibility.
     RetryTool,
-    /// Cancel a hung tool. Never used on `subagent`.
+    /// Destructive ladder step: cancel a hung tool. Never used on `subagent`.
     CancelTool,
-    /// Cancel and respawn a child session with the same prompt.
+    /// Destructive ladder step: cancel and respawn a child session with the
+    /// same prompt.
     RestartSubagent,
-    /// Force compaction on the target.
+    /// Destructive ladder step: force compaction on the target.
     CompactContext,
     /// Switch the target to the escalation model.
     SwitchModel,
@@ -94,6 +110,10 @@ impl RepairKind {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Notify => "notify",
+            Self::Steer => "steer",
+            Self::Requeue => "requeue",
+            Self::Checkpoint => "checkpoint",
             Self::RetryTool => "retry_tool",
             Self::CancelTool => "cancel_tool",
             Self::RestartSubagent => "restart_subagent",
@@ -102,6 +122,29 @@ impl RepairKind {
             Self::Repost => "repost",
             Self::RequestBudgetExtension => "request_budget_extension",
         }
+    }
+
+    /// Whether this kind interrupts or destroys in-flight work.
+    ///
+    /// Destructive kinds are accepted only after the progress-aware hard
+    /// window and a prior non-destructive ladder attempt (or an expired hard
+    /// deadline), and never against a parent/coordinator with active children.
+    #[must_use]
+    pub fn is_destructive(self) -> bool {
+        matches!(
+            self,
+            Self::CancelTool | Self::RestartSubagent | Self::CompactContext
+        )
+    }
+
+    /// Whether this kind is a non-destructive ladder attempt that counts
+    /// toward the precondition for a destructive repair.
+    #[must_use]
+    pub fn is_ladder_non_destructive(self) -> bool {
+        matches!(
+            self,
+            Self::Notify | Self::Steer | Self::Requeue | Self::Checkpoint | Self::RetryTool
+        )
     }
 }
 
@@ -310,6 +353,10 @@ fn parse_repair(value: &Value) -> Result<Repair, VerdictError> {
     let kind_value = object.get("kind").ok_or(VerdictError::MissingRepairKind)?;
     let kind_name = kind_value.as_str().ok_or(VerdictError::MissingRepairKind)?;
     let kind = match kind_name {
+        "notify" => RepairKind::Notify,
+        "steer" => RepairKind::Steer,
+        "requeue" => RepairKind::Requeue,
+        "checkpoint" => RepairKind::Checkpoint,
         "retry_tool" => RepairKind::RetryTool,
         "cancel_tool" => RepairKind::CancelTool,
         "restart_subagent" => RepairKind::RestartSubagent,

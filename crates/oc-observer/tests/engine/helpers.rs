@@ -210,6 +210,17 @@ pub(super) fn retry_repair() -> String {
         .to_owned()
 }
 
+pub(super) fn repair_of(kind: &str, target: &str) -> String {
+    format!(
+        r#"{{"action":"repair","target":"{target}","reason":"ladder escalation",
+            "repair":{{"kind":"{kind}","args":{{}}}}}}"#
+    )
+}
+
+pub(super) fn notify_repair() -> String {
+    repair_of("notify", "tc_1")
+}
+
 #[derive(Default)]
 pub(super) struct FailingExecutor {
     pub(super) calls: AtomicUsize,
@@ -227,12 +238,6 @@ impl RepairExecutor for FailingExecutor {
             ))
         })
     }
-}
-
-pub(super) fn cancel_repair() -> String {
-    r#"{"action":"repair","target":"tc_1","reason":"hung shell",
-        "repair":{"kind":"cancel_tool","args":{}}}"#
-        .to_owned()
 }
 
 /// A `cancel_tool` repair aimed at an explicit target, for tests whose only

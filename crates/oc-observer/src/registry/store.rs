@@ -132,6 +132,57 @@ impl ExpectationRegistry {
         true
     }
 
+    /// Record a progress heartbeat on matching running strip(s).
+    ///
+    /// With `call_id`, only that tool call is updated (and only when it belongs
+    /// to `session_id`, unless `session_id` is empty). Without `call_id`, every
+    /// running strip of `session_id` is updated. A heartbeat never moves
+    /// `last_progress_ms` backwards. Returns the updated strips, cloned.
+    pub fn note_progress(
+        &self,
+        session_id: &str,
+        call_id: Option<&str>,
+        now_mono_ms: i64,
+    ) -> Vec<FlightStrip> {
+        let mut data = self.data.lock();
+        let mut updated = Vec::new();
+        for strip in data.strips.values_mut() {
+            if strip.state != StripState::Running {
+                continue;
+            }
+            let matches = match call_id {
+                Some(call) => {
+                    strip.tool_call_id == call
+                        && (session_id.is_empty() || strip.session_id == session_id)
+                }
+                None => !session_id.is_empty() && strip.session_id == session_id,
+            };
+            if matches {
+                let next = strip
+                    .last_progress_ms
+                    .map_or(now_mono_ms, |last| last.max(now_mono_ms));
+                strip.last_progress_ms = Some(next);
+                updated.push(strip.clone());
+            }
+        }
+        updated
+    }
+
+    /// Roots that own any retained strip of `session_id` (running or settled).
+    #[must_use]
+    pub fn roots_for_session(&self, session_id: &str) -> Vec<String> {
+        let data = self.data.lock();
+        let mut roots: Vec<String> = data
+            .strips
+            .values()
+            .filter(|strip| strip.session_id == session_id)
+            .map(|strip| strip.root_id.clone())
+            .collect();
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+
     /// Cancel every running strip of a session (root cancelled or interrupted).
     /// Returns the number of strips settled.
     pub fn cancel_session(&self, session_id: &str) -> usize {

@@ -344,6 +344,95 @@ mod tests {
     }
 
     #[test]
+    fn recent_progress_resets_the_overdue_window() {
+        let mut strip = strip("tc_1", "ses_root", "ses_root", 0, 10);
+        strip.last_progress_ms = Some(8_000);
+
+        assert!(!strip.is_overdue(9_999));
+        assert!(
+            !strip.is_overdue(17_999),
+            "10 s of progress silence is not overdue"
+        );
+        assert!(
+            strip.is_overdue(18_000),
+            "silence since progress reaches intervene_s"
+        );
+        assert_eq!(strip.progress_elapsed_mono_ms(17_999), 9_999);
+        assert_eq!(strip.remaining_ms(17_999), 1);
+        assert_eq!(
+            strip.elapsed_s(18_000),
+            18,
+            "age since start is still published"
+        );
+        assert_eq!(strip.deadline_mono_ms(), Some(18_000));
+    }
+
+    #[test]
+    fn a_silent_strip_becomes_overdue_at_intervene_s() {
+        let strip = strip("tc_1", "ses_root", "ses_root", 0, 10);
+        assert!(!strip.is_overdue(9_999));
+        assert!(
+            strip.is_overdue(10_000),
+            "no progress means start is the base"
+        );
+    }
+
+    #[test]
+    fn note_progress_updates_matching_running_strips_only() {
+        let clock = Arc::new(FakeClock::default());
+        clock.set(5_000);
+        let registry = ExpectationRegistry::new(clock);
+        registry.open(strip("tc_1", "ses_root", "ses_root", 0, 10));
+        registry.open(strip("tc_2", "ses_root", "ses_root", 0, 10));
+        registry.open(strip("tc_child", "ses_root", "ses_child", 0, 10));
+        registry.settle("tc_2", StripState::Ok, Some("ok"));
+
+        let updated = registry.note_progress("ses_root", Some("tc_1"), 5_000);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].tool_call_id, "tc_1");
+        assert_eq!(updated[0].last_progress_ms, Some(5_000));
+        assert_eq!(
+            registry
+                .strip("tc_2")
+                .and_then(|strip| strip.last_progress_ms),
+            None,
+            "settled strips are not touched"
+        );
+
+        let all = registry.note_progress("ses_root", None, 6_000);
+        assert_eq!(all.len(), 1, "only tc_1 is running on ses_root");
+        assert_eq!(all[0].last_progress_ms, Some(6_000));
+
+        let child = registry.note_progress("ses_child", Some("tc_child"), 7_000);
+        assert_eq!(child.len(), 1);
+        assert_eq!(child[0].last_progress_ms, Some(7_000));
+        assert_eq!(
+            registry.roots_for_session("ses_child"),
+            vec!["ses_root".to_owned()]
+        );
+    }
+
+    #[test]
+    fn legacy_serialized_strip_deserializes_without_last_progress() {
+        let mut legacy = strip("tc_1", "ses_root", "ses_root", 1_000, 10);
+        legacy.last_progress_ms = Some(4_000);
+        let mut value = serde_json::to_value(&legacy).expect("strip serializes");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("last_progress_ms");
+        let decoded: FlightStrip = serde_json::from_value(value).expect("legacy strip");
+        assert_eq!(decoded.last_progress_ms, None);
+        assert_eq!(decoded.tool_call_id, "tc_1");
+        assert_eq!(decoded.started_ms, 1_000);
+
+        let round_trip: FlightStrip =
+            serde_json::from_value(serde_json::to_value(&legacy).expect("serialize"))
+                .expect("round trip");
+        assert_eq!(round_trip.last_progress_ms, Some(4_000));
+    }
+
+    #[test]
     fn snapshot_at_keeps_overdue_and_most_urgent_strips() {
         let clock = Arc::new(FakeClock::default());
         clock.set(10_000);

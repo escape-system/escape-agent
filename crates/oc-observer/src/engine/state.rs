@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::config::ObserverConfig;
 use crate::goal::GoalStatus;
 use crate::input::RootContext;
+use crate::verdict::RepairKind;
 
 /// Mutable per-root observer history.
 #[derive(Debug, Default)]
@@ -28,6 +29,17 @@ pub(crate) struct RootState {
     pub(super) nudges: HashMap<String, Vec<i64>>,
     pub(super) inspects: Vec<i64>,
     pub(super) compacts: HashMap<String, i64>,
+    /// Latest host/tool progress instant per session id or tool-call id
+    /// (monotonic ms). Never updated by an observer model call itself, so a
+    /// busy observer loop cannot make a silent target look fresh.
+    pub(super) progress_ms: HashMap<String, i64>,
+    /// Non-destructive ladder attempts (`notify`/`steer`/`requeue`/
+    /// `checkpoint`/legacy `retry_tool`) applied per target key, monotonic ms.
+    /// Progress starts a new epoch and clears the relevant keys.
+    pub(super) ladder_attempts: HashMap<String, Vec<i64>>,
+    /// Destructive repairs reserved per `(target key, kind)`, monotonic ms,
+    /// used to suppress duplicate destructive repairs inside the budget window.
+    pub(super) destructive_attempts: HashMap<(String, RepairKind), Vec<i64>>,
     /// Overdue strips already evaluated, keyed by tool-call id, with the
     /// **monotonic** time ([`crate::clock::Clock::mono_ms`]) before which the
     /// same strip must not wake the observer again.
@@ -54,10 +66,22 @@ pub(super) fn prune_all(state: &mut RootState, now: i64, cfg: &ObserverConfig) {
         prune_vec(nudges, now, cfg.budget_window_ms);
     }
     prune_vec(&mut state.inspects, now, cfg.budget_window_ms);
+    for attempts in state.ladder_attempts.values_mut() {
+        prune_vec(attempts, now, cfg.budget_window_ms);
+    }
+    for attempts in state.destructive_attempts.values_mut() {
+        prune_vec(attempts, now, cfg.budget_window_ms);
+    }
     state
         .target_repairs
         .retain(|_, repairs| !repairs.is_empty());
     state.nudges.retain(|_, nudges| !nudges.is_empty());
+    state
+        .ladder_attempts
+        .retain(|_, attempts| !attempts.is_empty());
+    state
+        .destructive_attempts
+        .retain(|_, attempts| !attempts.is_empty());
     // Escalation is a budget state: it ends when the window rolls over.
     if state.escalated
         && u32::try_from(state.repairs.len()).unwrap_or(u32::MAX) < cfg.max_repairs_per_10min

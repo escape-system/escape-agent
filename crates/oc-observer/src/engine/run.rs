@@ -26,10 +26,16 @@ impl ObserverEngine {
     /// Register a tool-call strip.
     pub fn observe_start(&self, strip: crate::registry::FlightStrip) {
         let root_id = strip.root_id.clone();
+        let session_id = strip.session_id.clone();
+        let tool_call_id = strip.tool_call_id.clone();
         let now = self.clock.mono_ms();
         self.registry.open(strip);
         self.with_root(&root_id, |state| {
             state.last_activity_ms = Some(now);
+            state.progress_ms.insert(session_id, now);
+            state.progress_ms.insert(tool_call_id.clone(), now);
+            state.ladder_attempts.remove(&tool_call_id);
+            state.snoozed.remove(&tool_call_id);
         });
     }
 
@@ -47,6 +53,11 @@ impl ObserverEngine {
         let root_id = previous.root_id;
         self.with_root(&root_id, |root| {
             root.last_activity_ms = Some(now);
+            root.progress_ms.insert(previous.session_id.clone(), now);
+            root.progress_ms.insert(previous.tool_call_id.clone(), now);
+            root.ladder_attempts.remove(&previous.session_id);
+            root.ladder_attempts.remove(&previous.tool_call_id);
+            root.snoozed.remove(&previous.tool_call_id);
             if state.is_failure() {
                 root.pending_wake = true;
             }
@@ -61,6 +72,53 @@ impl ObserverEngine {
         });
     }
 
+    /// Report host progress for a session and optional tool call.
+    ///
+    /// This is the no-I/O, no-DB-write heartbeat the runtime calls for model
+    /// stream deltas, tool/job output, `report_tool_progress`, child activity
+    /// and step boundaries. It updates the matching running strip's
+    /// `last_progress_ms` (or every running strip of the session when
+    /// `call_id` is `None`), resets the root's global `last_activity_ms` (so
+    /// overdue/stall timers restart), clears overdue snoozes for updated
+    /// strips, and starts a new repair-ladder epoch for the affected targets.
+    ///
+    /// The instant comes from the engine's [`crate::clock::Clock::mono_ms`],
+    /// the same monotonic basis as strip deadlines.
+    pub fn note_progress(&self, session_id: &str, call_id: Option<&str>) {
+        let now = self.clock.mono_ms();
+        let updated = self.registry.note_progress(session_id, call_id, now);
+        let mut roots: Vec<String> = Vec::new();
+        for strip in &updated {
+            roots.push(strip.root_id.clone());
+            self.with_root(&strip.root_id, |state| {
+                state.snoozed.remove(&strip.tool_call_id);
+                state.ladder_attempts.remove(&strip.tool_call_id);
+                state.ladder_attempts.remove(&strip.session_id);
+                state.progress_ms.insert(strip.session_id.clone(), now);
+                state.progress_ms.insert(strip.tool_call_id.clone(), now);
+            });
+        }
+        roots.extend(self.registry.roots_for_session(session_id));
+        roots.sort();
+        roots.dedup();
+        if roots.is_empty() {
+            roots.push(session_id.to_owned());
+        }
+        for root_id in roots {
+            self.with_root(&root_id, |state| {
+                state.last_activity_ms = Some(now);
+                state.progress_ms.insert(session_id.to_owned(), now);
+                if let Some(call_id) = call_id {
+                    state.progress_ms.insert(call_id.to_owned(), now);
+                }
+                state.ladder_attempts.remove(session_id);
+                if let Some(call_id) = call_id {
+                    state.ladder_attempts.remove(call_id);
+                }
+            });
+        }
+    }
+
     /// Set the root model/step/agent header fed to the next model call.
     pub fn set_root_context(&self, root_id: &str, context: crate::input::RootContext) {
         self.with_root(root_id, |state| state.root_context = context);
@@ -70,22 +128,26 @@ impl ObserverEngine {
     pub fn note_host_event(&self, root_id: &str, flag: super::HostFlag) {
         use super::HostFlag;
         let now = self.clock.mono_ms();
-        self.with_root(root_id, |root| match flag {
-            HostFlag::StepEvent => root.last_activity_ms = Some(now),
-            HostFlag::ExecutionFailed | HostFlag::ExecutionInterrupted => {
-                root.pending_wake = true;
-                root.last_activity_ms = Some(now);
+        self.with_root(root_id, |root| {
+            match flag {
+                HostFlag::StepEvent => root.last_activity_ms = Some(now),
+                HostFlag::ExecutionFailed | HostFlag::ExecutionInterrupted => {
+                    root.pending_wake = true;
+                    root.last_activity_ms = Some(now);
+                }
+                HostFlag::ExecutionInterruptedByUser => {
+                    // Terminal for the observer: no wake, no re-raise.
+                    root.pending_wake = false;
+                    root.user_stopped = true;
+                    root.last_activity_ms = Some(now);
+                }
+                HostFlag::ExecutionStarted => {
+                    root.user_stopped = false;
+                    root.last_activity_ms = Some(now);
+                }
             }
-            HostFlag::ExecutionInterruptedByUser => {
-                // Terminal for the observer: no wake, no re-raise.
-                root.pending_wake = false;
-                root.user_stopped = true;
-                root.last_activity_ms = Some(now);
-            }
-            HostFlag::ExecutionStarted => {
-                root.user_stopped = false;
-                root.last_activity_ms = Some(now);
-            }
+            root.progress_ms.insert(root_id.to_owned(), now);
+            root.ladder_attempts.remove(root_id);
         });
     }
 

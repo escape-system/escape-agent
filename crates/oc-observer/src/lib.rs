@@ -10,7 +10,10 @@
 //! - The runtime calls [`ObserverEngine::observe_start`] when a tool call
 //!   begins and [`ObserverEngine::observe_settle`] when it finishes; execution
 //!   failures/interrupts and step events go through
-//!   [`ObserverEngine::note_host_event`].
+//!   [`ObserverEngine::note_host_event`]. Progress heartbeats (stream deltas,
+//!   tool/job output, child activity, step boundaries) go through
+//!   [`ObserverEngine::note_progress`], which resets overdue/stall timers and
+//!   starts a new repair-ladder epoch without any DB or network writes.
 //! - The actor calls [`ObserverEngine::tick`] on `observer.tick_ms`, and the
 //!   UI route calls [`ObserverEngine::check_now`]. A run is one model call,
 //!   coalesced to `min_interval_ms` / `max_calls_per_min`.

@@ -11,9 +11,10 @@ pub(super) fn is_user_stopped_row(row: &TreeRow) -> bool {
 
 /// True when `strip` is past its intervention deadline.
 ///
-/// Only `now.mono_ms` is consulted: the deadline is a monotonic duration, so a
-/// wall-clock jump cannot make a fresh call look overdue (forward jump) or an
-/// overdue call look fresh (backward jump).
+/// The deadline is measured from `max(started, last_progress)`, so a progress
+/// heartbeat resets it; only `now.mono_ms` is consulted: the deadline is a
+/// monotonic duration, so a wall-clock jump cannot make a fresh call look
+/// overdue (forward jump) or an overdue call look fresh (backward jump).
 pub(super) fn is_strip_overdue(strip: &FlightStrip, tree: &[TreeRow], now: EngineNow) -> bool {
     if !strip.is_overdue(now.mono_ms) {
         return false;

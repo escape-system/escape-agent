@@ -6,8 +6,8 @@ use oc_observer::{
 };
 
 use super::helpers::{
-    FailingExecutor, FakeClock, RecordingNotifier, ScriptedModel, cancel_repair, cancel_repair_of,
-    harness, nudge, retry_repair, strip, tree,
+    FailingExecutor, FakeClock, RecordingNotifier, ScriptedModel, harness, notify_repair, nudge,
+    repair_of, retry_repair, strip, tree,
 };
 
 // ---------------------------------------------------------------------------
@@ -153,9 +153,9 @@ async fn a_failed_repair_does_not_consume_the_budget() {
     };
     let clock = Arc::new(FakeClock::default());
     let model = Arc::new(ScriptedModel::new(vec![
-        Ok(cancel_repair()),
-        Ok(cancel_repair()),
-        Ok(cancel_repair()),
+        Ok(notify_repair()),
+        Ok(notify_repair()),
+        Ok(notify_repair()),
     ]));
     let executor = Arc::new(FailingExecutor::default());
     let notifier = Arc::new(RecordingNotifier::default());
@@ -248,7 +248,7 @@ async fn roster_strip_without_a_busy_child_still_becomes_overdue() {
     // call, which looked like a wake bug but was a fixture mismatch.
     let h = harness(
         ObserverConfig::default(),
-        vec![Ok(cancel_repair_of("tc_roster"))],
+        vec![Ok(repair_of("notify", "tc_roster"))],
     );
     let mut roster_strip = strip("tc_roster", 0, 302);
     roster_strip.tool = "roster".to_owned();
@@ -295,14 +295,25 @@ async fn cancel_tool_accepts_session_id_of_running_strip() {
         "repair": { "kind": "cancel_tool" }
     })
     .to_string();
-    let h = harness(ObserverConfig::default(), vec![Ok(verdict)]);
+    let h = harness(
+        ObserverConfig::default(),
+        vec![Ok(notify_repair()), Ok(verdict)],
+    );
     h.engine.observe_start(strip("tc_1", 0, 10));
+    // First a non-destructive ladder attempt, then a destructive repair after
+    // the hard no-progress window (2 x intervene_s = 20 s).
     h.clock.set(10_000);
-    let run = h.engine.tick("ses_root", tree(), None).await;
+    assert!(matches!(
+        h.engine.check_now("ses_root", tree(), None).await,
+        Some(ObserverRun::Repair { .. })
+    ));
+    h.clock.set(20_000);
+    let run = h.engine.check_now("ses_root", tree(), None).await;
     assert!(
         matches!(run, Some(ObserverRun::Repair { .. })),
         "got {run:?}"
     );
+    assert_eq!(h.executor.calls.lock().expect("executor").len(), 2);
 }
 
 #[tokio::test]
