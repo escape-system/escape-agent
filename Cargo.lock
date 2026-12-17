@@ -1473,6 +1473,7 @@ name = "oc-config"
 version = "0.6.0"
 dependencies = [
  "jsonc-parser",
+ "oc-types",
  "serde",
  "serde_json",
  "tempfile",

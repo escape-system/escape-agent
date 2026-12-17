@@ -7,6 +7,22 @@
 mod inbox_events;
 #[path = "store/inbox_steer.rs"]
 mod inbox_steer;
+#[path = "store/mission_audit_delivery.rs"]
+mod mission_audit_delivery;
+#[path = "store/mission_event_mirror.rs"]
+mod mission_event_mirror;
+#[path = "store/mission_ledger.rs"]
+mod mission_ledger;
+#[path = "store/mission_ledger_events.rs"]
+mod mission_ledger_events;
+#[path = "store/mission_ledger_migrations.rs"]
+mod mission_ledger_migrations;
+#[path = "store/mission_plan.rs"]
+mod mission_plan;
+#[path = "store/mission_support.rs"]
+mod mission_support;
+#[path = "store/mission_verification_projection.rs"]
+mod mission_verification_projection;
 #[path = "store/projections.rs"]
 mod projections;
 #[path = "store/session_lifecycle.rs"]

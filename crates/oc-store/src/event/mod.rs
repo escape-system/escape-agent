@@ -7,6 +7,7 @@
 
 mod project;
 mod project_inbox;
+mod project_mission;
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;

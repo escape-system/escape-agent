@@ -54,6 +54,7 @@ mod instructions;
 mod job;
 mod lane;
 mod message;
+mod mission;
 mod permissions;
 mod project;
 mod schedule;
@@ -80,6 +81,10 @@ pub use event::{NewEvent, StoredEvent};
 pub use form::NewForm;
 pub use inbox::{Delivery, InboxRow, NewInbox};
 pub use message::{MessagePage, MessageQuery, NewMessage};
+pub use mission::{
+    MissionDeliveryRow, MissionEventRow, MissionRow, MissionUpdate, NewMission, NewMissionEvent,
+    NewPlanNode, PlanNodeRow, PolicyDeniedRow,
+};
 pub use project::ProjectPatch;
 pub use schedule::{
     NewSchedule, ScheduleAction, ScheduleEnds, ScheduleOutcome, SchedulePatch, ScheduleWhen,

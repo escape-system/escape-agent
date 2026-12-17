@@ -79,7 +79,9 @@ mod compaction;
 mod lifecycle;
 mod message;
 mod meta;
+mod mission;
 mod mutation;
+mod plan;
 mod policy;
 mod request;
 mod step;
@@ -107,7 +109,12 @@ pub use meta::{
     SessionAgentSelected, SessionMetadataUpdated, SessionModelFallback, SessionModelSelected,
     SessionPermissions, SessionRetryScheduled, SessionSynthetic,
 };
+pub use mission::{
+    MissionBudgetUpdated, MissionCapabilityDelegated, MissionCapabilityUpdated,
+    MissionConstraintsUpdated, MissionCreated, MissionGoalUpdated, MissionStatusChanged,
+};
 pub use mutation::MutationRecorded;
+pub use plan::{PlanNodeStatusChanged, PlanNodeUpserted};
 pub use policy::PolicyDenied;
 pub use request::{
     RequestInjection, SequenceDigest, SessionRequestEnvelope, canonical_message, digest,
@@ -121,8 +128,12 @@ pub use trace::{
     SessionToolCalled, SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded,
     SessionToolInputStarted, SessionToolProgress, SessionToolSuccess,
 };
-pub use verification::{VerificationNudge, VerificationRecorded};
-pub use wait::SessionWaitUpdated;
+pub use verification::{
+    VerificationNudge, VerificationQueued, VerificationRecorded, VerificationStarted,
+};
+pub use wait::{
+    SessionWaitUpdated, WaitBackgroundRequested, WaitDetached, WaitRegistered, WaitSettled,
+};
 
 #[cfg(test)]
 mod tests {
@@ -294,8 +305,35 @@ mod tests {
         check!(PolicyDenied, "policy.denied", true);
         check!(VerificationRecorded, "verification.recorded", true);
         check!(VerificationNudge, "verification.nudge", true);
+        check!(VerificationQueued, "verification.queued", true);
+        check!(VerificationStarted, "verification.started", true);
         check!(CheckpointCreated, "checkpoint.created", true);
         check!(MutationRecorded, "mutation.recorded", true);
+        check!(WaitRegistered, "wait.registered", false);
+        check!(WaitDetached, "wait.detached", false);
+        check!(WaitSettled, "wait.settled", false);
+        check!(WaitBackgroundRequested, "wait.background_requested", false);
+        check!(MissionCreated, "mission.created", false);
+        check!(MissionStatusChanged, "mission.status.changed", false);
+        check!(MissionGoalUpdated, "mission.goal.updated", false);
+        check!(
+            MissionConstraintsUpdated,
+            "mission.constraints.updated",
+            false
+        );
+        check!(
+            MissionCapabilityUpdated,
+            "mission.capability.updated",
+            false
+        );
+        check!(
+            MissionCapabilityDelegated,
+            "mission.capability.delegated",
+            false
+        );
+        check!(MissionBudgetUpdated, "mission.budget.updated", false);
+        check!(PlanNodeUpserted, "plan.node.upserted", false);
+        check!(PlanNodeStatusChanged, "plan.node.status.changed", false);
     }
 
     #[test]

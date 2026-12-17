@@ -230,3 +230,86 @@ CREATE TABLE mutation_record (
 CREATE INDEX mutation_mission_repo_created ON mutation_record(mission_id, repo_root, created);
 CREATE INDEX mutation_repo_snapshot ON mutation_record(repo_root, snapshot_hash);
 ";
+
+/// Durable P1 mission/work ledger: missions, dense mission events, plan DAG
+/// nodes, policy-denial audit rows and idempotent delivery claims
+/// (`docs/34-mission-runtime.md` §5.1, §7.3).
+///
+/// Existing `0019_verification_ledger` tables (including `mission_checkpoint`,
+/// `mutation_record` and `verification_record.mission_id`) are reused as-is.
+pub(super) const MISSION_LEDGER: &str = r"
+CREATE TABLE mission (
+  id TEXT PRIMARY KEY,
+  root_session_id TEXT NOT NULL,
+  parent_mission_id TEXT,
+  status TEXT NOT NULL,
+  objective TEXT NOT NULL,
+  constraints_json TEXT NOT NULL,
+  capability_profile_json TEXT NOT NULL,
+  budget_json TEXT NOT NULL,
+  inbox_watermark TEXT,
+  outbox_watermark TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX mission_root_active ON mission(root_session_id) WHERE status = 'active';
+CREATE INDEX mission_parent ON mission(parent_mission_id);
+
+CREATE TABLE mission_event (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  session_id TEXT,
+  actor_session_id TEXT,
+  repo_root TEXT,
+  snapshot_hash TEXT,
+  data_json TEXT NOT NULL,
+  UNIQUE (mission_id, seq)
+);
+CREATE INDEX mission_event_mission_created ON mission_event(mission_id, created);
+CREATE INDEX mission_event_kind_created ON mission_event(kind, created);
+
+CREATE TABLE mission_plan_node (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL,
+  owner_session_id TEXT,
+  parent_id TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX mission_plan_mission_status ON mission_plan_node(mission_id, status);
+
+CREATE TABLE policy_denied (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT,
+  session_id TEXT NOT NULL,
+  actor_agent TEXT,
+  tool_call_id TEXT,
+  tool TEXT,
+  action TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  reason_code TEXT NOT NULL,
+  alternative_json TEXT,
+  source TEXT NOT NULL,
+  message TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX policy_denied_session_created ON policy_denied(session_id, created);
+CREATE INDEX policy_denied_mission_reason ON policy_denied(mission_id, reason_code);
+
+CREATE TABLE mission_delivery (
+  idempotency_key TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  session_id TEXT,
+  ref_id TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX mission_delivery_mission ON mission_delivery(mission_id, created);
+";

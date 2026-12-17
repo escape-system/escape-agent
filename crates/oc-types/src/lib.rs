@@ -10,6 +10,7 @@
 //! and `packages/schema/src/*` exactly; see `docs/17-interfaces.md`.
 
 pub mod agent;
+pub mod capability;
 pub mod config;
 pub mod error;
 pub mod event;
@@ -19,14 +20,17 @@ pub mod inbox;
 pub mod info;
 pub mod location;
 pub mod message;
+pub mod mission;
 pub mod payload;
 pub mod permission;
 pub mod policy;
+pub mod recipe;
 pub mod session;
 pub mod verification;
 pub mod wait;
 
 pub use agent::{AgentInfo, AgentMode, ProviderRequest};
+pub use capability::{CapabilityAction, CapabilityGrant, CapabilityProfile};
 pub use config::{ConfigDirectory, ConfigDocument, ConfigEntry, ConfigPatch};
 pub use error::ApiError;
 pub use event::{Durable, EventEnvelope};
@@ -49,12 +53,15 @@ pub use message::{
     SkillMessage, SnapshotInfo, StructuredError, SyntheticMessage, SystemMessage, TextPart,
     ToolContent, ToolPart, ToolState, ToolTime, UserMessage,
 };
+pub use mission::{MissionStatus, PlanNodeStatus};
 pub use payload::{
     CheckpointCreated, CompactionCommandArgs, CompactionLevel, CompactionTrigger, EventPayload,
-    InterruptReason, MutationRecorded, PolicyDenied, STEP_LIMIT_PREFIX, SessionAgentSelected,
-    SessionArchived, SessionCompactionDelta, SessionCompactionEnded, SessionCompactionFailed,
-    SessionCompactionStarted, SessionCompactionSuggested, SessionCreated, SessionDeleted,
-    SessionExecutionFailed, SessionExecutionInterrupted, SessionExecutionStarted,
+    InterruptReason, MissionBudgetUpdated, MissionCapabilityDelegated, MissionCapabilityUpdated,
+    MissionConstraintsUpdated, MissionCreated, MissionGoalUpdated, MissionStatusChanged,
+    MutationRecorded, PlanNodeStatusChanged, PlanNodeUpserted, PolicyDenied, STEP_LIMIT_PREFIX,
+    SessionAgentSelected, SessionArchived, SessionCompactionDelta, SessionCompactionEnded,
+    SessionCompactionFailed, SessionCompactionStarted, SessionCompactionSuggested, SessionCreated,
+    SessionDeleted, SessionExecutionFailed, SessionExecutionInterrupted, SessionExecutionStarted,
     SessionExecutionStepLimit, SessionExecutionSucceeded, SessionIdle, SessionInboxCancelled,
     SessionInboxDelivered, SessionInboxDeliveryChanged, SessionInboxEnqueued,
     SessionMetadataUpdated, SessionModelFallback, SessionModelSelected, SessionMoved,
@@ -64,8 +71,9 @@ pub use payload::{
     SessionStepStreamed, SessionSynthetic, SessionTextDelta, SessionTextEnded, SessionTextStarted,
     SessionToolCalled, SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded,
     SessionToolInputStarted, SessionToolProgress, SessionToolSuccess, SessionUnarchived,
-    SessionUsageUpdated, SessionViewed, SessionWaitUpdated, VerificationNudge,
-    VerificationRecorded, parse_step_limit, step_limit_reason,
+    SessionUsageUpdated, SessionViewed, SessionWaitUpdated, VerificationNudge, VerificationQueued,
+    VerificationRecorded, VerificationStarted, WaitBackgroundRequested, WaitDetached,
+    WaitRegistered, WaitSettled, parse_step_limit, step_limit_reason,
 };
 pub use payload::{RequestInjection, canonical_message, digest, digest_sequence};
 pub use permission::{
@@ -73,6 +81,7 @@ pub use permission::{
     PermissionSavedTime, PermissionSource, PermissionSourceKind,
 };
 pub use policy::{PolicyAlternative, PolicyDenial};
+pub use recipe::{DEFAULT_RECIPE_TIMEOUT_MS, RecipeScope, VerificationRecipe};
 pub use session::{
     CacheTokens, Cursor, ForkBoundary, ForkRef, LocationInfo, Metadata, ModelRef, Order,
     RetryAction, SessionInfo, SessionListQuery, SessionListResponse, SessionLocation,

@@ -13,7 +13,8 @@ use self::core::{
 };
 use self::extensions::{
     CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, GOAL_WAIT_STARTED,
-    GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, SESSION_IDLE_REASON, VERIFICATION_LEDGER,
+    GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MISSION_LEDGER, SESSION_IDLE_REASON,
+    VERIFICATION_LEDGER,
 };
 use self::wire::WIRE;
 
@@ -119,6 +120,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0019_verification_ledger",
         sql: VERIFICATION_LEDGER,
+        column_guard: None,
+    },
+    Migration {
+        id: "0020_mission_ledger",
+        sql: MISSION_LEDGER,
         column_guard: None,
     },
 ];
