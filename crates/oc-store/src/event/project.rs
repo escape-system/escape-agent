@@ -44,8 +44,188 @@ pub(super) fn project(
         "session.inbox.delivery.changed" => project_delivery_changed(transaction, data),
         "session.synthetic" => project_synthetic(transaction, event_id, data, seq, created),
         "session.message.content.updated" => project_content_updated(transaction, data, created),
+        "verification.recorded" => {
+            project_verification_recorded(transaction, event_id, data, created)
+        }
+        "verification.nudge" => project_verification_nudge(transaction, data, created),
+        "checkpoint.created" => project_checkpoint_created(transaction, data, created),
+        "mutation.recorded" => project_mutation_recorded(transaction, event_id, data, created),
         _ => Ok(()),
     }
+}
+
+fn project_verification_recorded(
+    transaction: &Transaction<'_>,
+    event_id: &str,
+    data: &Value,
+    created: i64,
+) -> Result<(), StoreError> {
+    let (
+        Some(session_id),
+        Some(id),
+        Some(repo_root),
+        Some(snapshot_hash),
+        Some(scope),
+        Some(command),
+        Some(source),
+        Some(status),
+    ) = (
+        field(data, "sessionID"),
+        field(data, "id"),
+        field(data, "repoRoot"),
+        field(data, "snapshotHash"),
+        field(data, "scope"),
+        field(data, "command"),
+        field(data, "source"),
+        field(data, "status"),
+    )
+    else {
+        return Ok(());
+    };
+    let paths_json = match data.get("paths") {
+        Some(Value::Null) | None => None,
+        Some(paths) => Some(db::encode_json(paths)?),
+    };
+    let exit_code = data.get("exitCode").and_then(Value::as_i64);
+    let duration_ms = data.get("durationMs").and_then(Value::as_i64);
+    transaction.execute(
+        "INSERT OR REPLACE INTO verification_record
+            (id, created, session_id, actor_agent, repo_root, snapshot_hash, scope, paths_json,
+             command, recipe_id, job_id, tool_call_id, source, status, exit_code, duration_ms,
+             failure_signature, event_id, mission_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+        params![
+            id,
+            created,
+            session_id,
+            field(data, "actorAgent"),
+            repo_root,
+            snapshot_hash,
+            scope,
+            paths_json,
+            command,
+            field(data, "recipeID"),
+            field(data, "jobID"),
+            field(data, "toolCallID"),
+            source,
+            status,
+            exit_code,
+            duration_ms,
+            field(data, "failureSignature"),
+            event_id,
+            field(data, "missionID"),
+        ],
+    )?;
+    Ok(())
+}
+
+fn project_verification_nudge(
+    transaction: &Transaction<'_>,
+    data: &Value,
+    created: i64,
+) -> Result<(), StoreError> {
+    let (Some(session_id), Some(repo_root), Some(snapshot_hash), Some(blocker_key)) = (
+        field(data, "sessionID"),
+        field(data, "repoRoot"),
+        field(data, "snapshotHash"),
+        field(data, "blockerKey"),
+    ) else {
+        return Ok(());
+    };
+    let count = data.get("count").and_then(Value::as_i64).unwrap_or(0);
+    transaction.execute(
+        "INSERT INTO verify_nudge
+            (session_id, repo_root, snapshot_hash, blocker_key, count, first_at, last_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+         ON CONFLICT(session_id, repo_root, snapshot_hash, blocker_key)
+         DO UPDATE SET count = excluded.count, last_at = excluded.last_at",
+        params![
+            session_id,
+            repo_root,
+            snapshot_hash,
+            blocker_key,
+            count,
+            created
+        ],
+    )?;
+    Ok(())
+}
+
+fn project_checkpoint_created(
+    transaction: &Transaction<'_>,
+    data: &Value,
+    created: i64,
+) -> Result<(), StoreError> {
+    let (Some(session_id), Some(checkpoint_id), Some(trigger), Some(state)) = (
+        field(data, "sessionID"),
+        field(data, "checkpointID"),
+        field(data, "trigger"),
+        data.get("state"),
+    ) else {
+        return Ok(());
+    };
+    let mission_id = field(data, "missionID").unwrap_or(session_id);
+    let step = data.get("step").and_then(Value::as_i64);
+    let state_json = db::encode_json(state)?;
+    transaction.execute(
+        "INSERT OR REPLACE INTO mission_checkpoint
+            (id, mission_id, session_id, trigger, step, state_json, created)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            checkpoint_id,
+            mission_id,
+            session_id,
+            trigger,
+            step,
+            state_json,
+            created
+        ],
+    )?;
+    Ok(())
+}
+
+fn project_mutation_recorded(
+    transaction: &Transaction<'_>,
+    event_id: &str,
+    data: &Value,
+    created: i64,
+) -> Result<(), StoreError> {
+    let (Some(session_id), Some(tool), Some(action), Some(repo_root), Some(snapshot_hash)) = (
+        field(data, "sessionID"),
+        field(data, "tool"),
+        field(data, "action"),
+        field(data, "repoRoot"),
+        field(data, "snapshotHash"),
+    ) else {
+        return Ok(());
+    };
+    let mission_id = field(data, "missionID").unwrap_or(session_id);
+    let actor_session_id = field(data, "actorSessionID").unwrap_or(session_id);
+    let tool_call_id = field(data, "toolCallID").unwrap_or("");
+    let files_json = match data.get("files") {
+        Some(files @ Value::Array(_)) => db::encode_json(files)?,
+        _ => "[]".to_owned(),
+    };
+    transaction.execute(
+        "INSERT OR REPLACE INTO mutation_record
+            (event_id, mission_id, session_id, actor_session_id, tool_call_id, tool, action,
+             repo_root, snapshot_hash, files_json, created)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            event_id,
+            mission_id,
+            session_id,
+            actor_session_id,
+            tool_call_id,
+            tool,
+            action,
+            repo_root,
+            snapshot_hash,
+            files_json,
+            created
+        ],
+    )?;
+    Ok(())
 }
 
 pub(super) fn session_of(data: &Value) -> Option<&str> {

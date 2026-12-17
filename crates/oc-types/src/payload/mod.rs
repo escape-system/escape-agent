@@ -74,14 +74,20 @@ pub fn parse_step_limit(reason: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+mod checkpoint;
 mod compaction;
 mod lifecycle;
 mod message;
 mod meta;
+mod mutation;
+mod policy;
 mod request;
 mod step;
 mod trace;
+mod verification;
+mod wait;
 
+pub use checkpoint::CheckpointCreated;
 pub use compaction::{
     CompactionCommandArgs, CompactionLevel, CompactionTrigger, SessionCompactionDelta,
     SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
@@ -101,6 +107,8 @@ pub use meta::{
     SessionAgentSelected, SessionMetadataUpdated, SessionModelFallback, SessionModelSelected,
     SessionPermissions, SessionRetryScheduled, SessionSynthetic,
 };
+pub use mutation::MutationRecorded;
+pub use policy::PolicyDenied;
 pub use request::{
     RequestInjection, SequenceDigest, SessionRequestEnvelope, canonical_message, digest,
     digest_sequence,
@@ -113,11 +121,13 @@ pub use trace::{
     SessionToolCalled, SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded,
     SessionToolInputStarted, SessionToolProgress, SessionToolSuccess,
 };
+pub use verification::{VerificationNudge, VerificationRecorded};
+pub use wait::SessionWaitUpdated;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::{MessageId, ProjectId, SessionId};
+    use crate::id::{CheckpointId, MessageId, ProjectId, SessionId, VerificationId, WaitId};
     use crate::message::ToolContent;
     use crate::session::SessionLocation;
 
@@ -268,6 +278,286 @@ mod tests {
         check!(SessionStatusUpdated, "session.status", false);
         check!(SessionIdle, "session.idle", false);
         check!(SessionUsageUpdated, "session.usage.updated", false);
+        check!(SessionWaitUpdated, "session.wait.updated", false);
+    }
+
+    #[test]
+    fn mission_runtime_payloads_report_exact_types_and_durability() {
+        macro_rules! check {
+            ($ty:ty, $wire:literal, $durable:literal) => {{
+                assert_eq!(<$ty as EventPayload>::TYPE, $wire);
+                assert_eq!(<$ty as EventPayload>::DURABLE, $durable);
+                assert_eq!(<$ty as EventPayload>::VERSION, 1);
+            }};
+        }
+        check!(SessionWaitUpdated, "session.wait.updated", false);
+        check!(PolicyDenied, "policy.denied", true);
+        check!(VerificationRecorded, "verification.recorded", true);
+        check!(VerificationNudge, "verification.nudge", true);
+        check!(CheckpointCreated, "checkpoint.created", true);
+        check!(MutationRecorded, "mutation.recorded", true);
+    }
+
+    #[test]
+    fn wait_updated_payload_matches_the_wire_shape() {
+        use crate::wait::{WaitInfo, WaitKind, WaitStatus};
+
+        let payload = SessionWaitUpdated {
+            session_id: "ses_1".to_owned(),
+            wait: WaitInfo {
+                id: WaitId::from_wire("wait_01H"),
+                session_id: "ses_1".to_owned(),
+                tool_call_id: "call_1".to_owned(),
+                kind: WaitKind::Shell,
+                target_id: "job_1".to_owned(),
+                can_background: true,
+                status: WaitStatus::Foreground,
+                created: 1_760_000_000_000,
+                detached: None,
+                settled: None,
+                reason: None,
+            },
+        };
+        let data = payload.data();
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "sessionID": "ses_1",
+                "wait": {
+                    "id": "wait_01H",
+                    "sessionID": "ses_1",
+                    "toolCallID": "call_1",
+                    "kind": "shell",
+                    "targetID": "job_1",
+                    "canBackground": true,
+                    "status": "foreground",
+                    "created": 1_760_000_000_000_i64
+                }
+            })
+        );
+        assert!(!data.to_string().contains("null"));
+        let parsed: SessionWaitUpdated = serde_json::from_value(data).unwrap();
+        assert_eq!(parsed, payload);
+    }
+
+    #[test]
+    fn policy_denied_payload_matches_the_wire_shape() {
+        use crate::policy::PolicyAlternative;
+
+        let payload = PolicyDenied {
+            session_id: "ses_1".to_owned(),
+            assistant_message_id: Some("msg_1".to_owned()),
+            tool_call_id: Some("call_1".to_owned()),
+            tool: "write".to_owned(),
+            action: "fs.write".to_owned(),
+            resource: "src/lib.rs".to_owned(),
+            reason_code: "complex_side_effect_denied".to_owned(),
+            alternative: PolicyAlternative::delegate("organizer", "Delegate the edit to a worker."),
+            message: "Direct edits are restricted at Complex Level 2+.".to_owned(),
+            source: "complex".to_owned(),
+            mission_id: None,
+        };
+        let data = payload.data();
+        assert_eq!(data["sessionID"], "ses_1");
+        assert_eq!(data["assistantMessageID"], "msg_1");
+        assert_eq!(data["toolCallID"], "call_1");
+        assert_eq!(data["tool"], "write");
+        assert_eq!(data["action"], "fs.write");
+        assert_eq!(data["resource"], "src/lib.rs");
+        assert_eq!(data["reasonCode"], "complex_side_effect_denied");
+        assert_eq!(
+            data["alternative"],
+            serde_json::json!({
+                "kind": "delegate",
+                "description": "Delegate the edit to a worker.",
+                "agent": "organizer"
+            })
+        );
+        assert_eq!(data["source"], "complex");
+        assert!(data.get("missionID").is_none());
+        assert!(!data.to_string().contains("null"));
+        let parsed: PolicyDenied = serde_json::from_value(data).unwrap();
+        assert_eq!(parsed, payload);
+
+        let minimal = PolicyDenied {
+            assistant_message_id: None,
+            tool_call_id: None,
+            mission_id: Some("mis_1".to_owned()),
+            ..payload
+        };
+        let data = minimal.data();
+        assert!(data.get("assistantMessageID").is_none());
+        assert!(data.get("toolCallID").is_none());
+        assert_eq!(data["missionID"], "mis_1");
+        assert!(!data.to_string().contains("null"));
+    }
+
+    #[test]
+    fn verification_payloads_match_the_wire_shape() {
+        use crate::verification::{VerifyScope, VerifyStatus};
+
+        let payload = VerificationRecorded {
+            session_id: "ses_1".to_owned(),
+            id: VerificationId::from_wire("ver_01H"),
+            repo_root: "/work/repo".to_owned(),
+            snapshot_hash: "sha256:abc".to_owned(),
+            scope: VerifyScope::Subtree,
+            paths: Some(vec!["src".to_owned()]),
+            command: "cargo test -p demo".to_owned(),
+            recipe_id: Some("verify-unit".to_owned()),
+            job_id: Some("job_1".to_owned()),
+            tool_call_id: Some("call_1".to_owned()),
+            source: "job".to_owned(),
+            status: VerifyStatus::Passed,
+            exit_code: Some(0),
+            duration_ms: Some(1250),
+            failure_signature: None,
+        };
+        let data = payload.data();
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "sessionID": "ses_1",
+                "id": "ver_01H",
+                "repoRoot": "/work/repo",
+                "snapshotHash": "sha256:abc",
+                "scope": "subtree",
+                "paths": ["src"],
+                "command": "cargo test -p demo",
+                "recipeID": "verify-unit",
+                "jobID": "job_1",
+                "toolCallID": "call_1",
+                "source": "job",
+                "status": "passed",
+                "exitCode": 0,
+                "durationMs": 1250
+            })
+        );
+        assert!(!data.to_string().contains("null"));
+        let parsed: VerificationRecorded = serde_json::from_value(data).unwrap();
+        assert_eq!(parsed, payload);
+
+        let failed = VerificationRecorded {
+            paths: None,
+            recipe_id: None,
+            job_id: None,
+            tool_call_id: None,
+            scope: VerifyScope::Root,
+            status: VerifyStatus::Failed,
+            exit_code: Some(101),
+            duration_ms: None,
+            failure_signature: Some("test failed".to_owned()),
+            ..payload
+        };
+        let failed_data = failed.data();
+        assert_eq!(failed_data["scope"], "root");
+        assert_eq!(failed_data["status"], "failed");
+        assert_eq!(failed_data["exitCode"], 101);
+        assert_eq!(failed_data["failureSignature"], "test failed");
+        for omitted in ["paths", "recipeID", "jobID", "toolCallID", "durationMs"] {
+            assert!(failed_data.get(omitted).is_none(), "{omitted} omitted");
+        }
+
+        let nudge = VerificationNudge {
+            session_id: "ses_1".to_owned(),
+            repo_root: "/work/repo".to_owned(),
+            snapshot_hash: "sha256:abc".to_owned(),
+            blocker_key: "failed:cargo-test".to_owned(),
+            count: 2,
+        };
+        assert_eq!(
+            nudge.data(),
+            serde_json::json!({
+                "sessionID": "ses_1",
+                "repoRoot": "/work/repo",
+                "snapshotHash": "sha256:abc",
+                "blockerKey": "failed:cargo-test",
+                "count": 2
+            })
+        );
+    }
+
+    #[test]
+    fn checkpoint_created_payload_matches_the_wire_shape() {
+        let payload = CheckpointCreated {
+            session_id: "ses_1".to_owned(),
+            checkpoint_id: CheckpointId::from_wire("chk_01H"),
+            mission_id: Some("mis_1".to_owned()),
+            trigger: "observer.repair".to_owned(),
+            step: Some(7),
+            state: serde_json::json!({"schemaVersion": 1, "lastCommittedStep": 7}),
+        };
+        let data = payload.data();
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "sessionID": "ses_1",
+                "checkpointID": "chk_01H",
+                "missionID": "mis_1",
+                "trigger": "observer.repair",
+                "step": 7,
+                "state": {"schemaVersion": 1, "lastCommittedStep": 7}
+            })
+        );
+        let parsed: CheckpointCreated = serde_json::from_value(data).unwrap();
+        assert_eq!(parsed, payload);
+
+        let minimal = CheckpointCreated {
+            mission_id: None,
+            step: None,
+            state: serde_json::json!({}),
+            ..payload
+        };
+        let data = minimal.data();
+        assert!(data.get("missionID").is_none());
+        assert!(data.get("step").is_none());
+        assert_eq!(data["state"], serde_json::json!({}));
+        assert!(!data.to_string().contains("null"));
+    }
+
+    #[test]
+    fn mutation_recorded_payload_matches_the_wire_shape() {
+        let payload = MutationRecorded {
+            session_id: "ses_1".to_owned(),
+            actor_session_id: Some("ses_2".to_owned()),
+            tool_call_id: Some("call_1".to_owned()),
+            tool: "write".to_owned(),
+            action: "fs.write".to_owned(),
+            repo_root: "/work/repo".to_owned(),
+            snapshot_hash: "sha256:abc".to_owned(),
+            files: vec!["src/lib.rs".to_owned()],
+            mission_id: None,
+        };
+        let data = payload.data();
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "sessionID": "ses_1",
+                "actorSessionID": "ses_2",
+                "toolCallID": "call_1",
+                "tool": "write",
+                "action": "fs.write",
+                "repoRoot": "/work/repo",
+                "snapshotHash": "sha256:abc",
+                "files": ["src/lib.rs"]
+            })
+        );
+        assert!(data.get("missionID").is_none());
+        assert!(!data.to_string().contains("null"));
+        let parsed: MutationRecorded = serde_json::from_value(data).unwrap();
+        assert_eq!(parsed, payload);
+
+        let minimal = MutationRecorded {
+            actor_session_id: None,
+            tool_call_id: None,
+            mission_id: Some("mis_1".to_owned()),
+            ..payload
+        };
+        let data = minimal.data();
+        assert!(data.get("actorSessionID").is_none());
+        assert!(data.get("toolCallID").is_none());
+        assert_eq!(data["missionID"], "mis_1");
+        assert!(!data.to_string().contains("null"));
     }
 
     #[test]

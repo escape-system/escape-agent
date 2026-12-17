@@ -11,6 +11,8 @@ mod inbox_steer;
 mod projections;
 #[path = "store/session_lifecycle.rs"]
 mod session_lifecycle;
+#[path = "store/verification_ledger.rs"]
+mod verification_ledger;
 
 use oc_store::{NewMessage, NewSession, Store};
 use serde_json::{Value, json};

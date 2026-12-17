@@ -64,6 +64,7 @@ mod session_ext;
 mod snapshot;
 mod usage;
 mod usage_keys;
+mod verification;
 mod worktrees;
 
 pub use agentic::{GoalPatch, NewGoal, NewObservation, NewRepair, SessionNodeRow};
@@ -92,4 +93,5 @@ pub use usage::{
     local_key_usage, model_usage,
 };
 pub use usage_keys::{LocalKeyWindowUsageRow, local_key_usage_windows};
+pub use verification::{MutationRecordRow, StoredCheckpoint, VerificationRecordRow};
 pub use worktrees::NewWorktree;

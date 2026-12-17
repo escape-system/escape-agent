@@ -21,7 +21,10 @@ pub mod location;
 pub mod message;
 pub mod payload;
 pub mod permission;
+pub mod policy;
 pub mod session;
+pub mod verification;
+pub mod wait;
 
 pub use agent::{AgentInfo, AgentMode, ProviderRequest};
 pub use config::{ConfigDirectory, ConfigDocument, ConfigEntry, ConfigPatch};
@@ -29,9 +32,9 @@ pub use error::ApiError;
 pub use event::{Durable, EventEnvelope};
 pub use file::{FileDiff, FileEntry, FileKind, FileStatus};
 pub use id::{
-    ContextBoxId, EventId, GoalId, LaneId, MemoryId, MessageId, ObservationId, PermissionRequestId,
-    ProjectId, RepairId, SavedPermissionId, SessionId, message_id_from_event,
-    project_id_from_directory,
+    CheckpointId, ContextBoxId, EventId, GoalId, LaneId, MemoryId, MessageId, MissionId,
+    ObservationId, PermissionRequestId, PlanNodeId, ProjectId, RepairId, SavedPermissionId,
+    SessionId, VerificationId, WaitId, message_id_from_event, project_id_from_directory,
 };
 pub use inbox::{Delivery, InboxItem, InboxKind};
 pub use info::{ServerCapabilities, ServerInfo, ServerPaths};
@@ -47,32 +50,36 @@ pub use message::{
     ToolContent, ToolPart, ToolState, ToolTime, UserMessage,
 };
 pub use payload::{
-    CompactionCommandArgs, CompactionLevel, CompactionTrigger, EventPayload, InterruptReason,
-    STEP_LIMIT_PREFIX, SessionAgentSelected, SessionArchived, SessionCompactionDelta,
-    SessionCompactionEnded, SessionCompactionFailed, SessionCompactionStarted,
-    SessionCompactionSuggested, SessionCreated, SessionDeleted, SessionExecutionFailed,
-    SessionExecutionInterrupted, SessionExecutionStarted, SessionExecutionStepLimit,
-    SessionExecutionSucceeded, SessionIdle, SessionInboxCancelled, SessionInboxDelivered,
-    SessionInboxDeliveryChanged, SessionInboxEnqueued, SessionMetadataUpdated,
-    SessionModelFallback, SessionModelSelected, SessionMoved, SessionPermissions,
-    SessionReasoningDelta, SessionReasoningEnded, SessionReasoningStarted, SessionRenamed,
-    SessionRequestEnvelope, SessionRetryScheduled, SessionStatusUpdated, SessionStepEnded,
-    SessionStepFailed, SessionStepStarted, SessionStepStreamEnded, SessionStepStreamed,
-    SessionSynthetic, SessionTextDelta, SessionTextEnded, SessionTextStarted, SessionToolCalled,
-    SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded, SessionToolInputStarted,
-    SessionToolProgress, SessionToolSuccess, SessionUnarchived, SessionUsageUpdated, SessionViewed,
-    parse_step_limit, step_limit_reason,
+    CheckpointCreated, CompactionCommandArgs, CompactionLevel, CompactionTrigger, EventPayload,
+    InterruptReason, MutationRecorded, PolicyDenied, STEP_LIMIT_PREFIX, SessionAgentSelected,
+    SessionArchived, SessionCompactionDelta, SessionCompactionEnded, SessionCompactionFailed,
+    SessionCompactionStarted, SessionCompactionSuggested, SessionCreated, SessionDeleted,
+    SessionExecutionFailed, SessionExecutionInterrupted, SessionExecutionStarted,
+    SessionExecutionStepLimit, SessionExecutionSucceeded, SessionIdle, SessionInboxCancelled,
+    SessionInboxDelivered, SessionInboxDeliveryChanged, SessionInboxEnqueued,
+    SessionMetadataUpdated, SessionModelFallback, SessionModelSelected, SessionMoved,
+    SessionPermissions, SessionReasoningDelta, SessionReasoningEnded, SessionReasoningStarted,
+    SessionRenamed, SessionRequestEnvelope, SessionRetryScheduled, SessionStatusUpdated,
+    SessionStepEnded, SessionStepFailed, SessionStepStarted, SessionStepStreamEnded,
+    SessionStepStreamed, SessionSynthetic, SessionTextDelta, SessionTextEnded, SessionTextStarted,
+    SessionToolCalled, SessionToolFailed, SessionToolInputDelta, SessionToolInputEnded,
+    SessionToolInputStarted, SessionToolProgress, SessionToolSuccess, SessionUnarchived,
+    SessionUsageUpdated, SessionViewed, SessionWaitUpdated, VerificationNudge,
+    VerificationRecorded, parse_step_limit, step_limit_reason,
 };
 pub use payload::{RequestInjection, canonical_message, digest, digest_sequence};
 pub use permission::{
     Effect, PermissionReply, PermissionRequest, PermissionRule, PermissionSaved,
     PermissionSavedTime, PermissionSource, PermissionSourceKind,
 };
+pub use policy::{PolicyAlternative, PolicyDenial};
 pub use session::{
     CacheTokens, Cursor, ForkBoundary, ForkRef, LocationInfo, Metadata, ModelRef, Order,
     RetryAction, SessionInfo, SessionListQuery, SessionListResponse, SessionLocation,
     SessionOutcome, SessionRevert, SessionStatus, SessionTimes, Tokens,
 };
+pub use verification::{VerifyScope, VerifyStatus};
+pub use wait::{WaitInfo, WaitKind, WaitStatus};
 
 /// Helper serializers keeping JSON wire invariants (finite costs, required `{}`).
 pub mod serde_helpers {

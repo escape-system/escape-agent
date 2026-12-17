@@ -158,3 +158,75 @@ CREATE INDEX IF NOT EXISTS job_lane_idx ON job(lane, queued DESC);
 /// Persist observer goal wait timer deadlines across ticks and restarts.
 pub(super) const GOAL_WAIT_STARTED: &str = "ALTER TABLE goal ADD COLUMN wait_started_ms INTEGER;";
 pub(super) const GOAL_WAIT_UNTIL: &str = "ALTER TABLE goal ADD COLUMN wait_until_ms INTEGER;";
+
+/// Durable verification ledger plus P0 checkpoint and mutation projections
+/// (`docs/34-mission-runtime.md` §7.2, §7.3).
+///
+/// P0 stores the root/session id string in `mission_checkpoint.mission_id` and
+/// `mutation_record.mission_id` until P1 introduces the `mission` table;
+/// `mutation_record.actor_session_id` falls back to the session id and
+/// `tool_call_id` to the empty string when the payload leaves them out.
+pub(super) const VERIFICATION_LEDGER: &str = r"
+CREATE TABLE verification_record (
+  id TEXT PRIMARY KEY,
+  created INTEGER NOT NULL,
+  session_id TEXT NOT NULL,
+  actor_agent TEXT,
+  repo_root TEXT NOT NULL,
+  snapshot_hash TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  paths_json TEXT,
+  command TEXT NOT NULL,
+  recipe_id TEXT,
+  job_id TEXT,
+  tool_call_id TEXT,
+  source TEXT NOT NULL,
+  status TEXT NOT NULL,
+  exit_code INTEGER,
+  duration_ms INTEGER,
+  failure_signature TEXT,
+  event_id TEXT UNIQUE,
+  mission_id TEXT
+);
+CREATE INDEX verification_repo_snapshot ON verification_record(repo_root, snapshot_hash, created);
+CREATE INDEX verification_session_created ON verification_record(session_id, created);
+CREATE INDEX verification_mission ON verification_record(mission_id);
+
+CREATE TABLE verify_nudge (
+  session_id TEXT NOT NULL,
+  repo_root TEXT NOT NULL,
+  snapshot_hash TEXT NOT NULL,
+  blocker_key TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, repo_root, snapshot_hash, blocker_key)
+);
+
+CREATE TABLE mission_checkpoint (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  step INTEGER,
+  state_json TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX mission_checkpoint_mission_created ON mission_checkpoint(mission_id, created);
+
+CREATE TABLE mutation_record (
+  event_id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  actor_session_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  action TEXT NOT NULL,
+  repo_root TEXT NOT NULL,
+  snapshot_hash TEXT NOT NULL,
+  files_json TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX mutation_mission_repo_created ON mutation_record(mission_id, repo_root, created);
+CREATE INDEX mutation_repo_snapshot ON mutation_record(repo_root, snapshot_hash);
+";

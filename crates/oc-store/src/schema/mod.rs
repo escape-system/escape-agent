@@ -13,7 +13,7 @@ use self::core::{
 };
 use self::extensions::{
     CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, GOAL_WAIT_STARTED,
-    GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, SESSION_IDLE_REASON,
+    GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, SESSION_IDLE_REASON, VERIFICATION_LEDGER,
 };
 use self::wire::WIRE;
 
@@ -115,5 +115,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         id: "0018_goal_wait_until",
         sql: GOAL_WAIT_UNTIL,
         column_guard: Some(("goal", "wait_until_ms")),
+    },
+    Migration {
+        id: "0019_verification_ledger",
+        sql: VERIFICATION_LEDGER,
+        column_guard: None,
     },
 ];

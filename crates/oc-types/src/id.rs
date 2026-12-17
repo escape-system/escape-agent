@@ -122,6 +122,11 @@ id_type!(MemoryId, "mem_", new, true);
 id_type!(ContextBoxId, "box_", new, false);
 id_type!(LaneId, "lan_", new, false);
 id_type!(RepairId, "obr_", new, false);
+id_type!(MissionId, "mis_", new, false);
+id_type!(WaitId, "wait_", new, false);
+id_type!(CheckpointId, "chk_", new, false);
+id_type!(VerificationId, "ver_", new, false);
+id_type!(PlanNodeId, "pln_", new, false);
 
 /// Message ids for event-backed messages are derived by replacing the prefix.
 #[must_use]
@@ -245,5 +250,35 @@ mod tests {
         assert!(GoalId::new().as_str().starts_with("gol_"));
         assert!(MemoryId::new().as_str().starts_with("mem_"));
         assert!(LaneId::new().as_str().starts_with("lan_"));
+        assert!(MissionId::new().as_str().starts_with("mis_"));
+        assert!(WaitId::new().as_str().starts_with("wait_"));
+        assert!(CheckpointId::new().as_str().starts_with("chk_"));
+        assert!(VerificationId::new().as_str().starts_with("ver_"));
+        assert!(PlanNodeId::new().as_str().starts_with("pln_"));
+    }
+
+    #[test]
+    fn mission_runtime_ids_keep_the_shared_body_shape() {
+        for id in [
+            MissionId::new().as_str().to_owned(),
+            WaitId::new().as_str().to_owned(),
+            CheckpointId::new().as_str().to_owned(),
+            VerificationId::new().as_str().to_owned(),
+            PlanNodeId::new().as_str().to_owned(),
+        ] {
+            let (prefix, body) = id.split_once('_').expect("prefixed id");
+            assert!(!prefix.is_empty());
+            assert_eq!(body.len(), 26, "{id} must keep the 26-char body");
+            assert!(
+                body.chars()
+                    .all(|character| character.is_ascii_alphanumeric()),
+                "{id} body must be alphanumeric"
+            );
+        }
+        assert_ne!(MissionId::new(), MissionId::new());
+        assert_eq!(
+            serde_json::to_value(WaitId::from_wire("wait_abc")).unwrap(),
+            serde_json::json!("wait_abc")
+        );
     }
 }
