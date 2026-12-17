@@ -14,7 +14,8 @@ pub use classifier::classify;
 pub use config::{DEFAULT_CONCURRENCY, DEFAULT_MAX_QUEUE, JobConfig, LaneConfig};
 pub use error::{JobError, LaneError, RestoreError};
 pub use service::{
-    BoxFuture, CancellationTokens, JobEvents, JobRunner, JobService, JobSource, RestartHook,
+    BoxFuture, CancellationTokens, JobEvents, JobRunner, JobService, JobSource, JobWatch,
+    RestartHook,
 };
 pub use types::{
     EnqueueResult, Job, JobId, JobKind, JobRecord, JobScheduleSpec, JobState, LaneRequest,

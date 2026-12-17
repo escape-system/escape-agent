@@ -53,7 +53,7 @@ impl super::super::JobService {
             };
             let (mut target, start_disp, _) = self
                 .inner
-                .insert_job(&mut state, &plan.lane, new, None, None, now)?;
+                .insert_job(&mut state, &plan.lane, new, None, None, now, None)?;
             target.merged_from.clone_from(&source_ids);
             target.subscribers = plan.subscribers;
             if let Some(entry) = state.jobs.get_mut(&target.id) {
@@ -140,6 +140,7 @@ impl super::super::JobService {
                         None,
                         Some(parent.id.clone()),
                         now,
+                        None,
                     )
                     .inspect_err(|_| {
                         rollback_split(

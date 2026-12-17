@@ -12,6 +12,10 @@ pub(in crate::turn) async fn record_tree_verification_for_tool(
     input: &Map<String, Value>,
     metadata: Option<&Map<String, Value>>,
 ) {
+    if verify::is_managed_verification_metadata(metadata) {
+        // Async recipe jobs are recorded by the pipeline watcher (once).
+        return;
+    }
     match tool_name {
         "shell" => record_shell(runtime, session_id, input, metadata).await,
         "job" | "lane" => record_job(runtime, session_id, tool_name, input, metadata).await,

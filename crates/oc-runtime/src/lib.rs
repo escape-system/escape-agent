@@ -122,4 +122,5 @@ pub use tokens::{
     IMAGE_TOKENS, PDF_TOKENS, PromptEstimate, compaction_ceiling, estimate_after_anchor,
     estimate_text, precompute_threshold, reserve, should_compact,
 };
+pub use turn::verify::QueuedVerification;
 pub use turn::{is_complex_root_restricted_tool, tool_action};

@@ -198,10 +198,15 @@ impl super::JobService {
 
             let repeats = std::mem::take(&mut batch.repeat_commands);
             for repeat in repeats {
-                if let Ok((scheduled, _, _)) =
-                    self.inner
-                        .insert_job(&mut state, &repeat.lane, repeat.job, None, None, now)
-                {
+                if let Ok((scheduled, _, _)) = self.inner.insert_job(
+                    &mut state,
+                    &repeat.lane,
+                    repeat.job,
+                    None,
+                    None,
+                    now,
+                    None,
+                ) {
                     let snap = if let Some(entry) = state.jobs.get_mut(&scheduled.id) {
                         entry.job.run_count = repeat.run_count;
                         entry.job.state = JobState::Scheduled {

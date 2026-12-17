@@ -9,11 +9,14 @@
 //! `shell_verify`, `shell_override`, `repo`) while durable ledger recording
 //! and derived unverified state live in `derive`.
 
+mod async_pipeline;
 mod code_files;
 mod config;
 mod derive;
 mod heredoc;
 mod nudge;
+mod reattach;
+mod recipe;
 mod repo;
 mod shell_metadata;
 mod shell_nested;
@@ -22,6 +25,7 @@ mod shell_parse;
 mod shell_scripts;
 mod shell_split;
 mod shell_verify;
+mod watcher;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +34,7 @@ mod tests_classify;
 #[cfg(test)]
 mod tests_ledger;
 
+pub use async_pipeline::QueuedVerification;
 pub use code_files::is_code_file;
 pub use config::verify_on_stop_enabled;
 pub use nudge::build_repo_verification_nudge;
@@ -52,6 +57,7 @@ pub(in crate::turn) use derive::{
     VerificationObservation, record_mutation_groups, record_verification_nudge,
 };
 pub(in crate::turn) use heredoc::strip_inert_heredocs;
+pub(in crate::turn) use recipe::is_managed_verification_metadata;
 pub(in crate::turn) use repo::{RepoFileGroup, group_changed_files};
 pub(in crate::turn) use shell_metadata::{shell_failure_reason, shell_verification_pending};
 pub(in crate::turn) use shell_nested::nested_shell_commands;

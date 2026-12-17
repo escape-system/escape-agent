@@ -127,4 +127,6 @@ pub(crate) struct Inner {
     pub(crate) idle: Notify,
     pub(crate) roster_wake: Notify,
     pub(crate) started: AtomicBool,
+    /// Verification ids with a live async pipeline watcher task.
+    pub(crate) verification_watchers: Mutex<std::collections::HashSet<String>>,
 }

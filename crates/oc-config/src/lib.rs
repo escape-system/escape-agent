@@ -27,6 +27,7 @@ mod scan;
 mod service;
 mod skills;
 mod substitute;
+mod workspace;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -49,6 +50,9 @@ pub(crate) use jsonc::parse_jsonc;
 pub use markdown::{Parsed as MarkdownDocument, parse as parse_markdown};
 pub use permissions::{Effect, PermissionRule, evaluate_rules, wildcard_match};
 pub use skills::{SkillInfo, SkillSource};
+pub use workspace::{
+    WorkspaceError, WorkspaceRecipes, WorkspaceRepoRecipes, load_workspace_recipes,
+};
 
 use agents::AgentState;
 pub use agents::normalize_agent_id;

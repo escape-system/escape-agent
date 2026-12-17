@@ -6,11 +6,13 @@ mod dispatch;
 mod enqueue;
 mod jobs;
 mod lifecycle;
+mod metadata;
 mod restart;
 mod restore;
 mod timer;
 mod tokens;
 mod traits;
+mod watch;
 
 use std::{
     collections::{BinaryHeap, HashMap},
@@ -20,7 +22,7 @@ use std::{
 };
 
 use oc_observer::Clock;
-use tokio::sync::{Mutex, Notify, Semaphore, watch};
+use tokio::sync::{Mutex, Notify, Semaphore, watch as tokio_watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -33,6 +35,7 @@ use coalesce::CoalesceKey;
 
 pub use tokens::CancellationTokens;
 pub use traits::{BoxFuture, JobEvents, JobRunner, JobSource, RestartHook};
+pub use watch::JobWatch;
 
 /// Conveyor-belt job service and scheduler.
 #[derive(Clone)]
@@ -201,7 +204,7 @@ pub(super) struct State {
 
 struct JobEntry {
     job: Job,
-    sender: watch::Sender<Job>,
+    sender: tokio_watch::Sender<Job>,
     cancel: CancellationToken,
     sequence: u64,
     coalesce: Option<CoalesceKey>,

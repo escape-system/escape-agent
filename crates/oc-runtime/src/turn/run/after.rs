@@ -153,6 +153,31 @@ impl Runtime {
         {
             let unverified = self.derived_unverified_states(session).await;
             for blocker in unverified {
+                if self
+                    .has_pending_verification(&blocker.repo_root, &blocker.snapshot_hash)
+                    .await
+                {
+                    continue;
+                }
+                match self
+                    .auto_enqueue_verification(
+                        session,
+                        std::path::Path::new(&blocker.repo_root),
+                        &blocker.snapshot_hash,
+                    )
+                    .await
+                {
+                    Ok(queued) if !queued.is_empty() => continue,
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            session = %session,
+                            repo = %blocker.repo_root,
+                            %error,
+                            "failed to auto-enqueue async verification recipe"
+                        );
+                    }
+                }
                 let count = self
                     .inner
                     .config

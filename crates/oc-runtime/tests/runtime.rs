@@ -71,5 +71,15 @@ mod tools_goals;
 mod turn_budget;
 #[path = "runtime/turn_core.rs"]
 mod turn_core;
+#[path = "runtime/verify_async_pipeline.rs"]
+mod verify_async_pipeline;
+#[path = "runtime/verify_async_recipes.rs"]
+mod verify_async_recipes;
+#[path = "runtime/verify_async_restart.rs"]
+mod verify_async_restart;
+#[path = "runtime/verify_async_snapshot.rs"]
+mod verify_async_snapshot;
+#[path = "runtime/verify_async_support.rs"]
+mod verify_async_support;
 #[path = "runtime/write_budget.rs"]
 mod write_budget;

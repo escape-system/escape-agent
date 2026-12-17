@@ -35,6 +35,7 @@ impl Inner {
     }
 
     /// Inserts a job onto the conveyor belt and returns `(job, start_dispatcher, needs_timer)`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn insert_job(
         self: &Arc<Self>,
         state: &mut State,
@@ -43,6 +44,7 @@ impl Inner {
         coalesce: Option<super::coalesce::CoalesceKey>,
         parent_job_id: Option<String>,
         now_ms: i64,
+        metadata: Option<serde_json::Value>,
     ) -> Result<(Job, bool, bool), JobError> {
         let deps = deduplicate_deps(&new.depends_on);
         let unresolved_deps = validate_dependencies(state, &deps)?;
@@ -105,7 +107,7 @@ impl Inner {
             output_path: None,
             tree_rev: new.tree_rev,
             subscribers: Vec::new(),
-            metadata: None,
+            metadata,
         };
         let (sender, _receiver) = watch::channel(job.clone());
         state.jobs.insert(
@@ -145,7 +147,28 @@ impl super::JobService {
     pub async fn enqueue_detailed(
         &self,
         lane: String,
+        new: NewJob,
+    ) -> Result<EnqueueResult, JobError> {
+        self.enqueue_inner(lane, new, None).await
+    }
+
+    /// Queues or schedules a job and atomically attaches opaque `metadata`
+    /// (persisted with the initial snapshot so a crash before any transition
+    /// cannot lose it).
+    pub async fn enqueue_with_metadata(
+        &self,
+        lane: String,
+        new: NewJob,
+        metadata: serde_json::Value,
+    ) -> Result<EnqueueResult, JobError> {
+        self.enqueue_inner(lane, new, Some(metadata)).await
+    }
+
+    async fn enqueue_inner(
+        &self,
+        lane: String,
         mut new: NewJob,
+        metadata: Option<serde_json::Value>,
     ) -> Result<EnqueueResult, JobError> {
         if lane.trim().is_empty() {
             return Err(JobError::EmptyLane);
@@ -194,7 +217,7 @@ impl super::JobService {
             }
             let (job, start_dispatcher, needs_timer) = self
                 .inner
-                .insert_job(&mut state, &lane, new, key, None, now)?;
+                .insert_job(&mut state, &lane, new, key, None, now, metadata)?;
             (job, lane, start_dispatcher, needs_timer)
         };
 
