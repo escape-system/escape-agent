@@ -16,13 +16,11 @@
 //! static GLOBAL: oc_alloc::Yimalloc = oc_alloc::Yimalloc;
 //! ```
 //!
-//! # Local path dependency
+//! # yimalloc dependency
 //!
-//! The workspace declares `yimalloc = { version = "0.2.1", path = "../yimalloc" }`.
-//! That relative path assumes the `/root` sibling layout (this repo and
-//! `yimalloc` checked out side by side). CI and other checkouts must provide a
-//! sibling `../yimalloc` checkout containing the profile/buffer APIs (or point
-//! the workspace dependency at a published crate that exposes them).
+//! The workspace declares `yimalloc = "0.2.2"`, resolved from crates.io. No
+//! sibling checkout is required; the published crate provides the
+//! profile/buffer APIs used here.
 //!
 //! # Safe re-exports
 //!

@@ -65,11 +65,9 @@ http = "1"
 http-body-util = "0.1"
 ignore = "0.4"
 jsonc-parser = { version = "0.34", features = ["serde", "serde_json"] }
-# Local sibling checkout supplies the 0.2.1 app-profile (`EscapeAgent`) and
-# safe buffer-pool APIs not yet in a published crate. The relative path assumes
-# the `/root` sibling layout (`../yimalloc`); other checkouts/CI need the
-# sibling repository present or a published crate providing the same APIs.
-yimalloc = { version = "0.2.1", path = "../yimalloc" }
+# Published crate supplies the app-profile (`EscapeAgent`) and safe buffer-pool
+# APIs; resolved from crates.io with no sibling checkout required.
+yimalloc = "0.2.2"
 mime_guess = "2"
 parking_lot = "0.12"
 percent-encoding = "2"

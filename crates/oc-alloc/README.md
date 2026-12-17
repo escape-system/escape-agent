@@ -19,20 +19,18 @@ static GLOBAL: oc_alloc::Yimalloc = oc_alloc::Yimalloc;
 purge; `purge_idle_memory()` releases unowned cached pages (called at startup
 and after terminal session execution events with a throttle).
 
-## Local yimalloc path dependency
+## yimalloc dependency
 
 The workspace declares:
 
 ```toml
-yimalloc = { version = "0.2.1", path = "../yimalloc" }
+yimalloc = "0.2.2"
 ```
 
-The app-profile and safe buffer-pool APIs are not yet in a published crate, so
-the workspace resolves `yimalloc` from the sibling checkout `../yimalloc`.
-This assumes the `/root` sibling layout (`/root/escape-agent` next to
-`/root/yimalloc`). CI or any other checkout must check out the matching
-`yimalloc` repository as a sibling directory (or switch the dependency to a
-published crate that provides `profiles` and `buffer`).
+The app-profile and safe buffer-pool APIs are published on crates.io, so the
+workspace resolves `yimalloc` from the registry with no sibling checkout
+required. Any checkout or CI resolves the same pinned version from crates.io
+(matching the `Cargo.lock` checksum).
 
 ## Safe re-exports
 
