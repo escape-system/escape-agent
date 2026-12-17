@@ -277,7 +277,7 @@ export function createActiveSessionRegion(input: {
     session: input.session,
     region: input.region,
     background: {
-      blocking: () => state.background.blocking().length > 0,
+      canBackground: () => state.background.canBackground(),
       move: state.background.move,
     },
     navigateMessageByOffset: input.timeline.actions.navigateMessage,

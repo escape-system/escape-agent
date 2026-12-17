@@ -32,7 +32,7 @@ export type SessionCommandContext = {
   session: SessionCommandSource
   region: Region
   background: {
-    blocking: () => boolean
+    canBackground: () => boolean
     move: () => Promise<void>
   }
   navigateMessageByOffset: (offset: number) => void
@@ -387,7 +387,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       id: "session.background",
       title: language.t("command.session.background"),
       keybind: "ctrl+b",
-      disabled: !actions.background.blocking(),
+      disabled: !actions.background.canBackground(),
       onSelect: actions.background.move,
     }),
     sessionCommand({

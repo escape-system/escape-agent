@@ -9,10 +9,11 @@ import { projectSettingsKey, useSettings } from "@/settings/model"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { sessionPermissionRequest, sessionFormRequest, sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { createWebSearchRequest } from "./websearch"
-import { createSessionBackground } from "@/session/requests/background"
+import { createSessionBackground, requestSessionBackground } from "@/session/requests/background"
 import { createSteerBackground } from "@/session/requests/steer-background"
+import { createSessionWaits, fetchSessionWaits } from "@/session/requests/waits"
 import { useData } from "@/runtime/server/current"
-import { sessionParentID } from "@/shell/routes/session"
+import { usePlatform } from "@/runtime/platform/platform"
 
 export function createSessionRequestModel() {
   const params = useParams()
@@ -21,6 +22,7 @@ export function createSessionRequestModel() {
   const data = useData()
   const language = useLanguage()
   const settings = useSettings()
+  const platform = usePlatform()
   createEffect(() => {
     const id = params.id
 
@@ -123,11 +125,21 @@ export function createSessionRequestModel() {
     return !!permissionRequest() || !!questionRequest() || !!elicitationRequest() || !!websearch.request()
   })
 
-  const primary = () => {
-    const id = params.id
-
-    return !!id && !sessionParentID(data.session.get(id))
-  }
+  const waitStore = createSessionWaits({
+    sessionID: () => params.id,
+    connected: () => serverSDK.connection.status() === "connected",
+    events: {
+      listen: (handler) => serverSDK.event.listen((event) => handler(event)),
+    },
+    fetchWaits: (sessionID, signal) =>
+      fetchSessionWaits({
+        url: serverSDK.url,
+        password: serverSDK.http.password,
+        sessionID,
+        fetch: platform.fetch ?? globalThis.fetch,
+        signal,
+      }),
+  })
 
   const running = createSessionBackground({
     sessionID: () => params.id,
@@ -135,29 +147,31 @@ export function createSessionRequestModel() {
     sessions: data.session.list,
     status: data.session.status,
     shells: () => data.shell.list({ directory: sdk().directory }),
+    waits: () => (waitStore.source() === "legacy" ? undefined : waitStore.waits()),
   })
 
-  // Moving to the background and the plugins' background list stay with the primary session's own work.
-  const blocking = createMemo(() => (primary() ? running.blocking() : []))
-  const subagents = createMemo(() => (primary() ? running.subagents() : []))
-  const tasks = createMemo(() => (primary() ? running.tasks() : []))
+  // Server waits scope to whichever session is routed: root and child/worker sessions share the same controls.
+  const blocking = createMemo(() => running.blocking())
+  const subagents = createMemo(() => running.subagents())
+  const tasks = createMemo(() => running.tasks())
+  const canBackground = createMemo(() => running.canBackground())
 
   const moveToBackground = async () => {
-    if (!primary()) return
-    const sessionID = params.id
-
-    if (!sessionID) return
-    await serverSDK.api.session.background({ sessionID }).catch((error) => {
-      showToast({
-        title: language.t("common.requestFailed"),
-        description: error instanceof Error ? error.message : String(error),
-      })
+    await requestSessionBackground({
+      sessionID: params.id,
+      request: (sessionID) => serverSDK.api.session.background({ sessionID }),
+      onError: (error) => {
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: error instanceof Error ? error.message : String(error),
+        })
+      },
     })
   }
 
   const steer = createSteerBackground({
     sessionID: () => params.id,
-    blocking,
+    blocking: () => (canBackground() ? blocking() : []),
     move: (sessionID) => serverSDK.api.session.background({ sessionID }),
   })
 
@@ -203,6 +217,7 @@ export function createSessionRequestModel() {
       blocking,
       subagents,
       tasks,
+      canBackground,
       move: moveToBackground,
       steer,
     },

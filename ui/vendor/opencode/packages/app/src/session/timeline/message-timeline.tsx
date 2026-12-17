@@ -42,11 +42,18 @@ import { SessionWorkingIndicator } from "@/session/header/session-working-indica
 import { useExtText } from "@/runtime/i18n/extensions"
 import { SessionAgentPanels } from "@/session/agent-panels/agent-panels"
 
-type BlockingTask = { type: "shell" | "subagent"; partID: string; id?: string; label?: string }
+type BlockingTask = {
+  type: "shell" | "subagent" | "other"
+  partID: string
+  id?: string
+  label?: string
+  canBackground?: boolean
+}
 
 type SessionBackground = {
   blocking: Accessor<BlockingTask[]>
   tasks: Accessor<readonly BackgroundTask[]>
+  canBackground: Accessor<boolean>
   move: () => Promise<void>
 }
 
@@ -404,7 +411,12 @@ function MessageTimelineView(
   })
 
   const backgroundHintPartID = createMemo(() => {
-    const blocking = new Set(props.background.blocking().map((task) => task.partID))
+    if (!props.background.canBackground()) return
+    const blocking = new Set(
+      props.background.blocking()
+        .filter((task) => task.canBackground !== false)
+        .map((task) => task.partID),
+    )
 
     if (blocking.size === 0) return
 
@@ -512,7 +524,10 @@ function MessageTimelineView(
         if (content?.type !== "tool") return false
 
         if (content.state.status === "streaming" || content.state.status === "running") return true
-        const taskID = content.state.metadata?.[content.name === "subagent" ? "sessionID" : "shellID"]
+        const taskID =
+          content.name === "subagent"
+            ? content.state.metadata?.sessionID
+            : (content.state.metadata?.job ?? content.state.metadata?.shellID)
 
         return background.has(content.id) || (Predicate.isString(taskID) && background.has(taskID))
       })
