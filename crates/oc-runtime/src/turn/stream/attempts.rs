@@ -8,7 +8,9 @@ use crate::runtime::{CancelToken, Runtime, RuntimeError};
 use super::super::assistant::AssistantState;
 use super::super::request_envelope::RequestEnvelopeSeed;
 use super::super::types::{ResolvedTurn, StepAttempt, StepRun, StreamFailure};
-use super::retry::{TRANSPORT_RETRY_BASE_MS, is_transport_retryable, key_failure_kind};
+use super::retry::{
+    TRANSPORT_RETRY_BASE_MS, is_transport_retryable, key_failure_kind, restore_retry_after_hint,
+};
 use super::{MAX_KEY_ATTEMPTS, TRANSPORT_MAX_ATTEMPTS};
 
 impl Runtime {
@@ -59,6 +61,7 @@ impl Runtime {
             retry_after_ms,
             reusable: _,
         } = failure;
+        let error = restore_retry_after_hint(error, retry_after_ms);
         let original = RuntimeError::Llm(error);
         let tokens = state.tokens.clone();
         let cost = oc_types::serde_helpers::finite_f64(state.cost.unwrap_or(0.0));

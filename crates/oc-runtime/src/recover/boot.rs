@@ -171,6 +171,7 @@ impl Runtime {
 
         self.reconcile_verification_records(&sessions).await?;
         self.reattach_verification_watchers(&sessions).await?;
+        self.restore_pending_retries().await;
         let missions = self.rehydrate_active_missions(&sessions).await?;
 
         let mut wake = Vec::new();

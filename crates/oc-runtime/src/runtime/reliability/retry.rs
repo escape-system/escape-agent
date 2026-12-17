@@ -1,17 +1,20 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use oc_jobs::{JobKind, JobScheduleSpec, NewJob};
+use oc_jobs::{Job, JobKind, JobScheduleSpec, JobState, NewJob};
 use oc_types::payload::{SessionRetryScheduled, SessionStatusUpdated};
 use oc_types::{
     InterruptReason, MessageId, SessionIdle, SessionStatus, StructuredError, now_millis,
 };
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use super::{PendingRetry, PendingRetryView};
 use crate::Runtime;
 
 const MAX_TURN_AUTO_RETRIES: u32 = 4;
 const AUTO_RETRY_BACKOFF_MS: [u64; 4] = [10_000, 25_000, 60_000, 120_000];
+const AUTO_RETRY_LABEL: &str = "runtime:auto_retry";
+const AUTO_RETRY_JOB_LANE: &str = "prompt";
 
 impl Runtime {
     /// Marks a scheduled auto-retry as now executing its turn so the waiting
@@ -56,6 +59,7 @@ impl Runtime {
             && let Some(jobs) = self.jobs()
         {
             let _ = jobs.cancel(job_id).await;
+            self.persist_retry_job(&jobs, job_id).await;
             self.inner.roster_wake.notify_waiters();
         }
         removed
@@ -180,6 +184,15 @@ impl Runtime {
 
     /// Schedules a durable delayed `JobKind::Prompt` wakeup when a transient
     /// provider error (`503`/`429`/transport/empty stream) exhausts in-step retries.
+    ///
+    /// Durability: the job is enqueued with retry metadata (`attempt`, timing,
+    /// error, model, idempotency key) via [`oc_jobs::JobService::enqueue_with_metadata`],
+    /// its snapshot is persisted synchronously to the store so a kill -9 during
+    /// backoff still restores it, and the per-failure idempotency key
+    /// `retry:{session_id}:{attempt}:{assistant_message_id}` is claimed in
+    /// `mission_delivery` before enqueueing so neither races nor restarts can
+    /// schedule a duplicate job.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn maybe_schedule_transient_retry(
         &self,
         session_id: &str,
@@ -190,7 +203,7 @@ impl Runtime {
         if !is_recoverable_transient_error(error) {
             return None;
         }
-        let assistant_msg_id = self.latest_assistant_message_id(session_id).await?;
+        let (assistant_msg_id, assistant_model) = self.latest_assistant_message(session_id).await?;
         let now = now_millis();
         let attempt = {
             let state = self.inner.reliability.lock().expect("reliability state");
@@ -214,10 +227,103 @@ impl Runtime {
         );
         let at_ms = now.saturating_add(i64::try_from(delay_ms).unwrap_or(10_000));
         let short_err: String = error.message.trim().chars().take(160).collect();
+        let idempotency_key = format!("retry:{session_id}:{attempt}:{}", assistant_msg_id.as_str());
+        let mission_id = self.retry_mission_id(session_id).await;
+        if let Some(claim_mission) = mission_id.as_deref() {
+            let claim = self
+                .inner
+                .config
+                .store
+                .claim_delivery(
+                    &idempotency_key,
+                    claim_mission,
+                    "out",
+                    Some(session_id),
+                    assistant_msg_id.as_str(),
+                    now,
+                )
+                .await;
+            match claim {
+                Ok(true) => {}
+                Ok(false) => {
+                    if let Some(existing) = self.find_live_retry_job(&jobs, session_id).await {
+                        let info = RetryJobInfo::from_job(&existing).unwrap_or(RetryJobInfo {
+                            attempt,
+                            at_ms,
+                            message: error.message.clone(),
+                        });
+                        let pending = PendingRetry {
+                            attempt: info.attempt,
+                            job_id: Some(existing.id.clone()),
+                            at_ms: info.at_ms,
+                            message: info.message.clone(),
+                        };
+                        self.inner
+                            .reliability
+                            .lock()
+                            .expect("reliability state")
+                            .retries
+                            .insert(session_id.to_owned(), pending);
+                        return Some(PendingRetryView {
+                            session_id: session_id.to_owned(),
+                            attempt: info.attempt,
+                            at_ms: info.at_ms,
+                            message: info.message,
+                        });
+                    }
+                    tracing::warn!(
+                        session = %session_id,
+                        attempt,
+                        key = %idempotency_key,
+                        "retry delivery already claimed with no live job; skipping duplicate schedule"
+                    );
+                    return None;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session = %session_id,
+                        %error,
+                        "failed to claim retry delivery key; scheduling without durable claim"
+                    );
+                }
+            }
+        }
 
-        let job_id = jobs
-            .enqueue(
-                "prompt".to_owned(),
+        // At most one pending retry job per session: cancel any stale live one
+        // (for example a restored job the resumed turn raced past).
+        let stale_jobs = self.live_retry_jobs(&jobs, session_id).await;
+        for stale_job in stale_jobs {
+            if let Err(error) = jobs.cancel(&stale_job.id).await {
+                tracing::warn!(
+                    session = %session_id,
+                    job = %stale_job.id,
+                    %error,
+                    "failed to cancel stale auto_retry job"
+                );
+            } else {
+                self.persist_retry_job(&jobs, &stale_job.id).await;
+            }
+        }
+
+        let model_value = match assistant_model {
+            Some(model) => Some(model),
+            None => self.session_model_value(session_id).await,
+        };
+        let metadata = retry_job_metadata(&RetryMetadataInput {
+            attempt,
+            session_id,
+            assistant_msg_id: &assistant_msg_id,
+            now,
+            at_ms,
+            delay_ms,
+            error,
+            model: model_value.as_ref(),
+            idempotency_key: &idempotency_key,
+            mission_id: mission_id.as_deref(),
+        });
+        let result = jobs
+            .enqueue_with_metadata(
+                AUTO_RETRY_JOB_LANE.to_owned(),
                 NewJob {
                     kind: JobKind::Prompt,
                     command: String::new(),
@@ -230,7 +336,7 @@ impl Runtime {
                         "[Auto-Retry #{attempt}/{MAX_TURN_AUTO_RETRIES}] Transient provider failure ({short_err}) recovered. Continue from your exact current state and verify before finishing."
                     )),
                     reason: Some(format!("Auto-retry #{attempt} after {short_err}")),
-                    label: Some("runtime:auto_retry".to_owned()),
+                    label: Some(AUTO_RETRY_LABEL.to_owned()),
                     tree_rev: None,
                     depends_on: Vec::new(),
                     hold: false,
@@ -239,9 +345,22 @@ impl Runtime {
                         ..JobScheduleSpec::default()
                     }),
                 },
+                metadata,
             )
-            .await
-            .ok()?;
+            .await;
+        let job_id = match result {
+            Ok(result) => result.id,
+            Err(error) => {
+                tracing::warn!(
+                    session = %session_id,
+                    attempt,
+                    %error,
+                    "failed to enqueue auto_retry job"
+                );
+                return None;
+            }
+        };
+        self.persist_retry_job(&jobs, &job_id).await;
 
         self.record_and_emit_retry(
             session_id,
@@ -261,6 +380,190 @@ impl Runtime {
             at_ms,
             message: error.message.clone(),
         })
+    }
+
+    /// Resolves (or lazily creates) the active mission that owns retry delivery
+    /// claims for `session_id`'s root.
+    async fn retry_mission_id(&self, session_id: &str) -> Option<String> {
+        match self.active_mission(session_id).await {
+            Ok(Some(mission)) => Some(mission.id),
+            Ok(None) => match self.ensure_active_mission(session_id, None).await {
+                Ok(mission) => Some(mission.id),
+                Err(error) => {
+                    tracing::warn!(
+                        session = %session_id,
+                        %error,
+                        "failed to ensure mission for retry claim"
+                    );
+                    None
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    session = %session_id,
+                    %error,
+                    "failed to resolve mission for retry claim"
+                );
+                None
+            }
+        }
+    }
+
+    async fn find_live_retry_job(
+        &self,
+        jobs: &oc_jobs::JobService,
+        session_id: &str,
+    ) -> Option<Job> {
+        live_retry_jobs(jobs, session_id)
+            .await
+            .into_iter()
+            .max_by_key(|job| RetryJobInfo::from_job(job).map_or(0, |info| info.attempt))
+    }
+
+    async fn live_retry_jobs(&self, jobs: &oc_jobs::JobService, session_id: &str) -> Vec<Job> {
+        live_retry_jobs(jobs, session_id).await
+    }
+
+    /// Synchronously persists the current job snapshot so a kill -9 cannot lose
+    /// the durable retry state to an asynchronous host event bridge.
+    async fn persist_retry_job(&self, jobs: &oc_jobs::JobService, job_id: &str) {
+        let Some(job) = jobs.job(job_id).await else {
+            return;
+        };
+        let Ok(value) = serde_json::to_value(&job) else {
+            return;
+        };
+        if let Err(error) = self.inner.config.store.save_job(&value).await {
+            tracing::warn!(job = %job_id, %error, "failed to persist retry job snapshot");
+        }
+    }
+
+    /// Rehydrates in-memory `PendingRetry` state from durable `runtime:auto_retry`
+    /// jobs restored by [`oc_jobs::JobService::restore`]. Runs after `JobService`
+    /// restore on boot (`recover/boot.rs`).
+    ///
+    /// * Non-terminal retry jobs restore `attempt`, `job_id`, `at_ms` and
+    ///   `message` from job metadata (with a legacy reason-parser fallback).
+    /// * Jobs whose deterministic wakeup message (`msg_{job_id}_{run}`) already
+    ///   exists in the transcript or inbox are treated as consumed: the stale
+    ///   restored job is cancelled and no pending state is rehydrated.
+    /// * Duplicate pending retry jobs for one session keep the highest attempt
+    ///   and cancel the rest.
+    pub(crate) async fn restore_pending_retries(&self) {
+        let Some(jobs) = self.jobs() else {
+            return;
+        };
+        let all = jobs.jobs(None, true).await;
+        let mut restored: HashMap<String, PendingRetry> = HashMap::new();
+        let mut cancel_jobs: Vec<(String, String, &'static str)> = Vec::new();
+        for job in &all {
+            if job.kind != JobKind::Prompt || job.label.as_deref() != Some(AUTO_RETRY_LABEL) {
+                continue;
+            }
+            let Some(session) = job
+                .notify_session_id
+                .clone()
+                .or_else(|| job.owner_session.clone())
+            else {
+                continue;
+            };
+            if job.state.is_terminal() {
+                continue;
+            }
+            let Some(info) = RetryJobInfo::from_job(job) else {
+                tracing::warn!(
+                    job = %job.id,
+                    "auto_retry job has unreadable metadata/reason; skipping restore"
+                );
+                continue;
+            };
+            if self.retry_job_consumed(job, &session).await {
+                cancel_jobs.push((session, job.id.clone(), "already fired before restart"));
+                continue;
+            }
+            let candidate = PendingRetry {
+                attempt: info.attempt,
+                job_id: Some(job.id.clone()),
+                at_ms: info.at_ms,
+                message: info.message,
+            };
+            match restored.get(&session) {
+                Some(existing)
+                    if existing.attempt > candidate.attempt
+                        || (existing.attempt == candidate.attempt
+                            && existing.at_ms <= candidate.at_ms) =>
+                {
+                    cancel_jobs.push((session, job.id.clone(), "duplicate pending retry"));
+                }
+                Some(existing) => {
+                    if let Some(old_id) = existing.job_id.clone() {
+                        cancel_jobs.push((session.clone(), old_id, "superseded pending retry"));
+                    }
+                    restored.insert(session, candidate);
+                }
+                None => {
+                    restored.insert(session, candidate);
+                }
+            }
+        }
+        let mut cancelled_ids = HashSet::new();
+        for (session, job_id, reason) in cancel_jobs {
+            tracing::warn!(
+                session = %session,
+                job = %job_id,
+                reason,
+                "cancelling restored auto_retry job"
+            );
+            cancelled_ids.insert(job_id.clone());
+            if jobs.cancel(&job_id).await.is_ok() {
+                self.persist_retry_job(&jobs, &job_id).await;
+            }
+        }
+        let active_ids: HashSet<String> = all
+            .iter()
+            .filter(|job| !job.state.is_terminal() && !cancelled_ids.contains(&job.id))
+            .map(|job| job.id.clone())
+            .collect();
+        let mut state = self.inner.reliability.lock().expect("reliability state");
+        state.retries.retain(|_, pending| {
+            pending
+                .job_id
+                .as_deref()
+                .is_none_or(|id| active_ids.contains(id))
+        });
+        for (session, pending) in restored {
+            let keep_executing = state.retries.get(&session).is_some_and(|existing| {
+                existing.job_id.is_none() && existing.attempt >= pending.attempt
+            });
+            if !keep_executing {
+                state.retries.insert(session, pending);
+            }
+        }
+    }
+
+    async fn retry_job_consumed(&self, job: &Job, session: &str) -> bool {
+        let run = job.run_count.max(1);
+        let synthetic_id = format!("msg_{}_{run}", job.id);
+        if matches!(
+            self.inner
+                .config
+                .store
+                .get_message(session, &synthetic_id)
+                .await,
+            Ok(Some(_))
+        ) {
+            return true;
+        }
+        self.inner
+            .config
+            .store
+            .list_inbox(session)
+            .await
+            .is_ok_and(|items| {
+                items.iter().any(|item| {
+                    item.get("id").and_then(Value::as_str) == Some(synthetic_id.as_str())
+                })
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -325,7 +628,10 @@ impl Runtime {
             .await;
     }
 
-    async fn latest_assistant_message_id(&self, session_id: &str) -> Option<MessageId> {
+    async fn latest_assistant_message(
+        &self,
+        session_id: &str,
+    ) -> Option<(MessageId, Option<Value>)> {
         let page = self
             .inner
             .config
@@ -340,15 +646,157 @@ impl Runtime {
             .await
             .ok()?;
         page.items.into_iter().find_map(|msg| {
-            (msg.get("type").and_then(Value::as_str) == Some("assistant"))
-                .then(|| {
-                    msg.get("id")
-                        .and_then(Value::as_str)
-                        .map(MessageId::from_wire)
-                })
-                .flatten()
+            if msg.get("type").and_then(Value::as_str) != Some("assistant") {
+                return None;
+            }
+            let id = msg
+                .get("id")
+                .and_then(Value::as_str)
+                .map(MessageId::from_wire)?;
+            let model = msg.get("model").cloned().filter(|value| !value.is_null());
+            Some((id, model))
         })
     }
+
+    async fn session_model_value(&self, session_id: &str) -> Option<Value> {
+        self.inner
+            .config
+            .store
+            .get_session(session_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.get("model").cloned())
+            .filter(|value| !value.is_null())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RetryJobInfo {
+    attempt: u32,
+    at_ms: i64,
+    message: String,
+}
+
+impl RetryJobInfo {
+    fn from_job(job: &Job) -> Option<Self> {
+        if let Some(meta) = job.metadata.as_ref().and_then(|value| value.get("retry")) {
+            let attempt = meta
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|attempt| *attempt >= 1)?;
+            let at_ms = meta
+                .get("atMs")
+                .and_then(Value::as_i64)
+                .or(match job.state {
+                    JobState::Scheduled { run_at_ms } => Some(run_at_ms),
+                    _ => None,
+                })
+                .unwrap_or(job.queued_ms);
+            let message = meta
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    meta.get("error")
+                        .and_then(|error| error.get("message"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or_default()
+                .to_owned();
+            return Some(Self {
+                attempt,
+                at_ms,
+                message,
+            });
+        }
+        let reason = job.reason.as_deref()?;
+        let rest = reason.strip_prefix("Auto-retry #")?;
+        let (attempt_str, remainder) = rest.split_once(' ').unwrap_or((rest, ""));
+        let attempt: u32 = attempt_str.parse().ok().filter(|attempt| *attempt >= 1)?;
+        let message = remainder
+            .strip_prefix("after ")
+            .unwrap_or(remainder)
+            .trim()
+            .to_owned();
+        let at_ms = match job.state {
+            JobState::Scheduled { run_at_ms } => run_at_ms,
+            _ => job.queued_ms,
+        };
+        Some(Self {
+            attempt,
+            at_ms,
+            message,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RetryMetadataInput<'a> {
+    attempt: u32,
+    session_id: &'a str,
+    assistant_msg_id: &'a MessageId,
+    now: i64,
+    at_ms: i64,
+    delay_ms: u64,
+    error: &'a StructuredError,
+    model: Option<&'a Value>,
+    idempotency_key: &'a str,
+    mission_id: Option<&'a str>,
+}
+
+fn retry_job_metadata(input: &RetryMetadataInput<'_>) -> Value {
+    let RetryMetadataInput {
+        attempt,
+        session_id,
+        assistant_msg_id,
+        now,
+        at_ms,
+        delay_ms,
+        error,
+        model,
+        idempotency_key,
+        mission_id,
+    } = *input;
+    let mut retry = Map::new();
+    retry.insert("attempt".to_owned(), json!(attempt));
+    retry.insert("maxAttempts".to_owned(), json!(MAX_TURN_AUTO_RETRIES));
+    retry.insert("scheduledAt".to_owned(), json!(now));
+    retry.insert("atMs".to_owned(), json!(at_ms));
+    retry.insert("delayMs".to_owned(), json!(delay_ms));
+    retry.insert("sessionID".to_owned(), json!(session_id));
+    retry.insert(
+        "assistantMessageID".to_owned(),
+        json!(assistant_msg_id.as_str()),
+    );
+    retry.insert("message".to_owned(), json!(error.message));
+    retry.insert(
+        "error".to_owned(),
+        serde_json::to_value(error)
+            .unwrap_or_else(|_| json!({ "type": error.kind, "message": error.message })),
+    );
+    retry.insert("idempotencyKey".to_owned(), json!(idempotency_key));
+    if let Some(model) = model {
+        retry.insert("model".to_owned(), model.clone());
+    }
+    if let Some(mission_id) = mission_id {
+        retry.insert("missionID".to_owned(), json!(mission_id));
+    }
+    json!({ "retry": Value::Object(retry) })
+}
+
+async fn live_retry_jobs(jobs: &oc_jobs::JobService, session_id: &str) -> Vec<Job> {
+    jobs.jobs(None, true)
+        .await
+        .into_iter()
+        .filter(|job| {
+            job.kind == JobKind::Prompt
+                && job.label.as_deref() == Some(AUTO_RETRY_LABEL)
+                && !job.state.is_terminal()
+                && (job.notify_session_id.as_deref() == Some(session_id)
+                    || job.owner_session.as_deref() == Some(session_id))
+        })
+        .collect()
 }
 
 fn is_recoverable_transient_error(error: &StructuredError) -> bool {

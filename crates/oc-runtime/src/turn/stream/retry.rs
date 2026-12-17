@@ -81,6 +81,42 @@ pub(in crate::turn) fn classify_llm_error(error: oc_llm::LlmError) -> oc_llm::Ll
     }
 }
 
+/// Re-attaches an explicit provider retry hint (`Retry-After` / `RetryInfo`)
+/// to a classified `HTTP ...` failure so the propagated structured error keeps
+/// `retryAfterMs` for durable retry scheduling. Non-HTTP failures are returned
+/// unchanged.
+pub(in crate::turn) fn restore_retry_after_hint(
+    error: oc_llm::LlmError,
+    retry_after_ms: Option<u64>,
+) -> oc_llm::LlmError {
+    let Some(ms) = retry_after_ms else {
+        return error;
+    };
+    match error {
+        oc_llm::LlmError::Failure { kind, message } => {
+            let Some(status) = embedded_http_status(&message) else {
+                return oc_llm::LlmError::Failure { kind, message };
+            };
+            let prefix = format!("HTTP {status}: ");
+            let body = message.strip_prefix(&prefix).unwrap_or(&message).to_owned();
+            oc_llm::LlmError::Http {
+                status,
+                message: body,
+                retry_after_ms: Some(ms),
+            }
+        }
+        other => other,
+    }
+}
+
+fn embedded_http_status(message: &str) -> Option<u16> {
+    let rest = message.strip_prefix("HTTP ")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    (digits.len() == 3)
+        .then(|| digits.parse::<u16>().ok())
+        .flatten()
+}
+
 /// Upper bound on credential attempts for one model candidate.
 pub(in crate::turn) const MAX_KEY_ATTEMPTS: usize = 8;
 

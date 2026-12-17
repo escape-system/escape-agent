@@ -7,6 +7,16 @@
 
 #[path = "reliability/coordinator.rs"]
 mod coordinator;
+#[path = "reliability/durable_retry.rs"]
+mod durable_retry;
+#[path = "reliability/durable_retry_backoff.rs"]
+mod durable_retry_backoff;
+#[path = "reliability/durable_retry_progress.rs"]
+mod durable_retry_progress;
+#[path = "reliability/durable_retry_restart.rs"]
+mod durable_retry_restart;
+#[path = "reliability/durable_retry_support.rs"]
+mod durable_retry_support;
 #[path = "reliability/goal_gate.rs"]
 mod goal_gate;
 #[path = "reliability/goal_recovery.rs"]
