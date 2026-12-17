@@ -352,6 +352,16 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     )
   }
 
+  const audit = () => {
+    const sessionID = actions.session.identity.params.id
+
+    if (!sessionID) return
+    void openDialog(
+      () => import("@/session/audit/audit-dialog"),
+      (x) => dialog.show(() => <x.DialogSessionAudit sessionID={sessionID} />),
+    )
+  }
+
   const sessionCmds = () => [
     sessionCommand({
       id: "session.new",
@@ -397,6 +407,14 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       slash: "fork",
       disabled: !actions.session.identity.params.id || actions.session.history.visibleUserMessages().length === 0,
       onSelect: fork,
+    }),
+    sessionCommand({
+      id: "session.audit",
+      title: language.t("command.session.audit"),
+      description: language.t("command.session.audit.description"),
+      slash: "audit",
+      disabled: !actions.session.identity.params.id,
+      onSelect: audit,
     }),
     sessionCommand({
       id: "session.export",

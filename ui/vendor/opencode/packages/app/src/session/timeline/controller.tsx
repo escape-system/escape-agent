@@ -2,7 +2,7 @@ import type { SessionMessageInfo } from "@opencode/client/promise"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { Button } from "@opencode/ui/button"
 import { useNavigate } from "@solidjs/router"
-import { createEffect, createMemo, on } from "solid-js"
+import { createEffect, createMemo, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Option, Predicate, Schema } from "effect"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
@@ -25,6 +25,7 @@ import { createSessionCompaction } from "./compaction"
 import { useServer } from "@/runtime/server/current"
 import { getSessionMessageHandoff } from "@/session/handoff"
 import { selectAttachedSubagents, type ReasoningMode } from "@opencode/session-ui/timeline/projection"
+import { openSessionAuditDialog } from "@/session/audit/open"
 
 const emptyMessages: SessionMessageInfo[] = []
 
@@ -70,6 +71,22 @@ export function createTimelineController(input: { session: TimelineSessionSource
   const platform = usePlatform()
 
   const compaction = createSessionCompaction({ sessionID: input.session.identity.sessionID })
+
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
+
+  const openAudit = (id: string) => {
+    void openSessionAuditDialog(
+      {
+        show: (element) => {
+          if (!disposed) dialog.show(element)
+        },
+      },
+      id,
+    )
+  }
 
   // A queued peer message is a conversation turn, so it stays in the timeline for every session.
   // A queued user prompt belongs to the composer's queue strip in a root session, and to the
@@ -364,6 +381,7 @@ export function createTimelineController(input: { session: TimelineSessionSource
     },
     action: {
       rename,
+      openAudit,
       export: exportSession,
       showDelete: (id: string) => dialog.show(() => <DeleteDialog sessionID={id} />),
       navigateParent: () => {

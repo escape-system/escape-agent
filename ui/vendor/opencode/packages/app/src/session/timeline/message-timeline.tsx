@@ -819,6 +819,9 @@ function MessageTimelineView(
                         >
                           {language.t("common.rename")}
                         </Menu.Item>
+                        <Menu.Item onSelect={() => props.action.openAudit(id)}>
+                          {language.t("session.audit.menu")}
+                        </Menu.Item>
                         <Menu.Item onSelect={() => void props.action.export(id)}>
                           {language.t("common.export")}…
                         </Menu.Item>
