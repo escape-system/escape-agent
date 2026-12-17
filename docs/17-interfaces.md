@@ -45,6 +45,12 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   The payload is the **qualifier of a succeeded terminal**: it is published
   after `session.execution.succeeded`, never as a terminal itself, and `steps`
   is the exhausted budget.
+- Mission runtime P1 (shipped): root-exported `CapabilityAction` (dotted wire
+  strings), `CapabilityGrant`, `CapabilityProfile`, `MissionStatus`,
+  `PlanNodeStatus`, `RecipeScope`, `VerificationRecipe`
+  (`DEFAULT_RECIPE_TIMEOUT_MS = 1_800_000`, `timeout_ms_or_default()`); payloads
+  in `payload/{mission,plan,verification,wait}.rs` — full list and durability in
+  `## Mission Runtime` below.
 
 ### `oc-store`
 - `Store::{open, open_memory}`, `Store: Clone`; bodies are wire `Value`.
@@ -143,6 +149,16 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   inclusive (`seq >= boundary`) because a pre-write capture belongs to the
   message it precedes. Rows carry `message_id`, `tool_call_id`, absolute `path`,
   `existed`, `skipped`, optional pre-image `content`, and `time_created`.
+- Mission ledger P1 (shipped, migration `0020_mission_ledger`,
+  `src/mission/{mod,types,repo,events,plan,audit}.rs`, projections
+  `src/event/project_mission.rs`): `MissionRow`/`NewMission`/`MissionUpdate`,
+  `MissionEventRow`/`NewMissionEvent`, `PlanNodeRow`/`NewPlanNode`,
+  `PolicyDeniedRow`, `MissionDeliveryRow`; methods `create_mission`,
+  `get_mission`, `active_mission`, `latest_mission`, `update_mission`,
+  `append_mission_event`, `mission_events`, `upsert_plan_node`,
+  `set_plan_node_status`, `list_plan_nodes`, `insert_policy_denied`,
+  `list_policy_denied`, `claim_delivery`, `list_deliveries`,
+  `count_delivery_prefix` — details in `## Mission Runtime` below.
 
 ### `oc-config`
 - `ConfigService::load(LoadOptions { directory, env })`; `entries()`
@@ -170,6 +186,16 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   cached per directory until `invalidate_instructions()`, which keeps the
   snapshot and drops the per-directory entries; edited contents are re-read
   every turn, so only added or removed files need the invalidation.
+- Workspace recipes (P1 shipped): `load_workspace_recipes(start) ->
+  Result<WorkspaceRecipes, WorkspaceError>` (`src/workspace.rs`; JSONC
+  `.escape-agent/workspace.json` at `start` or nearest ancestor, absent → empty
+  default; shapes `WorkspaceRecipes { manifest_path, root, repos, verification }`,
+  `WorkspaceRepoRecipes { id, root, verification }`; top-level `verification` and
+  `repos[].verification` parse into `oc_types::VerificationRecipe`; validation
+  rejects duplicate repo/recipe ids, empty id/command and `version != 1`;
+  helpers `recipes_for_repo_root` (matching repo else top-level fallback),
+  `recipes_for_repo_id`, `is_empty`). Full manifest (protected/live paths,
+  services, budgets) remains P2 target.
 - Malformed files are diagnostics, not load failures.
 - `serde_json` `preserve_order` is enabled by this crate.
 
@@ -230,6 +256,13 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   orphaning work when the tool future is dropped. Built-ins: `code_map`, `read`,
   `write`, `edit`, `symbol_edit`, `patch`, `glob`, `grep`, `shell`, `todowrite`,
   `webfetch`, `websearch`; no permission/expectation logic (the runtime adds it).
+- Capability parse helpers (P1 shipped, `src/capability*`, re-exported from
+  `oc_tools::capability`): `parse_shell_command`/`ParsedShell`/`ShellInvocation`,
+  `strip_command_wrappers`, `split_shell_pipeline_segments`, `strip_inert_heredocs`,
+  `tokenize_shell`, `nested_shell_commands`, `is_piped_stream_shaper`,
+  `git_subcommand_kind`/`GitCommandKind`/`BinKind`/`classify_bin`,
+  `patch_target_paths`, `symbol_edit_target_paths`, `normalize_path`/
+  `canonical_path`/`path_matches_any`/`path_matches_glob`.
 
 ### `oc-lsp`
 - `LspSupervisor::diagnostics(&self, file: &Path)` and
@@ -398,6 +431,16 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   over-5-MiB (`CONTENT_CAP`) files as `skipped`, and logs/ignores any store
   failure — a tool call never fails because a snapshot failed. Snapshot ids are
   `snap_…`.
+- Mission runtime P1 (shipped): `oc_runtime::mission` (`default_capability_profile`,
+  `default_budget`, `MissionRepoState`; mission lifecycle/plan/wait/checkpoint/
+  mutation APIs), `oc_runtime::capability` (`EffectiveCapabilityProfile`,
+  `effective_capability_profile(_for_agent)`, single PDP, computed tools),
+  async verification pipeline (`QueuedVerification`, `enqueue_verification_recipe`,
+  `auto_enqueue_verification`, `has_pending_verification`, boot reattach),
+  recovery/resume (`recover/{mission,verify}.rs`), continuity/retry
+  (`session.execution.mission_step_extended`, compaction `missionState`,
+  durable `runtime:auto_retry`) — contracts and tests in `## Mission Runtime`
+  below.
 
 ### `oc-subagents`
 - `SessionNode`, `Role`, `NodeState`, `Limits` (defaults depth 3, children 8,
@@ -413,9 +456,11 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   refuses with `BudgetError: rate limit reached (max {N}/min); retry after
   {ms} ms` before any enqueue or interrupt.
 - Coordinator scope = logical parent (`peer_id` or `parent_id`) + siblings +
-  their descendants; siblings can talk only when enabled; writes are
-  descendants/self/scope. Non-coordinator callers default `Role::Coordinator`
-  spawns to `spawn.attach = "peer"` (`parent_id = caller.parent_id`,
+  their descendants; sibling↔sibling talk is default-denied and requires an
+  explicit organizer `allow_peers` grant stored as `subagent.allowPeers` (see
+  `## Mission Runtime` harness rules); writes are descendants/self/scope.
+  Non-coordinator callers default `Role::Coordinator` spawns to
+  `spawn.attach = "peer"` (`parent_id = caller.parent_id`,
   `depth = caller.depth`, `metadata.peerID = caller`), while coordinators default
   worker spawns to `spawn.attach = "parent"` onto that logical parent with
   `metadata.coordinatorID`.
@@ -423,10 +468,16 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
 ### `oc-jobs` (supersedes `oc-lanes`, see [33](33-jobs.md))
 - `classify(command, cwd) -> Option<JobLaneRequest>` for cargo/rustc/node/go/
   pytest/dotnet/gradle/mvn; workspace-aware lane keys.
-- `JobService::{enqueue,enqueue_detailed,schedule,status,job,jobs,cancel,hold,
-  release,merge_jobs,split_job,reorder,wait,request_restart,take_restart_wakeups,
-  shutdown}` with priority FIFO per lane, semaphores, timers/cron/dependencies,
-  `JobRunner`/`JobEvents`/`RestartHook`/`Clock` traits; `tokens()` exposes cancellation tokens.
+- `JobService::{enqueue,enqueue_detailed,enqueue_with_metadata,schedule,status,
+  job,jobs,cancel,hold,release,merge_jobs,split_job,reorder,wait,watch,
+  set_metadata,request_restart,take_restart_wakeups,shutdown}` with priority FIFO
+  per lane, semaphores, timers/cron/dependencies, `JobRunner`/`JobEvents`/
+  `RestartHook`/`Clock` traits; `tokens()` exposes cancellation tokens.
+  `JobService::watch(id) -> Result<JobWatch, JobError>` (`JobWatch::{current,
+  snapshot, changed}` follows `Merged { target_id }` chains);
+  `set_metadata(id, Value) -> Job` updates persisted `job.metadata` and emits
+  `events.changed`; `enqueue_with_metadata(lane, NewJob, Value)` attaches
+  metadata atomically at insert.
 - `JobKind::{Command, Prompt, Restart}` and `JobState::{Scheduled, WaitingDep, Held,
   Queued, Running, PendingRestart, Succeeded, Failed, Cancelled, Merged}`.
 - Coalescing key `(lane, normalized command, cwd, tree_rev)` reuses active command jobs;
@@ -507,7 +558,9 @@ shell manager + session terminals + persistent PTY, fs + experimental
 write/watch, MCP (list/resource/connect/disconnect/PUT/DELETE config),
 LSP (status/diagnostics/reload), plugin (inventory/check/update/RPC),
 experimental boxes/goal/observer/subagent/lane/schedule, credentials +
-integrations, worktrees, PTY, WebSocket upgrades.
+integrations, worktrees, PTY, WebSocket upgrades. Shipped P1 adds the session
+mission routes in `data/session/mission.rs` (`GET /mission`, `POST
+/mission/checkpoint`).
 
 `GET /api/fs/list` and `GET /api/fs/find` serve an additive superset of the
 authoritative `FileSystem.Entry` (generated `FileSystemEntry`), which is only
@@ -941,10 +994,12 @@ Because `PATCH /api/session/:sid` replaces the whole metadata object
 (`oc-server/src/data/session/crud.rs:176-186`, `oc-store/src/session.rs:547-550`),
 callers adding a local key must send the merged object.
 
-## Mission Runtime (P0/P1/P2)
+## Mission Runtime (P0/P1 shipped; P2 design target)
 
-> **Status: P0 interfaces are implemented and shipped (Wave B, commits
-> `4501e7b`..`fa9d04a`); P1/P2 entries remain design target — not yet
+> **Status: P0 interfaces are shipped in Wave B (commits
+> `4501e7b`..`fa9d04a`); P1 interfaces are shipped in Wave C (commits
+> `bf21f8a`, `00e41f3`, `423510c`, `0ecaf34`, `f79e716`, `9970e89`, `4821bab`,
+> plus harness rules `1a20e88`); P2 entries remain design target — not yet
 > implemented.** Names, ids, payloads and routes are frozen by
 > [34](34-mission-runtime.md). Existing routes, events and fields are
 > preserved; new fields are optional and omitted when absent (never `null`),
@@ -954,55 +1009,75 @@ callers adding a local key must send the merged object.
 
 - **Shipped P0 ids/types:** `MissionId = mis_`, `WaitId = wait_`,
   `CheckpointId = chk_`, `VerificationId = ver_`, `PlanNodeId = pln_` are
-  defined in `oc_types::id` (mission/plan payloads remain P1); existing
-  prefixes (`evt_`, `ses_`, `msg_`, `per_`, `job_`, `snap_`, …) are unchanged.
-  Wire types: `WaitInfo {id, sessionID, toolCallID, kind, targetID,
-  canBackground, status, created, detached?, settled?, reason?}`, `WaitKind`
-  (`shell|subagent|other`), `WaitStatus` (`foreground|detached|completed|failed|
-  cancelled|timeout`, with `is_active`/`is_terminal`), `PolicyAlternative
-  {kind, description, tool?, agent?}` (helpers `tool`/`delegate`/`permission`/
-  `none`), `PolicyDenial {reasonCode, action, resource, tool?, alternative,
-  message, source}` (`new`/`with_tool`), `VerifyScope` (`root|subtree|paths`),
-  `VerifyStatus` (`queued|running|passed|failed|timeout|cancelled`; P0 emits
-  passed/failed/timeout/cancelled).
-- **P1/P2 target (not yet implemented):** `CapabilityGrant {action, paths?,
-  commands?}`, `CapabilityProfile {version: 1, grants, protectedPaths?}`,
-  `VerificationRecipe {id, command, cwd?, scope, timeoutMs?, env?, async,
-  services?}`, `SessionAuditReport` (+ `PolicyAudit`, `VerifyAudit`,
-  `BackgroundAudit`, `ObserverAudit`, `JobAudit`, `UsageAudit`,
-  `ResourceAudit`, `AuditWarning`), `MissionStatus`, `PlanNodeStatus`,
-  `DeployPhase`.
+  defined in `oc_types::id`; existing prefixes (`evt_`, `ses_`, `msg_`, `per_`,
+  `job_`, `snap_`, …) are unchanged. Wire types: `WaitInfo {id, sessionID,
+  toolCallID, kind, targetID, canBackground, status, created, detached?,
+  settled?, reason?}`, `WaitKind` (`shell|subagent|other`), `WaitStatus`
+  (`foreground|detached|completed|failed|cancelled|timeout`, with
+  `is_active`/`is_terminal`), `PolicyAlternative {kind, description, tool?,
+  agent?}` (helpers `tool`/`delegate`/`permission`/`none`), `PolicyDenial
+  {reasonCode, action, resource, tool?, alternative, message, source}`
+  (`new`/`with_tool`), `VerifyScope` (`root|subtree|paths`), `VerifyStatus`
+  (`queued|running|passed|failed|timeout|cancelled`; P0 emits
+  passed/failed/timeout/cancelled, P1 adds queued/running).
+- **Shipped P1 types/enums (root-exported):** `CapabilityAction` (dotted wire
+  strings `fs.read`, `fs.search`, `fs.write`, `process.exec`, `git.read`,
+  `verify`, `delegate`, `deploy`, `network`; `as_str`/`FromStr`),
+  `CapabilityGrant {action, paths?, commands?}`, `CapabilityProfile {version:
+  1, grants, protectedPaths?}`, `MissionStatus` (`active|paused|blocked|
+  completed|failed|cancelled`, `is_terminal`, `can_transition_to`),
+  `PlanNodeStatus` (`pending|ready|in_progress|blocked|done|failed|cancelled`),
+  `RecipeScope` (`root|subtree|{"paths":[...]}`), `VerificationRecipe {id,
+  command, cwd?, scope, timeoutMs?, env?, async (default true, always
+  serialized), services?}` with `DEFAULT_RECIPE_TIMEOUT_MS = 1_800_000` and
+  `VerificationRecipe::timeout_ms_or_default()`.
+- **P2 target (not implemented):** `DeployPhase`, `SessionAuditReport` (+
+  `PolicyAudit`, `VerifyAudit`, `BackgroundAudit`, `ObserverAudit`, `JobAudit`,
+  `UsageAudit`, `ResourceAudit`, `AuditWarning`).
 - **Shipped durable v1 payloads** via `impl_event_payload!`:
   `verification.recorded {sessionID, id, repoRoot, snapshotHash, scope, paths?,
   command, recipeID?, jobID?, toolCallID?, source, status, exitCode?,
   durationMs?, failureSignature?}`, `verification.nudge {sessionID, repoRoot,
-  snapshotHash, blockerKey, count}`, `policy.denied {sessionID,
-  assistantMessageID?, toolCallID?, tool, action, resource, reasonCode,
-  alternative, message, source, missionID?}`, `checkpoint.created {sessionID,
-  checkpointID, missionID?, trigger, step?, state}`, `mutation.recorded
-  {sessionID, actorSessionID?, toolCallID?, tool, action, repoRoot,
-  snapshotHash, files, missionID?}`. **Shipped ephemeral v1:**
-  `session.wait.updated {sessionID, wait}`. P1 adds `verification.queued`/
-  `verification.started`; P2 adds `job.deploy.phase` and mission ledger event
-  kinds (`mission_event.kind`: `mission.created`, `mission.status.changed`,
-  `mission.goal.updated`, `mission.constraints.updated`,
-  `mission.capability.updated`, `mission.capability.delegated`,
-  `mission.budget.updated`, `plan.node.upserted`, `plan.node.status.changed`,
-  `wait.registered`, `wait.detached`, `wait.settled`,
-  `wait.background_requested`, `deploy.phase`, plus mirrored `verification.*`,
-  `policy.denied`, `checkpoint.created`, `mutation.recorded`).
-- Frozen denial `reasonCode` values: `permission_rule_denied`, `user_denied`,
-  `shell_search_builtin_deny`, `protected_artifact`, `shell_guard_denied`,
-  `external_directory_denied`, `complex_side_effect_denied`,
-  `capability_not_in_profile`, `live_path_protected`. **Shipped P0** emits the
-  first seven (`turn/permissions/denial.rs`); `capability_not_in_profile` (P1
-  broker) and `live_path_protected` (P2 manifest/deploy) are reserved.
+  snapshotHash, blockerKey, count}`, `verification.queued` and
+  `verification.started {sessionID, id, repoRoot, snapshotHash, scope, paths?,
+  recipeID?, jobID?}` (P1), `policy.denied {sessionID, assistantMessageID?,
+  toolCallID?, tool, action, resource, reasonCode, alternative, message,
+  source, missionID?}`, `checkpoint.created {sessionID, checkpointID,
+  missionID?, trigger, step?, state}`, `mutation.recorded {sessionID,
+  actorSessionID?, toolCallID?, tool, action, repoRoot, snapshotHash, files,
+  missionID?}`.
+- **Shipped P1 ledger-only payloads (`durable=false` v1, appended directly to
+  `mission_event`, never emitted to the session event log):** `payload/mission.rs`
+  `mission.created {missionID, rootSessionID, parentMissionID?, status,
+  objective, constraints, capabilityProfile, budget}`,
+  `mission.status.changed {missionID, from, to, reason?}`,
+  `mission.goal.updated {missionID, objective}`,
+  `mission.constraints.updated {missionID, constraints}`,
+  `mission.capability.updated {missionID, capabilityProfile}`,
+  `mission.capability.delegated {missionID, sessionID, sourceSessionID?,
+  grants}`, `mission.budget.updated {missionID, budget}`; `payload/plan.rs`
+  `plan.node.upserted {missionID, nodeID, title, status, dependsOn,
+  ownerSessionID?, parentID?}`, `plan.node.status.changed {missionID, nodeID,
+  status}`; `payload/wait.rs` `wait.registered`/`wait.detached`/`wait.settled
+  {sessionID, wait}`, `wait.background_requested {sessionID,
+  detachedWaitIDs, noop}`.
+- **Shipped ephemeral v1:** `session.wait.updated {sessionID, wait}`.
+- **P2 target payloads:** `job.deploy.phase {jobID, serviceID, phase, error?}`
+  and audit report types.
+- Frozen denial `reasonCode` values: P0 ships `permission_rule_denied`,
+  `user_denied`, `shell_search_builtin_deny`, `protected_artifact`,
+  `shell_guard_denied`, `external_directory_denied`,
+  `complex_side_effect_denied` (`turn/permissions/denial.rs`); P1 broker ships
+  `capability_not_in_profile` (`capability/denial.rs`); P1 harness ships
+  `organizer_nesting_denied`, `organizer_level_required`, `foreman_exists`,
+  `peer_messaging_denied`, `foreman_direct_denied`, `conveyor_topic_required`
+  (`subagent/rules.rs`); `live_path_protected` is reserved for P2.
 
-### `oc-store` additions (P0 migration `0019` shipped; P1/P2 targets)
+### `oc-store` additions (migrations `0019` + `0020` shipped; `0021` P2 target)
 
 Append-only migrations after `0018_goal_wait_until`; prior migrations and
 `0001_wire` are untouched; projections update in the same SQLite transaction as
-their event and are rebuildable. Current head: `0019_verification_ledger`.
+their event and are rebuildable. Current head: `0020_mission_ledger`.
 
 - **`0019_verification_ledger` (P0 — shipped):**
   - `verification_record(id ver_ PK, created, session_id, actor_agent?,
@@ -1015,16 +1090,15 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
     first_at, last_at, PK(session_id, repo_root, snapshot_hash, blocker_key))`.
   - `mission_checkpoint(id chk_ PK, mission_id, session_id, trigger, step?,
     state_json, created)`, index `(mission_id, created)` (P0 stores root/session
-    id in `mission_id`).
+    id in `mission_id`; P1 stores resolved `mis_...` id).
   - `mutation_record(event_id evt_ PK, mission_id, session_id, actor_session_id,
     tool_call_id, tool, action, repo_root, snapshot_hash, files_json, created)`,
     indexes `(mission_id, repo_root, created)` and `(repo_root, snapshot_hash)`
     (P0 fallbacks: `mission_id`/`actor_session_id` → session id,
-    `tool_call_id` → `""`).
-  - `crates/oc-store/src/event/project.rs` projects `verification.recorded`,
-    `verification.nudge`, `checkpoint.created`, `mutation.recorded` in the
-    event transaction (`INSERT OR REPLACE`/upsert; duplicate event conflict,
-    dense seq, ephemeral writes nothing).
+    `tool_call_id` → `""`; P1 resolves mission and real tool call id).
+  - `crates/oc-store/src/event/project.rs` dispatches projections (P1 helpers in
+    `event/project_mission.rs`) in the event transaction (`INSERT OR REPLACE`/
+    upsert; duplicate event conflict, dense seq, ephemeral writes nothing).
   - Shipped rows/queries in `crates/oc-store/src/verification.rs`:
     `VerificationRecordRow`, `MutationRecordRow`, `StoredCheckpoint`;
     `Store::{list_verifications(repo_root?, snapshot_hash?, session_id?, limit),
@@ -1033,20 +1107,42 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
     checkpoints_for_session(session_id, limit)}`; list caps ≤ 500; duplicate
     checkpoint id → `Conflict`; `bump_nudge` is an absolute upsert preserving
     `first_at`.
-- **P1 target (`0020_mission_ledger`, not created yet):** `mission`,
-  `mission_event` (dense per-mission `seq`, `UNIQUE(mission_id, seq)`),
-  `mission_plan_node`, `policy_denied`, `mission_delivery`; P1 `column_guard`
-  for `verification_record.mission_id` is a no-op because 0019 already has it.
-  Repos (target): `create_mission`, `get_mission`, `active_mission`,
-  `update_mission`, `append_mission_event`, `mission_events`,
-  `upsert_plan_node`, `set_plan_node_status`, `list_plan_nodes`,
-  `insert_policy_denied`, `claim_delivery`. Derived unverified state is computed
-  in `oc-runtime` (`turn/verify/derive.rs::derived_unverified_states`).
+- **`0020_mission_ledger` (P1 — shipped, `bf21f8a`, `column_guard: None`):**
+  creates `mission` (+ unique partial `mission_root_active(root_session_id)
+  WHERE status = 'active'`, `mission_parent`), `mission_event` (dense
+  `UNIQUE(mission_id, seq)`, `mission_event_mission_created`,
+  `mission_event_kind_created`), `mission_plan_node`
+  (`mission_plan_mission_status`), `policy_denied`
+  (`policy_denied_session_created`, `policy_denied_mission_reason`),
+  `mission_delivery` (`mission_delivery_mission`); reuses the 0019 tables
+  `verification_record`, `verify_nudge`, `mission_checkpoint`,
+  `mutation_record` as-is. Store modules
+  `oc-store/src/mission/{mod,types,repo,events,plan,audit}.rs` export
+  `MissionRow`/`NewMission`/`MissionUpdate`, `MissionEventRow`/
+  `NewMissionEvent`, `PlanNodeRow`/`NewPlanNode`, `PolicyDeniedRow`,
+  `MissionDeliveryRow`; repos `create_mission`, `get_mission`, `active_mission`,
+  `latest_mission`, `update_mission`, `append_mission_event` (dense
+  `MAX(seq)+1` + kind projections in one tx), `mission_events`,
+  `upsert_plan_node` (acyclic DAG validation, forward deps allowed, appends
+  `plan.node.upserted`), `set_plan_node_status`, `list_plan_nodes`,
+  `insert_policy_denied`, `list_policy_denied(session_id?, mission_id?, limit)`,
+  `claim_delivery(idempotency_key, mission_id, direction, session_id?, ref_id,
+  created) -> Result<bool, StoreError>` (`INSERT OR IGNORE`; true new / false
+  duplicate), `list_deliveries`, `count_delivery_prefix(prefix)` (literal
+  `substr` match). Projections in `event/project_mission.rs`: mission resolution
+  uses payload `missionID` else active mission for session root; mirrors into
+  `mission_event` (same event id/dense seq, duplicate ignored);
+  `verification.queued`/`.started` upsert rows (`status` queued/running, source
+  `recipe`, existing command preserved); `policy.denied` inserts audit row;
+  `verification.recorded`/`.nudge`, `checkpoint.created`, `mutation.recorded`
+  update/mirror mission id. Tests: `oc-store/tests/store/mission_*.rs`.
+  Derived unverified state is computed in `oc-runtime`
+  (`turn/verify/derive.rs::derived_unverified_states`).
 - **P2 target (`0021_deploy_audit`, not created yet):** `deploy_run(...)` and
   audit support indexes; repos `save_deploy_run`, `get_deploy_run`,
   `update_deploy_phase`, `open_deploy_runs`.
 
-### `oc-config` additions (P0 permission context shipped; P2 manifest target)
+### `oc-config` additions (P0 context + P1 recipe loader shipped; P2 manifest target)
 
 - **Shipped P0 local permission context:** Complex Level ≥ 2 restricts only
   side-effecting mutation tools (`write`, `edit`, `patch`, `symbol_edit`) at the
@@ -1059,16 +1155,30 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
   piped stream shapers after an allowed command stay allowed and a session
   override can allow. Tool-list filtering keeps resource-scoped allows visible
   (e.g. `organizer` `job`/`lane`).
-- **P2 design target — `.escape-agent/workspace.json`** (JSON/JSONC, optional,
-  defaults when absent, not yet parsed): `version: 1`, `repos[]` (`id`, `root`,
-  `languages?`, `verification[]`, `protectedPaths?`, `services?`), top-level
-  `protectedPaths`, `livePaths`, `services[]` (`id`, `repoID`, `livePath`,
-  `artifactPath?`, `health?`, `restart?`, `stop?`, `start?`), `budgets`
-  (`diskMinFreeGb?`, `ramMinFreeMb?`, `maxParallelHeavyJobs?`,
-  `maxParallelCargoTargets?`, `targetDir?`). Validation rejects duplicate ids,
-  invalid globs, escaping roots and dangling references.
+- **Shipped P1 harness flags:** `ORGANIZER_MIN_COMPLEX_LEVEL = 4` and
+  `ComplexFlag::allows_organizer()` (`crates/oc-config/src/flags.rs`); organizer
+  spawn/continue/partition requires `flags.complex.enabled && level >= 4`.
+- **Shipped P1 recipe loader:** `load_workspace_recipes(start) ->
+  Result<WorkspaceRecipes, WorkspaceError>` (`crates/oc-config/src/workspace.rs`,
+  exported from `oc-config`): `.escape-agent/workspace.json` JSONC at start or
+  nearest ancestor, absent → empty default; `WorkspaceRecipes {manifest_path,
+  root, repos, verification}`, `WorkspaceRepoRecipes {id, root, verification}`;
+  top-level `verification` and `repos[].verification` parse into
+  `oc_types::VerificationRecipe`; `WorkspaceError::Validation` for malformed
+  JSONC/schema, duplicate repo/recipe ids, empty id/command, `version != 1`;
+  repo roots resolve relative to manifest root (default `"."`);
+  `recipes_for_repo_root` (repo entry with non-empty recipes else top-level
+  fallback), `recipes_for_repo_id`, `is_empty`. Tests
+  `oc-config/tests/workspace_recipes.rs`.
+- **P2 design target — full `.escape-agent/workspace.json`** (not yet parsed):
+  `repos[].{languages?, protectedPaths?, services?}`, top-level `protectedPaths`,
+  `livePaths`, `services[]` (`id`, `repoID`, `livePath`, `artifactPath?`,
+  `health?`, `restart?`, `stop?`, `start?`), `budgets` (`diskMinFreeGb?`,
+  `ramMinFreeMb?`, `maxParallelHeavyJobs?`, `maxParallelCargoTargets?`,
+  `targetDir?`). Validation rejects duplicate ids, invalid globs, escaping roots
+  and dangling references.
 
-### `oc-runtime` additions (P0 shipped; P1 target)
+### `oc-runtime` additions (P0 + P1 shipped)
 
 - **WaitManager** (P0 — shipped, `crates/oc-runtime/src/runtime/waits.rs`):
   per-session in-memory `WaitManager` (`WaitHandle`, per-wait
@@ -1087,6 +1197,9 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
   notify:true, subscribed:true}`; foreground subagent detach keeps watcher
   handoff metadata `{waitID, sessionID, status:"running", background:true}`.
   Explicit background waits register `detached` with `canBackground:false`.
+  Shipped P1 mirrors `wait.registered`/`wait.detached`/`wait.settled` and
+  `wait.background_requested {sessionID, detachedWaitIDs, noop}` into
+  `mission_event` (`mission/waits.rs`) and checkpoints include `activeWaits`.
 - **Verification** (P0 — shipped, `crates/oc-runtime/src/turn/verify/`):
   `shell_parse` wrappers (`flock`, `timeout`, `env`, `nice`, `bash|sh|zsh|dash
   -c` clusters, `xargs`), scripts/pipelines/cargo variants in `shell_verify` +
@@ -1101,26 +1214,120 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
   Wiring: `turn/tools/run/post_edit.rs`, `turn/tools/run/verification.rs`,
   `turn/run/after.rs`; radar scope in `oc-tools/src/code_map/radar/mod.rs`;
   `turn/stats.rs` keeps only `tool_calls`/`tool_text`.
-- **Capability/PDP** (P0 shipped; P1 broker target):
-  `turn/permissions/denial.rs` builds structured `PolicyDenial` for
-  `protected_artifact`, `permission_rule_denied`, `user_denied`,
-  `shell_search_builtin_deny`, `external_directory_denied`,
-  `shell_guard_denied`, `complex_side_effect_denied`; failed tool parts carry
-  `metadata.policy` and the message gets
-  `[reason_code=<code>; <alternative.description>]`; durable `policy.denied`
-  is emitted once per denied call. `turn/mcp_bridge.rs` and the ACP hook
-  (`crates/oc-server/src/data/antigravity_acp/turn_hook/permissions.rs`) have
-  parity; `AcpSessionPolicy.restrict_direct_tools` is `false` (constructed in
-  `crates/oc-server/src/data/antigravity_acp/turn_hook/hook.rs`; blanket block
-  removed; local CLI MCP mutation tools rely on the ACP permission hook —
-  residual risk). **P1 target:** single PDP/broker with mission capability
-  profile (`capability_not_in_profile`), computed tool list from profile+rules.
-- **Mission/checkpoint coordinator** (P1 — target): mission/plan/delivery
-  lifecycle and kill -9 recovery with at most one recovery continuation per
-  `(mission, checkpoint)` via `mission_delivery`. P0 already ships the
-  `write_checkpoint` writer and `checkpoint.created` → `mission_checkpoint`
-  projection (`state`: `schemaVersion`, `trigger`, optional
-  `step`/`activeChildren`/`openJobs`; `activeWaits` not yet wired).
+- **Async verification pipeline** (P1 — shipped `f79e716`,
+  `crates/oc-runtime/src/turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`,
+  re-export `oc_runtime::QueuedVerification`): `Runtime::verification_snapshot_hash(&Path)`,
+  `has_pending_verification(repo_root, snapshot_hash)`,
+  `enqueue_verification_recipe(session, repo_root, &VerificationRecipe,
+  snapshot_hash) -> Result<Option<QueuedVerification>, RuntimeError>` (claims
+  `mission_delivery` key `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}`,
+  duplicate → `Ok(None)`, enqueues/coalesces `JobKind::Command` label
+  `verify:<recipe>` with metadata `{"verification":{repoRoot,snapshotHash,
+  scope,paths?,recipeID,id,timeoutMs,command,managed:true}}`, `tree_rev:
+  Some(snapshotHash)`, `notify_on_finish: false`, emits durable
+  `verification.queued`, spawns watcher from current registry), and
+  `auto_enqueue_verification(session, repo_root, snapshot_hash) ->
+  Result<Vec<QueuedVerification>, RuntimeError>` (configured `async:true`
+  recipes). Watcher emits `verification.started` once and terminal
+  `verification.recorded` with same `ver_` id; mapping `succeeded→passed`,
+  `failed→failed` (timeout message → `timeout`, restart message →
+  `cancelled` signature `restart:verification_interrupted`),
+  `cancelled|merged→cancelled`, watcher-enforced `timeoutMs` cancels the job and
+  records `timeout`; records `exitCode`/`durationMs`/`failureSignature`
+  `{status}:exit={exit|none}:cmd={short command}`/`source: "recipe"`/captured
+  repo+snapshot+scope+paths+recipeID+jobID+original recipe command. Stale
+  snapshot evidence never clears newer edits. `verify_on_stop` suppresses nudge
+  when pending or newly auto-enqueued; sync recipes (`async:false`) keep
+  nudge-cap path; `managed:true` skips foreground double-record. Boot
+  `reattach_verification_watchers` (`recover/boot.rs`) reattaches queued/running
+  rows to restored/live jobs (spec rebuilt from row + job metadata; skips
+  missing/terminal jobs; `started_emitted = row.status == "running"`; registry
+  dedupe). Residual: failed enqueue after claim leaves the claim consumed.
+- **Capability/PDP** (P0 shipped structured denials; P1 broker shipped
+  `0ecaf34`): P0 `turn/permissions/denial.rs` builds structured `PolicyDenial`
+  for the seven P0 codes; failed tool parts carry `metadata.policy` and the
+  message gets `[reason_code=<code>; <alternative.description>]`; durable
+  `policy.denied` is emitted once per denied call. P1 modules
+  `crates/oc-runtime/src/capability/{types,profile,pdp,rules,plan,target,denial,parse,delegation,acp,tools}.rs`
+  + `oc-tools/src/capability*`: `Runtime::effective_capability_profile(session)
+  -> Result<EffectiveCapabilityProfile>` and
+  `effective_capability_profile_for_agent(session, Option<agent>)`;
+  `EffectiveCapabilityProfile {session_id, root_session_id, mission_id?, base,
+  layers: Vec<CapabilityDelegationLayer>, grants, protected_paths, has_mission,
+  is_primary}`. Base = active mission `capability_profile_json` (malformed →
+  default full); ancestor chain root→session; latest `mission.capability.delegated`
+  per ancestor is a strict-intersection layer (action + paths/commands); primary
+  core actions `fs.read`/`fs.search`/`git.read`/`verify`/`delegate` are exempt
+  (`check_intent`) when `is_primary`; non-primary children are constrained.
+  Deploy always denies `capability_not_in_profile` (source `capability_profile`,
+  delegate organizer; message requires configured workspace manifest service,
+  P2 absent); network is profile-gated + permission rules; `protectedPaths` deny
+  `capability_not_in_profile`; `live_path_protected` awaits P2. Single PDP
+  `PolicyContext`/`PdpDecision {Allow|Ask{external,checks}|Deny(PolicyDenial)}`/
+  `evaluate_pdp` with precedence sandbox protected → profile non-core →
+  agent/builtin/session rule (last-match-wins) → Complex → shell guard/Ask;
+  `authorize_tool_call` wires execution + MCP bridge and maps error kind
+  (`complex→ComplexModePolicyError`, protected/shell_guard→`PolicyGuardError`,
+  else `PermissionDeniedError`). Parsing covers shell segments/pipelines/
+  heredoc strip + `cat > file`→`tee`, wrappers `env`/`timeout`/`nice`/`nohup`/
+  `command`/`flock`/`bash|sh -c`/`eval`/`xargs`, command substitutions, path
+  operands/redirection, git read vs write/network, verification classification,
+  file/network bins, patch/`symbol_edit` targets, network URLs, job commands/
+  deploy, unknown→`process.exec`, `~`/`$HOME`/symlink/`**` matching. Denial
+  shape `capability_not_in_profile`/`capability_profile`/dotted action/delegate
+  organizer; one durable `policy.denied` + `metadata.policy` + `policy_denied`
+  audit row. `subagent` input `capabilities` (dotted actions or
+  `{action, paths?, commands?}`; empty = no delegation; partitions inherit)
+  records `mission.capability.delegated` before child prompt and can update on
+  continue; invalid → `InvalidToolInput`; escalation denied structured. Computed
+  tool lists `build_session_tools_with_profile`/`render_session_tools` +
+  `tool_visible_with_profile` wired refresh/compaction inbox/pressure/MCP
+  bridge. ACP turn hook (`data/antigravity_acp/turn_hook/permissions.rs`)
+  evaluates profile before Complex with tracing reject (native hook has no
+  runtime handle: no durable `policy.denied` — residual); MCP bridge emits
+  durable `policy.denied` once.
+- **Mission ledger & coordinator** (P1 — shipped `bf21f8a`/`00e41f3`/`423510c`):
+  `oc_runtime::mission::{default_capability_profile, default_budget,
+  MissionRepoState}`; `Runtime` methods `active_mission`,
+  `mission_for_session`, `ensure_active_mission`, `set_mission_status`,
+  `sync_mission_from_goal`, `mission_checkpoint`, `append_mission_event`,
+  `mission_events`, `update_mission_{goal,constraints,capability,budget,
+  watermarks}`, `delegate_capabilities`, `upsert_plan_node`,
+  `set_plan_node_status`, `list_plan_nodes`, `mission_unverified_states`. Root
+  turns/tool paths auto-create or reuse the active mission (objective from
+  prompt max 400 chars + `…`, else root title, else `"Untitled mission"`);
+  paused latest resumes; terminal/blocked latest opens a new epoch with
+  `parent_mission_id`; transitions enforce §9.2 (`can_transition_to`; same
+  status no-op, invalid `StoreError::Invalid`); mutation capture wired in
+  `turn/tools/run/{post_edit,execution}.rs` with real tool call id; wait
+  transitions and `wait.background_requested` mirror into `mission_event`.
+  Checkpoints (`mission/checkpoint_state.rs`, `runtime/checkpoint.rs`) include
+  `schemaVersion`, `trigger`, optional `step`/`lastCommittedStep`/`goal`/
+  `activeChildren`/`openJobs`/`inboxWatermark`/`outboxWatermark`, plus
+  `constraints`, `plan {nodes, currentNodeID?}`, `capabilityProfile`, `budget
+  {stepsUsed, stepCap, extensionsRemaining}`, `repos`, `activeWaits`; triggers
+  `turn.settle`, `step_limit`, `observer.repair`, `compaction`, `recovery`,
+  `status`, `manual` (+ P2 `deploy`); `missionID` is resolved `mis_...` or `None`
+  with P0 session-id fallback. `write_checkpoint` awaits commit and returns
+  `CheckpointInfo {id, created}`. Recovery: `Runtime::recover()` returns
+  `RecoveryOutcome {interrupted, missions, inbox_woken}`; `recover/verify.rs`
+  terminalizes interrupted `running` verification rows with the same `ver_` id
+  (`cancelled`/`failed` signature `restart:verification_interrupted`, `passed`
+  for succeeded); `recover/mission.rs` rehydrates active missions (root session
+  + plan nodes + latest non-`recovery` checkpoint across tree), gates on
+  interrupted/active/not-archived/not-user-stopped/`inbox_woken`/no live wakeup
+  (`runtime:recovery_resume`/`runtime:auto_retry`/same-mission
+  `runtime:mission_resume`)/actor not running/no deliverable inbox row (skipped
+  paths consume no key), caps at 3 via
+  `count_delivery_prefix("resume:{mission_id}:")` (blocks with
+  `set_mission_status(Blocked, "boot recovery crash loop cap reached")`), claims
+  `resume:{mission_id}:{anchor}` before enqueuing `JobKind::Prompt` label
+  `runtime:mission_resume`, reason `Mission recovery resume ({key})`, priority
+  100, delay 1500 ms, owner/notify root, then writes checkpoint trigger
+  `recovery` at the anchor step (excluded from anchor selection). Production
+  detached-shell `<job-completed>` host bridge race fixed in
+  `oc-cli/src/job/delivery.rs` (tested e2e in
+  `oc-cli/tests/detached_shell_notification.rs`).
 - **Liveness/repair** (P0 — shipped): `Runtime::note_progress(session_id,
   call_id)` (`runtime/liveness.rs`, throttled ≤ 1/s, no DB writes) feeds
   `ObserverEngine::note_progress`; `FlightStrip.last_progress_ms` (default
@@ -1135,11 +1342,35 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
   `CheckpointInfo {id, created}` exported at the crate root, trigger
   `observer.repair`) before acting; checkpoint failure (`inject_checkpoint_failure`
   test seam) aborts and falls back to durable `Notify`.
-- **Continuity** (P1 — target): mission-aware step auto-extension, typed
-  compaction mission-state block with one `started → ended|failed` pair,
-  durable same-model 429/503 retry with persisted attempts.
+- **Continuity** (P1 — shipped `9970e89`/`4821bab`): mission-aware step budget
+  emits runtime-local durable `session.execution.mission_step_extended
+  {sessionID, missionID, steps, totalSteps, grantIndex, reason}` when base
+  policy denies, cap ≥ `min_cap` and an active mission has an open plan node;
+  `budget::evaluate_mission_extension` enforces `maxAutoExtensions`
+  (default/fallback 2, 0 disables), optional `maxSteps`, no thrash/recent
+  success; replay `turn/step_grants.rs` accepts only active mission grants up to
+  caps fail-closed. Hard cap (`turn/settle.rs`) writes checkpoint trigger
+  `step_limit` step=cap, skips `turn.settle` checkpoint, claims
+  `continue:{mission_id}:{checkpoint_id}` (capped `MAX_MISSION_STEP_LIMIT_CONTINUES
+  = 3`) and enqueues Prompt label `runtime:mission_resume` reason `Mission
+  step-limit continuation ({key})` delay 1500 ms (or yields visibly). Compaction
+  `turn/compaction/mission_state.rs` builds bounded `missionState`; pre/post
+  checkpoints trigger `compaction`; `<mission-state>` block via
+  `compaction_summary_instruction_with_mission_state`; one
+  `started→ended|failed` pair with authoritative trigger; completed-row
+  instructions invalidated and `refresh_turn_instructions` rehydrates
+  profile/tools/system from ledger. Provider 429/503 keeps no model fallback;
+  `MAX_TURN_AUTO_RETRIES = 4`, backoff `[10s,25s,60s,120s]`; `runtime:auto_retry`
+  Prompt job via `enqueue_with_metadata` metadata `{"retry":{attempt,maxAttempts,
+  scheduledAt,atMs,delayMs,sessionID,assistantMessageID,message,error,
+  idempotencyKey,model?,missionID?}}`, delivery key
+  `retry:{session_id}:{attempt}:{assistant_message_id}`, explicit Retry-After
+  preserved (clamp 2s..180s, `restore_retry_after_hint`), runtime
+  sync-persists Scheduled/Cancelled snapshot (`Store::save_job`), boot
+  `restore_pending_retries` rehydrates/cleans consumed/duplicate jobs; residual
+  tiny at-least-once prompt wakeup window (deterministic `msg_{job}_{run}`).
 
-### `oc-server` / `oc-jobs` additions (P0 shipped; P1/P2 targets)
+### `oc-server` / `oc-jobs` additions (P0 + P1 shipped; P2 design target)
 
 | Route / event | Phase | Contract |
 |---|---|---|
@@ -1148,28 +1379,128 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
 | `session.wait.updated` (SSE, ephemeral v1) | P0 (shipped) | `{sessionID, wait: WaitInfo}` on register/detach/settle |
 | `policy.denied` (durable v1) | P0 (shipped) | `{sessionID, assistantMessageID?, toolCallID?, tool, action, resource, reasonCode, alternative, message, source, missionID?}` |
 | `verification.recorded` / `verification.nudge` (durable v1) | P0 (shipped) | payloads in `docs/34` §4.3 |
+| `verification.queued` / `verification.started` (durable v1) | P1 (shipped) | `{sessionID, id, repoRoot, snapshotHash, scope, paths?, recipeID?, jobID?}` |
 | `checkpoint.created` (durable v1) | P0 (shipped) | `{sessionID, checkpointID, missionID?, trigger, step?, state}` |
 | `mutation.recorded` (durable v1) | P0 (shipped) | `{sessionID, actorSessionID?, toolCallID?, tool, action, repoRoot, snapshotHash, files, missionID?}` |
-| `GET /api/session/{sid}/mission` | P1 (target) | `{mission, plan:{nodes}, unverified:[...], checkpoint?}`; `404` no mission, `503` |
-| `POST /api/session/{sid}/mission/checkpoint` | P1 (target) | no body → `200 {"id":"chk_...","trigger":"manual","created":...}` |
+| `GET /api/session/{sid}/mission` | P1 (shipped; `data/session/mission.rs`) | `{mission, plan:{nodes}, unverified:[...], checkpoint?}`; child session resolves root mission; `404 SessionNotFoundError` / `404 MissionNotFoundError` (with `sessionID`), `503 ServiceUnavailableError` |
+| `POST /api/session/{sid}/mission/checkpoint` | P1 (shipped; `data/session/mission.rs`) | no body → `200 {"id":"chk_...","trigger":"manual","created":...}`; same `404`/`503` |
 | `GET /api/workspace` | P2 (target) | effective manifest summary (empty default when absent) |
 | `POST /api/job/deploy` | P2 (target) | `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?}` → `200`/`201` `{job, subscribed}`; `404`, `409`, `503` |
 | `job.deploy.phase` (SSE, ephemeral v1) | P2 (target) | `{jobID, serviceID, phase, error?}` |
 | `GET /api/session/{sid}/audit?scope=tree\|session&since=` | P2 (target) | `200 SessionAuditReport`; `404` missing session, `503` |
 
-- `oc-jobs` (P0 shipped): foreground shell jobs register with the Wait Manager
+- `oc-jobs` P0 (shipped): foreground shell jobs register with the Wait Manager
   (`{kind:"shell", targetID: job_id, canBackground:true}`), enqueue with
   `notify_on_finish:true` + `notify_session_id`, detach promptly with durable
   tool-part metadata, and deliver completion via the existing durable inbox
   (`msg_job_{job}_{sid}`); job/tool verification metadata is honored by the
-  verification ledger. **P1/P2 target:** `JobKind::Deploy` (`"deploy"`), durable
+  verification ledger.
+- `oc-jobs` P1 (shipped `f79e716`/`9970e89`/`4821bab`):
+  `JobService::watch(id) -> Result<JobWatch, JobError>` (`JobWatch::{current,
+  snapshot, changed}` follows `Merged { target_id }` chains, cycle-capped;
+  `changed()` returns `None` when the entry disappeared with no newer snapshot);
+  `set_metadata(id, Value) -> Job` (follows merged target, updates
+  `job.metadata`, emits `events.changed` persisted by the host bridge and
+  survives restore); `enqueue_with_metadata(lane, NewJob, Value) ->
+  EnqueueResult` (atomic metadata at initial insert). Recipe jobs: `JobKind::Command`
+  label `verify:<recipe>`, reason `verification recipe <id>`, owner/notify
+  session, `notify_on_finish: false`, `tree_rev = Some(snapshotHash)`, metadata
+  `{"verification":{repoRoot,snapshotHash,scope,paths?,recipeID,id,timeoutMs,
+  command,managed:true}}`; idempotency key
+  `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}`; watcher emits
+  `verification.queued`/`started`/`recorded` (same `ver_` id). Mission
+  continuation/retry Prompt jobs: boot recovery label `runtime:mission_resume`
+  key `resume:{mission_id}:{anchor}` capped 3; step-limit continuation same
+  label key `continue:{mission_id}:{checkpoint_id}` capped 3; durable provider
+  retry label `runtime:auto_retry` key `retry:{session_id}:{attempt}:{assistant_message_id}`
+  with retry metadata; all idempotent via `mission_delivery` + deterministic
+  job/message ids. Tests `oc-jobs/tests/watch_metadata.rs` and the runtime
+  verification/recovery/retry suites.
+- `oc-jobs` P2 target (not implemented): `JobKind::Deploy` (`"deploy"`), durable
   `deploy_run` row, phases `pending → staging → staged → swapping →
   restarting? → verifying → succeeded` with `failed` / `rolling_back →
-  rolled_back|rollback_failed`; recipe jobs with metadata
-  `{verification:{repoRoot, snapshotHash, scope, paths?, recipeID}}` and
-  `verify:<recipe>` label. Existing job kinds/states/routes/events unchanged.
+  rolled_back|rollback_failed`; job lock wait audit and manifest budgets. Existing
+  job kinds/states/routes/events unchanged.
 - Server route modules remain `data::*` with `routes() -> Router<AppState>`;
   new routes return structured errors and never an empty success.
+
+### Harness orchestration rules (shipped, commit 1a20e88)
+
+The frozen harness contract (`docs/05-subagents.md`, `docs/34` §15) is
+implemented in `oc-subagents/src/{spawn,message,node,error}.rs`,
+`oc-config/src/flags.rs` + `agents/prompts.rs`, `oc-runtime/src/subagent/{rules,
+allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
+`key_health/selections.rs` and `oc-tools/src/key_health/mod.rs`.
+
+- **Hierarchy:** root may open multiple reusable `organizer` peer instances per
+  phase (peer placement; two peers share the tree root's context boxes for
+  phase handoff). An organizer MUST NOT spawn or continue another organizer
+  (including continuation agent/role changes and partition expansion; organizer
+  cannot promote a non-foreman agent to coordinator role) → structured
+  `organizer_nesting_denied` (action `subagent.spawn`, source `builtin`, tool
+  `subagent`, prefix `SpawnForbiddenError`, alternative delegate `engineer`/
+  root/parent coordinator). Organizer spawn/continue/partition requires
+  `flags.complex.enabled && flags.complex.level >= 4`
+  (`oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
+  `ComplexFlag::allows_organizer()`) → below it `organizer_level_required`
+  (alternative "enable /complex 4 and open organizer from root"). `foreman` is a
+  singleton per root tree (at most one non-archived foreman session across root/
+  peers/descendants, checked via stored session tree so it survives restart;
+  spawning/continuing/partitioning a second foreman denies `foreman_exists` with
+  the existing session id and a `subagent(sessionID="…")` reuse hint; continuing
+  the existing foreman is allowed; partition expansion uses the same frozen
+  code).
+- **Communication:** sibling subagent↔subagent talk/messages are default-denied.
+  The explicit organizer grant is the optional `subagent` input
+  `allow_peers: Vec<String>` with accepted targets `ses_...` (must exist in the
+  same root tree), `agent:<id>` (configured agent) or `*`; only root,
+  coordinator or organizer sessions may set it; stored canonically as nested
+  session metadata `{"subagent":{"allowPeers":[...]}}` (the reader also accepts
+  legacy flat `subagent.allowPeers`); continuation may update it; empty/invalid
+  targets are `InvalidToolInput`; denial is `peer_messaging_denied` (alternative
+  "Ask your organizer to spawn you with allow_peers targeting X."). Worker↔own
+  organizer and parent/child rules are preserved; `allow_peers` grants `talk`
+  peer messages only (`session_write` sibling remains descendant/coordinator-
+  only). Any non-organizer subagent → foreman `talk`/`session_write`/`job
+  notify` is denied `foreman_direct_denied` (alternative "Message your organizer;
+  organizer relays to foreman."). Organizer↔foreman `talk`/`session_write`
+  requires the structured optional `topic` argument in
+  `build|test|conveyor|deploy|verification|job`; missing/invalid denies
+  `conveyor_topic_required`. `job notify` from organizer/foreman is conveyor work
+  and allowed without topic; root→foreman needs no topic. Mid-way worker
+  messages route to the worker's own organizer; the worker→physical-parent
+  bypass denial is preserved.
+- **Visibility / runtime ownership:** `key_health(include_models=true)` adds
+  `agentSelections` (`KeyHealthSelection {model, sessionID?, credentialID?,
+  credentialLabel?, credentialSource?}` — ids/labels only, never key material)
+  resolved live for organizer/foreman sessions with `agentModels` fallback;
+  organizer/foreman `roster` entries carry `credentialID?`/`credentialLabel?`/
+  `credentialSource?`. Prompts state the runtime owns default resolution, key
+  rotation, waits/retries and budgets; strict explicit model and no-fallback
+  invariants are unchanged. Cross-phase state transfers through tree context
+  boxes (`box_write`/`box_read`, scope `tree`). Full batch orchestration API was
+  intentionally not added (residual).
+- **Structured denials:** harness rule denials reuse `PolicyDenial` +
+  `metadata.policy`, best-effort durable `policy.denied` v1 and the existing
+  error prefixes (`SpawnForbiddenError`, `SiblingScopeError`, `WriteScopeError`);
+  message suffix `[reason_code=<code>; <alternative.description>]`.
+  Reason codes: `organizer_nesting_denied`, `organizer_level_required`,
+  `foreman_exists`, `peer_messaging_denied`, `foreman_direct_denied`,
+  `conveyor_topic_required` (actions/resources/alternatives listed above; all
+  defined in `subagent/rules.rs`).
+- **Tests:** `oc-subagents/tests/policy/harness_rules.rs`
+  (`organizer_cannot_spawn_another_organizer`,
+  `sibling_talk_is_default_deny_and_requires_an_explicit_grant`,
+  `worker_organizer_and_parent_child_messaging_is_preserved`),
+  `oc-runtime/tests/runtime/subagents/harness_rules.rs`
+  (`organizer_level_gate_nesting_and_multiple_root_instances`,
+  `foreman_is_singleton_across_root_peer_attached_partition_and_restart`),
+  `harness_talk.rs` (`sibling_peer_messaging_grants_and_foreman_topic_gating`),
+  `coordinator/harness_visibility.rs`
+  (`key_health_and_roster_expose_organizer_foreman_model_and_active_credential`,
+  `organizer_and_foreman_prompts_assign_mechanical_work_to_runtime`,
+  `two_peer_organizers_share_tree_context_boxes_for_phase_handoff`),
+  `oc-tools/src/key_health/tests.rs`.
 
 ### Preserved existing contracts
 
@@ -1181,8 +1512,8 @@ their event and are rebuildable. Current head: `0019_verification_ledger`.
   routes/events (`/api/job/*`, legacy `/api/experimental/lane*`), and existing
   SSE frames are unchanged. New fields are optional and additive.
 - Design details, state machines, migrations, tests and rollout live in
-  [34 — Mission Runtime](34-mission-runtime.md). P0 sections there are shipped
-  and marked with commits; P1/P2 remain design target.
+  [34 — Mission Runtime](34-mission-runtime.md). P0 and P1 sections there are
+  shipped and marked with commits; P2 remains design target.
 
 ## Ownership map (wave 1)
 
@@ -1781,24 +2112,41 @@ pub struct ToolError { pub message: String, pub metadata: Option<Value> }  // th
 
 ### `key_health` (read-only)
 
-`crates/oc-tools/src/key_health.rs`, registered in `ToolRegistry::with_defaults`
+`crates/oc-tools/src/key_health/mod.rs`, registered in `ToolRegistry::with_defaults`
 and merged into every execution by the runtime (`turn/session.rs`). The tool owns
 no state: `oc_tools::key_health::with_key_health_source` binds a
 `KeyHealthSource` in task-local storage for one call, the same pattern
 `code_intel` (compat config alias `code_map`) uses for its semantic oracle (`turn/tools/run.rs`). The runtime's
-implementation (`oc-runtime/src/key_health.rs`) joins
-`Store::credential_pool` with `oc_llm::KeyPool::entries`.
+implementation (`oc-runtime/src/key_health/{mod,selections}.rs`) joins
+`Store::credential_pool` with `oc_llm::KeyPool::entries` and resolves
+`agentSelections` for live `organizer`/`foreman` sessions (fallback
+`agentModels`).
 
-- Arguments: none required; optional `provider` (string, exact provider id).
+- Arguments: none required; optional `provider` (string, exact provider id);
+  `include_models = true` includes selectable models, quotas, favorites/notes,
+  agent model defaults and `agentSelections`.
 - Result: `{"summary": "<one line>", "providers": [{"providerID": "...",
-  "keys": [...]}]}`. Each key carries `credentialID?`, `label?`, `active`,
-  `limited`, and — only when `limited` — `cooldownUntilMs`, `kind`, `failures`.
-  The environment key has `source: "env"` and no `credentialID`. Every optional
-  field is omitted, never `null`. Key material is never present: the structs
-  have no field for it.
+  "keys": [...]}], "agentModels": {...}, "agentSelections": {"organizer":
+  {"model": "provider/id[#variant]", "sessionID?", "credentialID?",
+  "credentialLabel?", "credentialSource?"}, "foreman": {...}}}` (`models`/quota
+  fields appear when `include_models = true`; `KeyHealthSelection` is
+  `oc_tools::key_health::KeyHealthSelection`). Each key carries
+  `credentialID?`, `label?`, `active`, `limited`, and — only when `limited` —
+  `cooldownUntilMs`, `kind`, `failures`. The environment key has
+  `source: "env"` and no `credentialID`; `credentialSource: "env"` marks the
+  environment credential. Every optional field is omitted, never `null`. Key
+  material is never present: the structs have no field for it, and
+  `agentSelections` carries only id/label/model metadata.
 - A provider with at least one key is always listed, even when nothing is
   cooling, so the model can say "2 keys for opencode-go, both healthy". An
   unknown `provider` filter yields an empty `providers` array, not an error.
+- Shipped harness visibility (`1a20e88`): `report_for_session` on
+  `KeyHealthSource` (default delegates to `report`) resolves the live
+  organizer/foreman session's selected model and pinned/active credential;
+  `roster` entries for organizers/foremen additionally include `credentialID?`,
+  `credentialLabel?`, `credentialSource?`. Tests
+  `coordinator/harness_visibility.rs::key_health_and_roster_expose_organizer_foreman_model_and_active_credential`
+  (asserts no `sk-test` leak) and `oc-tools/src/key_health/tests.rs`.
 - Without a bound source the tool returns a typed `ToolError` (no fake success).
 
 Landed built-ins: `code_intel` (struct `CodeMapTool`, legacy config/permission alias `code_map`), `read`, `write`, `edit`, `symbol_edit`, `patch`,

@@ -299,14 +299,19 @@ On boot, for every session with an execution claim:
   only read, never re-published, so a boot cannot wipe their `finished`/
   `output_path`.
 
-All of this is one transaction per session, then one event per change.
+All of this is one transaction per session, then one event per change. Shipped
+P1 adds mission/checkpoint rehydration, verification reconciliation/watcher
+reattach, pending-retry restore and idempotent continuation scheduling
+(`oc-runtime/src/recover/**`; see Mission Runtime below).
 
-## Mission Runtime (P0 shipped; P1/P2 design target)
+## Mission Runtime (P0 + P1 shipped; P2 design target)
 
-P0 interfaces and behavior below are shipped in Wave B (commits
-`4501e7b`..`fa9d04a`); P1/P2 entries remain design target — not yet implemented.
-Design details live in [34](34-mission-runtime.md) §4 (P0) and §5–§6 (target),
-and shipped API names in [17](17-interfaces.md#mission-runtime-p0p1p2).
+P0 behavior is shipped in Wave B (commits `4501e7b`..`fa9d04a`); P1 behavior is
+shipped in Wave C (commits `bf21f8a`, `00e41f3`, `423510c`, `0ecaf34`, `f79e716`,
+`9970e89`, `4821bab`, plus harness rules `1a20e88`); P2 remains design target —
+not yet implemented. Design details live in [34](34-mission-runtime.md) §4–§5
+and P2 §6, and shipped API names in
+[17](17-interfaces.md#mission-runtime-p0p1-shipped-p2-design-target).
 
 ### Wait Manager and real background (P0 — shipped)
 
@@ -315,8 +320,9 @@ and shipped API names in [17](17-interfaces.md#mission-runtime-p0p1p2).
   shim) replaces `ActorHandle.background: AtomicBool` (removed); a wait is
   `foreground`, `detached` or terminal (`completed|failed|cancelled|timeout`),
   transitions atomic first-wins, and `request_background` detaches all
-  backgroundable foreground waits idempotently. The registry is in-memory only
-  (restart clears it; P1 `wait.*` ledger mirror is target).
+  backgroundable foreground waits idempotently. The registry is in-memory
+  (restart clears it); P1 mirrors transitions + `wait.background_requested`
+  into `mission_event` (`mission/waits.rs`) and checkpoints include `activeWaits`.
 - Foreground conveyor shell jobs register `{kind:"shell", targetID:job_id,
   canBackground:true}`; on detach they do not suppress notification or
   unsubscribe, return `{status:"running", background:true, notify:true,
@@ -349,6 +355,16 @@ and shipped API names in [17](17-interfaces.md#mission-runtime-p0p1p2).
   the root without root shell; unchanged code and unrelated repos never nudge;
   a blocker signature is capped at 2 nudges per
   `(session, repo_root, snapshot_hash, blocker_key)` (`verify_nudge`).
+- Shipped P1 async verification (`turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`,
+  `oc_config::load_workspace_recipes`): `enqueue_verification_recipe` claims
+  `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}`, enqueues/coalesces
+  a `JobKind::Command` labelled `verify:<recipe>` with
+  `{verification:{..., managed:true}}` metadata, and the watcher emits durable
+  `verification.queued`/`started`/`recorded` (same `ver_` id; timeout/cancel/
+  restart mapped; stale snapshot keeps newer edits); `auto_enqueue_verification`
+  queues configured `async:true` recipes and `verify_on_stop` suppresses the
+  nudge while pending/newly queued; boot reattaches watchers via
+  `reattach_verification_watchers`.
 
 ### Progress-aware liveness and non-destructive repair (P0 — shipped)
 
@@ -369,8 +385,8 @@ and shipped API names in [17](17-interfaces.md#mission-runtime-p0p1p2).
   trigger `observer.repair`) before acting; checkpoint failure aborts and falls
   back to durable `Notify`. `RepairCommand` adds `Notify`/`Steer`/`Requeue`/
   `Checkpoint`; legacy `RetryTool` maps to idempotent requeue. Checkpoint
-  `state` currently carries `schemaVersion`, `trigger`, optional
-  `step`/`activeChildren`/`openJobs` (`activeWaits` not yet wired).
+  `state` now carries the full typed mission state including `activeWaits` and
+  resolved `missionID` when an active mission exists (see the P1 section below).
 
 ### Capability preservation and structured denials (P0 — shipped)
 
@@ -386,46 +402,112 @@ and shipped API names in [17](17-interfaces.md#mission-runtime-p0p1p2).
   durably once as `policy.denied`; implemented codes are `protected_artifact`,
   `permission_rule_denied`, `user_denied`, `shell_search_builtin_deny`,
   `external_directory_denied`, `shell_guard_denied`,
-  `complex_side_effect_denied` (`capability_not_in_profile`/`live_path_protected`
-  remain P1/P2). Builtin shell-search denies stay for `explore` and `heavy`
+  `complex_side_effect_denied` (`live_path_protected` remains P2; P1 broker ships
+  `capability_not_in_profile` below). Builtin shell-search denies stay for `explore` and `heavy`
   (rationale in doc 34 §4.5.2), piped stream shapers stay allowed, and a
   session override can allow. MCP and ACP hooks have structured parity;
   `AcpSessionPolicy.restrict_direct_tools` is now `false` (blanket block removed;
   local CLI MCP mutation tools rely on the ACP permission hook — residual risk).
+- P1 broker/PDP shipped (`crates/oc-runtime/src/capability/**`,
+  `oc-tools/src/capability*`): `Runtime::effective_capability_profile` computes
+  base mission profile ∩ ancestor `mission.capability.delegated` layers
+  (primary core actions `fs.read`/`fs.search`/`git.read`/`verify`/`delegate`
+  exempt); one PDP (`PolicyContext`, `PdpDecision`, `evaluate_pdp`) authorizes
+  tool execution + MCP bridge with structured `capability_not_in_profile`
+  denials (`deploy` and `protectedPaths` included; P2 manifest/live paths
+  target), `subagent` `capabilities` delegation, computed tool lists, and ACP
+  hook parity (native ACP hook remains tracing-only).
 
-### Mission ledger, checkpoints and recovery (P1 — design target; P0 checkpoint writer shipped)
+### Mission ledger, checkpoints and recovery (P1 — shipped)
 
-- **P0 shipped subset:** `Runtime::write_checkpoint` (`runtime/checkpoint.rs`,
-  `CheckpointInfo`) emits durable `checkpoint.created` and projects a
-  `mission_checkpoint` row; `mutation.recorded` projects `mutation_record`.
-- **P1 target (not yet implemented):** migration `0020` adds `mission`,
-  `mission_event` (dense per-mission `seq`), `mission_plan_node`,
-  `policy_denied` and `mission_delivery` (and promotes the P0
-  `mission_checkpoint`/`mutation_record` `mission_id` columns); mutations are
-  recorded at the tool execution choke points; derived unverified state is
-  computed from the ledger.
-- Checkpoints are written on turn settle, step-limit exhaustion, before
-  observer destructive repair, pre/post compaction, boot recovery, mission
-  status transitions, deploy phases and manual `POST /mission/checkpoint`.
-- Boot recovery rehydrates mission + checkpoints, reattaches or terminalizes
-  open jobs/children, resumes from the last committed step without re-running
-  committed tool calls, and enqueues at most one recovery continuation keyed
-  `resume:{mission_id}:{checkpoint_id}`; durable inbox rows deliver without
-  loss and side effects are idempotent via `mission_delivery`.
+- Migration `0020_mission_ledger` (`crates/oc-store/src/schema/extensions.rs`)
+  creates `mission`, `mission_event` (dense per-mission `seq`),
+  `mission_plan_node`, `policy_denied`, `mission_delivery` and reuses the P0
+  `0019` checkpoint/mutation/verification tables. Store service
+  `crates/oc-store/src/mission/**` (`MissionRow`/`NewMission`/`MissionUpdate`,
+  `MissionEventRow`, `PlanNodeRow`, `PolicyDeniedRow`, `MissionDeliveryRow`;
+  `create_mission`, `get_mission`, `active_mission`, `latest_mission`,
+  `update_mission`, `append_mission_event`, `mission_events`, `upsert_plan_node`,
+  `set_plan_node_status`, `list_plan_nodes`, `insert_policy_denied`,
+  `list_policy_denied`, `claim_delivery`, `list_deliveries`,
+  `count_delivery_prefix`) and projections `event/project_mission.rs` (mission
+  resolution from payload `missionID` else active mission for the session root;
+  mirroring into `mission_event`; `verification.queued`/`.started` row upserts;
+  `policy.denied` audit row; mission id mirroring for
+  `verification.*`/`mutation.recorded`/`checkpoint.created`).
+- Runtime service
+  `crates/oc-runtime/src/mission/{mod,lifecycle,events,plan,waits,checkpoint_state,mutation}.rs`
+  exports `default_capability_profile`, `default_budget`, `MissionRepoState`
+  and `Runtime` lifecycle/plan/update helpers (`active_mission`,
+  `mission_for_session`, `ensure_active_mission`, `set_mission_status`,
+  `sync_mission_from_goal`, `mission_checkpoint`, `append_mission_event`,
+  `mission_events`, `update_mission_*`, `delegate_capabilities`,
+  `upsert_plan_node`/`set_plan_node_status`/`list_plan_nodes`,
+  `mission_unverified_states`). Root turns/tool paths auto-create or reuse one
+  active mission per root; paused latest resumes; terminal/blocked latest opens
+  a new epoch with `parent_mission_id`; transitions enforce
+  `MissionStatus::can_transition_to`; objective comes from prompt/title.
+  Mutations record the real `toolCallID` (`turn/tools/run/{post_edit,execution}.rs`);
+  wait transitions and `wait.background_requested` mirror into `mission_event`.
+- Checkpoints are written on `turn.settle`, `step_limit`, before observer
+  destructive repair (`observer.repair`), pre/post compaction (`compaction`),
+  boot recovery (`recovery`), mission status transitions (`status`) and manual
+  `POST /api/session/{sid}/mission/checkpoint` (`manual`), and carry the typed
+  state (goal, constraints, plan/current node, capability profile, budget,
+  repos/unverified, activeWaits, children/jobs/watermarks, step). Routes
+  `GET /api/session/{sid}/mission` and `POST .../mission/checkpoint` live in
+  `oc-server/src/data/session/mission.rs` (`404 SessionNotFoundError` /
+  `404 MissionNotFoundError`, `503 ServiceUnavailableError`; optional fields
+  omitted).
+- Boot recovery (`recover/boot.rs`, `recover/mission.rs`, `recover/verify.rs`):
+  `Runtime::recover()` returns `RecoveryOutcome {interrupted, missions,
+  inbox_woken}`; interrupted `running` verification rows terminalize with the
+  same `ver_` id (`restart:verification_interrupted`), queued rows reattach via
+  C3 `reattach_verification_watchers`; active missions rehydrate root + plan +
+  latest non-`recovery` checkpoint; recovery skips user-stopped/archived/woken/
+  live-wakeup/actor-running roots without consuming keys, caps `resume:` claims
+  at 3 (status `Blocked`), claims `resume:{mission_id}:{anchor}` before
+  enqueuing a `JobKind::Prompt` label `runtime:mission_resume` (priority 100,
+  delay 1500 ms, root owner/notify), then writes checkpoint trigger `recovery`
+  (excluded from anchor selection). Durable inbox rows deliver once and suppress
+  duplicate continuation. The host detached-shell `<job-completed>` bridge
+  race is fixed in `oc-cli/src/job/delivery.rs` and covered by
+  `oc-cli/tests/detached_shell_notification.rs`.
 
-### Context, step and provider continuity (P1 — design target)
+### Context, step and provider continuity (P1 — shipped)
 
 - Step budget: existing `step_budget.*` and `session.execution.step_extended`
-  stay; mission-aware extension on progress up to the mission cap; hard cap
-  writes a checkpoint and schedules an idempotent continuation.
-- Compaction includes a typed mission state block (goal, constraints, plan,
-  capability profile, budget, repo snapshots/unverified, checkpoints, open
-  waits/jobs/children, watermarks), preserves exactly one
-  `session.compaction.started → ended|failed` pair, and rehydrates
-  instructions/tool list/profile from the ledger; `stable` boxes survive.
-- Provider 429/503 keeps no model fallback: same-model key rotation plus
-  durable `runtime:auto_retry` with persisted attempts and idempotency keys so a
-  restart during backoff resumes the same model without duplicate schedules.
+  stay; `session.execution.mission_step_extended {sessionID, missionID, steps,
+  totalSteps, grantIndex, reason}` (`turn/budget/mission.rs`) is emitted when
+  base policy denies, cap ≥ `min_cap` and an active mission has a non-terminal
+  plan node; `maxAutoExtensions` (default 2, 0 disables), optional `maxSteps`,
+  no thrash/recent success; replay in `turn/step_grants.rs` accepts only active
+  mission grants up to caps fail-closed. Hard cap (`turn/settle.rs`) writes
+  checkpoint trigger `step_limit` (step = cap), skips the `turn.settle`
+  checkpoint, claims `continue:{mission_id}:{checkpoint_id}` (prefix cap 3) and
+  enqueues a `JobKind::Prompt` label `runtime:mission_resume` (delay 1500 ms)
+  or yields visibly.
+- Compaction: `turn/compaction/mission_state.rs` builds a bounded `missionState`
+  from the ledger; `execute.rs` writes pre/post checkpoints trigger `compaction`,
+  stores `missionState` on running/completed rows and sends a
+  `<mission-state>{json}</mission-state>` block via
+  `compaction_summary_instruction_with_mission_state`; the failure path keeps
+  only the pre checkpoint and preserves exactly one
+  `session.compaction.started → ended|failed` pair with the authoritative
+  `trigger`; completed-row instructions are invalidated and
+  `refresh_turn_instructions` rehydrates profile/tools/system from the ledger;
+  `stable` boxes survive and `temporary` boxes expire.
+- Provider 429/503 keeps no model fallback: same-model `KeyPool` rotation plus
+  `runtime:auto_retry` `JobKind::Prompt` enqueued with `enqueue_with_metadata`
+  `{"retry":{attempt,maxAttempts,scheduledAt,atMs,delayMs,sessionID,
+  assistantMessageID,message,error,idempotencyKey,model?,missionID?}}`; claim
+  key `retry:{session_id}:{attempt}:{assistant_message_id}` before enqueue,
+  backoff `[10s,25s,60s,120s]` max 4 attempts, explicit `Retry-After` honored
+  (clamp 2s..180s via `restore_retry_after_hint`), runtime sync-persists
+  Scheduled/Cancelled job snapshots (`Store::save_job`), and boot
+  `restore_pending_retries` rehydrates/cleans consumed/duplicate jobs. Residual:
+  at-least-once prompt wakeup in the tiny window before the synthetic inbox row
+  commits (deterministic `msg_{job}_{run}` prevents duplicate transcript rows).
 
 ## Extension seams (ours)
 

@@ -313,10 +313,15 @@ Execution flags resolve config defaults (`flags`) merged with session/root metad
 
 - `flags.complex.{enabled, level: 0..=4, maxDepth?}` grades orchestration depth
   (`maxDepth = level + 1`, overrideable explicitly via `maxDepth`) and children
-  budget; Level ≥ 2 enforces strict root orchestrator discipline (`read`,
-  `write`, `edit`, `patch`, `symbol_edit`, `glob`, `grep`, `code_intel` (`code_map` alias), `shell`,
-  and `lane` disabled on root so the root opens `organizer` rather than running
-  direct tools/commands itself).
+  budget; Level ≥ 2 Complex side-effect restriction denies only the mutation
+  tools `write`, `edit`, `patch`, `symbol_edit` at the primary root
+  (`complex_side_effect_denied` with delegate-organizer alternative). Core
+  `read`, `glob`, `grep`, `code_intel` (`code_map` alias), `shell`, `job`, `lane`
+  and orchestration/plan/verify/coordinate tools stay available at every
+  level/role/flag. Opening or continuing `organizer` requires
+  `flags.complex.enabled && flags.complex.level >= 4`
+  (`oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
+  `ComplexFlag::allows_organizer()`); below it denial `organizer_level_required`.
 - `flags.heavy.{enabled, primary}` controls spawning the `heavy` whole-file
   worker (120 steps, `whole = true` default on `read`, inspecting via `read`/
   `code_intel`/`glob`/`grep` and delegating verification to `foreman`) and
@@ -337,7 +342,10 @@ for an unknown one, writing nothing. `PATCH /api/experimental/config` answers
 `PUT /api/config/models` does **not**: it publishes the new block to the live
 `models` cell and answers `x-opencode-config-reloaded: models`, so the policy
 applies to the next spawn/turn. Only external edits to a config file need a
-restart.
+restart. `.escape-agent/workspace.json` is read only by the P1 recipe loader
+(`oc_config::load_workspace_recipes`: top-level `verification` +
+`repos[].verification`); full manifest keys (protected/live paths, services,
+budgets) remain P2 design target.
 
 ## Permissions
 
@@ -352,6 +360,17 @@ agent.permissions ++ session.permissions
 Global document `permissions` are pushed onto every agent first, then per-agent
 rules are appended (agent wins). Saved rules are appended after config rules for
 ask/allow resolution, but a config `deny` cannot be lifted.
+
+Shipped P1 single PDP (`oc-runtime/src/capability/pdp.rs`) layers in order:
+sandbox protected artifact → mission capability profile (non-core missing/out-of-
+scope/deploy/protected path denies `capability_not_in_profile`, source
+`capability_profile`) → agent/builtin/session rules (last-match-wins) → Complex
+side-effect restriction → shell guard/Ask. Every denial returns a structured
+`reasonCode` + allowed alternative (`[reason_code=...; ...]` message suffix,
+`metadata.policy`, one durable `policy.denied`). Primary core actions
+`fs.read`/`fs.search`/`git.read`/`verify`/`delegate` are never removed by
+Complex/role/flag/profile; builtin shell-search denies for `explore`/`heavy`
+remain with the rationale in `docs/34` §4.5.2.
 
 Defaults:
 
@@ -374,10 +393,11 @@ shell/grep/glob/webfetch/websearch/read/code_intel/box:read (env ask) +
 `compaction`, `title`, `summary` deny all. Legacy ids are aliases normalized at
 config load and wherever a stored id is read: `build` → `engineer`, `plan` →
 `architect`, `reviewer` → `review`.
-`steward` is **not** a built-in: it is a project template
-(`.opencode/agent/steward.md`, `mode: subagent`) whose `permissions` and
-`steps` come from the `agents.steward` entry in `opencode.json`, because agent
-markdown frontmatter cannot express permissions.
+The built-in conveyor/verification coordinator is `foreman` (legacy `builder`
+id normalizes to `foreman`). Custom project agent templates (for example
+`.opencode/agent/*.md`) remain optional non-builtin extensions whose
+`permissions` and `steps` come from the `agents.<id>` entry in `opencode.json`,
+because agent markdown frontmatter cannot express permissions.
 
 Context boxes add the actions `box:read` and `box:write`, with the box key as
 the resource (`docs/25-context-boxes.md`). Primaries and `general` get both;

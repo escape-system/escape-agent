@@ -1,10 +1,10 @@
 # 33 — Job Conveyor, Scheduler, Foreman Coordinator & Self-Restart (`oc-jobs`)
 
-Status: Draft -> Active design spec for v0.5 (`oc-lanes` + `builder` replacement).
+Status: Active spec (replaces legacy `oc-lanes`; legacy `builder` id normalizes to built-in `foreman`). P0 and P1 Mission Runtime extensions are shipped; P2 targets are marked below.
 
 ## 1. Goals
 
-Replace the legacy single-purpose `oc-lanes` ticket queue and passive `builder` runner with a unified, durable **job conveyor belt** (`oc-jobs`):
+Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durable **job conveyor belt** (`oc-jobs`):
 
 1. **Conveyor & Timer Scheduler**:
    - Unified SQLite persistence (`job` table, `job_<n>` IDs) combining resource-serialized shell commands (`cargo:*`, `node:*`, `gpu`, `network`, `restart`, `default`), delayed/interval/cron timers, dependency chains (`depends_on`), and self-restart checkpoints.
@@ -14,10 +14,10 @@ Replace the legacy single-purpose `oc-lanes` ticket queue and passive `builder` 
 3. **LLM Notifications**:
    - Async jobs (`notify: true` default on queued/scheduled/released jobs, timed-out waits, and background shell jobs) automatically notify every subscribed/waiting `notify_session_id` upon reaching terminal status (`succeeded`, `failed`, `cancelled`, or compound completion via `merged -> target_id`) by enqueuing a durable inbox message and waking `Runtime::notify`.
    - Foreground callers that await completion inline suppress duplicate wakeup spam.
-4. **LLM Conveyor Manager (`foreman`, replacing `builder` and `steward`)**:
+4. **LLM Conveyor Manager (`foreman`; built-in coordinator, legacy `builder` id alias)**:
    - Built-in subagent `foreman` (`mode: "subagent"`, default `role: "coordinator"`, `steps: 120`).
    - Like `organizer` (which manages worker subagents and keys), `foreman` manages the `job` conveyor belt: inspects queue depth, holds, merges duplicate/batchable verification jobs, splits monolithic or failing pipelines, schedules follow-up timers/crons, runs CI gates cleanly, and coordinates safe bot self-restarts.
-   - Read-only on source files (`edit`/`write`/`patch` denied); allowed `job`, `shell`, `read`, `glob`, `grep`, `code_map`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `box:read`, `box:write`, `external_directory`.
+   - Read-only on source files (`edit`/`write`/`patch` denied); allowed `job`, `shell`, `read`, `glob`, `grep`, `code_intel`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `box:read`, `box:write`, `external_directory`.
    - Legacy `builder` id normalizes to `foreman` via `oc_config::normalize_agent_id`.
 5. **Bot Self-Restart**:
    - `job(action="restart", reason?, resume_prompt?, delay_ms?, depends_on?)` and `POST /api/job/restart` persist a durable `restart` job (`pending_restart` once triggered) to SQLite synchronously BEFORE returning the ack and cancelling server shutdown.
@@ -84,7 +84,7 @@ Replace the legacy single-purpose `oc-lanes` ticket queue and passive `builder` 
 - **SSE Events**:
   - `job.queued`, `job.scheduled`, `job.held`, `job.started`, `job.merged`, `job.split`, `job.finished`, `job.cancelled`, `job.restarting`, `job.restart_resumed` (alongside compatible `lane.*` payloads on command transitions so existing UI subscribers stay live).
 
-## 5. Mission Runtime extensions (P0 shipped; P1/P2 design target)
+## 5. Mission Runtime extensions (P0 + P1 shipped; P2 design target)
 
 **P0 shipped (Wave B, commits `4501e7b`..`fa9d04a`):** foreground conveyor
 shell jobs register with the Wait Manager (`crates/oc-runtime/src/runtime/waits.rs`) as
@@ -100,9 +100,12 @@ shared classifier. Everything in Sections 1–4 above stays valid: existing
 `JobKind` values, `JobState` variants, tool actions, routes and SSE events are
 preserved unchanged.
 
-**P1/P2 design target — not yet implemented.** See [34](34-mission-runtime.md)
-§6.2 (Safe deploy), §5.3 (async verification recipes), §6.1 (workspace manifest)
-and §6.3 (Session Audit). The items below are additive design targets.
+**P1 shipped (Wave C, commits `f79e716`, `423510c`, `9970e89`, `4821bab`):**
+`JobService::watch`/`set_metadata`/`enqueue_with_metadata`, async verification
+recipe jobs (`verify:<recipe>`), and mission continuation/retry Prompt jobs are
+specified in §5.2. **P2 items in §5.1, §5.3 and §5.4 remain design targets —
+not yet implemented** (see [34](34-mission-runtime.md) §6.2 Safe deploy, §6.1
+full workspace manifest, §6.3 Session Audit).
 
 ### 5.1 `JobKind::Deploy` (P2 target)
 
@@ -133,18 +136,102 @@ and §6.3 (Session Audit). The items below are additive design targets.
   staged as a sibling directory and swapped atomically; preflight disk/RAM
   budgets can refuse the job before staging.
 
-### 5.2 Verification recipe jobs (async pipeline, P1 target)
+### 5.2 Verification recipe jobs and P1 job APIs (shipped)
 
-- A verification recipe (Section 5.3 of doc 34) schedules or coalesces a
-  `JobKind::Command` labelled `verify:<recipe>` with job metadata
-  `{ "verification": { "repoRoot", "snapshotHash", "scope", "paths?", "recipeID" } }`.
-- Idempotency key `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}` via
-  `mission_delivery`. Job lifecycle maps to ledger events
-  `verification.queued` / `verification.started` / `verification.recorded`
-  (`succeeded -> passed`, `failed -> failed`, `cancelled`/timeout mapped,
-  `exitCode`/`durationMs`/`failureSignature` recorded).
-- A pending/running verification job suppresses the `verify_on_stop` nudge until
-  it settles; stale snapshots record evidence for their own snapshot only.
+**Shipped P1 (Wave C, `f79e716` + `bf21f8a` payloads).**
+
+- **`oc-jobs` service APIs** (`crates/oc-jobs/src/service/{watch.rs,metadata.rs,enqueue.rs}`):
+  - `JobService::watch(id) -> Result<JobWatch, JobError>` re-exported as
+    `oc_jobs::JobWatch` (`current()`, `snapshot()`, `changed() -> Option<Job>`);
+    follows `Merged { target_id }` chains transparently (cycle-capped) and
+    returns `None` from `changed()` when the entry disappeared with no newer
+    snapshot.
+  - `set_metadata(id, Value) -> Result<Job, JobError>` follows the merged
+    target, updates `job.metadata`, emits `events.changed` (persisted by the
+    host bridge, survives restore).
+  - `enqueue_with_metadata(lane, NewJob, Value) -> Result<EnqueueResult, JobError>`
+    atomically attaches metadata at initial insert (stored in `job.metadata_json`);
+    no `NewJob` literal changes.
+  - Tests `crates/oc-jobs/tests/watch_metadata.rs`:
+    `metadata_attach_watch_and_restore`,
+    `watch_follows_merged_target_and_metadata_follows_target`,
+    `metadata_value_is_opaque`.
+- **Async verification recipe jobs** (`turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`):
+  - Recipes come from `oc_config::load_workspace_recipes` (`.escape-agent/
+    workspace.json` JSONC top-level `verification` + `repos[].verification`,
+    `async` default true, `timeoutMs` default 1_800_000; full manifest fields
+    remain P2 target).
+  - `Runtime::enqueue_verification_recipe` ensures the active mission, claims
+    `mission_delivery` key `verify:{missionID}:{repoRoot}:{snapshotHash}:{recipeID}`
+    (`direction "out"`, ref `ver_...`; duplicate → `Ok(None)`), and enqueues or
+    coalesces a `JobKind::Command` with label `verify:<recipe>` (via
+    `set_metadata`-compatible `enqueue_with_metadata`), reason `verification
+    recipe <id>`, owner/notify session, `notify_on_finish: false`,
+    `tree_rev = Some(snapshotHash)` and metadata
+    `{"verification":{repoRoot,snapshotHash,scope,paths?,recipeID,id,timeoutMs,command,managed:true}}`.
+    Recipe `cwd` and `env` apply (`env 'K=V' ... <command>` prefix); lane is the
+    classifier lane or `default`. Emits durable `verification.queued` and spawns
+    the watcher. `auto_enqueue_verification` queues every configured `async:true`
+    recipe idempotently.
+  - Watcher lifecycle maps job states to ledger events: `verification.queued` on
+    enqueue, `verification.started` once when the job starts/runs, and terminal
+    `verification.recorded` with the same `ver_` id: job `succeeded` → `passed`;
+    `failed` → `failed` (message containing timeout → `timeout`; `interrupted by
+    a restart` → `cancelled` with signature `restart:verification_interrupted`);
+    `cancelled`/`merged` → `cancelled`; recipe timeout (`timeoutMs`, enforced by
+    the watcher at the deadline by cancelling the running job) → `timeout`.
+    Recorded fields: `exitCode`, `durationMs`, `failureSignature`
+    `{status}:exit={exit|none}:cmd={short command}`, `source: "recipe"`, captured
+    repo/snapshot/scope/paths/recipeID/jobID and original recipe command.
+  - A stale snapshot records evidence for its captured snapshot only and never
+    clears newer edits. Pending/running verification suppresses the
+    `verify_on_stop` nudge; configured async recipes auto-enqueue and suppress
+    the nudge; sync recipes (`async: false`) do not auto-enqueue and keep the
+    nudge-cap path; failed same-snapshot evidence keeps its delivery claim.
+    Foreground tool/job recording skips metadata marked `managed: true`.
+  - Restart (`f79e716` + C1b `423510c`): `recover/boot.rs` runs
+    `reconcile_verification_records` (interrupted `running` rows terminalize
+    with the same `ver_` id and `restart:verification_interrupted` signature;
+    queued rows untouched) then `reattach_verification_watchers` (scans
+    queued/running rows, skips missing job/`job_id: None`/terminal rows,
+    rebuilds watch spec from row + job metadata fallbacks, sets
+    `started_emitted = row.status == "running"`, dedupes via watcher registry).
+  - Tests: `oc-config/tests/workspace_recipes.rs`,
+    `tests/runtime/verify_async_{pipeline,snapshot,recipes,restart}.rs`
+    (`enqueue_emits_queued_started_recorded_and_maps_success`,
+    `duplicate_enqueue_is_idempotent_and_per_recipe_keys_coalesce`,
+    `failed_and_cancelled_jobs_map_to_terminal_statuses`,
+    `recipe_timeout_cancels_job_and_records_timeout`,
+    `stale_snapshot_records_its_own_evidence_only`,
+    `auto_enqueues_recipe_and_suppresses_nudge`,
+    `pending_verification_suppresses_nudge_on_next_turn`,
+    `per_repo_recipe_routing_enqueues_each_repo_recipe`,
+    `sync_recipe_does_not_auto_enqueue_and_nudge_cap_applies`,
+    `restart_reattaches_queued_verification_and_records_once`).
+- **Mission continuation and retry Prompt jobs** (all `JobKind::Prompt`,
+  idempotent via `mission_delivery` + deterministic `msg_{job}_{run}`):
+  - Boot recovery (`recover/mission.rs`): label `runtime:mission_resume`, key
+    `resume:{mission_id}:{anchor}` (anchor = latest non-`recovery` checkpoint or
+    `"none"`), claimed before enqueue; reason `Mission recovery resume ({key})`,
+    priority 100, delay 1500 ms, owner/notify root; prefix cap
+    `count_delivery_prefix("resume:{mission_id}:") >= 3` blocks with status
+    `Blocked`; writes checkpoint trigger `recovery` after enqueue.
+  - Step-limit continuation (`turn/settle.rs`): label `runtime:mission_resume`,
+    reason `Mission step-limit continuation ({key})`, key
+    `continue:{mission_id}:{checkpoint_id}` (direction `"out"`, ref checkpoint),
+    prefix cap `MAX_MISSION_STEP_LIMIT_CONTINUES = 3`, delay 1500 ms,
+    owner/notify session; checkpoint trigger `step_limit` anchors the state.
+  - Durable provider retry (`runtime/reliability/retry.rs`): label
+    `runtime:auto_retry`, `enqueue_with_metadata` metadata
+    `{"retry":{attempt,maxAttempts,scheduledAt,atMs,delayMs,sessionID,assistantMessageID,message,error,idempotencyKey,model?,missionID?}}`,
+    key `retry:{session_id}:{attempt}:{assistant_message_id}` claimed before
+    enqueue, backoff `[10s,25s,60s,120s]` max 4 attempts, explicit
+    `Retry-After` honored (2s..180s), no model fallback. Runtime sync-persists
+    Scheduled/Cancelled job snapshots via `Store::save_job`; boot
+    `restore_pending_retries` rehydrates pending state from metadata (legacy
+    reason fallback), skips/cancels consumed jobs, keeps the highest attempt
+    and cleans terminal/missing entries. Tests `tests/runtime/reliability/
+    durable_retry*.rs`.
 
 ### 5.3 Job lock wait audit (P2 target)
 

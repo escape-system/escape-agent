@@ -176,7 +176,7 @@ Lane service:
   submissions on a live ticket coalesce.
 - Boot restores lanes: queued tickets replay in enqueue order, `running` ones
   become failed with a restart reason, and ids are never reused.
-- Safety is the semaphore, not the model. `steward` agent is a template.
+- Safety is the semaphore, not the model; `foreman` is the built-in conveyor coordinator.
 
 ## 5. Events (additive)
 
@@ -192,7 +192,7 @@ Lane service:
 2. `StoreGoals` (goal/observation/repair tables API) + `RuntimeObserver`.
 3. `StoreSubagents` (node/children/child_count) + subagent tools + sibling
    delivery.
-4. `LaneService` + `shell` interception + `steward` agent template + UI lane
+4. `LaneService` + `shell` interception + `foreman` coordinator + UI lane
    pill.
 5. UI pages for project boxes/goals/observer/subagents/lanes.
 

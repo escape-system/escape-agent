@@ -33,7 +33,7 @@ layer.
 5. Observer receives compact flight strips — tool, rationale, expected seconds,
    intervene-after seconds — sees grandchildren, and repairs the smallest
    affected unit.
-6. Build/test contention (Rust) is solved by a **big-brother/little-brother**
+6. Build/test contention (Rust) is solved by the **foreman/job conveyor**
    model: a coordinator orders and serializes build/test lanes; siblings wait
    for tickets instead of each running `cargo test`.
 7. Near-complete native opencode feature coverage.

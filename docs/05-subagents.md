@@ -226,7 +226,7 @@ account and rotates to the next account on the *same* model
     "background_default": true,
     "digest_model": "anthropic/claude-haiku-4-5",
     "siblings": {
-      "enabled": true,
+      "enabled": true,                  // sibling talk also requires an allow_peers grant
       "wake": true,                     // a peer message wakes an idle sibling
       "allow_parent": true,
       "max_messages_per_min": 20,
@@ -234,7 +234,7 @@ account and rotates to the next account on the *same* model
     },
     "agents": {
       "explore": { "allow_spawn": false, "max_children": 0 },
-      "steward": { "model": "…", "role": "coordinator" }
+      "organizer": { "model": "…", "role": "coordinator" }
     }
   }
 }
@@ -269,6 +269,10 @@ as `state="failed"` instead of hanging the parent.
     "max_depth": 1,
     "attach": "parent"                 // optional "peer" | "parent" | "child"; coordinators spawn as "peer" and default worker spawns to "parent"
   },
+  "allow_peers": ["ses_…"],            // optional explicit sibling/peer talk grants (root/coordinator/organizer only)
+  "capabilities": [                    // optional delegated capability grants (P1 broker; strings or objects)
+    { "action": "fs.write", "paths": ["crates/**"] }
+  ],
   "lane": "build",                     // hint for the lane service
   "partitions": 3,                     // optional 2..16: graph-partitioned parallel fan-out
   "partition_index": 0,                // optional 0..15: single slice index when fan-out is manual
@@ -344,18 +348,31 @@ rate-limited per parent. It never returns raw tool output.
 New tool `talk`:
 
 ```jsonc
-{ "to": "ses_…", "kind": "note|question|answer", "text": "…", "request_reply": false }
+{ "to": "ses_…", "kind": "note|question|answer", "text": "…", "request_reply": false,
+  "topic": "conveyor" } // optional; required for organizer<->foreman (build|test|conveyor|deploy|verification|job)
 ```
 
-Authorization is centralized in `SessionPolicy::can_message(from, to)`:
+Authorization is centralized in `SessionPolicy::can_message(from, to)` plus the
+runtime harness rules (`subagent/rules.rs`):
 
 | Case | Allowed |
 |---|---|
-| `to.parent_id == from.parent_id` (siblings) and `siblings.enabled` | yes |
+| `to.parent_id == from.parent_id` (siblings) | only when the sender's `subagent.allowPeers` grant matches the target (`ses_...`, `agent:<id>`, `*`); default deny `peer_messaging_denied` |
 | `to.id == from.parent_id` (child reports up) and `siblings.allow_parent` | yes |
 | `to.parent_id == from.id` (down to own child) | yes |
-| `from.role == coordinator` and `to` is in `from.coordinator_scope` | yes |
+| `from.role == coordinator` and `to` is in `from.coordinator_scope` | yes (organizer↔foreman requires `topic`) |
+| non-organizer subagent → foreman | deny `foreman_direct_denied` |
 | anything else | **deny** `SiblingScopeError` |
+
+Sibling subagent↔subagent talk requires an explicit organizer `allow_peers`
+grant (`subagent.allowPeers` metadata; see "Harness orchestration rules").
+Organizer↔foreman `talk`/`session_write` require the structured `topic`
+argument (`build|test|conveyor|deploy|verification|job`; missing/invalid →
+`conveyor_topic_required`); `job notify` from organizer/foreman is conveyor
+work and allowed without topic. Worker → foreman is denied
+`foreman_direct_denied`; worker messages route to their own organizer.
+`allow_peers` grants peer `talk` messages only (`session_write` to a sibling
+remains descendant/coordinator-only).
 
 `coordinator_scope` is the subtree rooted at the coordinator's logical parent
 (`peer_id` if present, otherwise `parent_id`; i.e., workers on that parent and
@@ -380,6 +397,77 @@ to 300s to wait until a running child settles or a `steer` inbox message arrives
 
 No transcript access through `roster`.
 
+## Harness orchestration rules (shipped, commit `1a20e88`)
+
+Frozen harness contract implemented in `oc-subagents/src/{spawn,message,node,error}.rs`,
+`oc-config/src/flags.rs` + `agents/prompts.rs`,
+`oc-runtime/src/subagent/{rules,allow_peers,talk,write,tree,spawn/**,flags}.rs`,
+`subagent/roster/entries.rs`, `key_health/selections.rs` and
+`oc-tools/src/key_health/mod.rs`; public wire/API contract in
+[17](17-interfaces.md#harness-orchestration-rules-shipped-commit-1a20e88).
+
+- **Root multiple organizers / reusable peers:** root may open multiple organizer
+  peer instances per phase (`spawn.attach = "peer"`, depth 0 beside root,
+  `metadata.peerID`); organizers stay wakeable/reusable across phases and share
+  the tree root's context boxes (`box_write`/`box_read`, scope `tree`) for
+  cross-phase handoff.
+- **No nested organizer:** organizer → organizer is denied for spawn, continue
+  (agent/role changes) and partition expansion; an organizer also cannot promote
+  a non-foreman agent to `role: "coordinator"`. Structured reason
+  `organizer_nesting_denied` (alternative: delegate to root/parent coordinator;
+  `SpawnForbiddenError`). Organizer → foreman with coordinator role remains
+  allowed.
+- **Organizer Level 4 gate:** organizer spawn/continue/partition requires
+  `flags.complex.enabled && flags.complex.level >= 4`
+  (`oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
+  `ComplexFlag::allows_organizer()`); below it denial `organizer_level_required`
+  (alternative "enable /complex 4 and open organizer from root",
+  `SpawnForbiddenError`).
+- **Foreman singleton:** at most one non-archived foreman session per root tree
+  across root/peers/attached/partition paths, backed by the stored session tree
+  so it survives restart. A second foreman denies `foreman_exists` naming the
+  existing session and a `subagent(sessionID="…")` reuse hint; continuing the
+  existing foreman is allowed; archiving frees the slot. Partition expansion
+  uses the same frozen `foreman_exists` code even when no foreman exists yet.
+- **Sibling talk default-deny + `allow_peers`:** sibling subagent↔subagent
+  `talk`/peer messages are denied unless the sender's session metadata carries
+  an explicit organizer grant. Spawn/continuation input `allow_peers` accepts
+  `ses_...` (existing session in the same root tree), `agent:<id>` (configured
+  agent) or `*`; only root/coordinator/organizer may set it; stored canonically
+  as nested metadata `{"subagent":{"allowPeers":[...]}}` (reader also accepts
+  legacy flat `subagent.allowPeers`); continuation may update it. Denial
+  `peer_messaging_denied` (alternative "Ask your organizer to spawn you with
+  allow_peers targeting X."). Child→own coordinator/organizer, parent/child and
+  coordinator-scope rules are preserved; `allow_peers` grants peer `talk`
+  messages only (`session_write` to a sibling stays descendant/coordinator-only).
+- **Foreman direct + topic:** any non-organizer subagent → foreman
+  `talk`/`session_write`/`job notify` is denied `foreman_direct_denied`
+  (alternative "Message your organizer; organizer relays to foreman.").
+  Organizer↔foreman `talk`/`session_write` requires the optional `topic`
+  argument in `build|test|conveyor|deploy|verification|job`; missing/invalid
+  denies `conveyor_topic_required`. Organizer/foreman `job notify` is conveyor
+  work and allowed without topic; root→foreman needs no topic. Mid-way worker
+  messages route to the worker's own organizer; the worker→physical-parent
+  bypass denial remains.
+- **Model/key visibility & runtime ownership:** `key_health(include_models=true)`
+  returns `agentSelections` (`KeyHealthSelection {model, sessionID?,
+  credentialID?, credentialLabel?, credentialSource?}`, never key material)
+  resolved live for organizer/foreman sessions with `agentModels` fallback;
+  roster entries for organizer/foreman add `credentialID?`,
+  `credentialLabel?`, `credentialSource?`. Prompts state the runtime owns
+  default model/key resolution, waits/retries, budgets and completion routing;
+  strict explicit-model and no-fallback invariants are unchanged. Full batch
+  orchestration API was intentionally not added (residual).
+- **Structured denials:** harness rules reuse `PolicyDenial` +
+  `ToolState::Error.metadata.policy`, best-effort durable `policy.denied` v1
+  and keep prefixes `SpawnForbiddenError`/`SiblingScopeError`/`WriteScopeError`
+  with message suffix `[reason_code=<code>; <alternative.description>]`.
+  Reason codes: `organizer_nesting_denied`, `organizer_level_required`,
+  `foreman_exists`, `peer_messaging_denied`, `foreman_direct_denied`,
+  `conveyor_topic_required`. Tests: `oc-subagents/tests/policy/harness_rules.rs`,
+  runtime `tests/runtime/subagents/{harness_rules,harness_talk}.rs`,
+  `coordinator/harness_visibility.rs`, `oc-tools/src/key_health/tests.rs`.
+
 ## Spawning subagents from subagents
 
 - At child creation: `depth = parent.depth + 1`; reject if
@@ -398,7 +486,8 @@ No transcript access through `roster`.
 `session_write` tool:
 
 ```jsonc
-{ "session_id": "ses_…", "text": "…", "delivery": "steer|queue", "interrupt": false }
+{ "session_id": "ses_…", "text": "…", "delivery": "steer|queue", "interrupt": false,
+  "topic": "conveyor" } // required for organizer<->foreman writes
 ```
 
 Allowed when `SessionPolicy::can_write(from, to)`:
@@ -419,7 +508,7 @@ forgets every window, while inbox rows a write already produced stay durable.
 Exhaustion is a structured tool error `BudgetError: rate limit reached (max
 N/min); retry after M ms`; `max_writes_per_min: 0` denies every write.
 
-## Big brother / little brother: lanes
+## Build lanes: cargo contention protocol
 
 The problem: N agents each run `cargo test` in the same target directory; cargo
 serializes on its lock, agents block, turns stall, tokens burn.
@@ -443,10 +532,10 @@ serializes on its lock, agents block, turns stall, tokens burn.
    blocks; the tool reports progress and streams output when the ticket runs.
    `lane.wait` is an await on a channel with a deadline, returning `outputTail`
    and `outputTruncated` alongside ticket state.
-4. **LLM Conveyor Coordinator (`foreman`, built-in `mode: "subagent"`, `role: "coordinator"`)** replaces the legacy `builder` runner and `steward` project template and gets the `job` tool:
+4. **LLM Conveyor Coordinator (`foreman`, built-in `mode: "subagent"`, `role: "coordinator"`; legacy `builder` id alias) gets the `job` tool:**
    - `job(action="queue"|"schedule"|"status"|"list"|"wait"|"order"|"hold"|"release"|"merge"|"split"|"cancel"|"restart"|"notify")`
    - Supervises the conveyor belt (`cargo:*`, `node:*`, `network`, `gpu`, `restart`, `default`), holds/reorders/merges duplicate or batchable queued jobs, splits failing/coarse pipelines, schedules timers & dependency chains, coordinates safe bot self-restarts with boot wakeups, and notifies requester sessions upon completion (see [33](33-jobs.md)).
-   - Read-only on source files (`edit`/`write`/`patch` denied); allowed `job`, `shell`, `read`, `glob`, `grep`, `code_map`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `box:*`, `external_directory`. Legacy alias `builder` normalizes to `foreman`.
+   - Read-only on source files (`edit`/`write`/`patch` denied); allowed `job`, `shell`, `read`, `glob`, `grep`, `code_intel`, `subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `box:*`, `external_directory`. Legacy alias `builder` normalizes to `foreman`.
 
    `lane.queue` coalesces identical work: when the caller supplies a non-empty
    `tree_rev` and the same `(lane, normalized command, cwd, tree_rev)` ticket is
@@ -466,8 +555,8 @@ serializes on its lock, agents block, turns stall, tokens burn.
    calls `LaneService::unsubscribe(id, session)`, which cancels only when no
    owner and no subscribers remain.
 5. The main agent configures the coordinator and siblings through normal agent
-   config and `subagent` calls; `steward` is a template (see "Agent
-   templates"), not a builtin and not a special code path.
+   config and `subagent` calls; `organizer` and `foreman` are built-ins, not
+   special code paths.
 6. Rust specifics encoded in the built-in `rust-build-test` skill:
    - one `cargo` per target dir; parallel work only via distinct
      `CARGO_TARGET_DIR` or worktrees;
@@ -487,7 +576,7 @@ dir. The coordinator is the optimization layer, not the safety layer.
 
 ### Coordinator & Foreman Built-ins (`organizer`, `foreman`)
 
-Both `organizer` (worker & key broker) and `foreman` (conveyor-belt & verification supervisor) default to `role: "coordinator"`. Across arbitrary workspaces without custom project templates, built-in **`foreman`** (`mode: "subagent"`, `role: "coordinator"`, read-only on source files) replaces legacy `builder` and `steward` for serialized verification gates, job merge/split/hold/reorder supervision, scheduled tasks, and controlled self-restart.
+Both `organizer` (worker & key broker) and `foreman` (conveyor-belt & verification supervisor) default to `role: "coordinator"`. Across arbitrary workspaces without custom project templates, built-in **`foreman`** (`mode: "subagent"`, `role: "coordinator"`, read-only on source files; legacy `builder` id alias) handles serialized verification gates, job merge/split/hold/reorder supervision, scheduled tasks, and controlled self-restart.
 The canonical built-in set is:
 `engineer`, `architect`, `review`, `general`, `explore`, `ui`, `docs`,
 `organizer`, `foreman` (`builder` legacy alias), `heavy`, `compaction`,
@@ -500,9 +589,9 @@ private per-session notes, alongside durable `project`-scoped boxes for cross-se
 observer as the judge of completion, and durable progress notes go into a
 `stable` box after each completed file or area. Load a matching skill with the
 `skill` tool before a repeatable workflow and save new ones with `skill_write`.
-**All builds, tests, clippy and fmt go through the lane and the `steward`
-template (or the `lane` tool directly) — never parallel ad-hoc cargo from many
-agents**, with one ticket per command, scoped `-p <crate>`, lock-protected target
+**All builds, tests, clippy and fmt go through the `foreman`/`job` conveyor or
+the `lane` tool directly — never parallel ad-hoc cargo from many agents**, with
+one ticket per command, scoped `-p <crate>`, lock-protected target
 dir and verbatim output tails. Subagents are for disjoint parallel work only:
 respect depth and file ownership, use `roster(wait_seconds=...)` instead of
 sleep polling, and use `talk`/box notes for peer communication. The spawn model

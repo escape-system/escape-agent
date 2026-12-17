@@ -136,7 +136,7 @@ Run `lane.queue` for: $ARGUMENTS
 
 | id | Purpose |
 |---|---|
-| `rust-build-test` | Big-brother build/test protocol: lanes, ordering, nextest, target dirs |
+| `rust-build-test` | Cargo lane build/test protocol: lanes, ordering, nextest, target dirs |
 | `report` | Diagnostics snapshot (upstream-compatible) |
 | `memory-hygiene` | When to write/forget memory; dedupe rules |
 | `observer-repair` | How an agent should react to an observer repair note |
