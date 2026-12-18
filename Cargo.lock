@@ -536,14 +536,14 @@ dependencies = [
 
 [[package]]
 name = "escape-alloc"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "yimalloc",
 ]
 
 [[package]]
 name = "escape-antigravity"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "escape-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "escape-config"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "escape-types",
  "jsonc-parser",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "escape-jobs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "escape-config",
  "escape-observer",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "escape-llm"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "escape-lsp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "futures-util",
  "parking_lot",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "escape-mcp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "escape-observer"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "parking_lot",
  "serde",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "escape-plugin"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "parking_lot",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "escape-pty"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "portable-pty",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "escape-runtime"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "escape-alloc",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "escape-server"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "escape-store"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "escape-types",
@@ -812,14 +812,14 @@ dependencies = [
 
 [[package]]
 name = "escape-subagents"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "escape-testkit"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "escape-tools"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "escape-types"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "getrandom 0.2.17",
