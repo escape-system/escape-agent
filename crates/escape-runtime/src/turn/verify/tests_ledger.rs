@@ -20,14 +20,21 @@ fn repo_root_never_falls_back_to_bare_root_home() {
         resolve_repo_root(Path::new("/root"), Path::new("/root"), &[], None),
         None
     );
+    let home = tempfile::tempdir().unwrap();
+    let nested_repo = home.path().join("escape-agent");
+    write(&nested_repo.join("Cargo.toml"), "[package]\nname = \"e\"\n");
+    write(
+        &nested_repo.join("crates/escape-runtime/src/lib.rs"),
+        "pub fn ok() {}\n",
+    );
     assert_eq!(
         resolve_repo_root(
-            Path::new("/root"),
-            Path::new("/root"),
+            home.path(),
+            home.path(),
             &["escape-agent/crates/escape-runtime/src/lib.rs".to_owned()],
             None,
         ),
-        Some(Path::new("/root/escape-agent").to_path_buf())
+        Some(nested_repo)
     );
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
