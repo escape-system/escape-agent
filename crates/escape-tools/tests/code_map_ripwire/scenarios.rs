@@ -251,12 +251,8 @@ async fn verify_mcp_symbol_edits(context: &ToolContext, directory: &Path) -> Res
 
     let radar = collect_post_edit_radar(directory, &["server.rs".to_string()], true).await;
     if !radar.is_actionable()
-        || !radar
-            .suggested_tests
-            .contains(&"tests/unit_a.rs".to_string())
-        || !radar
-            .suggested_tests
-            .contains(&"tests/unit_b.rs".to_string())
+        || !radar.suggested_tests.iter().any(|t| t == "tests/unit_a.rs")
+        || !radar.suggested_tests.iter().any(|t| t == "tests/unit_b.rs")
         || radar.forgotten_partners.is_empty()
         || radar.regressions.is_empty()
     {

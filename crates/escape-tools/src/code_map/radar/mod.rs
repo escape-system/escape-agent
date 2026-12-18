@@ -190,7 +190,15 @@ pub async fn collect_post_edit_radar(
 }
 
 fn resolve_radar_root(root: &Path, changed_files: &[String]) -> std::path::PathBuf {
-    if root != Path::new("/root") {
+    resolve_radar_root_for(root, Path::new("/root"), changed_files)
+}
+
+fn resolve_radar_root_for(
+    root: &Path,
+    bare_root: &Path,
+    changed_files: &[String],
+) -> std::path::PathBuf {
+    if root != bare_root {
         return root.to_path_buf();
     }
     for file in changed_files {
@@ -333,12 +341,20 @@ mod tests {
 
     #[test]
     fn root_cwd_resolves_to_nearest_repo_marker_for_radar() {
-        let root = resolve_radar_root(
-            Path::new("/root"),
+        let dir = tempfile::tempdir().expect("temp home");
+        let repo = dir.path().join("escape-agent");
+        std::fs::create_dir_all(repo.join("crates/escape-runtime/src")).expect("create dirs");
+        std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"e\"\n").expect("write marker");
+        let root = resolve_radar_root_for(
+            dir.path(),
+            dir.path(),
             &["escape-agent/crates/escape-runtime/src/lib.rs".to_owned()],
         );
-        assert_eq!(root, Path::new("/root/escape-agent"));
+        assert_eq!(root, repo);
         let other = Path::new("/tmp/not-root");
-        assert_eq!(resolve_radar_root(other, &["src/lib.rs".to_owned()]), other);
+        assert_eq!(
+            resolve_radar_root_for(other, dir.path(), &["src/lib.rs".to_owned()]),
+            other
+        );
     }
 }

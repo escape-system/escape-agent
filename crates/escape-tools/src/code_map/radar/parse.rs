@@ -50,7 +50,7 @@ pub(super) fn populate_from_quality_delta(val: &Value, report: &mut EditRadarRep
         for item in arr.iter().take(6) {
             if let Some(s) = item.as_str() {
                 let trimmed = s.trim();
-                if !trimmed.is_empty() && !report.regressions.contains(&trimmed.to_string()) {
+                if !trimmed.is_empty() && !report.regressions.iter().any(|i| i == trimmed) {
                     report.regressions.push(trimmed.to_string());
                 }
                 continue;
@@ -115,7 +115,7 @@ fn extract_paths_from_item(item: &Value) -> Vec<String> {
         match item.get(key) {
             Some(Value::String(s)) => {
                 let trimmed = s.trim();
-                if !trimmed.is_empty() && !out.contains(&trimmed.to_string()) {
+                if !trimmed.is_empty() && !out.iter().any(|i: &String| i == trimmed) {
                     out.push(trimmed.to_string());
                 }
             }
@@ -123,7 +123,7 @@ fn extract_paths_from_item(item: &Value) -> Vec<String> {
                 for sub in arr {
                     if let Some(s) = sub.as_str() {
                         let trimmed = s.trim();
-                        if !trimmed.is_empty() && !out.contains(&trimmed.to_string()) {
+                        if !trimmed.is_empty() && !out.iter().any(|i: &String| i == trimmed) {
                             out.push(trimmed.to_string());
                         }
                     }

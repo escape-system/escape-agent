@@ -232,7 +232,8 @@ release runs do not execute `oc-bench`.
   `oc-mcp/src/transport/stdio.rs`, `oc-pty/src/shell.rs`,
   `oc-runtime/src/lane/runner.rs`, `oc-server/src/data/shells/*`). Flip
   `experimental: false` in `.github/workflows/ci.yml` once those are cfg-gated.
-- Toolchain is `dtolnay/rust-toolchain@stable` with no `rust-toolchain` file; the
-  workspace declares `rust-version = "1.90"` and `resolver = "3"`.
+- Toolchain is `nightly` (`rust-toolchain.toml` and `dtolnay/rust-toolchain` with
+  `toolchain: nightly` in `.github/workflows/{ci,release}.yml`); the workspace
+  declares `rust-version = "1.90"` and `resolver = "3"`.
 - Both workflows set `permissions:` and `concurrency:`; CI cancels superseded
   runs, releases do not (`cancel-in-progress: false`).

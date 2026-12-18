@@ -11,7 +11,7 @@
 mod handlers;
 
 use std::collections::HashMap;
-use std::io::{BufReader, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
     }
 
     let stdin = std::io::stdin();
-    let mut reader = SyncFrameReader::new(BufReader::new(stdin));
+    let mut reader = SyncFrameReader::new(stdin.lock());
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
 
