@@ -1,7 +1,7 @@
 //! Account quota inspection via isolated `agy usage --json` (v1.5.22+).
 //!
 //! Runs only when explicitly triggered by the user (Settings UI "Refresh" or
-//! `opencode auth acp usage`). Copies only the active OAuth token into the
+//! `escape-agent auth acp usage`). Copies only the active OAuth token into the
 //! dedicated `usage-home` sandbox via [`AntigravityProfile::sync_usage_token`]
 //! so the live daemon directory is never mutated or raced.
 

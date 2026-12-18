@@ -114,10 +114,10 @@ config only names providers and their environment variables
 #### `providers.<id>.models` — override, not requirement
 
 A hand-written `providers.<id>.models` map is not the intended way to populate a
-provider, only to **override** one. Discovery runs: `oc-llm`'s
+provider, only to **override** one. Discovery runs: `escape-llm`'s
 provider-independent pass (`catalog::discovery`) is called from
-`crates/oc-server/src/data/model/` on refresh and from
-`crates/oc-cli/src/bootstrap/` at boot (cache only) and in the 6 h loop, so a
+`crates/escape-server/src/data/model/` on refresh and from
+`crates/escape-cli/src/bootstrap/` at boot (cache only) and in the 6 h loop, so a
 provider that publishes a model list contributes the ids the catalog does not
 already serve without any config entry. The map is the top layer below
 Antigravity, used to pin a model the provider does not publish, correct
@@ -168,35 +168,35 @@ the list (see the `models` section below).
 - **At most one active row per integration** is a code invariant enforced
   transactionally (`create_credential`, `update_credential`,
   `activate_credential`, `set_credential_primary` clear the sibling flags inside
-  one transaction — `crates/oc-store/src/credentials.rs:115-120,373-391`), not a
+  one transaction — `crates/escape-store/src/credentials.rs:115-120,373-391`), not a
   schema constraint: `integration_id` carries no unique index
-  (`crates/oc-store/src/schema.rs:192-198`).
+  (`crates/escape-store/src/schema.rs:192-198`).
 - The primary key is the row with `active = 1`. `Store::credential_pool` orders
   the pool `active DESC, id ASC`, so the primary is tried first and the rest in
   creation order (ids encode creation time), stable across restarts
-  (`crates/oc-store/src/credentials.rs:303-331`). `Store::set_credential_primary`
+  (`crates/escape-store/src/credentials.rs:303-331`). `Store::set_credential_primary`
   moves the flag; an unknown or foreign credential id is refused without writing
   (`:333-366`).
 - Cooldowns are per failing key, not per model: `oc_llm::KeyPool` keeps `quota`
   5 min, `rate_limit` 60 s, `auth` 30 min, `transport` 30 s, and never remembers
   `model_unavailable`/`invalid_request`/`empty_response`/`unknown`
-  (`crates/oc-llm/src/key_pool.rs:206-217`). They are process-local and reset on
+  (`crates/escape-llm/src/key_pool.rs:206-217`). They are process-local and reset on
   restart; only the active flag is durable.
 - Rotation is bounded per candidate: `MAX_KEY_ATTEMPTS = 8` caps how many pool
   entries one model attempt will try, even if the store reports more keys
-  (`crates/oc-runtime/src/turn/stream.rs:51`, `:300`). Model fallback is
+  (`crates/escape-runtime/src/turn/stream.rs:51`, `:300`). Model fallback is
   disabled, so exhausting the pool surfaces the failing key's error directly on
   that model without switching models.
 - Compaction cools but does not rotate: `mark_compaction_key` records the
   cooldown for the key it tried and stops there, so one compaction attempt uses
   one key and the *next* turn picks a different key
-  (`crates/oc-runtime/src/turn/compaction.rs:557`). Compaction makes one
+  (`crates/escape-runtime/src/turn/compaction.rs:557`). Compaction makes one
   attempt (`COMPACTION_MAX_ATTEMPTS = 1`) without switching models.
 - Secrets do not enter the config document as a turn credential: the runtime
   resolves the store's credential first, otherwise the provider's declared `env`
-  names (`crates/oc-llm/src/client.rs:174-180`). A
+  names (`crates/escape-llm/src/client.rs:174-180`). A
   `providers.<id>.settings.apiKey` is read only by the quota probe
-  (`crates/oc-server/src/data/quotas/credentials.rs:28,108`), not for turns, so a
+  (`crates/escape-server/src/data/quotas/credentials.rs:28,108`), not for turns, so a
   key belongs in the credential store or the environment.
 
 Full design: [27](27-key-pool.md).
@@ -229,7 +229,7 @@ One additive, namespaced top-level object (frozen schema v1; the wire shape is
 | `fallback.on` | `("empty_response"\|"transport"\|"rate_limit"\|"quota"\|"model_unavailable")[]` | accepted in config/wire for compatibility; automatic runtime model fallback is disabled (`FallbackPolicy::allows` always returns `false`) |
 | `fallback.max_hops` | integer | accepted in config/wire for compatibility (0..=5); defaults to 0 and automatic runtime fallback is disabled |
 | `notes` | map `provider/model -> string` | free-text note shown next to the model in the Models tab |
-| `agent_notes` | map `agentID -> { provider/model -> string }` | legacy per-agent note. The Models tab does **not** edit it: it is read-only and renders as a badge ([13](13-ui.md)). The wire is not dead — `PUT /api/config/models` still accepts `agent_notes` and merges it (`crates/oc-server/src/data/models_registry.rs:1235-1236`) |
+| `agent_notes` | map `agentID -> { provider/model -> string }` | legacy per-agent note. The Models tab does **not** edit it: it is read-only and renders as a badge ([13](13-ui.md)). The wire is not dead — `PUT /api/config/models` still accepts `agent_notes` and merges it (`crates/escape-server/src/data/models_registry.rs:1235-1236`) |
 | `hidden` | `provider/model[]` | models hidden from the pickers (`visible=false` on the wire). Picker visibility is exactly `!hidden[ref] && providerConnected`; the chain and `favorites` affect **order** only ([13](13-ui.md)) |
 | `favorites` | `provider/model[]` | pinned models (`favorite=true` on the wire); sorted first in the chat picker |
 | `pricing` | map `provider/model -> {input,output,cacheRead,cacheWrite}` (USD per 1M tokens) | cost override applied on top of the catalog |
@@ -266,10 +266,10 @@ Rules:
   order the list (favorites first, then chain index, then name). The live config
   had a one-entry chain, so treating the chain as a filter hid 690 of 692 models.
 - `models.chains.<role>` is resolved via `chain_for(role)`
-  (`crates/oc-runtime/src/subagent/settings.rs:53-61`), where a role without an
+  (`crates/escape-runtime/src/subagent/settings.rs:53-61`), where a role without an
   entry inherits `models.chain`. Standalone roles `scribe`
-  (`crates/oc-cli/src/scribe.rs:164`), `observer`
-  (`crates/oc-server/src/observer_host/mod.rs:158`) and `compaction` still read
+  (`crates/escape-cli/src/scribe.rs:164`), `observer`
+  (`crates/escape-server/src/observer_host/mod.rs:158`) and `compaction` still read
   their configured first usable entry (or the turn's current model for
   `compaction`). Automatic mid-turn and mid-compaction model fallback is disabled
   (`COMPACTION_MAX_ATTEMPTS = 1`, `FallbackPolicy::allows` always `false`): if
@@ -283,14 +283,14 @@ Rules:
    ([13](13-ui.md)). `agent_notes` stays readable for compatibility and renders a
    read-only legacy badge, and the Models tab never writes it — but the server still
    accepts and merges `agent_notes` on `PUT /api/config/models`
-   (`crates/oc-server/src/data/models_registry.rs:1162-1163,1235-1236`).
+   (`crates/escape-server/src/data/models_registry.rs:1162-1163,1235-1236`).
 - `hidden` removes a model from the chat picker (`visible=false` on the wire) and
   greys it in the Models tab list; `favorites` sorts models first in the chat
   picker. Neither changes routing.
 - `pricing` is the documented cost override. The Antigravity builtin catalog
   intentionally prices every model at zero
-  (`crates/oc-antigravity/src/models/builtin.rs:300-305`, overlaid by
-  `crates/oc-antigravity/src/models/overlay.rs:40-57`), so a `google/*` model
+  (`crates/escape-antigravity/src/models/builtin.rs:300-305`, overlaid by
+  `crates/escape-antigravity/src/models/overlay.rs:40-57`), so a `google/*` model
   reports `cost: 0` until the user overrides it here. Builtin prices are not
   edited: existing users keep their zero-cost defaults, and the override is
   explicit and per model.
@@ -363,7 +363,7 @@ Shipped P2 (Wave D `ea74265`, `99d5257`). Optional JSONC file discovered at the
 session/project directory or nearest ancestor; absent -> safe empty default
 (`present:false`, no path restrictions, default budgets). Loader
 `oc_config::load_workspace_manifest(start) -> Result<WorkspaceManifest,
-WorkspaceError>` (`crates/oc-config/src/workspace_manifest.rs` + `workspace.rs`);
+WorkspaceError>` (`crates/escape-config/src/workspace_manifest.rs` + `workspace.rs`);
 legacy `load_workspace_recipes` stays lenient. `WorkspaceError::{Io,Validation}`
 displays as `failed to read workspace manifest: ...` /
 `invalid workspace manifest: ...`.
@@ -432,7 +432,7 @@ servers return `401` first. No caching; the route/profile read the file per
 request.
 
 **PDP integration.** `WorkspaceManifestPolicy`
-(`oc-runtime/src/capability/manifest.rs`) is loaded from the session directory
+(`escape-runtime/src/capability/manifest.rs`) is loaded from the session directory
 in `capability/profile.rs::workspace_policy_for_session` and attached to
 `EffectiveCapabilityProfile.workspace`. A present manifest contributes
 `livePaths`, service `livePath` + `livePath/**`, top-level repo
@@ -457,7 +457,7 @@ Subagents inherit the manifest policy from the session workspace root.
 `profile_wire_json`/ACP still carry only the mission profile (residual parity
 gap).
 
-**Budgets.** `oc-jobs/src/budget.rs` provides `ResourceProbe` (`SystemResourceProbe`
+**Budgets.** `escape-jobs/src/budget.rs` provides `ResourceProbe` (`SystemResourceProbe`
 reads `/proc/meminfo` `MemAvailable` and runs `df -Pk` with bounded 2 s timeout),
 `check_budgets`, `budgets_configured`, `active_target_dirs` (manifest
 `targetDir` + `CARGO_TARGET_DIR`), and `JobService::{set_budgets,
@@ -487,7 +487,7 @@ Global document `permissions` are pushed onto every agent first, then per-agent
 rules are appended (agent wins). Saved rules are appended after config rules for
 ask/allow resolution, but a config `deny` cannot be lifted.
 
-Shipped P1 single PDP (`oc-runtime/src/capability/pdp.rs`) with P2 manifest
+Shipped P1 single PDP (`escape-runtime/src/capability/pdp.rs`) with P2 manifest
 integration layers in order: sandbox protected artifact → mission capability
 profile (non-core missing/out-of-scope/deploy-missing-service/mission protected
 path denies `capability_not_in_profile`, source `capability_profile`) →
@@ -566,7 +566,7 @@ evaluated earliest-wins (managed policy strongest). `integration.use` matches
   is `active`, and that invariant is enforced in the store transaction, not by
   the schema. Ordering, rotation and cooldowns: [27](27-key-pool.md). Key
   material is never written to a config document or a log line; `PoolKey`'s
-  `Debug` redacts it (`crates/oc-llm/src/key_pool.rs:53-60`).
+  `Debug` redacts it (`crates/escape-llm/src/key_pool.rs:53-60`).
 - MCP OAuth tokens use integration ids `mcp_<sha1(name+"\0"+url)[0:16]>`.
 - Legacy `auth.json` is imported once.
 - Server auth: password from `--password`, `OPENCODE_PASSWORD`, or

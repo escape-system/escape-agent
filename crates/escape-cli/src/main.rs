@@ -1,4 +1,4 @@
-//! `opencode` binary: serve the HTTP/SSE API and the web app.
+//! `escape-agent` binary: serve the HTTP/SSE API and the web app.
 
 mod antigravity_cmd;
 mod auth;

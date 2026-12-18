@@ -54,7 +54,7 @@ impl ExpectedDigest {
             Self::Sha512(expected) => {
                 let mut hasher = Sha512::new();
                 copy_to_digest(&mut file, &mut hasher)?;
-                let got = hex::encode(hasher.finalize());
+                let got = escape_types::hex::encode(hasher.finalize());
                 if got == expected.to_ascii_lowercase() {
                     return Ok(());
                 }
@@ -63,7 +63,7 @@ impl ExpectedDigest {
             Self::Sha256(expected) => {
                 let mut hasher = Sha256::new();
                 copy_to_digest(&mut file, &mut hasher)?;
-                let got = hex::encode(hasher.finalize());
+                let got = escape_types::hex::encode(hasher.finalize());
                 if got == expected.to_ascii_lowercase() {
                     return Ok(());
                 }
@@ -90,13 +90,13 @@ fn copy_to_digest(reader: &mut dyn Read, hasher: &mut impl Digest) -> std::io::R
 /// Computes lowercase hex SHA-256 digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    escape_types::hex::encode(Sha256::digest(bytes))
 }
 
 /// Computes lowercase hex SHA-512 digest of `bytes`.
 #[must_use]
 pub fn sha512_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha512::digest(bytes))
+    escape_types::hex::encode(Sha512::digest(bytes))
 }
 
 /// Extracts `archive_path` into `dest_dir` with zip-slip, symlink, and budget enforcement.

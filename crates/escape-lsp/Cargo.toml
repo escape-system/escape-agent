@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Language Server Protocol client, supervisor and diagnostics for opencode-rust"
+description = "Language Server Protocol client, supervisor and diagnostics for escape-agent"
 autobins = false
 
 [dependencies]

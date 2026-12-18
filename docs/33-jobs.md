@@ -1,10 +1,10 @@
-# 33 — Job Conveyor, Scheduler, Foreman Coordinator & Self-Restart (`oc-jobs`)
+# 33 — Job Conveyor, Scheduler, Foreman Coordinator & Self-Restart (`escape-jobs`)
 
 Status: Active spec (replaces legacy `oc-lanes`; legacy `builder` id normalizes to built-in `foreman`). P0, P1 and P2 Mission Runtime extensions are shipped (P2 Wave D commits `ea74265`, `99d5257`, `94a1b95`, `5f7360a`).
 
 ## 1. Goals
 
-Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durable **job conveyor belt** (`oc-jobs`):
+Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durable **job conveyor belt** (`escape-jobs`):
 
 1. **Conveyor & Timer Scheduler**:
    - Unified SQLite persistence (`job` table, `job_<n>` IDs) combining resource-serialized shell commands (`cargo:*`, `node:*`, `gpu`, `network`, `restart`, `default`), delayed/interval/cron timers, dependency chains (`depends_on`), and self-restart checkpoints.
@@ -22,10 +22,10 @@ Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durabl
 5. **Bot Self-Restart**:
    - `job(action="restart", reason?, resume_prompt?, delay_ms?, depends_on?)` and `POST /api/job/restart` persist a durable `restart` job (`pending_restart` once triggered) to SQLite synchronously BEFORE returning the ack and cancelling server shutdown.
    - Graceful shutdown drains in-flight actors/LSP/ACP/PTY and drops SQLite locks cleanly.
-   - Under process supervisors (`INVOCATION_ID` / `NOTIFY_SOCKET` present, e.g. `systemd` `Restart=always`), exiting `0` restarts cleanly; standalone Unix `opencode serve` re-execs itself via safe `CommandExt::exec` after dropping sockets and locks.
+   - Under process supervisors (`INVOCATION_ID` / `NOTIFY_SOCKET` present, e.g. `systemd` `Restart=always`), exiting `0` restarts cleanly; standalone Unix `escape-agent serve` re-execs itself via safe `CommandExt::exec` after dropping sockets and locks.
    - On next boot, `JobService::restore` promotes `pending_restart` rows to `succeeded`, computes downtime, emits `job.restart_resumed`, and delivers `<job-restart-complete>` + `resume_prompt` into `notify_session_id` via `Delivery::Queue` + `Runtime::notify`.
 
-## 2. State Machine & Types (`oc-jobs`)
+## 2. State Machine & Types (`escape-jobs`)
 
 ### `JobKind`
 
@@ -89,7 +89,7 @@ Replace the legacy single-purpose `oc-lanes` ticket queue with a unified, durabl
 ## 5. Mission Runtime extensions (P0 + P1 + P2 shipped)
 
 **P0 shipped (Wave B, commits `4501e7b`..`fa9d04a`):** foreground conveyor
-shell jobs register with the Wait Manager (`crates/oc-runtime/src/runtime/waits.rs`) as
+shell jobs register with the Wait Manager (`crates/escape-runtime/src/runtime/waits.rs`) as
 `{kind:"shell", targetID: job_id, canBackground:true}` and detach promptly while
 the job continues; jobs enqueue with `notify_on_finish:true` +
 `notify_session_id` and completion is delivered through the durable inbox
@@ -133,7 +133,7 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   PK, service_id, repo_id, artifact_path, target_path, artifact_digest,
   previous_target_path?, rollback_path?, phase, error?, created, updated)` plus
   `deploy_run_service_created(service_id, created)` and
-  `deploy_run_phase(phase)`. Store repo `crates/oc-store/src/deploy.rs`
+  `deploy_run_phase(phase)`. Store repo `crates/escape-store/src/deploy.rs`
   (`DeployRunRow`, `DeployPhaseUpdate`): `save_deploy_run` (validates non-empty
   id/service/repo/artifact/target; upsert), `get_deploy_run`,
   `update_deploy_phase` (phase/error/updated always written; path/digest fields
@@ -174,10 +174,10 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   `.db-wal`, `.db-shm`, `.sqlite`, `.sqlite-wal`, `.sqlite-shm`), staging/copy
   excludes them, and directory swap refuses targets containing any DB sidecar;
   verification/rollback never modify live DB/WAL/SHM.
-- **Runner seam, events and recovery.** `oc-jobs` exports `DeployRunner {run,
+- **Runner seam, events and recovery.** `escape-jobs` exports `DeployRunner {run,
   run_cancellable(CancellationToken)}`, `JobService::{set_deploy_runner,
   with_deploy_runner, has_deploy_runner}`; a missing runner fails the job
-  structured. `oc-runtime::job::deploy` split modules export `DeployRequest`,
+  structured. `escape-runtime::job::deploy` split modules export `DeployRequest`,
   `DeployPlan`, `DeployPlanError`, `DeployExecutor::{new,without_sink,
   with_resource_probe,with_rollback_failure}`, `ensure_deploy_executor`,
   `recover_deploy_runs`, `mark_deploy_run`, `validate_version`, and re-export
@@ -202,20 +202,20 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   manifest budgets when configured else `JobService` budgets; executor
   re-checks budgets in `pending`; refusal maps to `409 ConflictError` with
   `resource`/`required`/`available`.
-- **Tests.** `oc-jobs/tests/deploy.rs` (kind serde, dispatch/notification,
+- **Tests.** `escape-jobs/tests/deploy.rs` (kind serde, dispatch/notification,
   missing runner, cancel/held, timer/dependency, merge/split/coalesce
-  exclusion, restore interrupted); `oc-store/tests/store/deploy_run{,_migrations}.rs`;
-  `oc-runtime/tests/runtime/deploy{,_faults,_crash,_tool}.rs` (copy file/dir,
+  exclusion, restore interrupted); `escape-store/tests/store/deploy_run{,_migrations}.rs`;
+  `escape-runtime/tests/runtime/deploy{,_faults,_crash,_tool}.rs` (copy file/dir,
   recipe exclusions/hooks/verify, dry run, health URL, recovery/idempotency,
   rollback faults, DB protections, job tool action);
-  `oc-server/tests/http/deploy_{routes,404,auth}.rs`; fault scenario 7 in
-  `oc-server/tests/fault_injection/fault_deploy.rs`.
+  `escape-server/tests/http/deploy_{routes,404,auth}.rs`; fault scenario 7 in
+  `escape-server/tests/fault_injection/fault_deploy.rs`.
 
 ### 5.2 Verification recipe jobs and P1 job APIs (shipped)
 
 **Shipped P1 (Wave C, `f79e716` + `bf21f8a` payloads).**
 
-- **`oc-jobs` service APIs** (`crates/oc-jobs/src/service/{watch.rs,metadata.rs,enqueue.rs}`):
+- **`escape-jobs` service APIs** (`crates/escape-jobs/src/service/{watch.rs,metadata.rs,enqueue.rs}`):
   - `JobService::watch(id) -> Result<JobWatch, JobError>` re-exported as
     `oc_jobs::JobWatch` (`current()`, `snapshot()`, `changed() -> Option<Job>`);
     follows `Merged { target_id }` chains transparently (cycle-capped) and
@@ -227,7 +227,7 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   - `enqueue_with_metadata(lane, NewJob, Value) -> Result<EnqueueResult, JobError>`
     atomically attaches metadata at initial insert (stored in `job.metadata_json`);
     no `NewJob` literal changes.
-  - Tests `crates/oc-jobs/tests/watch_metadata.rs`:
+  - Tests `crates/escape-jobs/tests/watch_metadata.rs`:
     `metadata_attach_watch_and_restore`,
     `watch_follows_merged_target_and_metadata_follows_target`,
     `metadata_value_is_opaque`.
@@ -272,7 +272,7 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
     queued/running rows, skips missing job/`job_id: None`/terminal rows,
     rebuilds watch spec from row + job metadata fallbacks, sets
     `started_emitted = row.status == "running"`, dedupes via watcher registry).
-  - Tests: `oc-config/tests/workspace_recipes.rs`,
+  - Tests: `escape-config/tests/workspace_recipes.rs`,
     `tests/runtime/verify_async_{pipeline,snapshot,recipes,restart}.rs`
     (`enqueue_emits_queued_started_recorded_and_maps_success`,
     `duplicate_enqueue_is_idempotent_and_per_recipe_keys_coalesce`,
@@ -327,7 +327,7 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   nonexistent `queued_ms`/`started_ms` columns). No scheduling or notification
   behavior changed. Terminal job rows are pruned at boot
   (`delete_terminal_jobs`), so failed/succeeded counts reflect retained rows.
-  Tests `oc-store/tests/store/audit_jobs.rs`
+  Tests `escape-store/tests/store/audit_jobs.rs`
   (`audit_jobs_states_lock_wait_p95_longest_and_since`,
   `audit_jobs_p95_nearest_rank_over_twenty_waits`).
 
@@ -337,7 +337,7 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   §6.1, [14](14-config-permissions.md)) supplies
   `budgets.{diskMinFreeGb?,ramMinFreeMb?,maxParallelHeavyJobs?,
   maxParallelCargoTargets?,targetDir?}` and `protectedPaths`/`livePaths`/
-  service `livePath` globs. `oc-jobs/src/budget.rs` exports `ResourceProbe`,
+  service `livePath` globs. `escape-jobs/src/budget.rs` exports `ResourceProbe`,
   `ResourceAvailability {diskFreeBytes?, ramAvailableBytes?}`,
   `SystemResourceProbe` (`/proc/meminfo` `MemAvailable` + `df -Pk`, 2 s
   bound, safe std), `check_budgets`, `budgets_configured`, `is_heavy_lane`
@@ -358,8 +358,8 @@ budgets/protected/live paths + preflight (§5.4), and retention/pruning notes
   budgets when configured. Manifest live/protected/DB paths deny ordinary
   tool/shell/job side effects with `live_path_protected` (alternative job
   deploy), and deploy gate requires a profile `deploy` grant plus a configured
-  service. Tests `oc-jobs/tests/budget.rs`,
-  `oc-server/tests/http/workspace_budget.rs`.
+  service. Tests `escape-jobs/tests/budget.rs`,
+  `escape-server/tests/http/workspace_budget.rs`.
 - Existing `job.*`/`lane.*` SSE events, notification delivery (deterministic
   `msg_job_{job}_{sid}` ids), restore semantics and self-restart behavior are
   unchanged.

@@ -14,10 +14,10 @@ provider latency, SQLite, or turn-loop cost; those are in
 
 Two constraints shaped how this was measured:
 
-- `web/dist` is read from disk per request (`crates/oc-server/src/static_files.rs:19`,
+- `web/dist` is read from disk per request (`crates/escape-server/src/static_files.rs:19`,
   `tokio::fs::read` at `:53`), selected by `--web-dist` / `OC_WEB_DIST`
-  (`crates/oc-cli/src/cli.rs:77-78`, `crates/oc-cli/src/paths.rs:33-35`,
-  `crates/oc-server/src/lib.rs:337-341`). UI changes therefore deploy by
+  (`crates/escape-cli/src/cli.rs:77-78`, `crates/escape-cli/src/paths.rs:33-35`,
+  `crates/escape-server/src/lib.rs:337-341`). UI changes therefore deploy by
   replacing the directory; no server rebuild or restart is involved.
 - Restarting `escape-agent.service` kills live agent sessions
   (`KillMode=control-group`). No measurement here restarted the service.
@@ -118,7 +118,7 @@ rest still stand. Current numbers and the remaining opens are in
 | # | Finding | Location | Mechanism |
 |---|---|---|---|
 | a **fixed** | Production sourcemaps shipped | `packages/app/vite.config.ts:52` (`sourcemap: true`) | 2,642 `.map` files, 61,472,659 B, 40.9 % of `web/dist`. Served publicly; the Sentry plugin only deletes maps when `SENTRY_AUTH_TOKEN` is set, and it is unset |
-| b **fixed** | Zero static compression | `Cargo.toml:85` (`tower-http` features `cors`, `trace` only); layers at `crates/oc-server/src/lib.rs:566-578`; rule at `docs/13-ui.md:19` | No `CompressionLayer`. First load is 3,109,371 B raw; the same bytes at gzip-9 are 869,785 B, a 72.0 % reduction the client never sees |
+| b **fixed** | Zero static compression | `Cargo.toml:85` (`tower-http` features `cors`, `trace` only); layers at `crates/escape-server/src/lib.rs:566-578`; rule at `docs/13-ui.md:19` | No `CompressionLayer`. First load is 3,109,371 B raw; the same bytes at gzip-9 are 869,785 B, a 72.0 % reduction the client never sees |
 | c **fixed** | Four 3 s polling queries | `src/session/agent-panels/agent-queries.ts:63,90,113,136` | `refetchInterval: 3_000` on subagent tree, repairs, observer state and goal: 80 requests/min per open session panel, contradicting `docs/13-ui.md:177-178` (`refetchOnMount:false`, `staleTime: 30s`) |
 | d | `effect@4.0.6` in the startup graph | chunk `_assets/dist-DOFOGWOn.js`, 806,807 B (247,541 B gzip-9), 217 sources all under `effect@4.0.6`; imported from `src/session/timeline/message-timeline.tsx:3`, `virtualizer.tsx:10`, `controller.tsx:7`, `src/shell/state/layout.tsx:2`, `src/shell/commands/command.tsx:5`, `src/shell/tabs/schema.ts:3` | The chunk is in the 72-module static closure and is its largest module, ahead of the 763,305 B entry. `Predicate.isTagged` is used in `message-timeline.tsx` and `virtualizer.tsx`; `controller.tsx` uses `Predicate.isString`; the shell files use `Schema`/`SchemaGetter` |
 | e **fixed** | Third-party favicon fetch per external link | `packages/session-ui/src/components/markdown.tsx:373` | Renders `https://www.google.com/s2/favicons?domain=…` per rendered external link: a cross-origin request, and a third-party dependency in a local-first UI |
@@ -198,7 +198,7 @@ Spare-port server (never restart the live unit):
 
 ```sh
 cp -R web/dist /tmp/ui-baseline-dist
-target/release/opencode serve --hostname 127.0.0.1 --port <spare> \
+target/release/escape-agent serve --hostname 127.0.0.1 --port <spare> \
   --web-dist /tmp/ui-baseline-dist --password <pw> \
   --db /tmp/ui-baseline-data/scratch.db --directory /tmp
 curl -sS -o /dev/null -w '%{http_code} %{size_download} %{time_total}\n' \
@@ -244,9 +244,9 @@ Static compression is now shipped, which retires finding (b): `tower-http` is
 built with `compression-br`/`compression-gzip` (`Cargo.toml:86`), the
 `CompressionLayer` wraps only the static fallback router with
 `CompressionLevel::Fastest` and a `SizeAbove::new(1024)` predicate that skips
-SSE, images, fonts, audio and video (`crates/oc-server/src/lib.rs:668-690`), and
+SSE, images, fonts, audio and video (`crates/escape-server/src/lib.rs:668-690`), and
 every static response carries `Vary: accept-encoding`
-(`crates/oc-server/src/static_files.rs:99`). `/api` stays outside that router so
+(`crates/escape-server/src/static_files.rs:99`). `/api` stays outside that router so
 SSE is never compressed or buffered, as [13](13-ui.md) requires.
 
 ### Shipped UI performance behaviour (this wave)

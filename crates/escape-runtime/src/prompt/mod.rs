@@ -74,7 +74,7 @@ pub fn default_system_prompt_with_boxes(
         tool_names.join(", ")
     };
     let mut prompt = format!(
-        "You are opencode, an AI coding agent working in the user's terminal.\n\
+        "You are Escape Agent, an AI coding agent working in the user's terminal.\n\
          \n\
          Help with software engineering tasks: read code, make focused edits, run \
          commands, and explain what you did. Be concise and act on information that is \

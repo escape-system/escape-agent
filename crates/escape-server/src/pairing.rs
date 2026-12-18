@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::Rng;
+use escape_types::random;
 
 const TTL: Duration = Duration::from_secs(300);
 const MAX_ENTRIES: usize = 1000;
@@ -33,7 +33,7 @@ impl PairingStore {
     /// Issue a new code, pruning expired entries first.
     pub fn issue(&self) -> String {
         let mut bytes = [0_u8; 16];
-        rand::rng().fill(&mut bytes);
+        random::fill_bytes(&mut bytes);
         let code = URL_SAFE_NO_PAD.encode(bytes);
         let now = Instant::now();
 

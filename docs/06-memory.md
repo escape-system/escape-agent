@@ -13,4 +13,4 @@ Why auto-injected memory was replaced:
 - Scribe-extracted `<memory>` snippets lacked explicit scoping and could repeatedly re-inject stale or inaccurate claims across turns and subagents.
 - Instead of injecting memory content or emitting per-step reminders, only the root session's initial epoch prefix receives `<boxes scope="project" project="...">` listing `[project] {key} ({size} chars) — {description}`. The main model chooses on demand whether to inspect or search project boxes with `box_read` / `box_search` / `box_list`.
 
-Subagent `digest` continues to use `ScribeModel` directly in `oc-runtime` (wired by `oc-cli`), independent of any memory store. Legacy `"memory"` top-level keys in `opencode.json` are accepted and ignored for backwards config compatibility.
+Subagent `digest` continues to use `ScribeModel` directly in `escape-runtime` (wired by `escape-cli`), independent of any memory store. Legacy `"memory"` top-level keys in `opencode.json` are accepted and ignored for backwards config compatibility.

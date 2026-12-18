@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "opencode-rust session runtime"
+description = "escape-agent session runtime"
 
 [features]
 default = []
@@ -17,7 +17,6 @@ profile = ["escape-alloc/profile"]
 [dependencies]
 async-trait.workspace = true
 futures-util.workspace = true
-hex.workspace = true
 escape-alloc.workspace = true
 escape-config.workspace = true
 escape-jobs = { path = "../escape-jobs" }

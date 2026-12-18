@@ -10,7 +10,6 @@ description = "SQLite persistence for sessions, messages, inbox items and durabl
 
 [dependencies]
 base64.workspace = true
-hex.workspace = true
 escape-types.workspace = true
 parking_lot.workspace = true
 regex.workspace = true

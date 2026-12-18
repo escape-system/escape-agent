@@ -15,15 +15,15 @@ fn precedence_low_to_high_matches_discovery_order() {
     let direct = fixture.write("project/escape.json", r#"{"shell": "/bin/project-direct"}"#);
     let nested = fixture.write(
         "project/.escape-agent/escape.json",
-        r#"{"shell": "/bin/project-opencode"}"#,
+        r#"{"shell": "/bin/project-escape"}"#,
     );
 
     let service = fixture.load(&project);
 
-    assert_eq!(service.merged()["shell"], "/bin/project-opencode");
+    assert_eq!(service.merged()["shell"], "/bin/project-escape");
     assert_eq!(service.model().as_deref(), Some("openai/gpt-5"));
     assert_eq!(service.merged()["username"], "global");
-    assert_eq!(service.shell(), "/bin/project-opencode");
+    assert_eq!(service.shell(), "/bin/project-escape");
 
     let position = |target: &Path| {
         service

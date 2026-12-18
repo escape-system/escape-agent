@@ -36,7 +36,7 @@ pub enum PluginError {
         domain: Domain,
         message: String,
     },
-    /// Guarded ids (`opencode.provider.*`, policy plugins) cannot be removed.
+    /// Guarded ids (`escape.provider.*`, policy plugins) cannot be removed.
     #[error("plugin {id} is guarded and cannot be removed")]
     Guarded { id: String },
     /// Transport or dispatch failure of the JS sidecar.

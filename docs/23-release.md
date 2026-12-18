@@ -1,9 +1,9 @@
 # 23 — Release
 
 A release is a `vX.Y.Z` git tag plus a GitHub Release carrying multi-platform archives:
-`opencode-<version>-linux-x86_64.tar.gz`, `opencode-<version>-windows-x86_64.tar.gz`,
-`opencode-<version>-windows-x86_64.zip`, their `.sha256` sidecars, and `SHA256SUMS`.
-Each archive contains the `oc-cli` server binary (`opencode` or `opencode.exe`),
+`escape-agent-<version>-linux-x86_64.tar.gz`, `escape-agent-<version>-windows-x86_64.tar.gz`,
+`escape-agent-<version>-windows-x86_64.zip`, their `.sha256` sidecars, and `SHA256SUMS`.
+Each archive contains the `escape-cli` server binary (`opencode` or `opencode.exe`),
 the built web UI at `web/dist`, `README.md`, and `LICENSE`.
 
 Layout inside the archive:
@@ -18,9 +18,9 @@ opencode-0.3.8-linux-x86_64/   (or opencode-0.3.8-windows-x86_64/)
 ```
 
 `web/dist` sits next to the binary on purpose: the server discovers the UI
-exe-relatively (`crates/oc-cli/src/paths.rs:34-58`, `web/dist/index.html`), so an
+exe-relatively (`crates/escape-cli/src/paths.rs:34-58`, `web/dist/index.html`), so an
 extracted archive serves the app without `--web-dist`. The flag and
-`OC_WEB_DIST` (`crates/oc-cli/src/cli.rs:77-78`) still override it.
+`OC_WEB_DIST` (`crates/escape-cli/src/cli.rs:77-78`) still override it.
 
 `web/dist` is git-ignored (`.gitignore:2:/web/dist`); it is built in CI, never
 committed.
@@ -113,7 +113,7 @@ gh workflow run release.yml -f tag=v0.3.8
 tar xzf opencode-0.3.8-linux-x86_64.tar.gz
 cd opencode-0.3.8-linux-x86_64
 sha256sum -c ../opencode-0.3.8-linux-x86_64.tar.gz.sha256   # if the sidecar is alongside
-./opencode serve --hostname 0.0.0.0 --port 8788
+./escape-agent serve --hostname 0.0.0.0 --port 8788
 ```
 
 The server finds `web/dist` next to the binary. Auth on the HTTP surface is
@@ -127,7 +127,7 @@ The host deployment runs `escape-agent.service` (unit under
 The unit starts:
 
 ```sh
-/usr/local/bin/opencode serve --hostname <addr> --port 8788 \
+/usr/local/bin/escape-agent serve --hostname <addr> --port 8788 \
   --web-dist /root/escape-agent/web/dist
 ```
 
@@ -229,8 +229,8 @@ release runs do not execute `oc-bench`.
 
 - The Windows `rust` leg is visible but non-blocking (`continue-on-error`):
   several modules use unix-only APIs (`oc-cli/src/service.rs`,
-  `oc-mcp/src/transport/stdio.rs`, `oc-pty/src/shell.rs`,
-  `oc-runtime/src/lane/runner.rs`, `oc-server/src/data/shells/*`). Flip
+  `escape-mcp/src/transport/stdio.rs`, `escape-pty/src/shell.rs`,
+  `escape-runtime/src/lane/runner.rs`, `escape-server/src/data/shells/*`). Flip
   `experimental: false` in `.github/workflows/ci.yml` once those are cfg-gated.
 - Toolchain is `nightly` (`rust-toolchain.toml` and `dtolnay/rust-toolchain` with
   `toolchain: nightly` in `.github/workflows/{ci,release}.yml`); the workspace

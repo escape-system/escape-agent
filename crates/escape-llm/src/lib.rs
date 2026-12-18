@@ -1,4 +1,4 @@
-//! Model catalog and provider streaming for opencode-rust.
+//! Model catalog and provider streaming for escape-agent.
 //!
 //! The catalog is the models.dev snapshot bundled at build time plus an optional
 //! merged `providers` configuration object. The client speaks three wire

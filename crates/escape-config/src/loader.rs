@@ -45,7 +45,7 @@ impl<'a> Loader<'a> {
             self.load_file(path);
         }
 
-        // 4. Project `.opencode` directories, outermost first.
+        // 4. Project `.escape-agent` directories, outermost first.
         let project = self.discovery.project.clone();
         for directory in &project {
             self.load_directory(directory);

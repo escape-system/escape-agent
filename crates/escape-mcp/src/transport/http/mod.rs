@@ -99,7 +99,7 @@ impl HttpTransport {
             headers.insert(name, value);
         }
         let http = reqwest::Client::builder()
-            .user_agent(format!("opencode/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("escape-agent/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| McpError::Transport(error.to_string()))?;
         let transport = Arc::new(Self {

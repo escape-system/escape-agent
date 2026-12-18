@@ -16,11 +16,11 @@ logical unit of work.
 
 Three concrete consequences:
 
-1. `roster` (`crates/oc-runtime/src/subagent/roster.rs:32-81`) returns exactly
+1. `roster` (`crates/escape-runtime/src/subagent/roster.rs:32-81`) returns exactly
    `parent`, `siblings` and `children` (built at `:70-79`). A worker has no way
    to see, or even name, a worker under a *different* coordinator.
 2. Coordinator messaging scope is derived from the parent subtree:
-   `in_coordinator_scope` (`crates/oc-subagents/src/message.rs:105-118`) takes
+   `in_coordinator_scope` (`crates/escape-subagents/src/message.rs:105-118`) takes
    the coordinator's **parent** and then `has_ancestor(target, parent)`. So a
    coordinator can reach its own siblings and their descendants and nothing
    else. Two coordinators in the same wave whose parents differ can never
@@ -56,11 +56,11 @@ Rules:
 - **Non-empty string only.** `""`, whitespace-only, and non-string values are
   invalid. Readers treat an empty string as absent rather than as a group;
   the existing metadata readers already do this for `subagentMode`
-  (`crates/oc-runtime/src/subagent/settings.rs:156-163` trims and filters
+  (`crates/escape-runtime/src/subagent/settings.rs:156-163` trims and filters
   empty). No server-side validation is added by this document.
 - **Descriptive label only.** It has no permission, policy, routing, budget or
   lifecycle effect. It does not widen `message_decision`
-  (`crates/oc-subagents/src/message.rs:120`) or `write_decision` (`:176`); it
+  (`crates/escape-subagents/src/message.rs:120`) or `write_decision` (`:176`); it
   is not consulted by `Policy`, `Limits`, or `roster`.
 - **Not globally unique.** Two unrelated waves may reuse `"wave-7"`. The label
   is a human/tooling convenience, not an identity.
@@ -83,10 +83,10 @@ rather than inventing one:
 
 | Key | Written | Read |
 |---|---|---|
-| `metadata.subagentMode` | `crates/oc-server/src/data/session/prompt.rs:76` | `crates/oc-runtime/src/subagent/settings.rs:157` (`pointer("/metadata/subagentMode")`) |
-| `metadata.maxDepth` | `crates/oc-server/src/data/session/prompt.rs:77` | no reader today (write-only) |
-| `metadata.environment` | `crates/oc-server/src/data/session_ext/view.rs:37-51` (read-modify-write, merges) | run environment |
-| `metadata.lane` | `crates/oc-runtime/src/subagent/spawn.rs:203` | — |
+| `metadata.subagentMode` | `crates/escape-server/src/data/session/prompt.rs:76` | `crates/escape-runtime/src/subagent/settings.rs:157` (`pointer("/metadata/subagentMode")`) |
+| `metadata.maxDepth` | `crates/escape-server/src/data/session/prompt.rs:77` | no reader today (write-only) |
+| `metadata.environment` | `crates/escape-server/src/data/session_ext/view.rs:37-51` (read-modify-write, merges) | run environment |
+| `metadata.lane` | `crates/escape-runtime/src/subagent/spawn.rs:203` | — |
 
 `metadata.lane` is the cautionary example: `spawn.rs:203` builds
 `lane.map(|lane| json!({ "lane": lane }))`, which **replaces** the whole
@@ -99,8 +99,8 @@ Because `metadata` is already accepted everywhere a session is created or
 updated, no new route is needed.
 
 Create with a group (`POST /api/session`; `metadata` is accepted at
-`crates/oc-server/src/data/session/bodies.rs:39` and passed through at
-`crates/oc-server/src/data/session/crud.rs:108`; the wire body is documented at
+`crates/escape-server/src/data/session/bodies.rs:39` and passed through at
+`crates/escape-server/src/data/session/crud.rs:108`; the wire body is documented at
 `docs/02-protocol.md:88`):
 
 ```jsonc
@@ -119,14 +119,14 @@ PATCH /api/session/ses_…
 
 > **PATCH replaces the whole metadata object.** `crud.rs:176-186` assigns
 > `patch.metadata` wholesale, and the store writes `metadata = ?` directly
-> (`crates/oc-store/src/session.rs:547-550`). To add a group to a session that
+> (`crates/escape-store/src/session.rs:547-550`). To add a group to a session that
 > already has metadata keys, read `GET /api/session/:SID` first and send the
 > merged object, exactly as the environment route does
-> (`crates/oc-server/src/data/session_ext/view.rs:37-51`).
+> (`crates/escape-server/src/data/session_ext/view.rs:37-51`).
 
 ### Spawning: PATCH after spawn
 
-The `subagent` tool schema (`crates/oc-runtime/src/subagent/spawn.rs:79-103`)
+The `subagent` tool schema (`crates/escape-runtime/src/subagent/spawn.rs:79-103`)
 has no `group` property, and its `"additionalProperties": false` (`:101`)
 means a call that passes one is rejected. The documented flow is therefore:
 
@@ -146,27 +146,27 @@ it.
 - `roster` still returns ids/agents/statuses/titles for parent, siblings and
   children only (`roster.rs:32-81`; documented shape in
   `docs/05-subagents.md:160-166`). Groups are not listed.
-- `talk` still takes a single `to` (`crates/oc-runtime/src/subagent/talk.rs:35`,
+- `talk` still takes a single `to` (`crates/escape-runtime/src/subagent/talk.rs:35`,
   read at `:48`); `session_write` still takes a single `session_id`
-  (`crates/oc-runtime/src/subagent/write.rs:47`). There is no broadcast.
+  (`crates/escape-runtime/src/subagent/write.rs:47`). There is no broadcast.
 - Authorization is untouched: `message_decision`
-  (`crates/oc-subagents/src/message.rs:120`) and `write_decision` (`:176`) do
+  (`crates/escape-subagents/src/message.rs:120`) and `write_decision` (`:176`) do
   not read metadata.
-- The group survives fork (`crates/oc-server/src/data/session_ext/fork.rs:88`
-  copies `metadata`), import (`crates/oc-server/src/data/session_ext/import.rs:109`),
-  and appears in `session.created` (`crates/oc-server/src/data/session/events.rs:68-80`
+- The group survives fork (`crates/escape-server/src/data/session_ext/fork.rs:88`
+  copies `metadata`), import (`crates/escape-server/src/data/session_ext/import.rs:109`),
+  and appears in `session.created` (`crates/escape-server/src/data/session/events.rs:68-80`
   propagates `metadata`).
 
 ## Rejected alternatives
 
 ### A new `session_v2` column `group_id`
 
-Rejected. `session_v2` is declared at `crates/oc-store/src/schema.rs:39-75`
+Rejected. `session_v2` is declared at `crates/escape-store/src/schema.rs:39-75`
 with the five indexes at `:76-80` (`project_id`, `directory`, `parent_id`,
 `(time_updated, id)`, `(time_archived, time_updated)`); there is no index on
 `root_id` either. A column is not a wire change on its own, but:
 
-- it must be added to `SESSION_COLUMNS` (`crates/oc-store/src/session.rs:122-127`)
+- it must be added to `SESSION_COLUMNS` (`crates/escape-store/src/session.rs:122-127`)
   and threaded through `session_value` (`:716-813`) to be visible at all —
   and today `session_value` deliberately never reads positional indices `3-7`
   (`root_id`, `depth`, `role`, `spawn_allowed`, `child_count`), which is
@@ -176,7 +176,7 @@ with the five indexes at `:76-80` (`project_id`, `directory`, `parent_id`,
   (`types.ts:2225-2242`) does not contain it. That breaks the wire-compat
   invariant in AGENTS.md;
 - adding a migration means a new `Migration` entry (`schema.rs:406-456`)
-  executed by the checksummed runner (`crates/oc-store/src/db.rs:403-448`;
+  executed by the checksummed runner (`crates/escape-store/src/db.rs:403-448`;
   refusal at `:421-423`, `column_guard` at `:426-435`, `column_exists` at
   `:456-463`). That is real cost for zero wire benefit.
 
@@ -185,7 +185,7 @@ with the five indexes at `:76-80` (`project_id`, `directory`, `parent_id`,
 Rejected. It would be invisible on the wire by construction, so no client could
 ever use it; it needs invented membership semantics (can a session be in two
 groups? who removes a row when a session is deleted?); it participates in
-deletion via `delete_tree` (`crates/oc-store/src/session.rs:874-910`), which
+deletion via `delete_tree` (`crates/escape-store/src/session.rs:874-910`), which
 deletes session rows and relies on FK `ON DELETE CASCADE` — a new table would
 need its own cascade or it would leak rows; and it would have to be taught to
 fork (`fork.rs:88`) and import (`import.rs:109`), both of which copy `metadata`
@@ -196,10 +196,10 @@ claim to provide.
 
 Rejected. `role` is a per-session policy value, not set membership: it is one
 of `["primary","subagent","coordinator"]`
-(`crates/oc-store/src/session.rs:695-705`), it is stored in `session_v2`
+(`crates/escape-store/src/session.rs:695-705`), it is stored in `session_v2`
 (`schema.rs:43`) but **not on the wire** (`session_value` skips index 5), and
 it gates messaging scope through the parent subtree
-(`crates/oc-subagents/src/message.rs:105-118`). Two sessions with
+(`crates/escape-subagents/src/message.rs:105-118`). Two sessions with
 `role=coordinator` have no relationship to each other. `docs/05-subagents.md:21`
 already says `role` is a policy hint, not a boundary — it is certainly not a
 group.
@@ -207,12 +207,12 @@ group.
 ### `lane`
 
 Rejected. `lane` is a **shell-command concurrency scheduler**:
-`LaneService` (`crates/oc-lanes/src/service.rs:91`, doc comment `:85-90`)
-classifies cargo/test commands (`classify`, `crates/oc-lanes/src/classifier.rs:28`)
+`LaneService` (`crates/escape-lanes/src/service.rs:91`, doc comment `:85-90`)
+classifies cargo/test commands (`classify`, `crates/escape-lanes/src/classifier.rs:28`)
 and serializes them with a per-lane semaphore. It says nothing about sessions.
 Persistence is live: the lane host calls `save_lane_ticket`, and boot replays
 the table through `LaneService::restore(...)` with a store-backed
-`LaneTicketSource` (`crates/oc-cli/src/bootstrap.rs`). Queued rows are
+`LaneTicketSource` (`crates/escape-cli/src/bootstrap.rs`). Queued rows are
 re-enqueued in `(queued_ms, id)` order, `running` rows settle as `Failed` with a
 message containing `restart`, and terminal rows are history that is read but
 never re-published, so a boot cannot null `finished`/`output_path`. Ids are
@@ -258,7 +258,7 @@ Related pre-existing gap, recorded here so it is not rediscovered: upstream
 accepts a `subpath` query parameter on `session.list`
 (`openapi.json`, eighth parameter; `SessionListInput.subpath`,
 `types.ts:3188`), but the server's `ListParams`
-(`crates/oc-server/src/data/session/bodies.rs:10-20`) has no such field, so
+(`crates/escape-server/src/data/session/bodies.rs:10-20`) has no such field, so
 passing it is silently ignored. That is a server gap against upstream, not a
 grouping decision.
 

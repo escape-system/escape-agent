@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "opencode-rust built-in file, search, shell, todo and web tools"
+description = "escape-agent built-in file, search, shell, todo and web tools"
 
 [dependencies]
 async-trait.workspace = true

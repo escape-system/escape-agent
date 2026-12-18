@@ -9,7 +9,6 @@ use crate::error::{AntigravityError, Result};
 use crate::project::ensure_project_context;
 use crate::version::VersionTracker;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -83,8 +82,7 @@ pub struct ParsedCallbackInput {
 /// Generate a cryptographic PKCE verifier and SHA-256 challenge.
 #[must_use]
 pub fn generate_pkce() -> PkcePair {
-    let mut raw = [0u8; 32];
-    rand::rng().fill_bytes(&mut raw);
+    let raw: [u8; 32] = escape_types::random::random_bytes();
     let verifier = URL_SAFE_NO_PAD.encode(raw);
     let digest = Sha256::digest(verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(digest);

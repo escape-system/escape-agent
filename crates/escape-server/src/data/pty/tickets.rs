@@ -4,8 +4,6 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rand::Rng as _;
-
 /// Ticket lifetime: upstream mints 60-second single-use tickets.
 pub(crate) const TICKET_TTL: Duration = Duration::from_secs(60);
 const TICKET_TTL_SECS: u64 = 60;
@@ -37,8 +35,8 @@ impl TicketStore {
     /// Returns the opaque token and its lifetime in seconds for the wire.
     pub(crate) fn issue(&self, pty_id: &str, directory: &str) -> (String, u64) {
         let mut bytes = [0_u8; 32];
-        rand::rng().fill(&mut bytes);
-        let token = hex::encode(bytes);
+        escape_types::random::fill_bytes(&mut bytes);
+        let token = escape_types::hex::encode(bytes);
         let now = Instant::now();
         let mut tickets = lock(&self.tickets);
         tickets.retain(|_, ticket| ticket.expires > now);

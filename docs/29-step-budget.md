@@ -10,33 +10,33 @@ grant itself is decided by the deterministic policy below.
 
 ## Current behaviour
 
-- `DEFAULT_STEPS = 50` (`crates/oc-runtime/src/turn/session.rs:21`); `agent.steps`
-  overrides it, floored at 1 (`crates/oc-runtime/src/turn/session.rs:147-152`).
+- `DEFAULT_STEPS = 50` (`crates/escape-runtime/src/turn/session.rs:21`); `agent.steps`
+  overrides it, floored at 1 (`crates/escape-runtime/src/turn/session.rs:147-152`).
 - `run_steps` keeps the live budget in `cap`, initialised from `turn.max_steps`
-  (`crates/oc-runtime/src/turn/mod.rs:314`). `final_call` is `step_number >= cap`
-  (`crates/oc-runtime/src/turn/mod.rs:394`), so the limit request goes out with
-  tools disabled (`crates/oc-runtime/src/turn/stream.rs:113`) and carries
-  `MAX_STEPS_PROMPT` (`crates/oc-runtime/src/turn/mod.rs:409`); tool defs stay so
+  (`crates/escape-runtime/src/turn/mod.rs:314`). `final_call` is `step_number >= cap`
+  (`crates/escape-runtime/src/turn/mod.rs:394`), so the limit request goes out with
+  tools disabled (`crates/escape-runtime/src/turn/stream.rs:113`) and carries
+  `MAX_STEPS_PROMPT` (`crates/escape-runtime/src/turn/mod.rs:409`); tool defs stay so
   the prompt cache survives (`docs/04`).
 - The terminal branch returns `ExecutionOutcome::StepLimited { steps:
-  turn.max_steps }` (`crates/oc-runtime/src/turn/mod.rs:567`). Settling stores
+  turn.max_steps }` (`crates/escape-runtime/src/turn/mod.rs:567`). Settling stores
   `step_limit` with the wire terminal `succeeded`
-  (`crates/oc-runtime/src/turn/mod.rs:695`), records
-  `step limit reached after N steps` (`crates/oc-runtime/src/turn/mod.rs:707`;
-  grammar in `crates/oc-types/src/payload.rs:56-62`) and publishes
+  (`crates/escape-runtime/src/turn/mod.rs:695`), records
+  `step limit reached after N steps` (`crates/escape-runtime/src/turn/mod.rs:707`;
+  grammar in `crates/escape-types/src/payload.rs:56-62`) and publishes
   `session.execution.step_limit {sessionID, steps}` after it
-  (`crates/oc-runtime/src/turn/mod.rs:737-746`).
+  (`crates/escape-runtime/src/turn/mod.rs:737-746`).
 - The observer sees the real step index and is woken on step-limit:
   `run_steps` mirrors `step_number` into the session actor (`Runtime::set_step`)
   and `observer_pass` renders it as `RootContext.step`
-  (`crates/oc-runtime/src/observer/tick.rs:139`), resetting to `0` when the turn
+  (`crates/escape-runtime/src/observer/tick.rs:139`), resetting to `0` when the turn
   finalizes; a step-limited settle then raises the interrupted host flag
   (`note_observer_execution(session, false)`,
-  `crates/oc-runtime/src/turn/mod.rs:759`), so the next tick evaluates the
+  `crates/escape-runtime/src/turn/mod.rs:759`), so the next tick evaluates the
   now-idle root and reads `step limit reached after N steps` from its tree row.
   That flag is a wake marker only: `note_host_event` sets `pending_wake` and
   `last_activity_ms` in the engine's in-memory `RootState`
-  (`crates/oc-observer/src/engine/run.rs:75-78`) and persists nothing, and
+  (`crates/escape-observer/src/engine/run.rs:75-78`) and persists nothing, and
   `user_stopped` — the only terminal state — is reserved for
   `ExecutionInterruptedByUser`. The stored outcome stays `step_limit` with the
   wire terminal `succeeded`.
@@ -46,11 +46,11 @@ grant itself is decided by the deterministic policy below.
 1. The observer never sees tool outputs: it works from terse flight strips and
    "never sees tool arguments or outputs" (`docs/08-goals-observer.md:3-6`), and
    the only outcome text crossing that boundary is capped at 60 chars
-   (`crates/oc-observer/src/registry.rs:24`). Thrash detection needs the full
+   (`crates/escape-observer/src/registry.rs:24`). Thrash detection needs the full
    `(name, message)` history, so the evidence stays in the runtime.
 2. Calling the observer from the step loop would await while engine state is
    mutex-guarded: `with_root` runs its closure under `self.state.lock()`
-   (`crates/oc-observer/src/engine/run.rs:342-349`). Awaiting an engine call
+   (`crates/escape-observer/src/engine/run.rs:342-349`). Awaiting an engine call
    inside `run_steps` has no precedent and would park the loop behind a lock.
 
 ## Policy
@@ -68,7 +68,7 @@ constant, so a config that does not set `step_budget` keeps the same behaviour:
 | `step_budget.window` | `5` | trailing observations checked for recent success |
 | `step_budget.ceiling_factor` | `2` | total granted <= initial cap * factor |
 
-`budget::evaluate_with_policy` (`crates/oc-runtime/src/turn/budget.rs`) is a pure
+`budget::evaluate_with_policy` (`crates/escape-runtime/src/turn/budget.rs`) is a pure
 function of the observations, `tool_calls`, the grants made and the initial cap;
 first match wins and every rule fails closed. `budget::evaluate` delegates to
 the default policy:
@@ -90,14 +90,14 @@ success in the trailing window. Such a turn can be granted an extension.
 Repeated identical failures and turns with no recent success still fail closed.
 
 A grant raises `cap`, appends to `grants` and continues the loop with tools
-re-enabled (`crates/oc-runtime/src/turn/mod.rs:529-561`).
+re-enabled (`crates/escape-runtime/src/turn/mod.rs:529-561`).
 
 ## Early warning and budget requests
 
 At `cap - step_number <= 5` the step prompt carries an early warning telling the
 agent it may request an extension through the observer path
 (`goal_update`/observer). The warning text lives in
-`crates/oc-runtime/src/prompt/mod.rs` (`STEP_BUDGET_WARNING`). It is advisory:
+`crates/escape-runtime/src/prompt/mod.rs` (`STEP_BUDGET_WARNING`). It is advisory:
 the deterministic policy above remains the authority and no provider call is
 made merely to ask for steps.
 
@@ -136,25 +136,25 @@ decision depends on from being silently dropped across a compaction.
 `cap` is a pure function of the log at `run_steps` entry — not a process-local
 counter. `step_grants::replay` re-derives `{steps, cap, dropped}` from the
 committed `session.execution.step_extended` rows
-(`crates/oc-runtime/src/turn/step_grants.rs:70`, paging `Store::events_after`
-1000 events at a time, `crates/oc-store/src/event.rs:109`), and `run_steps`
+(`crates/escape-runtime/src/turn/step_grants.rs:70`, paging `Store::events_after`
+1000 events at a time, `crates/escape-store/src/event.rs:109`), and `run_steps`
 seeds both the cap and the grant list from it
-(`crates/oc-runtime/src/turn/run.rs:102-115`). The grant event goes out through
+(`crates/escape-runtime/src/turn/run.rs:102-115`). The grant event goes out through
 `emit`, which appends the payload before broadcasting
-(`crates/oc-runtime/src/runtime/mod.rs:549-584`; store append, then
+(`crates/escape-runtime/src/runtime/mod.rs:549-584`; store append, then
 `sink.publish` at `:582`), after `finish_step` committed the step's row
-(`crates/oc-runtime/src/turn/run.rs:429`; `stream.rs:938-954`).
+(`crates/escape-runtime/src/turn/run.rs:429`; `stream.rs:938-954`).
 
 **The window.** The log holds every grant the session ever recorded, so replay
 honours only grants in the *open* execution window: the events after the
 session's last durable terminal
 (`session.execution.{succeeded,failed,interrupted}`,
-`crates/oc-runtime/src/turn/step_grants.rs:46-50`). A settled turn closes the
+`crates/escape-runtime/src/turn/step_grants.rs:46-50`). A settled turn closes the
 window, so the next turn starts at `agent.steps` and inherits nothing; a process
 killed mid-turn never published a terminal, so its grants stay live and are
 honoured on resume. `session.execution.started` deliberately does **not** open
 the window: the turn loop publishes it before `run_steps` is called
-(`crates/oc-runtime/src/turn/mod.rs:109-127`, `:209`), so keying on it would
+(`crates/escape-runtime/src/turn/mod.rs:109-127`, `:209`), so keying on it would
 erase exactly the grants a resumed execution must inherit.
 
 **No double-grant.** Pre-seeding `grants` from the log (`run.rs:115`) makes
@@ -163,15 +163,15 @@ recorded grants count against `max_extensions` and the ceiling and keeps
 extension the previous process already recorded.
 
 **Clamp.** Recorded grants are re-applied under the *current* `BudgetPolicy`
-(`crates/oc-runtime/src/turn/step_grants.rs:127`), so a configuration that shrank
+(`crates/escape-runtime/src/turn/step_grants.rs:127`), so a configuration that shrank
 between the grant and the replay narrows the budget instead of widening it;
 dropped grants are `tracing::warn`-ed (`run.rs:103-110`), never silent. The
 ceiling is enforced twice: rule 2 bounds the total, rule 1 the count.
 
 ### Tests (replay landed 2026-11-23)
 
-`crates/oc-runtime/tests/runtime/step_grants.rs` (registered at
-`crates/oc-runtime/tests/runtime.rs:30-31`), all behavioural — asserted on the
+`crates/escape-runtime/tests/runtime/step_grants.rs` (registered at
+`crates/escape-runtime/tests/runtime.rs:30-31`), all behavioural — asserted on the
 cap the turn ended at, the provider-call count and the number of durable grant
 events:
 
@@ -183,14 +183,14 @@ events:
 
 The arithmetic of the clamp lives in the `step_grants.rs` unit tests. Cost is
 one forward log scan per `run_steps` entry (one turn, not one step), bounded by
-the session log because `oc-store` has no reverse `seq` query.
+the session log because `escape-store` has no reverse `seq` query.
 
 ## Failure modes
 
 | Situation | Behaviour |
 |---|---|
 | evaluator denies | unchanged `StepLimited` path, byte-identical to today: same qualifier and event; the deny reason is not published |
-| `granted == 0` | filtered out (`crates/oc-runtime/src/turn/mod.rs:536`), so deny path |
+| `granted == 0` | filtered out (`crates/escape-runtime/src/turn/mod.rs:536`), so deny path |
 | cap below `step_budget.min_cap` | policy evaluation is skipped; caps 2 and 5 keep the legacy path |
 | no tool observations | rule 3 or 5 denies; the turn ends as before |
 
@@ -200,13 +200,13 @@ the session log because `oc-store` has no reverse `seq` query.
   `denies_thrashing_on_identical_failures`, `denies_when_no_tool_calls`,
   `denies_when_window_has_no_success`, `denies_at_extension_limit`,
   `denies_when_ceiling_would_be_exceeded`, `caller_enforces_min_cap_floor`.
-- `crates/oc-runtime/tests/runtime/turn_budget.rs` (registered at
-  `crates/oc-runtime/tests/runtime.rs:33`): `small_cap_is_never_extended` (:43),
+- `crates/escape-runtime/tests/runtime/turn_budget.rs` (registered at
+  `crates/escape-runtime/tests/runtime.rs:33`): `small_cap_is_never_extended` (:43),
   `progress_extensions_continue_the_turn` (:101), `thrashing_is_not_extended`
   (:202) and `extension_is_bounded` (:274). At cap 10 the ceiling binds before
   `MAX_EXTENSIONS`, so one 15-step grant fits and the next evaluation denies
   "extension ceiling reached".
-- Legacy pins in `crates/oc-runtime/tests/runtime/turn_core.rs`: `:266`
+- Legacy pins in `crates/escape-runtime/tests/runtime/turn_core.rs`: `:266`
   (`max_steps_makes_one_final_tool_less_call`), the step-limit cases at `:455`,
   `:562`, `:601`, `:648`, `:723`; in `subagents.rs`, `:1205`
   (`subagent_step_limit_is_reported_to_the_parent`) and its negative control at
@@ -216,34 +216,34 @@ the session log because `oc-store` has no reverse `seq` query.
 
 - **Per-criterion evidence attribution.** The goal snapshot reports `done` as
   `total` only once the goal itself is accepted `done`, never as an evidence
-  count (`crates/oc-runtime/src/goal_store.rs:86-103`), and `render_goal` emits
+  count (`crates/escape-runtime/src/goal_store.rs:86-103`), and `render_goal` emits
   one `Evidence:` line instead of pairing ids with criteria by position
-  (`crates/oc-runtime/src/goal.rs:77-85`). The UI chip prefers the wire
+  (`crates/escape-runtime/src/goal.rs:77-85`). The UI chip prefers the wire
   `done`/`total` and only falls back to evidence length for legacy rows
   (`ui/vendor/opencode/packages/app/src/session/agent-panels/goal-chip.tsx:28-32`).
   Attributing a specific evidence id to a specific criterion would need a new
   column and is intentionally out of scope.
 - **Host wiring: one gap open, one wired.** The step-boundary call site is
   wired: `run_steps` evaluates `budget::evaluate_with_policy` before treating a
-  step as `final_call` (`crates/oc-runtime/src/turn/run.rs:255-288`), consumes
+  step as `final_call` (`crates/escape-runtime/src/turn/run.rs:255-288`), consumes
   observer grants at the loop top (`run.rs:140-168`), and publishes the live cap
   for the observer (`run.rs:174-175` → `Runtime::set_step_budget`,
-  `crates/oc-runtime/src/runtime/state.rs:39`), which `observer_pass` maps to
+  `crates/escape-runtime/src/runtime/state.rs:39`), which `observer_pass` maps to
   `RootContext.step_cap` / `steps_remaining`
-  (`crates/oc-runtime/src/observer/tick.rs:134-142`,
-  `crates/oc-observer/src/engine/snapshot.rs:74-76`).
-  **Still open (not fixed as of 2026-11-23, fix in flight in `oc-config`):** the
+  (`crates/escape-runtime/src/observer/tick.rs:134-142`,
+  `crates/escape-observer/src/engine/snapshot.rs:74-76`).
+  **Still open (not fixed as of 2026-11-23, fix in flight in `escape-config`):** the
   `step_budget.*` overrides in the policy table above never reach a live runtime.
   `step_budget` is listed as handled
-  (`crates/oc-config/src/normalize/keys.rs:68`) and therefore *dropped* by the
-  unknown-key loop (`crates/oc-config/src/normalize/root.rs:107-112`), but the
+  (`crates/escape-config/src/normalize/keys.rs:68`) and therefore *dropped* by the
+  unknown-key loop (`crates/escape-config/src/normalize/root.rs:107-112`), but the
   `copy_object` list (`normalize/root.rs:93-103`) does not include it, so the
   normalized document never carries the section and
-  `BudgetPolicy::from_merged` (`crates/oc-runtime/src/turn/budget.rs:45-69`)
+  `BudgetPolicy::from_merged` (`crates/escape-runtime/src/turn/budget.rs:45-69`)
   always sees the defaults. Every override here is inert until that one line
   lands; only the `budget.rs` unit test
   (`merged_config_reads_step_budget_overrides`, `budget.rs:431`) exercises the
-  parser, from a raw JSON value. `crates/oc-runtime/tests/runtime/step_grants.rs`
+  parser, from a raw JSON value. `crates/escape-runtime/tests/runtime/step_grants.rs`
   documents the same caveat and pins its fixtures to the defaults.
   This doc intentionally does not add an
   `ObserverAction` variant: `ObserverAction` and its dispatch are exhaustive in

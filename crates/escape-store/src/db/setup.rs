@@ -260,7 +260,7 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
 fn checksum(sql: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(sql.as_bytes());
-    hex::encode(hasher.finalize())
+    escape_types::hex::encode(hasher.finalize())
 }
 
 fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {

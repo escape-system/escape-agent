@@ -53,7 +53,7 @@ impl AntigravityProfile {
     #[must_use]
     pub fn for_instance(state_dir: &Path, profile_id: &str) -> Self {
         let digest = Sha256::digest(profile_id.as_bytes());
-        let key = hex::encode(digest);
+        let key = escape_types::hex::encode(digest);
         let gemini_home = state_dir.join("providers").join("antigravity").join(&key);
         let acp_dir = gemini_home.join("antigravity-acp");
         let token_path = acp_dir.join("antigravity-oauth-token");

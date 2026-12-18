@@ -214,12 +214,12 @@ Extension fields on existing objects (optional, omitted when absent):
 
 Several credentials per provider are legal — they are backup keys. Each
 `POST /api/integration/{id}/connect/key` appends another `cred_…` row for that
-integration and makes it active (`crates/oc-server/src/data/integration/connect.rs:52-61`:
+integration and makes it active (`crates/escape-server/src/data/integration/connect.rs:52-61`:
 `NewCredential.active = None` defaults to activation,
-`crates/oc-store/src/credentials.rs:93,115`), and `POST /api/credential` takes an
+`crates/escape-store/src/credentials.rs:93,115`), and `POST /api/credential` takes an
 explicit `activate` flag for the same choice. Activating any row clears the
 `active` flag on its siblings in the same transaction
-(`crates/oc-store/src/credentials.rs:373-391`), so "several keys, exactly one
+(`crates/escape-store/src/credentials.rs:373-391`), so "several keys, exactly one
 primary" is a code invariant rather than a schema constraint. Rotation order is
 `active` first, then id ascending (`Store::credential_pool`); see
 [27](27-key-pool.md).
@@ -232,14 +232,14 @@ entry per stored credential in rotation order, `credentialID`, `label`, `active`
 `fetchedAtMs?`, `cached?`, `windows?`, `balances?`, `spendSummary?`,
 `warnings?`, `error?`, omitted when absent/empty) for `live_api` providers —
 omitted when the provider owns no credential row
-(`crates/oc-server/src/data/quotas/types.rs`,
-`crates/oc-server/src/data/quotas/aggregate.rs`). `GET /api/models/registry`
+(`crates/escape-server/src/data/quotas/types.rs`,
+`crates/escape-server/src/data/quotas/aggregate.rs`). `GET /api/models/registry`
 carries a top-level `keyHealth[]` of
 `{providerID, credentialID?, untilMs, kind, failures}`, omitted when every key is
-healthy (`crates/oc-server/src/data/models_registry.rs:88-116`). Each account on
+healthy (`crates/escape-server/src/data/models_registry.rs:88-116`). Each account on
 `GET /api/antigravity/accounts` carries `cooldownUntilMs?`, the maximum deadline
 still in the future, omitted for a healthy account
-(`crates/oc-server/src/data/antigravity.rs:151-160`). `usedCostUsd` /
+(`crates/escape-server/src/data/antigravity.rs:151-160`). `usedCostUsd` /
 `usedRequests` reflect real per-key local usage aggregated from assistant
 messages carrying `model.credentialID` (rows without `credentialID` contribute
 only to provider totals, never split by guess). `keyHealth` is the credential axis
@@ -298,7 +298,7 @@ untilMs, kind, message?}]` list — both omitted when the table is empty, never
 
 The third additive field is the credential axis: top-level `keyHealth:
 [{providerID, credentialID?, untilMs, kind, failures}]`, omitted when every key
-is healthy, never `null` (`crates/oc-server/src/data/models_registry.rs:88-116`).
+is healthy, never `null` (`crates/escape-server/src/data/models_registry.rs:88-116`).
 `credentialID` is omitted for a provider's environment key, which has no stored
 credential row. A `keyHealth` entry takes one key out of rotation for one
 provider and never hides a model; `modelHealth` stays the model axis. See
@@ -401,7 +401,7 @@ unusable ticket.
 | GET `/api/experimental/subagent/tree?sessionID=` | — | D | `{root,nodes}` |
 | POST `/api/experimental/subagent/:SID/message` | `{text,delivery?}` | D |
 | GET `/api/job` | `lane?, state?, kind?, include_terminal?` | D | Conveyor lanes + jobs (`data`, `jobs`); 503 without job service |
-| POST `/api/job` | enqueue/schedule request | D | Create command/prompt/delayed/cron/dep job (`oc-jobs`, see [33](33-jobs.md)) |
+| POST `/api/job` | enqueue/schedule request | D | Create command/prompt/delayed/cron/dep job (`escape-jobs`, see [33](33-jobs.md)) |
 | POST `/api/job/restart` | `{sessionID?,reason?,resumePrompt?,delayMs?,dependsOn?}` | D | Durable self-restart checkpoint + respawn + boot wakeup |
 | POST `/api/job/merge` | `{jobIDs,command?,separator?,priority?,label?}` | D | Merge compatible queued/held jobs |
 | POST `/api/job/:id/split` | `{commands,sequential?,priority?,reason?}` | D | Split queued/held job into child jobs |
@@ -551,7 +551,7 @@ instruction prefix), `session.execution.step_limit` (v1, `{sessionID,steps}`,
 always after `session.execution.succeeded`, never a terminal itself) and
 `observer.advised` (v1, `{sessionID,estimateTokens,ceilingTokens,
 triggerTokens}`, from the host-side compaction adviser; its payload is
-runtime-local, not declared in `oc-types`).
+runtime-local, not declared in `escape-types`).
 
 Ephemeral extension events: `form.created` (`{form:Form.Info}`),
 `form.replied` (`{id,sessionID,answer}`), `form.cancelled` (`{id,sessionID}`),

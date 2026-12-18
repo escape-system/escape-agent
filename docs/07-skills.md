@@ -95,7 +95,7 @@ Tool `skill_write` (permission `skill:write`, default `ask`):
   `overwrite: true` and the permission is `allow`.
 - `skill_lint` is a Hermes-style quality gate: a linter over the skill body,
   not a writer. Its exact soft budget is **200 body lines / 12,000 body
-  characters** (`crates/oc-runtime/src/skill/lint.rs`, `MAX_BODY_LINES` /
+  characters** (`crates/escape-runtime/src/skill/lint.rs`, `MAX_BODY_LINES` /
   `MAX_BODY_CHARS`); over-budget is a `body_too_long` **warning**, not an
   error, so `ok` stays true. It also warns on a missing `---` block or `name`,
   a missing/empty description, a missing `## When to use` section, raw shell
@@ -141,7 +141,7 @@ Run `lane.queue` for: $ARGUMENTS
 | `memory-hygiene` | When to write/forget memory; dedupe rules |
 | `observer-repair` | How an agent should react to an observer repair note |
 
-`rust-build-test` is also installed at `opencode-rust/.opencode/skill/` so our
+`rust-build-test` is also installed at `escape-agent/.opencode/skill/` so our
 own agents use it while porting.
 
 ## Compatibility notes

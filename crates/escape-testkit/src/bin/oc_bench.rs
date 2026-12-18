@@ -278,14 +278,14 @@ mod tests {
     #[test]
     fn binary_argument_is_absolutized() {
         let args = parse_args(
-            ["idle-rss", "--binary", "target/release/opencode"]
+            ["idle-rss", "--binary", "target/release/escape-agent"]
                 .into_iter()
                 .map(str::to_owned),
         )
         .expect("parse idle-rss with relative --binary");
         let binary = args.binary.expect("binary is set");
         assert!(binary.is_absolute());
-        assert!(binary.ends_with("target/release/opencode"));
+        assert!(binary.ends_with("target/release/escape-agent"));
         assert!(absolute("relative/path").expect("resolve").is_absolute());
     }
 

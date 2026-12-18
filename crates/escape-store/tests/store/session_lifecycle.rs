@@ -7,7 +7,7 @@ use super::{child_session, ids, new_message, new_session, seed_session};
 #[tokio::test]
 async fn file_store_lifecycle_and_reopen() {
     let directory = TempDir::new().expect("temp dir");
-    let path = directory.path().join("nested").join("opencode.db");
+    let path = directory.path().join("nested").join("escape.db");
 
     let store = Store::open(&path).await.expect("open file store");
     assert_eq!(store.path(), Some(path.as_path()));

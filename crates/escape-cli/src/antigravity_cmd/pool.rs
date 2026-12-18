@@ -1,4 +1,4 @@
-//! `opencode auth list|status|use|enable|disable|remove|models`: the
+//! `escape-agent auth list|status|use|enable|disable|remove|models`: the
 //! multi-account pool surface.
 
 use anyhow::bail;

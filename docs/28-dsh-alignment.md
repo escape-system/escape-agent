@@ -164,7 +164,7 @@ plugin from breaking (a) after the fact.
 ### The gap
 
 Our context assembly is correct as far as it goes.
-`crates/oc-runtime/src/runtime/state.rs:209-215`:
+`crates/escape-runtime/src/runtime/state.rs:209-215`:
 
 ```rust
 pub(crate) async fn load_context(&self, session: &str) -> Result<Vec<oc_llm::LlmMessage>, RuntimeError> {
@@ -175,7 +175,7 @@ pub(crate) async fn load_context(&self, session: &str) -> Result<Vec<oc_llm::Llm
 
 Base messages are a pure function of `session_message` rows. Then the turn loop
 appends model-visible inputs that were **not** logged before this wave.
-`crates/oc-runtime/src/turn/run.rs:275-353` (line numbers at the time of
+`crates/escape-runtime/src/turn/run.rs:275-353` (line numbers at the time of
 writing; each splice now also pushes a `RequestInjection`):
 
 | Lines | Splice | Source |
@@ -188,7 +188,7 @@ writing; each splice now also pushes a `RequestInjection`):
 | 317-353 | step budget: `MAX_STEPS_PROMPT`, `STEP_BUDGET_WARNING`, or the "Checkpoint:" reminder | `cap` / `budget::can_extend_with_policy`, turn-local |
 
 Six splices that were previously unlogged; all six are now recorded as
-`injections` on the envelope. `crates/oc-runtime/src/turn/mod.rs:3-5` still
+`injections` on the envelope. `crates/escape-runtime/src/turn/mod.rs:3-5` still
 documents the neighbouring behaviour: "deltas are never persisted." Before the
 envelope the durable log recorded the *transcript* faithfully and the *request*
 not at all — a killed server, a replayed log, or a bug report containing only the
@@ -212,15 +212,15 @@ The obvious cheap fix — persist the splices as `session_message` rows — is
 wrong, and four concrete failures were proven before we rejected it:
 
 1. **Token estimates inflate → premature compaction.** `estimate_turn_tokens`
-   (`crates/oc-runtime/src/turn/pressure.rs:56`) sums the transcript. Six extra
+   (`crates/escape-runtime/src/turn/pressure.rs:56`) sums the transcript. Six extra
    user messages per step push the estimate over the trigger, so a session
    compacts long before it needs to.
 2. **`keepID` candidacy → text replayed forever.** `compaction_keep_id`
-   (`crates/oc-runtime/src/turn/compaction.rs:696`) picks the retained tail by
+   (`crates/escape-runtime/src/turn/compaction.rs:696`) picks the retained tail by
    message. A persisted splice becomes a keep candidate and its text is replayed
    on every subsequent turn, duplicating the same instruction indefinitely.
 3. **`last_user_text` corruption → wrong prompt stats.** `last_user_text`
-   (`crates/oc-runtime/src/prompt/transcript.rs:256`) returns the last
+   (`crates/escape-runtime/src/prompt/transcript.rs:256`) returns the last
    user-role message. If that becomes a step-budget reminder, then
    `stats.user_text` becomes `"<system-reminder>…"` instead of what the user asked.
 4. **Length-based gates perturbed.** `context.len() >= 6` and
@@ -248,13 +248,13 @@ Reconstruction is then two operations, and a test asserts they agree:
   because three of six are not recomputable.
 
 The full wire shape and the invariants the implementation holds live in
-[17 — Interfaces](17-interfaces.md#event-sessionrequestenvelope-oc-types-oc-runtime).
+[17 — Interfaces](17-interfaces.md#event-sessionrequestenvelope-escape-types-escape-runtime).
 **Status: landed and verified 2026-11-23** — the payload is
-`crates/oc-types/src/payload/request.rs` and the emitter is
-`crates/oc-runtime/src/turn/request_envelope.rs` plus
-`crates/oc-runtime/src/turn/stream.rs:467-490`. The replay claim above is
+`crates/escape-types/src/payload/request.rs` and the emitter is
+`crates/escape-runtime/src/turn/request_envelope.rs` plus
+`crates/escape-runtime/src/turn/stream.rs:467-490`. The replay claim above is
 asserted, not aspirational: `request_envelope_reconstructs_the_request_from_the_log`
-(`crates/oc-runtime/tests/runtime/request_envelope.rs:149`) recomputes
+(`crates/escape-runtime/tests/runtime/request_envelope.rs:149`) recomputes
 `baseDigest` with an independent renderer and asserts that
 `base + injections` equals the request the provider actually received, and
 `request_envelope_is_durable_and_writes_no_message_row` (`:85`) asserts the
@@ -290,7 +290,7 @@ Design constraints we adopted with it, taken from dsh:
   (`packages/core/tools/src/contracts.ts:386-389`); there is no third "allow"
   variant a listener could return to widen what the harness permits, so a guard
   can only ever tighten or pass through. Our `FallbackPolicy::allows`
-  (`crates/oc-runtime/src/subagent/settings.rs:88-90`) is the same idea at a
+  (`crates/escape-runtime/src/subagent/settings.rs:88-90`) is the same idea at a
   smaller scale: the method exists, but the only implementation returns `false`,
   so no configuration and no call site can silently enable automatic model
   fallback. In both cases the policy holds because the API shape makes the
@@ -314,8 +314,8 @@ Design constraints we adopted with it, taken from dsh:
   and the invariants above.
 - **The `SurfaceEventType` / projection framework.** dsh's split between surface
   events (which produce LLM messages), projection units, and everything else is
-  more general than our model: we project in `oc-store`'s `project()`
-  (`crates/oc-store/src/event.rs:101`) and derive messages in
+  more general than our model: we project in `escape-store`'s `project()`
+  (`crates/escape-store/src/event.rs:101`) and derive messages in
   `messages_from_store`. Adopting the framework would be a rewrite of the event
   log for a distinction we can express as one column-free rule: an event either
   writes a `session_message` row or it does not.
@@ -354,12 +354,12 @@ Stated as open, because they are:
    (2) is respected.
 5. **Does the invariant extend to compaction requests?** dsh logs the
    compaction envelope like any other. Our compaction path builds its own prompt
-   (`crates/oc-runtime/src/turn/compaction.rs`) and is not covered by the
+   (`crates/escape-runtime/src/turn/compaction.rs`) and is not covered by the
    envelope as specified. If a compaction is ever audited the way a turn is, it
    needs the same treatment.
 6. **The runtime-side repair receipt is no longer missing.** Closed 2026-11-23,
    and kept here only to record why it mattered: `ChannelExecutor::apply`
-   (`crates/oc-runtime/src/observer/repair.rs:157-176`) now sends the command,
+   (`crates/escape-runtime/src/observer/repair.rs:157-176`) now sends the command,
    awaits a `oneshot` receipt, and errors when the channel is dropped, so it can
    no longer answer `applied: true` at enqueue time. Every `RepairCommand`
    variant carries `reply: Option<RepairReply>` (`:28-90`) and
@@ -367,8 +367,8 @@ Stated as open, because they are:
    `repair_worker.rs:226` documents that every skip path returns
    `Ok(applied: false)`. The engine still refuses to publish success without a
    receipt (`Receipt::{Applied,Refused,Unconfirmed}`), so both halves agree now.
-   Tests: `crates/oc-runtime/tests/observer_repairs.rs` (`r1`–`r6`, 17 tests) and
-   `crates/oc-observer/tests/repair_receipts.rs` (10 tests).
+   Tests: `crates/escape-runtime/tests/observer_repairs.rs` (`r1`–`r6`, 17 tests) and
+   `crates/escape-observer/tests/repair_receipts.rs` (10 tests).
 
 ## References
 
@@ -378,5 +378,5 @@ Stated as open, because they are:
   `packages/llm/llm/src/call-config.ts`,
   `packages/core/agent-loop/src/agent.ts`.
 - us: `docs/17-interfaces.md` (§ Event `session.request.envelope`,
-  § `oc-llm`, § `oc-observer`), `docs/18-status.md` (§ Hardening wave),
+  § `escape-llm`, § `escape-observer`), `docs/18-status.md` (§ Hardening wave),
   `docs/29-step-budget.md`.

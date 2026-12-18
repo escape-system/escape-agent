@@ -290,17 +290,15 @@ fn parse_data_url(url: &str) -> Option<(&str, &str)> {
 }
 
 pub(super) fn generate_simple_uuid() -> String {
-    use rand::RngCore;
-    let mut b = [0u8; 16];
-    rand::rng().fill_bytes(&mut b);
+    let mut b: [u8; 16] = escape_types::random::random_bytes();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(
         "{}-{}-{}-{}-{}",
-        hex::encode(&b[0..4]),
-        hex::encode(&b[4..6]),
-        hex::encode(&b[6..8]),
-        hex::encode(&b[8..10]),
-        hex::encode(&b[10..16]),
+        escape_types::hex::encode(&b[0..4]),
+        escape_types::hex::encode(&b[4..6]),
+        escape_types::hex::encode(&b[6..8]),
+        escape_types::hex::encode(&b[8..10]),
+        escape_types::hex::encode(&b[10..16]),
     )
 }

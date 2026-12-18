@@ -7,11 +7,11 @@ source of truth for this layer; keep it aligned with code changes.
 
 | Piece | API |
 |---|---|
-| `oc-config` | `instructions()`, `skills()`, `skill(id)`, `commands()`, `command(name)`, `agents()`, `evaluate()` |
-| `oc-store` (context boxes) | `write_box`, `edit_box`, `patch_box_meta`, `get_box_with_project`, `list_boxes`, `search_boxes`, `delete_box_with_project`, `expire_temporary_boxes` |
-| `oc-observer` | `ExpectationRegistry`, `ObserverEngine::{observe_start,observe_settle,note_host_event,tick,check_now}`, `GoalSnapshot/GoalPolicy`, `ObserverModel`, `RepairExecutor`, `ObserverNotifier`, `GoalStore`, `RepairLog` |
-| `oc-subagents` | `Policy::{spawn,can_message,can_write,resolve_model}`, `SpawnBudget`, `SiblingBudget`, `TreeLookup` |
-| `oc-runtime` | `Runtime::{notify,interrupt,wait_idle,active}`, `ScribeModel`, `BoxTools`, turn loop, `EventSink`, `PermissionHandler`, `ModelClient` |
+| `escape-config` | `instructions()`, `skills()`, `skill(id)`, `commands()`, `command(name)`, `agents()`, `evaluate()` |
+| `escape-store` (context boxes) | `write_box`, `edit_box`, `patch_box_meta`, `get_box_with_project`, `list_boxes`, `search_boxes`, `delete_box_with_project`, `expire_temporary_boxes` |
+| `escape-observer` | `ExpectationRegistry`, `ObserverEngine::{observe_start,observe_settle,note_host_event,tick,check_now}`, `GoalSnapshot/GoalPolicy`, `ObserverModel`, `RepairExecutor`, `ObserverNotifier`, `GoalStore`, `RepairLog` |
+| `escape-subagents` | `Policy::{spawn,can_message,can_write,resolve_model}`, `SpawnBudget`, `SiblingBudget`, `TreeLookup` |
+| `escape-runtime` | `Runtime::{notify,interrupt,wait_idle,active}`, `ScribeModel`, `BoxTools`, turn loop, `EventSink`, `PermissionHandler`, `ModelClient` |
 
 ## 1. Context boxes & scribe in the runtime
 
@@ -60,7 +60,7 @@ let (executor, repairs) = RepairChannel::new();
 let engine = Arc::new(ObserverEngine::new(
     ObserverConfig::default(),
     Arc::new(SystemClock),
-    observer_model,   // Arc<dyn ObserverModel>, implemented over oc-llm by the host
+    observer_model,   // Arc<dyn ObserverModel>, implemented over escape-llm by the host
     executor,         // feeds RepairCommand into the runtime worker
     notifier,         // host publishes observer.* / injects audit rows
 ));
@@ -111,7 +111,7 @@ Lifecycle:
 
 Known typed gaps:
 
-- `inspect` (digest): the `digest` tool is landed in `oc-runtime`, but the
+- `inspect` (digest): the `digest` tool is landed in `escape-runtime`, but the
   observer does not call it yet;
 - `retry_tool` has no runtime command (the executor returns a typed error);
 - `cancel_tool` cancels one tool call through its per-call cancellation token

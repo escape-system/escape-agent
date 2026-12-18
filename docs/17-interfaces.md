@@ -29,7 +29,7 @@ in its handoff and updates this file.
 These crates are implemented and green. The signatures below are the actual
 public surface; `cargo doc -p <crate> --no-deps` is the reference.
 
-### `oc-types`
+### `escape-types`
 - Wire modules: `session`, `message`, `inbox`, `permission`, `agent`, `file`,
   `config`, `payload` (+ existing `id`, `event`, `location`, `info`, `error`).
 - `MessageBody::Assistant(Box<AssistantMessage>)` and
@@ -71,7 +71,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   in `payload/{mission,plan,verification,wait}.rs` — full list and durability in
   `## Mission Runtime` below.
 
-### `oc-store`
+### `escape-store`
 - `Store::{open, open_memory}`, `Store: Clone`; bodies are wire `Value`.
 - Sessions: `create_session`, `get_session`, `list_sessions`, `patch_session`,
   `delete_session`; `SessionPatch` fields `title/agent/model/metadata/
@@ -179,7 +179,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `list_policy_denied`, `claim_delivery`, `list_deliveries`,
   `count_delivery_prefix` — details in `## Mission Runtime` below.
 
-### `oc-config`
+### `escape-config`
 - `ConfigService::load(LoadOptions { directory, env })`; `entries()`
   (`ConfigEntry`, use `to_value()` for the wire), `merged()`, `agents()`,
   `agent(id)`, `evaluate(agent, action, resource)`, `skills_roots()`,
@@ -219,7 +219,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
 - Malformed files are diagnostics, not load failures.
 - `serde_json` `preserve_order` is enabled by this crate.
 
-### `oc-llm`
+### `escape-llm`
 - `Catalog::{embedded, from_snapshot, from_snapshot_with_config, apply_config,
   models, providers, providers_iter, models_iter, first_model, provider_models,
   model_count, provider_count, resolve, upsert_provider, upsert_provider_models}`;
@@ -245,14 +245,14 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `apply_discovered_models`, `is_plausible_discovery`, `discovery_cache_path`,
   `discovery_cache_path_for`, `MAX_DISCOVERY_PAGES`, `DEFAULT_ANTHROPIC_PACKAGE`/
   `DEFAULT_GEMINI_PACKAGE`/`DEFAULT_OPENROUTER_PACKAGE`. Discovery is additive and never prunes; the
-  contract is in the `## oc-llm` section below.
+  contract is in the `## escape-llm` section below.
 - `LlmEvent`/`LlmMessage`/`ToolDef`/`LlmOptions`/`Usage` in `event.rs`;
   `Protocol::Unsupported` for providers not yet implemented.
 - Retries 2s→10s, 10 attempts, jitter ±25% on the exponential term only;
   `RetryPolicy::max_retry_after` defaults to **60 s** (was 15 min). The
   provider's `retry-after` is a documented **floor**:
   `delay() = max(backoff, min(hint, max_retry_after))` with a final
-  `.min(max(max, max_retry_after))` clamp (`crates/oc-llm/src/retry.rs:81-82`),
+  `.min(max(max, max_retry_after))` clamp (`crates/escape-llm/src/retry.rs:81-82`),
   so jitter can spread our own backoff but never shortens the wait the provider
   asked for. The outer clamp never binds with the shipped defaults
   (`max` 10 s, `max_retry_after` 60 s): the inner term is already ≤ 60 s, so it
@@ -266,7 +266,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   Signature unchanged; `LlmError` stays `Debug`-only, so nothing new is
   serialized.
 
-### `oc-tools`
+### `escape-tools`
 - `Tool` trait (async, `name/description/schema/execute`), `ToolContext`,
   `ToolResult`, `ToolError`, `ToolRegistry::with_defaults` + sorted
   `definitions()`. `ToolContext` carries `session_id`, `directory`, `cwd` and
@@ -284,14 +284,14 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   `patch_target_paths`, `symbol_edit_target_paths`, `normalize_path`/
   `canonical_path`/`path_matches_any`/`path_matches_glob`.
 
-### `oc-lsp`
+### `escape-lsp`
 - `LspSupervisor::diagnostics(&self, file: &Path)` and
   `LspSupervisor::diagnostics_report(&self, file: &Path) -> DiagnosticsReport`
   (`diagnostics`, `server_state`: `"ready"|"not_configured"|"binary_missing"|"backoff"|"disabled"|"error"`,
   `note: Option<String>`), preserving `RpcError::Closed` and gating `deno` on
   explicit root markers plus rapid (< 30 s) post-init crash backoff.
 
-### `oc-mcp`
+### `escape-mcp`
 - `McpConfig::from_value`, `McpClient::{connect, list_tools, call_tool,
   read_resource, get_prompt, ping, shutdown}`, `McpTool` (schema already
   patched with `expectation`, execute strips it), `map_call_result`,
@@ -302,7 +302,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   WS attach). Legacy HTTP+SSE is not implemented. OAuth PKCE helpers exist;
   the host supplies the browser callback and injects credentials.
 
-### `oc-plugin`
+### `escape-plugin`
 - `Plugin` trait, `PluginRegistry` (tiers/order/duplicates/guards/panic
   catch), `Domain`, `Hook` + `HookEvent`/`TransformDoc` JSON envelopes,
   `PluginInfo`, `RpcNamespace`, `plugin_inventory`.
@@ -312,7 +312,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   binary for tests. Unsupported live-object hooks (`aisdk.*`, `experimental.ws.*`)
   are rejected at load.
 
-### `oc-observer`
+### `escape-observer`
 - `ObserverEngine`, `ObserverModel`, `RepairExecutor`, `ObserverNotifier`,
   `ObserverNotice`, `ObserverRun`, `RepairOutcome`, `SkipReason`,
   `TargetBudget`; `GoalPolicy`/`GoalSnapshot`/`apply_verdict`.
@@ -336,7 +336,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   escalate instead of being re-proposed every tick) but clears the compaction
   cooldown; an unconfirmed one returns its reservation.
 
-### `oc-runtime`
+### `escape-runtime`
 - Primitives: `Expectation::{normalize,derived}`, `inject`, `extract`,
   `InstructionSet`/`render`/`hash_text`, `tokens::*`, compaction template.
 - Session engine: `Runtime::{new,new_with_model_client,start,notify,interrupt,
@@ -403,8 +403,8 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
 - `observer.advised` is a durable v1 event
   `{sessionID, estimateTokens, ceilingTokens, triggerTokens}` published by that
   adviser next to its durable `observer` inbox row. Its payload type
-  (`ObserverAdvised`) is **runtime-local** (`oc-runtime/src/observer/advice.rs`)
-  and is **not** declared in `oc-types`; `oc-types` owns only the inbox kind
+  (`ObserverAdvised`) is **runtime-local** (`escape-runtime/src/observer/advice.rs`)
+  and is **not** declared in `escape-types`; `escape-types` owns only the inbox kind
   (`InboxKind::Observer`).
 - Turn settlement (`turn::settle`, crate-private): the internal
   `ExecutionOutcome` has four variants — `Succeeded`,
@@ -462,7 +462,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   durable `runtime:auto_retry`) — contracts and tests in `## Mission Runtime`
   below.
 
-### `oc-subagents`
+### `escape-subagents`
 - `SessionNode`, `Role`, `NodeState`, `Limits` (defaults depth 3, children 8,
   siblings 20 messages/min, 20 writes/min), `Policy::{spawn,can_message,
   can_write,resolve_model}`, `TreeLookup`/`SessionTree`, `SpawnBudget`,
@@ -485,7 +485,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   worker spawns to `spawn.attach = "parent"` onto that logical parent with
   `metadata.coordinatorID`.
 
-### `oc-jobs` (supersedes `oc-lanes`, see [33](33-jobs.md))
+### `escape-jobs` (supersedes `oc-lanes`, see [33](33-jobs.md))
 - `classify(command, cwd) -> Option<JobLaneRequest>` for cargo/rustc/node/go/
   pytest/dotnet/gradle/mvn; workspace-aware lane keys.
 - `JobService::{enqueue,enqueue_detailed,enqueue_with_metadata,schedule,status,
@@ -508,7 +508,7 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   become `Failed { exit: -1 }` with interruption notice; `scheduled`/`held`/`queued`/`waiting_dep`
   jobs resume automatically; next id always exceeds all restored numeric suffixes.
 
-### `oc-antigravity`
+### `escape-antigravity`
 - `AntigravityService::{open, in_memory_for_test, start_oauth, poll_oauth,
   cancel_oauth, complete_oauth, list_accounts_status, select_account,
   set_account_enabled, remove_account, remove_by_credential_id,
@@ -550,8 +550,8 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     `acpPolicySignature` matching, broadcast lag recovery, permission/question
     round-trips, `escape-agent mcp` bridge).
 
-### `oc-server` route modules
-Every route group is a module under `crates/oc-server/src/data/` exposing
+### `escape-server` route modules
+Every route group is a module under `crates/escape-server/src/data/` exposing
 
 ```rust
 pub fn routes() -> axum::Router<crate::AppState>;
@@ -617,7 +617,7 @@ entry whose link target is missing (or is not a file/directory) is skipped.
   execution, so connecting a server takes effect on the next turn without a
   restart.
 
-### Observer model resolution (`oc-server`)
+### Observer model resolution (`escape-server`)
 - `observer_host::build_for_state` resolves the judge through
   `SharedLlmClient::resolve_model`, so an attached `LlmTransportHook` (for
   example the Antigravity gateway) can own a model the startup catalog
@@ -628,7 +628,7 @@ entry whose link target is missing (or is not a file/directory) is skipped.
   observer and logs one line; credentials are resolved per request, so a
   missing env var alone does not disable it.
 
-### Schedule runner (`oc-cli`)
+### Schedule runner (`escape-cli`)
 - `spawn_schedule_runner(AppState, CancellationToken)` starts after the runtime
   owns the store; it returns `None` when either is absent. It ticks every
   second (`SCHEDULE_TICK`), reads `due_schedules(now, 16)`
@@ -643,8 +643,8 @@ entry whose link target is missing (or is not a file/directory) is skipped.
   `fired`; failures record `failed` so the same due instant is not retried on
   every tick.
 
-### Provider auth (`oc-cli`)
-- `opencode auth {login,list,status,quota,use,enable,disable,remove,models}`
+### Provider auth (`escape-cli`)
+- `escape-agent auth {login,list,status,quota,use,enable,disable,remove,models}`
   covers Google Antigravity OAuth (loopback or manual code) and plain provider
   API keys; the global flags are `-C/--directory`, `--db` and `--json`
   (structured output). `status`/`models` accept `--refresh`, `quota` accepts
@@ -659,10 +659,10 @@ Additive only: no event type, payload field, route or store method above was
 renamed or narrowed. Optional fields are **omitted, never `null`**; timestamps
 are epoch ms.
 
-### Event `session.compaction.suggested` (`oc-types`)
+### Event `session.compaction.suggested` (`escape-types`)
 
 ```rust
-// crates/oc-types/src/payload/compaction.rs
+// crates/escape-types/src/payload/compaction.rs
 pub struct SessionCompactionSuggested { session_id, trigger: CompactionTrigger,
                                         estimate_tokens: u64, trigger_tokens: u64,
                                         ceiling_tokens: Option<u64> }
@@ -691,7 +691,7 @@ action. `ceilingTokens` is omitted when no ceiling can be computed.
   is what produced a permanent "queued + running" row before this change.
 - `trigger` is the authoritative cause
   (`guard|overflow|manual|observer|command`, `CompactionTrigger` in
-  `oc-types`). `reason` is retained for compatibility and **must not** be used
+  `escape-types`). `reason` is retained for compatibility and **must not** be used
   to infer the cause: the legacy encoder collapsed every non-manual run into
   `auto`, which is exactly the information loss this field fixes.
   `CompactionTrigger::from_reason` maps a legacy string when available and
@@ -721,7 +721,7 @@ Coalescing: admitting a compaction (`POST /compact`, `POST /compress`, the
 inbox row exists, the admission returns that same `inboxID` and emits nothing
 new.
 
-### Peer tool parity (`oc-runtime`)
+### Peer tool parity (`escape-runtime`)
 
 - `talk` input adds optional `reply_to` (message id of the peer message being
   answered). It is echoed into the payload metadata as `metadata.replyTo`.
@@ -742,10 +742,10 @@ Additive only: no existing payload, route or type was renamed or narrowed; every
 change below is a new name. Wire sources stay authoritative (header of this
 file).
 
-### Event `session.model.fallback` (`oc-types`)
+### Event `session.model.fallback` (`escape-types`)
 
 ```rust
-// crates/oc-types/src/payload/meta.rs
+// crates/escape-types/src/payload/meta.rs
 pub struct SessionModelFallback { session_id, from: ModelRef, to: ModelRef,
                                  kind: String, attempt: Option<u32> }
 impl_event_payload!(SessionModelFallback, "session.model.fallback", true, 1);
@@ -755,11 +755,11 @@ Payload fields: `sessionID`, `from {providerID,id,variant?}`, `to
 {providerID,id,variant?}`, `kind` (`empty_response|transport|rate_limit|quota`),
 `attempt?` (1-based hop). `variant` and `attempt` are omitted when absent —
 never `null`. `durable = true`, `version = 1`, and
-`oc-store/src/event.rs:178` becomes a projection arm writing the durable model
+`escape-store/src/event.rs:178` becomes a projection arm writing the durable model
 for the event. It mirrors the existing `session.model.selected` payload; the
 fallback record is the event log, not a new table.
 
-### `LlmError::Failure` + `FailureKind` (`oc-llm`)
+### `LlmError::Failure` + `FailureKind` (`escape-llm`)
 
 ```rust
 pub enum FailureKind { EmptyResponse, Transport, RateLimit, Quota, Auth, InvalidRequest, Unknown }
@@ -803,12 +803,12 @@ reset-window rate-limit records (rotating across backup keys only via `KeyPool`)
 and `oc_llm::sniff_image_mime` / `is_svg_mime` identify real `png`/`jpeg`/`gif`/`webp`
 magic bytes so mismatched extensions or SVG payloads never trigger upstream 400s.
 
-### Event `session.request.envelope` (`oc-types`, `oc-runtime`)
+### Event `session.request.envelope` (`escape-types`, `escape-runtime`)
 
 Log-only durable event publishing the exact model request of one step. It
 exists because the request was **not** a pure function of the session log:
-`crates/oc-runtime/src/runtime/state.rs:209-215` derives base messages from
-`session_message` rows, but `crates/oc-runtime/src/turn/run.rs:275-353` then
+`crates/escape-runtime/src/runtime/state.rs:209-215` derives base messages from
+`session_message` rows, but `crates/escape-runtime/src/turn/run.rs:275-353` then
 appends six model-visible splices that were unlogged before this wave (epoch
 supplement, output-limit continuation, verify nudge, stall notice,
 context-pressure notice, step-budget warning / final call). Each splice now has
@@ -816,7 +816,7 @@ a `RequestInjection` kind at the push site, so the uncomputable half of the
 request is recorded instead of lost.
 
 ```rust
-// crates/oc-types/src/payload/request.rs
+// crates/escape-types/src/payload/request.rs
 pub struct SessionRequestEnvelope {
     pub session_id: SessionId,
     pub assistant_message_id: MessageId,
@@ -847,7 +847,7 @@ no `session_message` row, never enters the transcript, and does not affect
 persisting the splices as message rows would (a) inflate
 `estimate_turn_tokens` and cause premature compaction, (b) make each splice a
 `keepID` candidate so its text is replayed every turn, (c) corrupt
-`last_user_text` (`crates/oc-runtime/src/prompt/transcript.rs:256`) and hence
+`last_user_text` (`crates/escape-runtime/src/prompt/transcript.rs:256`) and hence
 `stats.user_text`, and (d) perturb the length-based gates
 `context.len() >= 6` and `last_compacted_len`. Recording the request beside the
 transcript instead of in it makes the request reconstructable by replay (the
@@ -855,13 +855,13 @@ splices, which are not recomputable) plus recomputation (the base messages,
 which are).
 
 **Status:** **landed and verified 2026-11-23.** The payload is
-`crates/oc-types/src/payload/request.rs`
+`crates/escape-types/src/payload/request.rs`
 (`impl_event_payload!(SessionRequestEnvelope, "session.request.envelope", true, 1)`
 at `:169`), re-exported from `payload/mod.rs:104` and `lib.rs:57`. The emitter is
-`crates/oc-runtime/src/turn/request_envelope.rs` (the seed and the canonical
-renderer) plus `crates/oc-runtime/src/turn/stream.rs:467-490`, which emits the
+`crates/escape-runtime/src/turn/request_envelope.rs` (the seed and the canonical
+renderer) plus `crates/escape-runtime/src/turn/stream.rs:467-490`, which emits the
 event after `session.step.started` and before the first byte is requested. Four
-tests in `crates/oc-runtime/tests/runtime/request_envelope.rs`:
+tests in `crates/escape-runtime/tests/runtime/request_envelope.rs`:
 `request_envelope_is_durable_and_writes_no_message_row` (durable, zero
 `session_message` rows), `request_envelope_reconstructs_the_request_from_the_log`
 (an *independent* renderer recomputes `baseDigest` from the rows, and
@@ -872,7 +872,7 @@ was re-checked against the landed struct: field names, `serde(rename_all =
 "camelCase")`, `skip_serializing_if = "Vec::is_empty"` on `injections`,
 `DURABLE = true` and `VERSION = 1` all match.
 
-### `resolve_model_with` + `CandidateFilter` (`oc-subagents`)
+### `resolve_model_with` + `CandidateFilter` (`escape-subagents`)
 
 ```rust
 pub struct CandidateFilter<'a> { pub chain: &'a [String], pub deny: &'a [String] }
@@ -894,10 +894,10 @@ and source. `ModelSource` values are `Call | Chain | Agent | Default | Parent`
 `Chain`), so a chain pick is
 distinguishable in the tool result (`docs/05`).
 
-### `oc_store::usage::model_usage` (`oc-store`)
+### `oc_store::usage::model_usage` (`escape-store`)
 
 ```rust
-// crates/oc-store/src/usage.rs (new)
+// crates/escape-store/src/usage.rs (new)
 pub struct ModelUsageRow { provider_id, model_id, requests,
                            tokens_in, tokens_out, tokens_reasoning, cost: f64 }
 pub async fn model_usage(..) -> Result<Vec<ModelUsageRow>, StoreError>;
@@ -909,14 +909,14 @@ table, no migration, no write path. SQL and index plan are in
 
 ### Server modules
 
-`GET /api/models/registry` lives in `crates/oc-server/src/data/models_registry.rs`
+`GET /api/models/registry` lives in `crates/escape-server/src/data/models_registry.rs`
 and `GET /api/experimental/usage/models` in
-`crates/oc-server/src/data/usage_models.rs`; both expose `routes()` like every
-other group (`docs/17` "oc-server route modules"). `PUT /api/config/models`
+`crates/escape-server/src/data/usage_models.rs`; both expose `routes()` like every
+other group (`docs/17` "escape-server route modules"). `PUT /api/config/models`
 stays in `data/config_patch.rs` next to the existing allowlist, and `lib.rs`
 route registration is the integration owner's edit only.
 
-Model acquisition is orchestrated in `crates/oc-server/src/data/model/`: that
+Model acquisition is orchestrated in `crates/escape-server/src/data/model/`: that
 module owns the catalog swap. `prepare_refreshed_catalog` (module-private)
 assembles one generation in the documented order — the `opencode-go`/`nous`
 membership feeds, then generic discovery, then the config `providers` overlay,
@@ -978,9 +978,9 @@ connected subscription. The alias only adds a provider that exists in the catalo
 and is not `Disabled`, so it can neither resurrect a disabled provider nor invent
 one; it is not a config key and writes nothing.
 
-Credential material stays in `oc-server`; `oc-llm` only receives `DiscoveryAuth`
+Credential material stays in `escape-server`; `escape-llm` only receives `DiscoveryAuth`
 whose `Debug` is redacted. The CLI drives the pass twice
-(`crates/oc-cli/src/bootstrap/`): cache-only inside `open_services` with an
+(`crates/escape-cli/src/bootstrap/`): cache-only inside `open_services` with an
 empty credential slice, so boot never touches the network, and live inside
 `refresh_catalog_once`, which `spawn_catalog_refresh_loop` runs 30 s after boot
 (`refresh::BOOT_DELAY`) and then every 5 min while the catalog endpoint serves
@@ -998,9 +998,9 @@ publishes `models-dev.refreshed`.
 `openapi.json:21926-21927`). Locally defined keys live there and are documented
 here so no crate invents a competing encoding:
 
-- `subagentMode`, `maxDepth` (`oc-server/src/data/session/prompt.rs:76-77`),
-  `environment` (`oc-server/src/data/session_ext/view.rs:37-51`), `lane`
-  (spawn hint, `oc-runtime/src/subagent/spawn.rs:203`).
+- `subagentMode`, `maxDepth` (`escape-server/src/data/session/prompt.rs:76-77`),
+  `environment` (`escape-server/src/data/session_ext/view.rs:37-51`), `lane`
+  (spawn hint, `escape-runtime/src/subagent/spawn.rs:203`).
 - `group` — an optional **non-empty string** label used to mark sessions that
   belong to the same logical wave across coordinators. Omitted when absent,
   never `null`; `""` is invalid and readers treat it as absent. It is
@@ -1011,7 +1011,7 @@ here so no crate invents a competing encoding:
   table. See `docs/21-grouping.md`.
 
 Because `PATCH /api/session/:sid` replaces the whole metadata object
-(`oc-server/src/data/session/crud.rs:176-186`, `oc-store/src/session.rs:547-550`),
+(`escape-server/src/data/session/crud.rs:176-186`, `escape-store/src/session.rs:547-550`),
 callers adding a local key must send the merged object.
 
 ## Mission Runtime (P0/P1/P2 shipped)
@@ -1026,11 +1026,11 @@ callers adding a local key must send the merged object.
 > when absent (never `null`), timestamps are epoch ms, ids are prefixed opaque
 > strings. The sibling generated wire types/openapi (`../opencode/...`) were
 > not modified in Wave D (that tree is absent in this checkout); P2 shapes are
-> the root-exported `oc-types` contracts below. Residual follow-ups are noted
+> the root-exported `escape-types` contracts below. Residual follow-ups are noted
 > where they exist (for example no UI deploy-phase renderer, no `200` adopted
 > deploy-job branch, manifest fail-open for runtime tool auth).
 
-### `oc-types` additions
+### `escape-types` additions
 
 - **Shipped P0 ids/types:** `MissionId = mis_`, `WaitId = wait_`,
   `CheckpointId = chk_`, `VerificationId = ver_`, `PlanNodeId = pln_` are
@@ -1129,7 +1129,7 @@ callers adding a local key must send the merged object.
   path or DB sidecar; source `manifest_live_path`; alternative
   `{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}`).
 
-### `oc-store` additions (migrations `0019` + `0020` + `0021` shipped)
+### `escape-store` additions (migrations `0019` + `0020` + `0021` shipped)
 
 Append-only migrations after `0018_goal_wait_until`; prior migrations and
 `0001_wire` are untouched; projections update in the same SQLite transaction as
@@ -1152,10 +1152,10 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
     indexes `(mission_id, repo_root, created)` and `(repo_root, snapshot_hash)`
     (P0 fallbacks: `mission_id`/`actor_session_id` → session id,
     `tool_call_id` → `""`; P1 resolves mission and real tool call id).
-  - `crates/oc-store/src/event/project.rs` dispatches projections (P1 helpers in
+  - `crates/escape-store/src/event/project.rs` dispatches projections (P1 helpers in
     `event/project_mission.rs`) in the event transaction (`INSERT OR REPLACE`/
     upsert; duplicate event conflict, dense seq, ephemeral writes nothing).
-  - Shipped rows/queries in `crates/oc-store/src/verification.rs`:
+  - Shipped rows/queries in `crates/escape-store/src/verification.rs`:
     `VerificationRecordRow`, `MutationRecordRow`, `StoredCheckpoint`;
     `Store::{list_verifications(repo_root?, snapshot_hash?, session_id?, limit),
     nudge_count, bump_nudge, list_mutations(repo_root, limit),
@@ -1173,7 +1173,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   `mission_delivery` (`mission_delivery_mission`); reuses the 0019 tables
   `verification_record`, `verify_nudge`, `mission_checkpoint`,
   `mutation_record` as-is. Store modules
-  `oc-store/src/mission/{mod,types,repo,events,plan,audit}.rs` export
+  `escape-store/src/mission/{mod,types,repo,events,plan,audit}.rs` export
   `MissionRow`/`NewMission`/`MissionUpdate`, `MissionEventRow`/
   `NewMissionEvent`, `PlanNodeRow`/`NewPlanNode`, `PolicyDeniedRow`,
   `MissionDeliveryRow`; repos `create_mission`, `get_mission`, `active_mission`,
@@ -1191,8 +1191,8 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   `verification.queued`/`.started` upsert rows (`status` queued/running, source
   `recipe`, existing command preserved); `policy.denied` inserts audit row;
   `verification.recorded`/`.nudge`, `checkpoint.created`, `mutation.recorded`
-  update/mirror mission id. Tests: `oc-store/tests/store/mission_*.rs`.
-  Derived unverified state is computed in `oc-runtime`
+  update/mirror mission id. Tests: `escape-store/tests/store/mission_*.rs`.
+  Derived unverified state is computed in `escape-runtime`
   (`turn/verify/derive.rs::derived_unverified_states`).
 - **`0021_deploy_audit` (P2 — shipped, `ea74265`, `column_guard: None`):**
   creates `deploy_run(id TEXT PRIMARY KEY, service_id TEXT NOT NULL, repo_id
@@ -1208,7 +1208,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   (`job` stores `queued` epoch ms; started time is in `payload_json`
   `startedMs`; `event` stores kind in `type` as `<kind>.<version>`). The
   0020→0021 upgrade preserves earlier checksums/job rows and reopens
-  idempotently. Store repo `crates/oc-store/src/deploy.rs` (root-exported
+  idempotently. Store repo `crates/escape-store/src/deploy.rs` (root-exported
   `DeployRunRow`, `DeployPhaseUpdate`): `save_deploy_run(run)` (validates
   non-empty id/service_id/repo_id/artifact_path/target_path; upsert),
   `get_deploy_run(&id) -> Option<DeployRunRow>`, `update_deploy_phase(id,
@@ -1217,8 +1217,8 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   overwrite when `Some`; `None` when missing), `open_deploy_runs()` (7 open
   phases ordered `created ASC, id ASC`), `list_deploy_runs(service_id?, limit)`
   (newest first, default 50, cap 500). Tests
-  `oc-store/tests/store/deploy_run{,_migrations}.rs`.
-- **Audit queries (P2 — shipped, `crates/oc-store/src/audit.rs` +
+  `escape-store/tests/store/deploy_run{,_migrations}.rs`.
+- **Audit queries (P2 — shipped, `crates/escape-store/src/audit.rs` +
   `src/audit/{verify,jobs,usage}.rs`, root-exported `PolicyAuditData`,
   `PolicyPatternCount`):** `Store::audit_policy(session_ids, since)`,
   `audit_verify(session_ids, since, nudge_threshold)`,
@@ -1227,7 +1227,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   described in docs/34 §6.3; recent ≤ 20, job/observer/mutation/verification
   scans ≤ 500 newest, per-session usage events ≤ 500 newest).
 
-### `oc-config` additions (P0 context + P1 recipe loader + P2 full manifest shipped)
+### `escape-config` additions (P0 context + P1 recipe loader + P2 full manifest shipped)
 
 - **Shipped P0 local permission context:** Complex Level ≥ 2 restricts only
   side-effecting mutation tools (`write`, `edit`, `patch`, `symbol_edit`) at the
@@ -1236,16 +1236,16 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   `lane` and orchestration/plan/verify/coordinate tools remain
   (`turn/session/instructions.rs::is_complex_root_restricted_tool`). Builtin
   shell-search denies stay for `explore` and `heavy` with the documented
-  rationale on `push_shell_search_denies` (`crates/oc-config/src/agents/mod.rs`);
+  rationale on `push_shell_search_denies` (`crates/escape-config/src/agents/mod.rs`);
   piped stream shapers after an allowed command stay allowed and a session
   override can allow. Tool-list filtering keeps resource-scoped allows visible
   (e.g. `organizer` `job`/`lane`).
 - **Shipped P1 harness flags:** `ORGANIZER_MIN_COMPLEX_LEVEL = 4` and
-  `ComplexFlag::allows_organizer()` (`crates/oc-config/src/flags.rs`); organizer
+  `ComplexFlag::allows_organizer()` (`crates/escape-config/src/flags.rs`); organizer
   spawn/continue/partition requires `flags.complex.enabled && level >= 4`.
 - **Shipped P1 recipe loader:** `load_workspace_recipes(start) ->
-  Result<WorkspaceRecipes, WorkspaceError>` (`crates/oc-config/src/workspace.rs`,
-  exported from `oc-config`): `.escape-agent/workspace.json` JSONC at start or
+  Result<WorkspaceRecipes, WorkspaceError>` (`crates/escape-config/src/workspace.rs`,
+  exported from `escape-config`): `.escape-agent/workspace.json` JSONC at start or
   nearest ancestor, absent → empty default; `WorkspaceRecipes {manifest_path,
   root, repos, verification}`, `WorkspaceRepoRecipes {id, root, verification}`;
   top-level `verification` and `repos[].verification` parse into
@@ -1254,9 +1254,9 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   repo roots resolve relative to manifest root (default `"."`);
   `recipes_for_repo_root` (repo entry with non-empty recipes else top-level
   fallback), `recipes_for_repo_id`, `is_empty`. Tests
-  `oc-config/tests/workspace_recipes.rs`.
+  `escape-config/tests/workspace_recipes.rs`.
 - **P2 full manifest (shipped, `ea74265`, strict loader in
-  `crates/oc-config/src/workspace_manifest.rs` + `workspace.rs`):** root-exported
+  `crates/escape-config/src/workspace_manifest.rs` + `workspace.rs`):** root-exported
   `WorkspaceManifest`, `WorkspaceRepo`, `WorkspaceService`, `ServiceHealth`,
   `ServiceHooks`, `WorkspaceBudgets`, consts `DEFAULT_HEALTH_TIMEOUT_MS = 5000`,
   `DEFAULT_HEALTH_RETRIES = 5`, `load_workspace_manifest(start) ->
@@ -1283,11 +1283,11 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   `resolve_workspace_path`, `repo`, `service`, `resolve_repo_root`,
   `repo_for_path` (longest prefix), `effective_service_hooks`,
   `effective_recipes_for_repo`, `resolve_service_live_path`. Tests
-  `oc-config/tests/workspace_manifest{,_hooks,_paths,_validation}.rs`.
+  `escape-config/tests/workspace_manifest{,_hooks,_paths,_validation}.rs`.
 
-### `oc-runtime` additions (P0 + P1 shipped)
+### `escape-runtime` additions (P0 + P1 shipped)
 
-- **WaitManager** (P0 — shipped, `crates/oc-runtime/src/runtime/waits.rs`):
+- **WaitManager** (P0 — shipped, `crates/escape-runtime/src/runtime/waits.rs`):
   per-session in-memory `WaitManager` (`WaitHandle`, per-wait
   `tokio::sync::watch` detach channel, drop guard) with atomic first-wins
   transitions (`foreground -> detached|completed|failed|cancelled|timeout`,
@@ -1307,7 +1307,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   Shipped P1 mirrors `wait.registered`/`wait.detached`/`wait.settled` and
   `wait.background_requested {sessionID, detachedWaitIDs, noop}` into
   `mission_event` (`mission/waits.rs`) and checkpoints include `activeWaits`.
-- **Verification** (P0 — shipped, `crates/oc-runtime/src/turn/verify/`):
+- **Verification** (P0 — shipped, `crates/escape-runtime/src/turn/verify/`):
   `shell_parse` wrappers (`flock`, `timeout`, `env`, `nice`, `bash|sh|zsh|dash
   -c` clusters, `xargs`), scripts/pipelines/cargo variants in `shell_verify` +
   `shell_scripts`; `verification_override` and
@@ -1319,10 +1319,10 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   derived unverified state per `(root, repo_root)` across tree sessions, and
   caps nudges at 2 per `(session, repo_root, snapshot_hash, blocker_key)`.
   Wiring: `turn/tools/run/post_edit.rs`, `turn/tools/run/verification.rs`,
-  `turn/run/after.rs`; radar scope in `oc-tools/src/code_map/radar/mod.rs`;
+  `turn/run/after.rs`; radar scope in `escape-tools/src/code_map/radar/mod.rs`;
   `turn/stats.rs` keeps only `tool_calls`/`tool_text`.
 - **Async verification pipeline** (P1 — shipped `f79e716`,
-  `crates/oc-runtime/src/turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`,
+  `crates/escape-runtime/src/turn/verify/{async_pipeline,watcher,recipe,reattach}.rs`,
   re-export `oc_runtime::QueuedVerification`): `Runtime::verification_snapshot_hash(&Path)`,
   `has_pending_verification(repo_root, snapshot_hash)`,
   `enqueue_verification_recipe(session, repo_root, &VerificationRecipe,
@@ -1355,8 +1355,8 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   for the seven P0 codes; failed tool parts carry `metadata.policy` and the
   message gets `[reason_code=<code>; <alternative.description>]`; durable
   `policy.denied` is emitted once per denied call. P1 modules
-  `crates/oc-runtime/src/capability/{types,profile,pdp,rules,plan,target,denial,parse,delegation,acp,tools}.rs`
-  + `oc-tools/src/capability*`: `Runtime::effective_capability_profile(session)
+  `crates/escape-runtime/src/capability/{types,profile,pdp,rules,plan,target,denial,parse,delegation,acp,tools}.rs`
+  + `escape-tools/src/capability*`: `Runtime::effective_capability_profile(session)
   -> Result<EffectiveCapabilityProfile>` and
   `effective_capability_profile_for_agent(session, Option<agent>)`;
   `EffectiveCapabilityProfile {session_id, root_session_id, mission_id?, base,
@@ -1489,7 +1489,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   tiny at-least-once prompt wakeup window (deterministic `msg_{job}_{run}`).
 
 - **Safe deploy executor (P2 — shipped `94a1b95`,
-  `crates/oc-runtime/src/job/deploy/**`):** root-exported `DeployRequest`
+  `crates/escape-runtime/src/job/deploy/**`):** root-exported `DeployRequest`
   (camelCase `serviceID`, `repoID?`, `recipeID?`, `artifactPath?`, `targetPath?`,
   `version?`, `dryRun?`, `sessionID?`), `DeployPlan`, `DeployPlanError
   {ServiceNotFound(String), RepoNotFound(String), Invalid(String)}`,
@@ -1524,9 +1524,9 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   tool action `deploy` (`job/tool/deploy.rs`, schema accepts camelCase +
   snake_case aliases, requires `serviceID`, session-tree check, held enqueue +
   synchronous `deploy_run` pending + release, auto-registers executor, returns
-  `{job, subscribed:true}`). Tests `oc-runtime/tests/runtime/deploy{,_faults,
+  `{job, subscribed:true}`). Tests `escape-runtime/tests/runtime/deploy{,_faults,
   _crash,_tool}.rs`.
-- **Session Audit (P2 — shipped `5f7360a`, `crates/oc-runtime/src/audit/**`):**
+- **Session Audit (P2 — shipped `5f7360a`, `crates/escape-runtime/src/audit/**`):**
   root/`oc_runtime::audit` `AuditScope {Tree, Session}` (default Tree),
   `SessionAuditOptions {scope, since: Option<i64>, thresholds: AuditThresholds,
   generated: Option<i64>}` (Default = production), `AUDIT_TREE_SESSION_LIMIT =
@@ -1549,7 +1549,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   runtime options/builder allow overrides; server always uses defaults +
   `SystemResourceProbe`. Tests `tests/runtime/audit_warnings.rs`.
 
-### `oc-server` / `oc-jobs` additions (P0 + P1 + P2 shipped)
+### `escape-server` / `escape-jobs` additions (P0 + P1 + P2 shipped)
 
 | Route / event | Phase | Contract |
 |---|---|---|
@@ -1569,13 +1569,13 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
 | `job.deploy.phase` (SSE, ephemeral v1) | P2 (shipped) | `{jobID, serviceID, phase, error?}` published after each persisted `deploy_run` transition (no nulls) |
 | `GET /api/session/{sid}/audit?scope=tree\|session&since=<epoch_ms>` | P2 (shipped; `data/session/audit.rs`) | `200` bare `SessionAuditReport` (default `scope=tree`, no since); `400 SchemaError` invalid scope/since, `404 SessionNotFoundError`, `503 ServiceUnavailableError` (store absent before session check; runtime absent after session check), `401` auth |
 
-- `oc-jobs` P0 (shipped): foreground shell jobs register with the Wait Manager
+- `escape-jobs` P0 (shipped): foreground shell jobs register with the Wait Manager
   (`{kind:"shell", targetID: job_id, canBackground:true}`), enqueue with
   `notify_on_finish:true` + `notify_session_id`, detach promptly with durable
   tool-part metadata, and deliver completion via the existing durable inbox
   (`msg_job_{job}_{sid}`); job/tool verification metadata is honored by the
   verification ledger.
-- `oc-jobs` P1 (shipped `f79e716`/`9970e89`/`4821bab`):
+- `escape-jobs` P1 (shipped `f79e716`/`9970e89`/`4821bab`):
   `JobService::watch(id) -> Result<JobWatch, JobError>` (`JobWatch::{current,
   snapshot, changed}` follows `Merged { target_id }` chains, cycle-capped;
   `changed()` returns `None` when the entry disappeared with no newer snapshot);
@@ -1594,9 +1594,9 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   label key `continue:{mission_id}:{checkpoint_id}` capped 3; durable provider
   retry label `runtime:auto_retry` key `retry:{session_id}:{attempt}:{assistant_message_id}`
   with retry metadata; all idempotent via `mission_delivery` + deterministic
-  job/message ids. Tests `oc-jobs/tests/watch_metadata.rs` and the runtime
+  job/message ids. Tests `escape-jobs/tests/watch_metadata.rs` and the runtime
   verification/recovery/retry suites.
-- `oc-jobs` P2 (shipped `ea74265`/`99d5257`/`94a1b95`): `JobKind::Deploy`
+- `escape-jobs` P2 (shipped `ea74265`/`99d5257`/`94a1b95`): `JobKind::Deploy`
   serialized `"deploy"` (all exhaustive matches updated; scheduled/dependency/
   cancel/hold supported; never merged/split/coalesced; terminal deploy
   notifications use `notify_on_finish` without compat `lane.*` events);
@@ -1604,7 +1604,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   `JobService::{set_deploy_runner, with_deploy_runner, has_deploy_runner}`,
   missing runner fails the job structured; `JobService::fail_job`,
   `preflight_budgets`/`preflight_budgets_with`. Budget preflight
-  (`crates/oc-jobs/src/budget.rs`, root-exported): `ResourceAvailability
+  (`crates/escape-jobs/src/budget.rs`, root-exported): `ResourceAvailability
   {diskFreeBytes?, ramAvailableBytes?}`, `ResourceProbe`,
   `SystemResourceProbe`, `check_budgets`, `budgets_configured`, `is_heavy_lane`,
   `is_cargo_lane`, `active_target_dirs`, `probe_path`, `GIB_BYTES`/`MIB_BYTES`;
@@ -1617,7 +1617,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   BadRequestError`. `DeployExecutor`/`recover_deploy_runs` wiring in CLI
   bootstrap (`attach_extensions` attaches executor with `BusSink` and manifest
   budgets when configured) and lazily by route/tool. Tests
-  `oc-jobs/tests/{deploy,budget}.rs`, `oc-server/tests/http/{workspace_routes,
+  `escape-jobs/tests/{deploy,budget}.rs`, `escape-server/tests/http/{workspace_routes,
   workspace_budget,deploy_routes,deploy_404,deploy_auth,audit_routes,
   audit_errors}.rs`.
 - Server route modules remain `data::*` with `routes() -> Router<AppState>`;
@@ -1633,10 +1633,10 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
 ### Harness orchestration rules (shipped, commit 1a20e88)
 
 The frozen harness contract (`docs/05-subagents.md`, `docs/34` §15) is
-implemented in `oc-subagents/src/{spawn,message,node,error}.rs`,
-`oc-config/src/flags.rs` + `agents/prompts.rs`, `oc-runtime/src/subagent/{rules,
+implemented in `escape-subagents/src/{spawn,message,node,error}.rs`,
+`escape-config/src/flags.rs` + `agents/prompts.rs`, `escape-runtime/src/subagent/{rules,
 allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
-`key_health/selections.rs` and `oc-tools/src/key_health/mod.rs`.
+`key_health/selections.rs` and `escape-tools/src/key_health/mod.rs`.
 
 - **Hierarchy:** root may open multiple reusable `organizer` peer instances per
   phase (peer placement; two peers share the tree root's context boxes for
@@ -1694,11 +1694,11 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
   `foreman_exists`, `peer_messaging_denied`, `foreman_direct_denied`,
   `conveyor_topic_required` (actions/resources/alternatives listed above; all
   defined in `subagent/rules.rs`).
-- **Tests:** `oc-subagents/tests/policy/harness_rules.rs`
+- **Tests:** `escape-subagents/tests/policy/harness_rules.rs`
   (`organizer_cannot_spawn_another_organizer`,
   `sibling_talk_is_default_deny_and_requires_an_explicit_grant`,
   `worker_organizer_and_parent_child_messaging_is_preserved`),
-  `oc-runtime/tests/runtime/subagents/harness_rules.rs`
+  `escape-runtime/tests/runtime/subagents/harness_rules.rs`
   (`organizer_level_gate_nesting_and_multiple_root_instances`,
   `foreman_is_singleton_across_root_peer_attached_partition_and_restart`),
   `harness_talk.rs` (`sibling_peer_messaging_grants_and_foreman_topic_gating`),
@@ -1706,7 +1706,7 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
   (`key_health_and_roster_expose_organizer_foreman_model_and_active_credential`,
   `organizer_and_foreman_prompts_assign_mechanical_work_to_runtime`,
   `two_peer_organizers_share_tree_context_boxes_for_phase_handoff`),
-  `oc-tools/src/key_health/tests.rs`.
+  `escape-tools/src/key_health/tests.rs`.
 
 ### Preserved existing contracts
 
@@ -1725,13 +1725,13 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
 
 | Owner | Crate | Files it may create/edit |
 |---|---|---|
-| `Types` | `oc-types` | all files under `crates/oc-types/src`, its `Cargo.toml` |
-| `Store` | `oc-store` | all files under `crates/oc-store/src`, its `Cargo.toml` |
-| `Config` | `oc-config` | all files under `crates/oc-config/src`, its `Cargo.toml` |
-| `Llm` | `oc-llm` | all files under `crates/oc-llm/src`, its `Cargo.toml` |
-| `Tools` | `oc-tools` | all files under `crates/oc-tools/src`, its `Cargo.toml` |
+| `Types` | `escape-types` | all files under `crates/escape-types/src`, its `Cargo.toml` |
+| `Store` | `escape-store` | all files under `crates/escape-store/src`, its `Cargo.toml` |
+| `Config` | `escape-config` | all files under `crates/escape-config/src`, its `Cargo.toml` |
+| `Llm` | `escape-llm` | all files under `crates/escape-llm/src`, its `Cargo.toml` |
+| `Tools` | `escape-tools` | all files under `crates/escape-tools/src`, its `Cargo.toml` |
 
-No owner edits `Cargo.toml` at the workspace root, `oc-server`, `oc-cli`, or
+No owner edits `Cargo.toml` at the workspace root, `escape-server`, `escape-cli`, or
 another owner's crate. No owner runs `cargo check`/`test` until their own code
 is complete, then runs exactly `cargo check -p <crate>` and
 `cargo test -p <crate>` once. No `cargo fmt` on the workspace (the coordinator
@@ -1740,11 +1740,11 @@ runs it).
 ## Dependency rule
 
 Wire entities are JSON. Store and Config own their row/document structs; they
-must not wait for `oc-types` to grow. They may use `oc_types::{SessionId,
-ProjectId, EventEnvelope}` and `serde_json::Value` for bodies. `oc-types` must
+must not wait for `escape-types` to grow. They may use `oc_types::{SessionId,
+ProjectId, EventEnvelope}` and `serde_json::Value` for bodies. `escape-types` must
 not depend on store/config/llm/tools.
 
-## `oc-types`
+## `escape-types`
 
 Names that downstream code will import:
 
@@ -1785,7 +1785,7 @@ Rules: optional fields omitted; `#[serde(rename)]` exactly as `types.ts`;
 `type` is the discriminator; timestamps are `i64` ms. Tests must round-trip
 fixtures copied from `types.ts` (hand-written JSON is fine).
 
-## `oc-store`
+## `escape-store`
 
 ```rust
 pub struct Store { /* writer actor + read pool */ }
@@ -1871,7 +1871,7 @@ impl Store {
 removes `session`-scoped boxes while leaving `project`-scoped boxes intact.
 Writes and edits run inside the writer transaction, soft-deleted rows recreate
 with `revision = 1`, and `expire_temporary_boxes` stamps live `temporary` rows
-in `tree`/`session` scope. See `docs/25-context-boxes.md` and `crates/oc-store/src/boxes.rs`.
+in `tree`/`session` scope. See `docs/25-context-boxes.md` and `crates/escape-store/src/boxes.rs`.
 
 Implementation requirements:
 
@@ -1888,7 +1888,7 @@ Implementation requirements:
 `Value` bodies are the wire object (e.g. `Session.Info`, `Message`). The server
 passes them through; no second conversion.
 
-## `oc-config`
+## `escape-config`
 
 ```rust
 pub struct ConfigService { /* immutable snapshot + source entries */ }
@@ -1927,12 +1927,12 @@ pub enum Effect { Allow, Deny, Ask }
 Must implement: file discovery order, JSONC parse, `{env:}`/`{file:}`, V1
 aliases, agent builtins (engineer/architect/review/general/explore/ui/docs/organizer/foreman/heavy
 plus the hidden compaction/title/summary; legacy ids build/plan/reviewer/builder
-normalize to engineer/architect/review/foreman), `flags::{SessionFlags, ComplexFlag, HeavyFlag}` (`oc-config/src/flags.rs`),
+normalize to engineer/architect/review/foreman), `flags::{SessionFlags, ComplexFlag, HeavyFlag}` (`escape-config/src/flags.rs`),
 last-match-wins glob permissions, agent permission composition. Tests for each.
 No network. `ConfigService::load` must not block on well-known/Console; those
 are out of scope in phase 1.
 
-## `oc-llm`
+## `escape-llm`
 
 Define its own types; downstream imports:
 
@@ -1948,7 +1948,7 @@ impl Catalog {
 
 pub struct LlmRequest { pub model: ResolvedModel, pub system: Vec<String>, pub messages: Vec<LlmMessage>,
     pub tools: Vec<ToolDef>, pub options: LlmOptions }
-    // `LlmOptions` includes `pub credential_id: Option<String>` (explicit key preference or `"env"`, passed through `Runtime::credential_pool_for` and `oc-antigravity`).
+    // `LlmOptions` includes `pub credential_id: Option<String>` (explicit key preference or `"env"`, passed through `Runtime::credential_pool_for` and `escape-antigravity`).
 pub struct LlmClient { /* reqwest */ }
 impl LlmClient {
     pub fn new() -> Result<Self, LlmError>;
@@ -2144,29 +2144,29 @@ replaced with `<redacted>`), transport errors are stripped of their URL, and a
 URL echoed in an HTTP error is truncated at `?` so a query credential cannot
 leak.
 
-**Call sites.** `oc-llm` owns the transport and parsing; target selection,
-credential resolution and the merge order live in `oc-server`. The server
+**Call sites.** `escape-llm` owns the transport and parsing; target selection,
+credential resolution and the merge order live in `escape-server`. The server
 orchestration API is documented under "Server modules" above:
 `discover_provider_models`, `apply_discovery_targets`,
 `apply_discovery_targets_skipping` and `ProviderDiscoveryReport` in
-`crates/oc-server/src/data/model/`. `crates/oc-cli/src/bootstrap/` calls
+`crates/escape-server/src/data/model/`. `crates/escape-cli/src/bootstrap/` calls
 `apply_discovery_targets` cache-only at boot and live in `refresh_catalog_once`.
-Both `oc-server` (`POST /api/model/refresh`) and `oc-cli` apply `antigravity`
+Both `escape-server` (`POST /api/model/refresh`) and `escape-cli` apply `antigravity`
 and `antigravity_acp` overlays uniformly (see [32](32-modular-provider-registry.md)).
 
-**Modular provider registry (`oc-llm::registry`) & rotation updates.**
-`ProviderRegistry` (`oc-llm::registry`) centralizes built-in and dynamically
+**Modular provider registry (`escape-llm::registry`) & rotation updates.**
+`ProviderRegistry` (`escape-llm::registry`) centralizes built-in and dynamically
 registered provider metadata (`ProviderPlugin` / `ProviderDescriptor`),
 discovery target profiles, bidirectional subscription aliases, and modular
 `ReasoningDialect` synthesis (including discovered Anthropic/Gemini/OpenAI-compat
 models). `HarnessTurnHook` gains a default `pool_health()` snapshot returning
-`KeyHealthProvider` rows so `oc-runtime::key_health` surfaces isolated
+`KeyHealthProvider` rows so `escape-runtime::key_health` surfaces isolated
 `antigravity-acp` profiles. `HarnessTurnRequest` carries resolved `flags`,
 `restricts_root_tools`, `orchestration_auto_allow`, and `policy_signature` so
 `run_harness_turn` injects full `mode_instructions`, `team_role_instructions`,
 and ACP orchestration policy while `AntigravityAcpManager::prepare_chat_session_with_policy`
 refreshes the ACP session whenever flags/role change, switches Complex L2-L4
-roots to `"escape-agent-orchestrator"` (`opencode mcp --no-direct-tools --session <sid> --bridge-file ...`
+roots to `"escape-agent-orchestrator"` (`escape-agent mcp --no-direct-tools --session <sid> --bridge-file ...`
 backed by `/api/experimental/mcp/*`), and rejects direct `fs/read_text_file` and
 native `run_command`/edit permission requests on restricted roots. `subagent` and
 `roster` skip synchronous waiting when caller and child share a serialized
@@ -2197,7 +2197,7 @@ run. `refresh_now` is the one-shot form: it fetches an **explicit** URL (never
 mutating process environment), atomically caches the raw body and only then
 invokes `apply`; a failed fetch never calls `apply`.
 
-`POST /api/model/refresh` (oc-server, additive local route) invokes that
+`POST /api/model/refresh` (escape-server, additive local route) invokes that
 one-shot path with `refresh::models_url()` and `refresh::cache_path()`. Its
 synchronous `apply` closure only validates the body (`parse_live`, the
 `is_plausible` gate, `apply_builtin_providers`) and parks it; the layered merge
@@ -2289,7 +2289,7 @@ Tests use local axum fake servers; no real API keys.
 
 
 
-## `oc-tools`
+## `escape-tools`
 
 ```rust
 #[async_trait::async_trait]
@@ -2318,12 +2318,12 @@ pub struct ToolError { pub message: String, pub metadata: Option<Value> }  // th
 
 ### `key_health` (read-only)
 
-`crates/oc-tools/src/key_health/mod.rs`, registered in `ToolRegistry::with_defaults`
+`crates/escape-tools/src/key_health/mod.rs`, registered in `ToolRegistry::with_defaults`
 and merged into every execution by the runtime (`turn/session.rs`). The tool owns
 no state: `oc_tools::key_health::with_key_health_source` binds a
 `KeyHealthSource` in task-local storage for one call, the same pattern
 `code_intel` (compat config alias `code_map`) uses for its semantic oracle (`turn/tools/run.rs`). The runtime's
-implementation (`oc-runtime/src/key_health/{mod,selections}.rs`) joins
+implementation (`escape-runtime/src/key_health/{mod,selections}.rs`) joins
 `Store::credential_pool` with `oc_llm::KeyPool::entries` and resolves
 `agentSelections` for live `organizer`/`foreman` sessions (fallback
 `agentModels`).
@@ -2352,7 +2352,7 @@ implementation (`oc-runtime/src/key_health/{mod,selections}.rs`) joins
   `roster` entries for organizers/foremen additionally include `credentialID?`,
   `credentialLabel?`, `credentialSource?`. Tests
   `coordinator/harness_visibility.rs::key_health_and_roster_expose_organizer_foreman_model_and_active_credential`
-  (asserts no `sk-test` leak) and `oc-tools/src/key_health/tests.rs`.
+  (asserts no `sk-test` leak) and `escape-tools/src/key_health/tests.rs`.
 - Without a bound source the tool returns a typed `ToolError` (no fake success).
 
 Landed built-ins: `code_intel` (struct `CodeMapTool`, legacy config/permission alias `code_map`), `read`, `write`, `edit`, `symbol_edit`, `patch`,
@@ -2363,12 +2363,12 @@ limits, shell timeout/kill, webfetch SSRF guards, pipe-aware search-deny exempti
 here; the runtime adds it. Hosts may attach a semantic oracle
 (`oc_tools::code_map::SemanticPrecisionOracle`) and an
 `oc_runtime::EditDiagnosticsHook` (implemented over `LspSupervisor` in
-`oc-server::data::lsp_tools`) for post-edit radar and `lsp`/`hybrid` precision
+`escape-server::data::lsp_tools`) for post-edit radar and `lsp`/`hybrid` precision
 resolution.
 
 ### Added Wire & Runtime Contracts (Rework)
-- **`oc_types::SessionRetryScheduled`**: matches `types.ts` `session.retry.scheduled` (`sessionID`, `assistantMessageID`, `attempt`, `at`, `error`); emitted alongside `SessionStatusUpdated { status: SessionStatus::Retry { .. } }` when recoverable `503`/`429`/transport failures schedule an `oc-jobs` `JobKind::Prompt` retry (cancelled immediately on user Stop or immediate prompt).
-- **`oc_observer::GoalSnapshot`**: extended additively (`#[serde(default)]`) with `jobs: Vec<GoalJobSummary>` and `unverified_mutations: Vec<String>` so `check_goal` & `apply_goal` verify real `oc-jobs` / tree verification state before allowing `GoalStatus::Done`.
+- **`oc_types::SessionRetryScheduled`**: matches `types.ts` `session.retry.scheduled` (`sessionID`, `assistantMessageID`, `attempt`, `at`, `error`); emitted alongside `SessionStatusUpdated { status: SessionStatus::Retry { .. } }` when recoverable `503`/`429`/transport failures schedule an `escape-jobs` `JobKind::Prompt` retry (cancelled immediately on user Stop or immediate prompt).
+- **`oc_observer::GoalSnapshot`**: extended additively (`#[serde(default)]`) with `jobs: Vec<GoalJobSummary>` and `unverified_mutations: Vec<String>` so `check_goal` & `apply_goal` verify real `escape-jobs` / tree verification state before allowing `GoalStatus::Done`.
 - **`oc_runtime::Runtime`**: exposes tree-wide mutation/verification tracking (`record_tree_mutation`, `record_tree_verification`, `tree_unverified_files`), `is_tree_busy`, `active_tree_retry`, `reopen_goal_for_prompt`, `schedule_boot_recovery_resumes` (bounded by crash-loop cap and `idle_reason != "user"`), and coordinator peer-reply deduplication in `subagent::wait`.
 - **`GET /api/experimental/subagent/tree`**: additively enriches node/tree JSON with `busy`, `retry?`, `waitingUser?`, and `jobs?` when active (omitting unset optional keys).
 
@@ -2384,19 +2384,19 @@ across sibling modules are `pub(super)`.
 
 | Crate | Facade → submodules |
 |---|---|
-| `oc-types` | `payload` → `lifecycle, compaction, meta, message, trace, step` |
-| `oc-runtime` | `turn` → `types, assistant, budget, stats, session, stream, finalize, tools, permissions, compaction, pressure, repetition, stall, verify, run, settle`; `turn/tools` → `run, outcome, spill`; `subagent` → `settings, state, tree, protocol, wait, spawn, talk, roster, write, digest`; `subagent/spawn` → `continue_child, partition, prepare`; `observer` → `advice, repair, host, tick, repair_worker, strips`; `lane` → `runner, output, shell_tool, tool`; `prompt` → `sources, transcript, model, tests`; `skill` → `activate, write, lint, util, tests`; `runtime` → `traits, actor, interrupt, state` |
-| `oc-server` | `data/model` → `availability, discovery, refresh`; `data/antigravity_acp` → `handlers, pool`; `data/session_ext` → `common, fork, revert, context, diff, view, forms, saved_permissions, export, import, stats, skill, instructions`; `data/session` → `bodies, crud, select, run, prompt/{mod,command,slash}, wait, events, flags`; `data/integration` → `bodies, command, connect, credential, errors, registry, view`; `permission` → `state, rules, tests`; `observer_host` → `model, notifier, tests`; `data/shells` → `util, selection, http, persistent, manager/{output,process}`; `data/worktree` → `git, paths, plan, http`; `data/vcs` → `git, refs, status, diff, http`; shared `data/git.rs`; `data/antigravity.rs`, `data/quotas.rs`; `router.rs` |
-| `oc-llm` | `catalog` → `types, resolved, snapshot, overlay, resolve, reference, cost, source, convert, v1, variants, util, time, tests`; `catalog/discovery` → `fetch, parsers, tests`; `catalog/refresh` → `providers, frontier, openrouter, tests, tests_feeds`; `quota` → `headers, time, types, util, probes/{mod,openrouter,deepseek,minimax,moonshot,opencode_go,siliconflow,zai}` |
-| `oc-config` | `normalize` → `ctx, keys, root, copy, permissions, policies, model, agents, commands, resources, skills, compaction, mcp, providers, experimental`; `service` → `agents, commands, ctor, misc, skills`; `jsonc.rs`, `merge.rs` |
-| `oc-store` | `schedule` → `when, ends, model, row, repo, zone, cron` |
-| `oc-plugin` | `sidecar` → `config, status, process, inner, dispatch, register, error` |
-| `oc-mcp` | `client` → `types, handler, session, request, catalog, accessors, handshake`; `tool` → `mapping, tests` |
-| `oc-lsp` | `client` → `types, spawn, accessors, handshake, request, sync, diagnostics, lifecycle, dispatch, io, json` |
-| `oc-observer` | `registry` → `strip, caps, store` |
-| `oc-cli` | `cli, serve, schedule, lane, paths, auth, net, scribe, service, run`; `bootstrap` → `catalog, tests`; `antigravity_cmd` → `acp, auth, pool, quota, format, chat`; `run` → `host, stream, permission, status` |
-| `oc-antigravity` | `accounts, auth, config, constants, error, fingerprint, gateway, oauth, oauth_server, project, quota, rotation, schema, search, service, signature_cache, storage, stream, thinking, token, version`; `acp/archive` → `tar, zip, tests`; `acp/edit_location` → `diff, tests`; `acp/install` → `channel, storage, tests`; `acp/manager` → `types, handler, auth_ops, session_ops, attachments`; `acp/normalize` → `payload, interaction, tests`; `acp/outcome` → `parse, tests`; `acp/profile` → `mcp_links, oauth, tests`; `acp/protocol` → `rpc, capabilities, session_types, updates, tests`; `acp/session` → `connection`; `models` → `builtin, discovery, overlay`; `service` → `accounts, oauth, quotas, rotation, sync, token, types`; `gateway` → `pool, single, stream, validation`; `transform` → `request, gemini, claude, cross_model, model_resolver` |
-| `oc-tools` | `code_map` → `files, graph_ops, map, native_index, outline, parsers, precision, radar, ripwire, ripwire_mcp`; `code_map/native_index` → `index, parse, ops_map, ops_symbol, ops_graph, ops_affected, ops_deep, pack, quality`; `code_map/graph_ops` → `mcp, exec_query, exec_deep, exec_batch`; `code_map/ripwire_mcp` → `pool, daemon, wire`; `symbol_edit` → `file, resolve, native, ripwire` |
+| `escape-types` | `payload` → `lifecycle, compaction, meta, message, trace, step` |
+| `escape-runtime` | `turn` → `types, assistant, budget, stats, session, stream, finalize, tools, permissions, compaction, pressure, repetition, stall, verify, run, settle`; `turn/tools` → `run, outcome, spill`; `subagent` → `settings, state, tree, protocol, wait, spawn, talk, roster, write, digest`; `subagent/spawn` → `continue_child, partition, prepare`; `observer` → `advice, repair, host, tick, repair_worker, strips`; `lane` → `runner, output, shell_tool, tool`; `prompt` → `sources, transcript, model, tests`; `skill` → `activate, write, lint, util, tests`; `runtime` → `traits, actor, interrupt, state` |
+| `escape-server` | `data/model` → `availability, discovery, refresh`; `data/antigravity_acp` → `handlers, pool`; `data/session_ext` → `common, fork, revert, context, diff, view, forms, saved_permissions, export, import, stats, skill, instructions`; `data/session` → `bodies, crud, select, run, prompt/{mod,command,slash}, wait, events, flags`; `data/integration` → `bodies, command, connect, credential, errors, registry, view`; `permission` → `state, rules, tests`; `observer_host` → `model, notifier, tests`; `data/shells` → `util, selection, http, persistent, manager/{output,process}`; `data/worktree` → `git, paths, plan, http`; `data/vcs` → `git, refs, status, diff, http`; shared `data/git.rs`; `data/antigravity.rs`, `data/quotas.rs`; `router.rs` |
+| `escape-llm` | `catalog` → `types, resolved, snapshot, overlay, resolve, reference, cost, source, convert, v1, variants, util, time, tests`; `catalog/discovery` → `fetch, parsers, tests`; `catalog/refresh` → `providers, frontier, openrouter, tests, tests_feeds`; `quota` → `headers, time, types, util, probes/{mod,openrouter,deepseek,minimax,moonshot,opencode_go,siliconflow,zai}` |
+| `escape-config` | `normalize` → `ctx, keys, root, copy, permissions, policies, model, agents, commands, resources, skills, compaction, mcp, providers, experimental`; `service` → `agents, commands, ctor, misc, skills`; `jsonc.rs`, `merge.rs` |
+| `escape-store` | `schedule` → `when, ends, model, row, repo, zone, cron` |
+| `escape-plugin` | `sidecar` → `config, status, process, inner, dispatch, register, error` |
+| `escape-mcp` | `client` → `types, handler, session, request, catalog, accessors, handshake`; `tool` → `mapping, tests` |
+| `escape-lsp` | `client` → `types, spawn, accessors, handshake, request, sync, diagnostics, lifecycle, dispatch, io, json` |
+| `escape-observer` | `registry` → `strip, caps, store` |
+| `escape-cli` | `cli, serve, schedule, lane, paths, auth, net, scribe, service, run`; `bootstrap` → `catalog, tests`; `antigravity_cmd` → `acp, auth, pool, quota, format, chat`; `run` → `host, stream, permission, status` |
+| `escape-antigravity` | `accounts, auth, config, constants, error, fingerprint, gateway, oauth, oauth_server, project, quota, rotation, schema, search, service, signature_cache, storage, stream, thinking, token, version`; `acp/archive` → `tar, zip, tests`; `acp/edit_location` → `diff, tests`; `acp/install` → `channel, storage, tests`; `acp/manager` → `types, handler, auth_ops, session_ops, attachments`; `acp/normalize` → `payload, interaction, tests`; `acp/outcome` → `parse, tests`; `acp/profile` → `mcp_links, oauth, tests`; `acp/protocol` → `rpc, capabilities, session_types, updates, tests`; `acp/session` → `connection`; `models` → `builtin, discovery, overlay`; `service` → `accounts, oauth, quotas, rotation, sync, token, types`; `gateway` → `pool, single, stream, validation`; `transform` → `request, gemini, claude, cross_model, model_resolver` |
+| `escape-tools` | `code_map` → `files, graph_ops, map, native_index, outline, parsers, precision, radar, ripwire, ripwire_mcp`; `code_map/native_index` → `index, parse, ops_map, ops_symbol, ops_graph, ops_affected, ops_deep, pack, quality`; `code_map/graph_ops` → `mcp, exec_query, exec_deep, exec_batch`; `code_map/ripwire_mcp` → `pool, daemon, wire`; `symbol_edit` → `file, resolve, native, ripwire` |
 
 Rules for future splits: move item bodies byte-identically; keep serde shapes,
 route tables, error tags and publish ordering untouched; keep `#[allow]`

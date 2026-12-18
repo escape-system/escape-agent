@@ -50,9 +50,9 @@ pub trait Plugin: Send + Sync {
   (`reason:"runtime unavailable"`); the server keeps running.
 - RAM budget: 90 MB RSS, 5 s startup timeout, restart on crash with backoff
   (1 s, 5 s, 30 s; max 3 per hour). After that, all JS plugins are `failed`
-  until manual reload. `oc-plugin` enforces the startup/request deadlines,
+  until manual reload. `escape-plugin` enforces the startup/request deadlines,
   detects the crash and kills the direct child; RSS accounting and the restart
-  supervisor live in `oc-server`.
+  supervisor live in `escape-server`.
 - Shutdown: `plugin.shutdown` RPC, 2 s grace, then kill the direct child process
   (`kill_on_drop` on the sidecar). Grandchildren are not tracked and may outlive
   it; killing the whole process tree is not implemented.

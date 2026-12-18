@@ -6,15 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Model catalog and provider streaming client for opencode-rust"
+description = "Model catalog and provider streaming client for escape-agent"
 
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
-governor.workspace = true
 percent-encoding.workspace = true
-rand.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 serde.workspace = true

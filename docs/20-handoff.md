@@ -1,13 +1,13 @@
 # 20 — Engineering & Integration Guide
 
-This guide documents the runtime architecture, verified component state, and developer workflows for the Escape Agent (`opencode-rust`) workspace.
+This guide documents the runtime architecture, verified component state, and developer workflows for the Escape Agent (`escape-agent`) workspace.
 
 Wire compatibility is defined by `../opencode/packages/protocol/openapi.json` and `../opencode/packages/client/src/promise/generated/types.ts`. The landed server is described in `docs/02-protocol.md`.
 
 ## Verified State
 
 - Workspace gate: `cargo fmt --all --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace` reports **803 tests / 80 suites / 0 ignored / 0 failed**.
-- The binary passes comprehensive smoke tests (UI, SSE, session CRUD, provider-less truthful failure, shell process/capture) plus `oc-cli`'s binary-level E2E suite **5/5** (text turn, read-tool turn, restart durability, static UI, permission prompt).
+- The binary passes comprehensive smoke tests (UI, SSE, session CRUD, provider-less truthful failure, shell process/capture) plus `escape-cli`'s binary-level E2E suite **5/5** (text turn, read-tool turn, restart durability, static UI, permission prompt).
 - The codebase is modularized without changing public paths or wire envelopes (layout map in `docs/17-interfaces.md`). Compaction `keepID` is stored as top-level message data.
 - Live smoke previously passed **29/29** (auth P0, SSE filter, forms, shell,
   schedule, UI, restart durability). The post-snapshot quick smoke also passed
@@ -44,18 +44,18 @@ Wire compatibility is defined by `../opencode/packages/protocol/openapi.json` an
 
 | Layer | State |
 |---|---|
-| `oc-types` | full wire model + typed event payloads |
-| `oc-store` | SQLite WAL, sessions/messages/inbox/events, 3-scope context boxes (`tree`/`session`/`project`), projects (registered from `LocationRef`), goals/observations/repairs, subagent tree, forms, schedules, snapshots, instruction entries, saved permissions, lane tickets, credentials, worktrees |
-| `oc-config` | discovery/JSONC/V1 aliases, agents, permissions, skills, commands, AGENTS.md |
-| `oc-llm` | embedded models.dev snapshot, catalog/resolve, OpenAI/Anthropic/Gemini streaming, retries |
-| `oc-runtime` | session actors, turn loop, tools + permissions, compaction, cancellation/recovery, context boxes (including initial-epoch project-box index & intra-turn instruction refresh), observer strips, subagents, digest (`ScribeModel`), goal/skill/lane tools, lane runner, stored-credential key injection |
-| `oc-tools` | read/write/edit/patch/glob/grep/shell/todowrite/webfetch + registry merge |
-| `oc-mcp` / `oc-lsp` | stdio+HTTP MCP with cached tool provider; LSP supervisor with `lsp`/`lsp_diagnostics` tools |
-| `oc-plugin` | native registry + JSON-RPC stdio sidecar |
-| `oc-observer` | strict observer + goal machine + repairs + persisted goal transitions |
-| `oc-subagents` / `oc-lanes` / `oc-pty` | tree policy, lane scheduler, ConPTY |
-| `oc-server` | HTTP/SSE/WS, auth, static, routes above (including `/api/experimental/boxes`); available-provider filtering, integration catalog, fs/list picker navigation |
-| `oc-cli` | `serve` with store/config/catalog, runtime, LLM scribe (`ScribeModel` via `digest_model` for subagent `digest`), observer, MCP/LSP, PTY, plugins, lanes, schedule runner |
+| `escape-types` | full wire model + typed event payloads |
+| `escape-store` | SQLite WAL, sessions/messages/inbox/events, 3-scope context boxes (`tree`/`session`/`project`), projects (registered from `LocationRef`), goals/observations/repairs, subagent tree, forms, schedules, snapshots, instruction entries, saved permissions, lane tickets, credentials, worktrees |
+| `escape-config` | discovery/JSONC/V1 aliases, agents, permissions, skills, commands, AGENTS.md |
+| `escape-llm` | embedded models.dev snapshot, catalog/resolve, OpenAI/Anthropic/Gemini streaming, retries |
+| `escape-runtime` | session actors, turn loop, tools + permissions, compaction, cancellation/recovery, context boxes (including initial-epoch project-box index & intra-turn instruction refresh), observer strips, subagents, digest (`ScribeModel`), goal/skill/lane tools, lane runner, stored-credential key injection |
+| `escape-tools` | read/write/edit/patch/glob/grep/shell/todowrite/webfetch + registry merge |
+| `escape-mcp` / `escape-lsp` | stdio+HTTP MCP with cached tool provider; LSP supervisor with `lsp`/`lsp_diagnostics` tools |
+| `escape-plugin` | native registry + JSON-RPC stdio sidecar |
+| `escape-observer` | strict observer + goal machine + repairs + persisted goal transitions |
+| `escape-subagents` / `oc-lanes` / `escape-pty` | tree policy, lane scheduler, ConPTY |
+| `escape-server` | HTTP/SSE/WS, auth, static, routes above (including `/api/experimental/boxes`); available-provider filtering, integration catalog, fs/list picker navigation |
+| `escape-cli` | `serve` with store/config/catalog, runtime, LLM scribe (`ScribeModel` via `digest_model` for subagent `digest`), observer, MCP/LSP, PTY, plugins, lanes, schedule runner |
 | UI | vendored upstream app source (`ui/vendor/opencode`, MIT, already contains `ui/patches/0001`–`0004`); `ui/build.sh`/`build.ps1` install frozen, build `@opencode/app`, replace `web/dist`, and run `ui/verify-dist.mjs` |
 
 Sessions, messages, parts, inbox, events, projects, context boxes, goals, schedules,
@@ -83,7 +83,7 @@ else `%TEMP%/opencode/opencode.db` (Windows without `HOME`). WAL sidecars are
 ## Known pitfalls
 
 - **Model ids may contain `/`** (e.g.
-  `river/deepseek-ai/DeepSeek-V4.1-Flash-1017`). `oc-config` and `oc-subagents`
+  `river/deepseek-ai/DeepSeek-V4.1-Flash-1017`). `escape-config` and `escape-subagents`
   split on the first `/`; do not reintroduce a "no slash in model id" check.
 - **Tool trait names are `&str`, not `&'static str`.** MCP tools back their
   names with `String`; changing the signature back breaks dynamic tools.
@@ -160,7 +160,7 @@ else `%TEMP%/opencode/opencode.db` (Windows without `HOME`). WAL sidecars are
 ## Exact commands
 
 ```sh
-cd opencode-rust
+cd escape-agent
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

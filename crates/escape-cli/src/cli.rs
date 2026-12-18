@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn auth_subcommands_parse_antigravity_flags() {
         let login = Cli::try_parse_from([
-            "opencode",
+            "escape-agent",
             "auth",
             "login",
             "--no-browser",
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn mcp_subcommand_parses_read_only_and_sandbox_flags() {
         let parsed = Cli::try_parse_from([
-            "opencode",
+            "escape-agent",
             "mcp",
             "-C",
             "/tmp/ws",
@@ -453,7 +453,7 @@ mod tests {
     #[test]
     fn mcp_subcommand_parses_bridge_and_orchestrator_flags() {
         let parsed = Cli::try_parse_from([
-            "opencode",
+            "escape-agent",
             "mcp",
             "-C",
             "/tmp/ws",

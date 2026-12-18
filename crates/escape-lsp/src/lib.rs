@@ -1,4 +1,4 @@
-//! Language Server Protocol client for opencode-rust.
+//! Language Server Protocol client for escape-agent.
 //!
 //! The crate implements the runtime that upstream v2 only had as UI: a
 //! JSON-RPC/stdio client, a bounded supervisor keyed by `(server, root)`,

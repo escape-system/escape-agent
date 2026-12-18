@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use base64::Engine;
-use rand::Rng;
+use escape_types::random;
 
 pub(crate) fn default_db_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("ESCAPE_DATA_DIR") {
@@ -53,6 +53,6 @@ pub(crate) fn discover_web_dist() -> Option<PathBuf> {
 
 pub(crate) fn random_password() -> String {
     let mut bytes = [0_u8; 32];
-    rand::rng().fill(&mut bytes);
+    random::fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }

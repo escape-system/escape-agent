@@ -1,4 +1,4 @@
-//! `opencode auth login`: the Google Antigravity OAuth handshake (loopback
+//! `escape-agent auth login`: the Google Antigravity OAuth handshake (loopback
 //! listener or pasted callback), and plain API-key credentials.
 
 use std::io::{IsTerminal, Write};

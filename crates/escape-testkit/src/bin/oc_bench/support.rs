@@ -20,7 +20,7 @@ pub(super) fn build_client() -> anyhow::Result<Client> {
 }
 
 fn authorization() -> String {
-    format!("Basic {}", BASE64.encode(format!("opencode:{PASSWORD}")))
+    format!("Basic {}", BASE64.encode(format!("escape:{PASSWORD}")))
 }
 
 pub(super) async fn wait_info(client: &Client, url: &str, timeout: Duration) -> anyhow::Result<()> {
@@ -66,7 +66,7 @@ pub(super) fn resolve_binary(explicit: Option<&Path>) -> anyhow::Result<PathBuf>
         }
         bail!("--binary {} is not a file", explicit.display());
     }
-    let name = format!("opencode{}", std::env::consts::EXE_SUFFIX);
+    let name = format!("escape-agent{}", std::env::consts::EXE_SUFFIX);
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(env) = std::env::var_os("ESCAPE_BENCH_BIN") {
         candidates.push(PathBuf::from(env));

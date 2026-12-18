@@ -12,8 +12,8 @@ use super::super::outcome::TurnOutcomeClassification;
 use super::super::profile::{AntigravityAuthMethod, LoginRedirectKind};
 use super::super::usage::AntigravityUsageReport;
 
-/// Bridge endpoint metadata connecting spawned `opencode mcp` stdio processes
-/// back to the running `opencode` server's runtime orchestration tools.
+/// Bridge endpoint metadata connecting spawned `escape-agent mcp` stdio processes
+/// back to the running `escape-agent` server's runtime orchestration tools.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct AcpMcpBridgeTarget {
     /// Private (`0o600`) bridge descriptor file containing `{ "url", "token" }`.
@@ -65,7 +65,7 @@ pub struct AntigravityAcpConfig {
     pub min_free_bytes: u64,
     /// Skip official Google storage URL domain restriction (offline tests only).
     pub skip_official_url_check: bool,
-    /// Path to `escape-agent` / `opencode` binary for `opencode mcp` stdio bridging.
+    /// Path to `escape-agent` / `escape-agent` binary for `escape-agent mcp` stdio bridging.
     pub mcp_bridge_exe: Option<PathBuf>,
     /// Serialize `session/prompt` turns across sessions (`true` protects consumer rate limits).
     pub serialize_prompts: bool,

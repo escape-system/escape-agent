@@ -1,6 +1,6 @@
 //! Native Antigravity Google OAuth, Cloud Code Assist unified gateway, multi-account
 //! pool rotation, model catalog discovery, request/response transforms, and `google_search`
-//! grounding tool for `opencode-rust`.
+//! grounding tool for `escape-agent`.
 
 pub mod accounts;
 pub mod acp;

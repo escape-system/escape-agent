@@ -97,7 +97,7 @@ impl Default for ClientInfo {
 impl ClientInfo {
     /// Default client identity.
     #[must_use]
-    pub fn opencode() -> Self {
+    pub fn escape_agent() -> Self {
         Self::default()
     }
 }

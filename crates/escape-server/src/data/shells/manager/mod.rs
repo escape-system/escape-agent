@@ -259,7 +259,7 @@ impl ShellManager {
             .stderr(std::process::Stdio::from(stderr))
             .env("TERM", "xterm-256color")
             .env("ESCAPE_TERMINAL", "1")
-            .env("OPENCODE", "1")
+            .env("ESCAPE_AGENT", "1")
             .env("AGENT", "1")
             .kill_on_drop(true);
         for (key, value) in &req.env {

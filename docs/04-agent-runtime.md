@@ -32,7 +32,7 @@ prompt → inbox row (durable) → wake actor → execution.started
   prompt).
 - `POST /background` detaches every backgroundable foreground wait of the
   session from the request through the shipped Wait Manager
-  (`crates/oc-runtime/src/runtime/waits.rs`); the actor and detached job/child
+  (`crates/escape-runtime/src/runtime/waits.rs`); the actor and detached job/child
   keep running. Foreground shell jobs and subagent waits register `wait_...`
   entries and `POST /api/session/{sid}/background` keeps its 204/404/503
   idempotent contract. A detached shell wait returns immediately with
@@ -175,7 +175,7 @@ goal block (ours) → per-session entries
 - Transport failure with `retry-full` and no output → one fresh-transport retry.
 - Provider retries: exponential 2 s → 10 s, 10 attempts, jitter, honor
   `retry-after` as a **floor**, capped at 60 s (`RetryPolicy::max_retry_after`,
-  was 15 min; see [17](17-interfaces.md#oc-llm)); transport timeout capped at
+  was 15 min; see [17](17-interfaces.md#escape-llm)); transport timeout capped at
   3 retries.
 - Timeouts: header 300 s, chunk 900 s (configurable per provider).
 
@@ -186,7 +186,7 @@ Agent (`verify_on_stop`, `tool_guardrails`, `repetition_guard`,
 `terminal_tool_guards`). They are implemented in our crate; the paths below are
 ours, not upstream's.
 
-**Verify on stop** — `crates/oc-runtime/src/turn/verify/` (`mod.rs`,
+**Verify on stop** — `crates/escape-runtime/src/turn/verify/` (`mod.rs`,
 `derive.rs`, `repo.rs`, `shell_parse.rs`, `shell_verify.rs`, `shell_scripts.rs`,
 `shell_override.rs`, `nudge.rs`), driven from `turn/mod.rs`
 (`verify_on_stop_enabled`, `build_repo_verification_nudge`). P0 shipped: the
@@ -214,7 +214,7 @@ which wins over config. Nothing new is published to the client — the nudge is 
 synthetic message in the transcript. Verification matches real test/check
 command segments (`echo cargo test` or `grep cargo test` do not count).
 
-**Stall guard** — `crates/oc-runtime/src/turn/stall.rs` (`StallGuard`), recorded
+**Stall guard** — `crates/escape-runtime/src/turn/stall.rs` (`StallGuard`), recorded
 per tool call in `turn/mod.rs`. Trigger: the same tool name with byte-identical
 canonical-JSON input **3 times consecutively**, or a cycle of period 2–4
 repeated 3 times (A,B,A,B,A,B). History is capped at 32 calls and poller tools
@@ -223,7 +223,7 @@ repeated 3 times (A,B,A,B,A,B). History is capped at 32 calls and poller tools
 strategy; execution is not blocked and no failure is published. Always on; it
 has no config or env switch.
 
-**Repetition guard** — `crates/oc-runtime/src/turn/repetition.rs`
+**Repetition guard** — `crates/escape-runtime/src/turn/repetition.rs`
 (`is_repetition_dominated`), consulted in `turn/mod.rs` before a
 `finish == "length"` continuation. Trigger: ≥ 400 chars and either one ≥ 10-char
 line repeated ≥ 4 times covering ≥ 50 % of the text, or a 60-char window
@@ -234,8 +234,8 @@ text it already has, instead of spending another step re-requesting a
 continuation. Always on; no config.
 
 **Shell hardline + foreground interceptor** —
-`crates/oc-tools/src/shell_guard.rs` (`check_shell_command`), called by
-`ShellTool::execute` before spawning anything (`crates/oc-tools/src/shell.rs`).
+`crates/escape-tools/src/shell_guard.rs` (`check_shell_command`), called by
+`ShellTool::execute` before spawning anything (`crates/escape-tools/src/shell.rs`).
 Two layers:
 
 1. *Hardline blocklist* (irreversible): fork bombs; `shutdown -h/-r/now`,
@@ -302,7 +302,7 @@ On boot, for every session with an execution claim:
 All of this is one transaction per session, then one event per change. Shipped
 P1 adds mission/checkpoint rehydration, verification reconciliation/watcher
 reattach, pending-retry restore and idempotent continuation scheduling
-(`oc-runtime/src/recover/**`; see Mission Runtime below).
+(`escape-runtime/src/recover/**`; see Mission Runtime below).
 
 ## Mission Runtime (P0 + P1 + P2 shipped)
 
@@ -316,7 +316,7 @@ shipped API names in
 
 ### Wait Manager and real background (P0 — shipped)
 
-- Per-session `WaitManager` (`crates/oc-runtime/src/runtime/waits.rs`;
+- Per-session `WaitManager` (`crates/escape-runtime/src/runtime/waits.rs`;
   `wait_` ids, `WaitHandle`, `Runtime::waits_snapshot`, `request_background`
   shim) replaces `ActorHandle.background: AtomicBool` (removed); a wait is
   `foreground`, `detached` or terminal (`completed|failed|cancelled|timeout`),
@@ -333,7 +333,7 @@ shipped API names in
   spawn/continue/partition registers `detached` with `canBackground:false`.
 - Register/detach/settle publish ephemeral `session.wait.updated`
   `{sessionID, wait: WaitInfo}`; `GET /api/session/{sid}/waits`
-  (`crates/oc-server/src/data/session/waits.rs`) returns active waits and
+  (`crates/escape-server/src/data/session/waits.rs`) returns active waits and
   `POST /background` stays 204/404/503 idempotent. UI and the waits route read
   server wait truth; blocking is derived from `foreground` waits, not
   transcript scanning. See [13](13-ui.md) and [34](34-mission-runtime.md) §4.2.
@@ -409,8 +409,8 @@ shipped API names in
   session override can allow. MCP and ACP hooks have structured parity;
   `AcpSessionPolicy.restrict_direct_tools` is now `false` (blanket block removed;
   local CLI MCP mutation tools rely on the ACP permission hook — residual risk).
-- P1 broker/PDP shipped (`crates/oc-runtime/src/capability/**`,
-  `oc-tools/src/capability*`): `Runtime::effective_capability_profile` computes
+- P1 broker/PDP shipped (`crates/escape-runtime/src/capability/**`,
+  `escape-tools/src/capability*`): `Runtime::effective_capability_profile` computes
   base mission profile ∩ ancestor `mission.capability.delegated` layers
   (primary core actions `fs.read`/`fs.search`/`git.read`/`verify`/`delegate`
   exempt); one PDP (`PolicyContext`, `PdpDecision`, `evaluate_pdp`) authorizes
@@ -429,11 +429,11 @@ shipped API names in
 
 ### Mission ledger, checkpoints and recovery (P1 — shipped)
 
-- Migration `0020_mission_ledger` (`crates/oc-store/src/schema/extensions.rs`)
+- Migration `0020_mission_ledger` (`crates/escape-store/src/schema/extensions.rs`)
   creates `mission`, `mission_event` (dense per-mission `seq`),
   `mission_plan_node`, `policy_denied`, `mission_delivery` and reuses the P0
   `0019` checkpoint/mutation/verification tables. Store service
-  `crates/oc-store/src/mission/**` (`MissionRow`/`NewMission`/`MissionUpdate`,
+  `crates/escape-store/src/mission/**` (`MissionRow`/`NewMission`/`MissionUpdate`,
   `MissionEventRow`, `PlanNodeRow`, `PolicyDeniedRow`, `MissionDeliveryRow`;
   `create_mission`, `get_mission`, `active_mission`, `latest_mission`,
   `update_mission`, `append_mission_event`, `mission_events`, `upsert_plan_node`,
@@ -445,7 +445,7 @@ shipped API names in
   `policy.denied` audit row; mission id mirroring for
   `verification.*`/`mutation.recorded`/`checkpoint.created`).
 - Runtime service
-  `crates/oc-runtime/src/mission/{mod,lifecycle,events,plan,waits,checkpoint_state,mutation}.rs`
+  `crates/escape-runtime/src/mission/{mod,lifecycle,events,plan,waits,checkpoint_state,mutation}.rs`
   exports `default_capability_profile`, `default_budget`, `MissionRepoState`
   and `Runtime` lifecycle/plan/update helpers (`active_mission`,
   `mission_for_session`, `ensure_active_mission`, `set_mission_status`,
@@ -465,7 +465,7 @@ shipped API names in
   state (goal, constraints, plan/current node, capability profile, budget,
   repos/unverified, activeWaits, children/jobs/watermarks, step). Routes
   `GET /api/session/{sid}/mission` and `POST .../mission/checkpoint` live in
-  `oc-server/src/data/session/mission.rs` (`404 SessionNotFoundError` /
+  `escape-server/src/data/session/mission.rs` (`404 SessionNotFoundError` /
   `404 MissionNotFoundError`, `503 ServiceUnavailableError`; optional fields
   omitted).
 - Boot recovery (`recover/boot.rs`, `recover/mission.rs`, `recover/verify.rs`):
@@ -528,7 +528,7 @@ shipped API names in
   log warn and fall back to empty/default budgets). Manifest live/protected/DB
   sidecar paths feed the single PDP (`live_path_protected`, alternative job
   deploy); deploy gate requires `deploy` grant + configured service; budgets
-  drive `oc-jobs` preflight (`ResourceProbe`, `JobError::BudgetExceeded`,
+  drive `escape-jobs` preflight (`ResourceProbe`, `JobError::BudgetExceeded`,
   disk/RAM floors + heavy/cargo caps, `targetDir`).
 - **Safe deploy lifecycle** (`docs/34` §6.2, `docs/33` §5.1):
   `JobKind::Deploy` (`"deploy"`) + `DeployRunner` seam executes
@@ -566,8 +566,8 @@ shipped API names in
   bare report JSON (camelCase, optional fields omitted). UI dialog is shipped
   (`docs/13`); this is diagnostic/read-only and never a gate.
 - **Fault-injection and replay** (`docs/34` §6.4): offline
-  `oc-server/tests/fault_injection` suite (17 tests covering scenarios 1–8)
-  and constructed/anonymized `oc-testkit/fixtures/mission-runtime/incident.jsonl`
+  `escape-server/tests/fault_injection` suite (17 tests covering scenarios 1–8)
+  and constructed/anonymized `escape-testkit/fixtures/mission-runtime/incident.jsonl`
   replay asserting 0 capability loss, 0 effective no-op detach after dedupe,
   and progressing tools not observer-cancelled.
 
@@ -590,7 +590,7 @@ shipped API names in
 
 ## Harness Mechanics & Consequences (system prompt guidance)
 
-`append_capability_routing` in `crates/oc-runtime/src/prompt/mod.rs` injects a tool-filtered concise guide inside `system_prefix` so built-in agents (including `engineer`, `architect`, `general`, `ui`, which override `default_system_prompt` via `system`) accurately know harness mechanics and side effects:
+`append_capability_routing` in `crates/escape-runtime/src/prompt/mod.rs` injects a tool-filtered concise guide inside `system_prefix` so built-in agents (including `engineer`, `architect`, `general`, `ui`, which override `default_system_prompt` via `system`) accurately know harness mechanics and side effects:
 - `shell`: commands inherit the server cgroup unless detached; never run `systemctl stop/restart/reload` on the host service directly in `shell` (use `systemd-run --on-active=1 ...` or external handoff).
 - `subagent`: spawns execute in the background by default; main agents can supply `key` (`credentialID` or `"env"`) to pin a specific provider credential (subagents inherit parent `credentialID` when `ModelSource::Parent` applies); avoid passing unconfigured model names.
 - `roster`: waits for *active* children (`status == "busy"`) and wakes on transition to any terminal status (`completed`, `failed`, `interrupted`, `archived`, `suspended`, `idle`) or *newly arrived* unread inbox messages, without polling every 200ms in a tight loop on stale queued items.

@@ -1,4 +1,4 @@
-//! `opencode serve`: bind the listener, wire services and shut down gracefully.
+//! `escape-agent serve`: bind the listener, wire services and shut down gracefully.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -229,11 +229,11 @@ fn finish_or_exec_restart(restart_now: bool) -> anyhow::Result<()> {
                 use std::os::unix::process::CommandExt;
                 let exe =
                     std::env::current_exe().context("resolve current binary for self-restart")?;
-                tracing::info!(exe = %exe.display(), "self-restart re-executing opencode serve");
+                tracing::info!(exe = %exe.display(), "self-restart re-executing escape-agent serve");
                 let err = std::process::Command::new(exe)
                     .args(std::env::args_os().skip(1))
                     .exec();
-                return Err(anyhow::Error::new(err).context("re-exec opencode serve"));
+                return Err(anyhow::Error::new(err).context("re-exec escape-agent serve"));
             }
         }
     }

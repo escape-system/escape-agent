@@ -5,14 +5,14 @@ scenario test through HTTP; no phase ships stubs or fake successes.
 
 ## Phase 0 — Docs and scaffold (current)
 
-- This docs set; `oc-types` skeleton with ID/event/error types; workspace with
+- This docs set; `escape-types` skeleton with ID/event/error types; workspace with
   all crates building; CI (`fmt`, `clippy -D warnings`, `test`); `oc-bench`
   skeleton; pinned UI build script; golden fixture harness.
 - Exit: `cargo run -p oc-cli -- --version` works; CI green; docs reviewed.
 
 ## Phase 1 — Server foundation
 
-Scope: `oc-types`, `oc-store`, `oc-config`, `oc-server`, `oc-cli`.
+Scope: `escape-types`, `escape-store`, `escape-config`, `escape-server`, `escape-cli`.
 
 - SQLite schema + migrations + single-writer actor; session/message/part/inbox
   repositories; seq allocation; crash recovery.
@@ -31,7 +31,7 @@ sessions; `oc-bench startup` and idle RSS gates pass.
 
 ## Phase 2 — Model and agent runtime
 
-Scope: `oc-llm`, `oc-runtime`, `oc-tools` (core tools).
+Scope: `escape-llm`, `escape-runtime`, `escape-tools` (core tools).
 
 - Provider registry from models.dev snapshot + config overlay; OpenAI chat,
   Anthropic messages, Gemini; streaming SSE parser; tool schema conversion;
@@ -53,7 +53,7 @@ trip works; provider switch mid-session preserves context.
 
 ## Phase 3 — Extensions
 
-Scope: `oc-mcp`, `oc-lsp`, `oc-plugin`, skills/commands, VCS/worktree/shell/PTY.
+Scope: `escape-mcp`, `escape-lsp`, `escape-plugin`, skills/commands, VCS/worktree/shell/PTY.
 
 - MCP: stdio, streamable HTTP, legacy SSE, WS attach, OAuth, tool namespacing,
   status events, lazy connect.
@@ -72,7 +72,7 @@ diagnostics appear after an edit and are evicted after idle; a JS plugin's
 
 ## Phase 4 — Agentic differentiators
 
-Scope: `oc-observer`, `oc-memory`, `oc-tools` (agent tools), UI patches.
+Scope: `escape-observer`, `oc-memory`, `escape-tools` (agent tools), UI patches.
 
 - Expectation injection + registry + observer actor; terse strips; nudge,
   inspect, repair; budgets; repair notifications; goal table/judge/tools.
@@ -112,15 +112,15 @@ Fan-out only after interfaces are frozen by the integration owner.
 | Wave | Workstreams | Owns |
 |---|---|---|
 | 1 | A: store/migrations; B: protocol types + fixtures; C: config/permissions/auth; D: server skeleton/SSE/static; E: CLI/service lifecycle | crates disjoint |
-| 2 | F: providers; G: turn loop/inbox; H: prompt/compaction; I: core tools; J: filesystem/search/VCS | `oc-llm`, `oc-runtime`, `oc-tools` split by module |
+| 2 | F: providers; G: turn loop/inbox; H: prompt/compaction; I: core tools; J: filesystem/search/VCS | `escape-llm`, `escape-runtime`, `escape-tools` split by module |
 | 3 | K: MCP; L: LSP; M: plugins/sidecar; N: skills/commands; O: PTY/shell/worktree | one crate/domain each |
-| 4 | P: subagents/siblings; Q: lanes; R: memory; S: goals/observer; T: UI | observer and subagents share `oc-types` contracts; UI after endpoints |
+| 4 | P: subagents/siblings; Q: lanes; R: memory; S: goals/observer; T: UI | observer and subagents share `escape-types` contracts; UI after endpoints |
 | 5 | U: experimental routes; V: import/OpenAPI; W: perf/fuzz/security | cross-cutting, sequential reviews |
 
 Rules:
 
-- Every workstream has a named contract (types/routes) in `oc-types` or
-  `oc-testkit` before it starts; changes require the integration owner.
+- Every workstream has a named contract (types/routes) in `escape-types` or
+  `escape-testkit` before it starts; changes require the integration owner.
 - Agents never edit the same file; shared edits are coordinated via the owner.
 - No agent runs build/lint/test mid-flight; the integration owner runs the full
   gate once per wave.

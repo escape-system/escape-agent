@@ -1,4 +1,4 @@
-//! End-to-end tests through the real `opencode` binary.
+//! End-to-end tests through the real `escape-agent` binary.
 //!
 //! Every test owns an isolated temp tree and a loopback fake provider. The
 //! tests run serially because each one binds ports and spawns a process.
@@ -433,11 +433,11 @@ async fn run_cli_auto_approves_by_default_and_rejects_non_tty_with_ask_permissio
         // binary start can exceed a tight wall-clock bound. Keep it generous.
         let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
             .await
-            .expect("opencode run finished within 120s")
+            .expect("escape-agent run finished within 120s")
             .unwrap();
         assert!(
             out.status.success(),
-            "opencode run failed: {}",
+            "escape-agent run failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

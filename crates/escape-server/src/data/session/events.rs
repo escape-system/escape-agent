@@ -105,17 +105,15 @@ pub(super) fn created_event_data(session: &Value, version: &str) -> Value {
 
 /// Upstream-style random adjective-noun slug.
 fn slug() -> String {
-    use rand::Rng as _;
     const ADJECTIVES: [&str; 8] = [
         "brave", "calm", "clever", "cosmic", "gentle", "neon", "quiet", "swift",
     ];
     const NOUNS: [&str; 8] = [
         "cabin", "comet", "falcon", "harbor", "meadow", "nebula", "river", "tiger",
     ];
-    let mut rng = rand::rng();
     format!(
         "{}-{}",
-        ADJECTIVES[rng.random_range(0..ADJECTIVES.len())],
-        NOUNS[rng.random_range(0..NOUNS.len())]
+        ADJECTIVES[escape_types::random::random_index(ADJECTIVES.len())],
+        NOUNS[escape_types::random::random_index(NOUNS.len())]
     )
 }

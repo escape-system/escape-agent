@@ -43,7 +43,7 @@ Rules:
   globs, greps, `skill*`, `box_*` and `lsp*` stay at 10 s, writes/edits at
   20 s, `skill_write`/goal tools at 30 s. This is the effective contract, not
   the historical table: `Expectation::derived` in
-  `crates/oc-runtime/src/expectation.rs` still groups `roster`, `code_map` and
+  `crates/escape-runtime/src/expectation.rs` still groups `roster`, `code_map` and
   the web tools with the 10 s read class, which is the violation above. Until
   those rows are re-derived, the invariant is the rule and the table below is
   what it must produce; the `derived_table_matches_the_documented_classes` unit
@@ -69,7 +69,7 @@ patched mechanically. Stripping happens in one dispatcher.
 
 ## 2. Observation registry
 
-`oc-observer` keeps a registry per root session (in memory, mirrored to
+`escape-observer` keeps a registry per root session (in memory, mirrored to
 `observation` rows):
 
 ```rust
@@ -182,7 +182,7 @@ The LLM observer sees flight strips only: `ObserverInput` carries no usage and
 no `context_window` (its `root` header is agent/model/step/state), so it cannot
 judge context pressure. The adviser is therefore **not** the LLM observer: it
 is a host-side pass, `Runtime::advise_context_pressure` in
-`crates/oc-runtime/src/observer/advice.rs`, driven by the observer ticker over
+`crates/escape-runtime/src/observer/advice.rs`, driven by the observer ticker over
 the currently active sessions, and it never calls a model.
 
 Rules (fixed constants `ADVICE_THRESHOLD_PERCENT = 70`,
@@ -300,9 +300,9 @@ Tools:
 
 Statuses: `active | paused | blocked | done | failed | cancelled`.
 
-### Goal ↔ `oc-jobs` linkage, Reopen & `waiting_user` vs Early Stop
+### Goal ↔ `escape-jobs` linkage, Reopen & `waiting_user` vs Early Stop
 
-- **Job-backed verification gate**: Code mutations across any session in the tree (`root`, workers, coordinators) advance a per-root `mutation_seq`, and passing verification `shell`/`job` runs (`exit == 0` on `cargo test/check/clippy`, `vitest`, `pytest`, etc.) advance `verified_seq`. Both `verify_on_stop` (turn settle) and `goal_complete` / `check_goal` consult this tree state plus linked `oc-jobs` records on `GoalSnapshot`; `goal_done` is blocked when unverified code changes or failed verification jobs remain.
+- **Job-backed verification gate**: Code mutations across any session in the tree (`root`, workers, coordinators) advance a per-root `mutation_seq`, and passing verification `shell`/`job` runs (`exit == 0` on `cargo test/check/clippy`, `vitest`, `pytest`, etc.) advance `verified_seq`. Both `verify_on_stop` (turn settle) and `goal_complete` / `check_goal` consult this tree state plus linked `escape-jobs` records on `GoalSnapshot`; `goal_done` is blocked when unverified code changes or failed verification jobs remain.
 - **Auto-reopen on follow-up prompt**: External `PATCH /api/experimental/goal/:id` keeps returning `409` on terminal goals (`done`/`failed`/`cancelled`), while a user follow-up prompt (`POST /api/session/:sid/prompt`) clears `user_stopped` and re-opens `blocked`/`paused` goals directly to `active` (`stalls = 0`). If the latest goal is `done`/`failed`/`cancelled` and the follow-up resumes work (explicit continuation phrase or subsequent `subagent`/`job`/code mutation without a fresh `goal_set`), the runtime opens a linked new `active` goal epoch automatically.
 - **`waiting_user` vs premature pause**: Explicit `question` tool calls, `PermissionAsk`, or `goal_update(blocked_reason=...)` mark `blocked` / `waiting_user` so the observer waits calmly for human input instead of nagging; when a session settles cleanly under an `active` goal with no running children/jobs and not `waiting_user` (nor `idle_reason == "user"`), the runtime immediately calls `request_goal_check(&root)` to evaluate completion or nudge recovery without waiting a full polling cycle.
 

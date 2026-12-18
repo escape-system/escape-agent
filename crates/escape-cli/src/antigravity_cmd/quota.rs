@@ -1,5 +1,5 @@
 //! Quota rendering: live refresh reports, cached per-group snapshots and
-//! `opencode auth quota`.
+//! `escape-agent auth quota`.
 
 use std::fmt::Write as _;
 

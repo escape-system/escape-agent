@@ -86,7 +86,7 @@ green gate and is not reported as one.
 
 ## Benchmark harness
 
-- `oc-bench` is a separate binary in `oc-testkit`, not shipped.
+- `oc-bench` is a separate binary in `escape-testkit`, not shipped.
 - Fake provider: local HTTP server that streams deterministic chunks with
   configurable delays; no API keys in CI.
 - `startup`: spawn with a temp data dir, poll `/api/info` every 1 ms, record

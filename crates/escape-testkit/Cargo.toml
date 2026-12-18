@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Offline test fixtures for opencode: a scripted OpenAI/Anthropic/Gemini SSE provider, a temp-tree `opencode serve` harness, HTTP/SSE helpers and the `oc-bench` performance gate"
+description = "Offline test fixtures for escape-agent: a scripted OpenAI/Anthropic/Gemini SSE provider, a temp-tree `escape-agent serve` harness, HTTP/SSE helpers and the `oc-bench` performance gate"
 
 [dependencies]
 anyhow.workspace = true

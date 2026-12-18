@@ -9,7 +9,7 @@ use escape_antigravity::AccountStatusSummary;
 /// Format all accounts cleanly for CLI stdout/stderr display.
 pub(crate) fn format_accounts_text(accounts: &[AccountStatusSummary]) -> String {
     if accounts.is_empty() {
-        return "  No Google Antigravity accounts configured. Run `opencode auth login`.\n"
+        return "  No Google Antigravity accounts configured. Run `escape-agent auth login`.\n"
             .to_owned();
     }
     let now = current_epoch_ms();

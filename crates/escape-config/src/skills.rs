@@ -72,7 +72,7 @@ pub(crate) fn discover(
 /// must not inherit the server directory's project skills. Global
 /// configuration roots, `skills[]` entries and the per-user compatibility
 /// directories stay visible because they are not project-scoped; project
-/// `.opencode` roots and `.claude`/`.agents` ancestors are resolved from
+/// `.escape-agent` roots and `.claude`/`.agents` ancestors are resolved from
 /// `location` so only the session's own tree contributes them.
 pub(crate) fn discover_for(
     config_roots: &[PathBuf],

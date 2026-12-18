@@ -208,7 +208,7 @@ async fn handle_callback(
             StatusCode::BAD_REQUEST,
             Html(render_html(
                 "OAuth State Mismatch",
-                "State verification failed. Please restart authentication in OpenCode.",
+                "State verification failed. Please restart authentication in Escape Agent.",
             )),
         );
     }
@@ -224,7 +224,7 @@ async fn handle_callback(
         StatusCode::OK,
         Html(render_html(
             "Antigravity Authentication Complete",
-            "You are signed in! You can close this window and return to OpenCode.",
+            "You are signed in! You can close this window and return to Escape Agent.",
         )),
     )
 }

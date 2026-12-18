@@ -7,7 +7,7 @@ use escape_server::AppState;
 use crate::paths::default_db_path;
 
 /// Persists a private (`0600`) ACP MCP bridge descriptor pointing back at the
-/// running `opencode serve` listener so `agy acp`'s spawned `opencode mcp`
+/// running `escape-agent serve` listener so `agy acp`'s spawned `escape-agent mcp`
 /// helpers can invoke runtime orchestration tools (`subagent`, `roster`, etc.).
 pub(crate) fn attach_acp_mcp_bridge(
     state: &AppState,

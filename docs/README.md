@@ -1,4 +1,4 @@
-# opencode-rust — Documentation
+# escape-agent — Documentation
 
 This directory is the source of truth for the Rust server port. It is written
 before code on purpose: the port is large, and every design decision below has a
@@ -45,8 +45,8 @@ scope; the TUI must keep working against our server.
 | 29 | [step budget](29-step-budget.md) | Deterministic step-budget extension policy, grants, observability |
 | 30 | [ToS-safe harness](30-tos-safe-harness.md) | Zero-ToS OAuth lock, Gemini/Vertex ADC, GCRA, affine budget, sandbox & MCP server |
 | 31 | [Antigravity ACP control plane](31-antigravity-acp.md) | Official `agy acp` runtime as child, ACP client contract, no token extraction, operating discipline |
-| 32 | [modular provider registry & rotation](32-modular-provider-registry.md) | Modular `oc-llm::registry` plugins, discovery variants, unified pipeline, organizer/ACP rotation |
-| 33 | [job conveyor, foreman & self-restart](33-jobs.md) | `oc-jobs` conveyor belt, timers/deps, merge/split/hold, `foreman` coordinator, safe self-restart |
+| 32 | [modular provider registry & rotation](32-modular-provider-registry.md) | Modular `escape-llm::registry` plugins, discovery variants, unified pipeline, organizer/ACP rotation |
+| 33 | [job conveyor, foreman & self-restart](33-jobs.md) | `escape-jobs` conveyor belt, timers/deps, merge/split/hold, `foreman` coordinator, safe self-restart |
 | 34 | [mission runtime](34-mission-runtime.md) | P0+P1+P2 shipped: secret guard, Wait Manager/background detach, verification ledger/async recipes, progress-aware repair, structured denials, durable mission ledger/checkpoints/recovery, capability broker/PDP, mission-aware step/compaction/retry continuity, workspace manifest + live-protected path protections, Safe deploy (`JobKind::Deploy`), Session Audit API/UI, fault-injection/replay suite |
 
 ## Rules that apply to every doc

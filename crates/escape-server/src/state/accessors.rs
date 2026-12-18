@@ -81,7 +81,7 @@ impl AppState {
     }
 
     /// Ephemeral per-process token accepted on `/api/experimental/mcp/*` by
-    /// spawned `opencode mcp` stdio bridge processes.
+    /// spawned `escape-agent mcp` stdio bridge processes.
     #[must_use]
     pub fn mcp_bridge_token(&self) -> &str {
         &self.mcp_bridge_token

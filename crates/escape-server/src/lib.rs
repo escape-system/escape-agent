@@ -1,4 +1,4 @@
-//! HTTP/SSE server for opencode-rust.
+//! HTTP/SSE server for escape-agent.
 //!
 //! Phase 0 slice: info, location, pairing, auth, SSE connect/heartbeat and the
 //! static fallback. The full route table is defined in `docs/02-protocol.md`.

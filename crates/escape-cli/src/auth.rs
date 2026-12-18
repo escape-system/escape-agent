@@ -32,7 +32,7 @@ pub(crate) fn resolve_password(
     None
 }
 
-/// `opencode service get <key>`: read the managed-service registration.
+/// `escape-agent service get <key>`: read the managed-service registration.
 pub(crate) fn service_get(key: &str) -> anyhow::Result<()> {
     let channel = std::env::var("ESCAPE_CHANNEL").unwrap_or_else(|_| "latest".to_owned());
     let path = service::registration_path(&channel);

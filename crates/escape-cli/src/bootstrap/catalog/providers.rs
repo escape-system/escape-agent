@@ -73,7 +73,7 @@ pub(in crate::bootstrap) async fn open_legacy_antigravity(
     }
     tracing::warn!(
         "legacy consumer Antigravity OAuth gateway enabled via opt-in; \
-         prefer Paid Gemini API (`GEMINI_API_KEY`), Vertex AI (`google-vertex`), or `opencode auth acp` / `opencode mcp` to avoid ToS bans"
+         prefer Paid Gemini API (`GEMINI_API_KEY`), Vertex AI (`google-vertex`), or `escape-agent auth acp` / `escape-agent mcp` to avoid ToS bans"
     );
     match escape_antigravity::AntigravityService::open(
         Some(Arc::clone(store)),

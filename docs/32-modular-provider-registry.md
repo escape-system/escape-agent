@@ -4,8 +4,8 @@
 
 Provider metadata, reasoning/thinking synthesis, discovery targets, integration
 auth descriptors, quota capability declarations, and catalog assembly live in a
-unified plugin registry in `oc-llm::registry` instead of being duplicated across
-`catalog/convert.rs`, `catalog/variants.rs`, `oc-server/src/data/model/`, and
+unified plugin registry in `escape-llm::registry` instead of being duplicated across
+`catalog/convert.rs`, `catalog/variants.rs`, `escape-server/src/data/model/`, and
 `oc-cli/src/bootstrap/`.
 
 This keeps the Rust codebase aligned with `opencode` (`PluginInternal` +
@@ -14,7 +14,7 @@ This keeps the Rust codebase aligned with `opencode` (`PluginInternal` +
 no automatic mid-turn model fallback across chains, same-model multi-key
 rotation via `KeyPool`, and ToS-safe `agy acp` process isolation.
 
-## Architecture (`oc-llm::registry`)
+## Architecture (`escape-llm::registry`)
 
 1. **`ProviderPlugin` / `ProviderDescriptor`**:
    - Each provider defines `id`, display name, aliases, default base URL, env
@@ -24,7 +24,7 @@ rotation via `KeyPool`, and ToS-safe `agy acp` process isolation.
      `opencode-go`), and specialized-feed ownership flags (`opencode`,
      `opencode-go`, `nous`).
    - Built-in plugins register in `ProviderRegistry::builtin()`; external
-     crates (such as `oc-antigravity` ACP profiles/overlay) register cleanly
+     crates (such as `escape-antigravity` ACP profiles/overlay) register cleanly
      without cyclic crate dependencies.
 2. **Modular Reasoning Dialects & Discovered Variants**:
    - Dialects (`OpenAiChat`, `OpenAiResponses`, `OpenResponses`, `Anthropic`,
@@ -49,7 +49,7 @@ rotation via `KeyPool`, and ToS-safe `agy acp` process isolation.
 1. **Unified Visibility (`key_health` & `/api/quotas`)**:
    - `HarnessTurnHook::pool_health()` surfaces isolated ACP profile states
      (profile id/label, active status, cooldown `until_ms`, failure reason,
-     usage summary) into `oc-runtime::key_health` so `organizer` inspects and
+     usage summary) into `escape-runtime::key_health` so `organizer` inspects and
      targets `antigravity-acp` profiles alongside SQLite/env keys.
    - `GET /api/quotas` and `GET /api/integration` avoid duplicate or shadowed
      `"antigravity-acp"` entries.
@@ -65,7 +65,7 @@ rotation via `KeyPool`, and ToS-safe `agy acp` process isolation.
    - `turn/stream.rs` records `FailureKind::ModelUnavailable` into `ModelHealth`
      (keeping `KeyPool` credential cooldowns strictly separate from model
      availability).
-3. **ACP Harness & Pool Hardening (`oc-antigravity`)**:
+3. **ACP Harness & Pool Hardening (`escape-antigravity`)**:
    - `session_ops` sends `AntigravityProfile::session_meta` (`{"antigravity":
      {"systemPrompt": {"append": ...}}}`), applies requested session mode on
      wire, and routes RPC-level quota/rate errors into profile cooldown

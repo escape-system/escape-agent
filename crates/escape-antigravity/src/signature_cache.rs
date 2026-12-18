@@ -225,7 +225,7 @@ impl SignatureCache {
 #[must_use]
 pub fn hash_thinking_text(thinking_text: &str) -> String {
     let digest = Sha256::digest(thinking_text.trim().as_bytes());
-    hex::encode(&digest[..12])
+    escape_types::hex::encode(&digest[..12])
 }
 
 #[cfg(test)]

@@ -186,7 +186,7 @@ fn digest_hash(
     hasher.update(question.as_bytes());
     hasher.update(b"\0");
     hasher.update(excerpts.as_bytes());
-    hex::encode(hasher.finalize())
+    escape_types::hex::encode(hasher.finalize())
 }
 
 fn truncate_tokens(text: &str, max_tokens: u64) -> String {

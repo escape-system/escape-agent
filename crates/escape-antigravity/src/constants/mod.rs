@@ -68,7 +68,8 @@ const ANTIGRAVITY_CLIENT_SECRET_MASKED_HEX: &str = concat!(
 
 /// Decode a compile-time XOR-masked hex constant into UTF-8, panicking on a vendoring bug.
 fn decode_masked(encoded: &str, what: &str) -> String {
-    let masked = hex::decode(encoded).unwrap_or_else(|err| panic!("{what}: bad hex: {err}"));
+    let masked =
+        escape_types::hex::decode(encoded).unwrap_or_else(|err| panic!("{what}: bad hex: {err}"));
     let bytes: Vec<u8> = masked.iter().map(|byte| byte ^ CREDENTIAL_MASK).collect();
     String::from_utf8(bytes).unwrap_or_else(|err| panic!("{what}: not UTF-8: {err}"))
 }

@@ -256,7 +256,7 @@ pub(super) fn inspect_staged_artifact(
     }
     Ok(ArtifactInfo {
         kind: ArtifactKind::Dir,
-        digest: hex::encode(hasher.finalize()),
+        digest: escape_types::hex::encode(hasher.finalize()),
     })
 }
 
@@ -325,7 +325,7 @@ fn collect_entries(
 fn digest_file(path: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hash_file_contents(path, &mut hasher)?;
-    Ok(hex::encode(hasher.finalize()))
+    Ok(escape_types::hex::encode(hasher.finalize()))
 }
 
 fn hash_file_contents(path: &Path, hasher: &mut Sha256) -> Result<(), String> {

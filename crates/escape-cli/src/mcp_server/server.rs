@@ -1,4 +1,4 @@
-//! [`OpencodeMcpServer`]: tool registry filtering, local/bridged tool listing,
+//! [`EscapeMcpServer`]: tool registry filtering, local/bridged tool listing,
 //! workspace-confined execution and the `rmcp` [`ServerHandler`] implementation.
 
 use std::collections::BTreeSet;
@@ -35,7 +35,7 @@ const READ_WRITE_TOOLS: &[&str] = &[
 
 /// Filtered, workspace-confined stdio MCP server backed by [`ToolRegistry`].
 #[derive(Clone, Debug)]
-pub(crate) struct OpencodeMcpServer {
+pub(crate) struct EscapeMcpServer {
     pub(super) workspace_root: PathBuf,
     pub(super) workspace_canonical: PathBuf,
     registry: Arc<ToolRegistry>,
@@ -46,7 +46,7 @@ pub(crate) struct OpencodeMcpServer {
     bridge_tools_cache: Arc<RwLock<Vec<Tool>>>,
 }
 
-impl OpencodeMcpServer {
+impl EscapeMcpServer {
     /// Construct a new server confined to `workspace_root`.
     #[cfg(test)]
     pub(crate) fn new(
@@ -234,7 +234,7 @@ impl OpencodeMcpServer {
     }
 }
 
-impl ServerHandler for OpencodeMcpServer {
+impl ServerHandler for EscapeMcpServer {
     fn get_info(&self) -> ServerConfig {
         let mode = if self.no_direct_tools {
             "orchestration-only"

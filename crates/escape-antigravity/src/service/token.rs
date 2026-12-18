@@ -341,7 +341,7 @@ impl AntigravityService {
             return self.credentials_for_account_by_hash(&hash, false).await;
         }
         Err(AntigravityError::NoAccounts(
-            "no Google Antigravity account authenticated; run `opencode auth login`".to_owned(),
+            "no Google Antigravity account authenticated; run `escape-agent auth login`".to_owned(),
         ))
     }
 

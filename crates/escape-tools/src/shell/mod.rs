@@ -205,7 +205,7 @@ impl Tool for ShellTool {
         process
             .env("TERM", "xterm-256color")
             .env("ESCAPE_TERMINAL", "1")
-            .env("OPENCODE", "1")
+            .env("ESCAPE_AGENT", "1")
             .env("AGENT", "1")
             .env("ESCAPE_SESSION_ID", &ctx.session_id)
             .kill_on_drop(true);

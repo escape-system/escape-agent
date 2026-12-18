@@ -2,7 +2,7 @@
 name: Rust Build & Test
 description: Build and test Rust without locking the workspace. Use when running cargo check, clippy, nextest, test, or when several agents share a target directory.
 metadata:
-  opencode/autoinvoke: true
+  escape-agent/autoinvoke: true
 ---
 
 # Rust Build & Test — cargo lane protocol

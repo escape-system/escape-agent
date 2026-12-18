@@ -79,7 +79,7 @@ impl RetryPolicy {
         let base = self.base.saturating_mul(factor).min(self.max);
         let backoff = if self.jitter {
             // ±25% keeps the exponential shape while spreading retries.
-            let roll: f64 = rand::random();
+            let roll = random_unit_f64();
             let scale = 0.75 + roll * 0.5;
             base.mul_f64(scale)
         } else {
@@ -94,13 +94,24 @@ impl RetryPolicy {
         let hint = hint.min(self.max_retry_after);
         let hinted = if self.jitter && hint > Duration::ZERO {
             let max_extra = (hint / 10).min(Duration::from_millis(500));
-            let roll: f64 = rand::random();
+            let roll = random_unit_f64();
             hint.saturating_add(max_extra.mul_f64(roll))
         } else {
             hint
         };
         backoff.max(hinted).min(self.max.max(self.max_retry_after))
     }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn random_unit_f64() -> f64 {
+    use ring::rand::SecureRandom;
+    const SCALE: f64 = 1.0 / ((1u64 << 53) as f64);
+    let mut bytes = [0u8; 8];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("OS CSPRNG unavailable");
+    ((u64::from_le_bytes(bytes) >> 11) as f64) * SCALE
 }
 
 /// Mutable attempt state for one call.

@@ -1,4 +1,4 @@
-//! Proactive GCRA rate limiting (`governor`) and sliding spend-velocity guard.
+//! Proactive GCRA rate limiting and sliding spend-velocity guard.
 //!
 //! Protects API-based providers (especially Google AI Studio Tier 1's 10-minute
 //! rolling spend window and per-key RPM/TPM bounds) from burst storms before an
@@ -12,9 +12,6 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use governor::clock::{Clock, DefaultClock};
-use governor::state::keyed::DashMapStateStore;
-use governor::{Quota, RateLimiter};
 use tokio::sync::Semaphore;
 
 /// Micro-cents per USD (`1 uc = $0.00001`).
@@ -49,7 +46,50 @@ impl RateLimitPolicy {
     }
 }
 
-type KeyedLimiter = RateLimiter<String, DashMapStateStore<String>, DefaultClock>;
+/// Minimal keyed GCRA limiter matching `Quota::per_minute(rate)` burst semantics
+/// (full-minute burst capacity, emission interval `60s / rate`).
+#[derive(Debug)]
+struct KeyedLimiter {
+    emission_interval: Duration,
+    burst_tolerance: Duration,
+    max_cells: u32,
+    tat: RwLock<BTreeMap<String, Instant>>,
+}
+
+impl KeyedLimiter {
+    fn per_minute(rate: NonZeroU32) -> Self {
+        let minute = Duration::from_secs(60);
+        let emission_interval = minute / rate.get();
+        let burst_tolerance = minute;
+        Self {
+            emission_interval,
+            burst_tolerance,
+            max_cells: rate.get(),
+            tat: RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    fn check_key_n(&self, key: &str, cells: NonZeroU32) -> Result<(), Duration> {
+        if cells.get() > self.max_cells {
+            return Err(Duration::from_millis(250));
+        }
+        let now = Instant::now();
+        let increment = self.emission_interval.saturating_mul(cells.get());
+        let mut guard = self
+            .tat
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tat = guard.get(key).copied().unwrap_or(now);
+        let base = tat.max(now);
+        let new_tat = base + increment;
+        let allow_at = new_tat.checked_sub(self.burst_tolerance).unwrap_or(now);
+        if allow_at > now {
+            return Err(allow_at.saturating_duration_since(now));
+        }
+        guard.insert(key.to_owned(), new_tat);
+        Ok(())
+    }
+}
 
 /// Result of attempting to pass the proactive GCRA / spend guard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +133,6 @@ pub struct RateLimitPermit {
 /// Process-wide proactive rate limiter keyed by `(provider, credential_slot)`.
 #[derive(Debug)]
 pub struct ProviderRateLimiter {
-    clock: DefaultClock,
     policies: RwLock<BTreeMap<String, RateLimitPolicy>>,
     rpm_limiters: RwLock<BTreeMap<String, Arc<KeyedLimiter>>>,
     tpm_limiters: RwLock<BTreeMap<String, Arc<KeyedLimiter>>>,
@@ -113,7 +152,6 @@ impl ProviderRateLimiter {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            clock: DefaultClock::default(),
             policies: RwLock::new(BTreeMap::new()),
             rpm_limiters: RwLock::new(BTreeMap::new()),
             tpm_limiters: RwLock::new(BTreeMap::new()),
@@ -132,10 +170,7 @@ impl ProviderRateLimiter {
         if let Some(rpm) = NonZeroU32::new(policy.rpm)
             && let Ok(mut guard) = self.rpm_limiters.write()
         {
-            guard.insert(
-                id.clone(),
-                Arc::new(RateLimiter::dashmap(Quota::per_minute(rpm))),
-            );
+            guard.insert(id.clone(), Arc::new(KeyedLimiter::per_minute(rpm)));
         } else if let Ok(mut guard) = self.rpm_limiters.write() {
             guard.remove(&id);
         }
@@ -144,10 +179,7 @@ impl ProviderRateLimiter {
         {
             // Keep burst capacity capped to the full minute quota so an entire
             // prompt's token estimate can pass if within the minute budget.
-            guard.insert(
-                id.clone(),
-                Arc::new(RateLimiter::dashmap(Quota::per_minute(tpm))),
-            );
+            guard.insert(id.clone(), Arc::new(KeyedLimiter::per_minute(tpm)));
         } else if let Ok(mut guard) = self.tpm_limiters.write() {
             guard.remove(&id);
         }
@@ -228,11 +260,11 @@ impl ProviderRateLimiter {
             .read()
             .ok()
             .and_then(|g| g.get(&id).cloned())
-            && let Err(not_until) = rpm.check_key(&bucket_key.to_owned())
+            && let Err(wait) = rpm.check_key_n(bucket_key, NonZeroU32::MIN)
         {
             return (
                 RateLimitDecision::Delay {
-                    wait: not_until.wait_time_from(self.clock.now()),
+                    wait,
                     reason: "proactive GCRA RPM limit",
                 },
                 None,
@@ -246,21 +278,16 @@ impl ProviderRateLimiter {
             .and_then(|g| g.get(&id).cloned())
         {
             let clamped = estimated_tokens.clamp(1, policy.tpm.max(1));
-            if let Some(cells) = NonZeroU32::new(clamped) {
-                let wait = match tpm.check_key_n(&bucket_key.to_owned(), cells) {
-                    Ok(Ok(())) => None,
-                    Ok(Err(not_until)) => Some(not_until.wait_time_from(self.clock.now())),
-                    Err(_) => Some(Duration::from_millis(250)),
-                };
-                if let Some(wait) = wait {
-                    return (
-                        RateLimitDecision::Delay {
-                            wait,
-                            reason: "proactive GCRA TPM limit",
-                        },
-                        None,
-                    );
-                }
+            if let Some(cells) = NonZeroU32::new(clamped)
+                && let Err(wait) = tpm.check_key_n(bucket_key, cells)
+            {
+                return (
+                    RateLimitDecision::Delay {
+                        wait,
+                        reason: "proactive GCRA TPM limit",
+                    },
+                    None,
+                );
             }
         }
 

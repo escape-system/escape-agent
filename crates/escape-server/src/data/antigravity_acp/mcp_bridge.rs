@@ -1,4 +1,4 @@
-//! Internal HTTP bridge endpoints backing spawned `opencode mcp` stdio helpers
+//! Internal HTTP bridge endpoints backing spawned `escape-agent mcp` stdio helpers
 //! for Antigravity ACP sessions (`/api/experimental/mcp/*`).
 
 use axum::Json;

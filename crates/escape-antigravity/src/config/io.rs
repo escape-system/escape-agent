@@ -101,7 +101,7 @@ impl AntigravityConfig {
     }
 }
 
-/// Resolve the base `opencode` configuration directory used for Antigravity state files.
+/// Resolve the base `escape-agent` configuration directory used for Antigravity state files.
 #[must_use]
 pub fn resolve_config_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("ESCAPE_ANTIGRAVITY_CONFIG_DIR")

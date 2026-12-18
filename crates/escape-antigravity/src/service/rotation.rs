@@ -6,7 +6,6 @@ use crate::accounts::{ModelFamily, SelectedAccount};
 use crate::constants::HeaderStyle;
 use crate::error::Result;
 use crate::rotation::RateLimitReason;
-use rand::RngCore;
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -109,7 +108,6 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 pub(super) fn short_random_hex() -> String {
-    let mut b = [0u8; 12];
-    rand::rng().fill_bytes(&mut b);
-    hex::encode(b)
+    let b: [u8; 12] = escape_types::random::random_bytes();
+    escape_types::hex::encode(b)
 }

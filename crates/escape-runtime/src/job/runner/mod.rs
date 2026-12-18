@@ -1,4 +1,4 @@
-//! Process runner executing command jobs under `<temp>/opencode-jobs`.
+//! Process runner executing command jobs under `<temp>/escape-agent-jobs`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

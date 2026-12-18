@@ -321,7 +321,7 @@ fn snapshot_hash(repo_root: &Path, ledger_files: &[String]) -> String {
     let mut hasher = Sha256::new();
     for file in &files {
         let digest = match std::fs::read(repo_root.join(file)) {
-            Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
+            Ok(bytes) => escape_types::hex::encode(Sha256::digest(&bytes)),
             Err(_) => "missing".to_owned(),
         };
         hasher.update(file.as_bytes());
@@ -329,5 +329,5 @@ fn snapshot_hash(repo_root: &Path, ledger_files: &[String]) -> String {
         hasher.update(digest.as_bytes());
         hasher.update(b"\n");
     }
-    hex::encode(hasher.finalize())
+    escape_types::hex::encode(hasher.finalize())
 }

@@ -171,7 +171,8 @@ pub fn pkce_pair() -> Pkce {
 /// Generates a 43-character base64url verifier from 32 random bytes.
 #[must_use]
 pub fn generate_code_verifier() -> String {
-    let bytes: [u8; 32] = rand::random();
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG unavailable");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -184,7 +185,8 @@ pub fn code_challenge(verifier: &str) -> String {
 /// Random OAuth `state` value.
 #[must_use]
 pub fn random_state() -> String {
-    let bytes: [u8; 32] = rand::random();
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG unavailable");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

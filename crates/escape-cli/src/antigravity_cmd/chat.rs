@@ -8,5 +8,5 @@ pub(super) fn print_chat_ag_help() {
     eprintln!("  /ag enable <id|email|idx>  Enable a disabled or flagged account");
     eprintln!("  /ag disable <id|email|idx> Disable an account from rotation");
     eprintln!("  /ag models [refresh]       List or refresh `google/antigravity-*` models");
-    eprintln!("Tip: use `opencode auth login` to add Google accounts via OAuth.");
+    eprintln!("Tip: use `escape-agent auth login` to add Google accounts via OAuth.");
 }

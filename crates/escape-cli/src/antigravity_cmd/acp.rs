@@ -1,4 +1,4 @@
-//! CLI subcommands for ToS-safe Antigravity ACP management (`opencode auth acp`).
+//! CLI subcommands for ToS-safe Antigravity ACP management (`escape-agent auth acp`).
 
 use std::io::{IsTerminal, Write as _};
 use std::path::Path;
@@ -55,7 +55,7 @@ async fn print_acp_status(mgr: &AntigravityAcpManager, json_mode: bool) -> anyho
         if status.available {
             format!("ready ({})", status.version.as_deref().unwrap_or("unknown"))
         } else {
-            "not installed (run `opencode auth acp install` or install `agy`)".to_owned()
+            "not installed (run `escape-agent auth acp install` or install `agy`)".to_owned()
         }
     );
     if let Some(exe) = status.executable {

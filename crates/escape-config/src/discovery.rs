@@ -12,7 +12,7 @@ pub(crate) const NAMES: [&str; 2] = ["escape.json", "escape.jsonc"];
 
 #[derive(Debug, Clone)]
 pub(crate) struct Discovery {
-    /// `$XDG_CONFIG_HOME/opencode` (fallback `~/.config/escape-agent`). Always loaded.
+    /// `$XDG_CONFIG_HOME/escape-agent` (fallback `~/.config/escape-agent`). Always loaded.
     pub global: PathBuf,
     /// Platform managed directory, loaded last when present.
     pub system: PathBuf,

@@ -55,11 +55,10 @@ bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 flate2 = "1"
+getrandom = "0.2"
 globset = "0.4"
-governor = "0.10"
 grep-regex = "0.1"
 grep-searcher = "0.1"
-hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
@@ -71,7 +70,6 @@ yimalloc = "0.2.2"
 mime_guess = "2"
 parking_lot = "0.12"
 percent-encoding = "2"
-rand = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream", "gzip", "brotli"] }
 ring = "0.17"
@@ -86,7 +84,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util", "io-std", "process"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tokio-tungstenite = "0.28"
+tokio-tungstenite = "0.29"
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "cors", "trace"] }

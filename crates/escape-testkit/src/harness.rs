@@ -1,4 +1,4 @@
-//! Spawns the real `opencode serve` binary in an isolated environment.
+//! Spawns the real `escape-agent serve` binary in an isolated environment.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use crate::config::TestConfig;
 
 const STDERR_TAIL_LINES: usize = 200;
-/// Liveness nets for spawning the real `opencode` binary.
+/// Liveness nets for spawning the real `escape-agent` binary.
 ///
 /// These bound a process spawn plus one HTTP probe, not a computation, so they
 /// must absorb a heavily contended CI runner (2 cores, many test binaries in
@@ -36,7 +36,7 @@ struct Running {
     stderr_task: JoinHandle<()>,
 }
 
-/// A running `opencode serve` child process with its isolated temp tree.
+/// A running `escape-agent serve` child process with its isolated temp tree.
 #[derive(Debug)]
 pub struct ServerHarness {
     root: TempDir,

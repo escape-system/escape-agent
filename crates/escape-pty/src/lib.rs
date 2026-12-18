@@ -1,4 +1,4 @@
-//! In-process PTY manager for opencode-rust.
+//! In-process PTY manager for escape-agent.
 //!
 //! `escape-pty` owns real pseudo-terminals through [`portable_pty`]. One
 //! [`PtyManager`] can host up to [`PtyConfig::max_live`] running terminals and

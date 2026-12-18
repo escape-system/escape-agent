@@ -395,7 +395,7 @@ fn stamp_of(meta: &std::fs::Metadata) -> (u64, Option<u128>) {
 
 fn compute_etag(bytes: &[u8]) -> HeaderValue {
     let digest = Sha256::digest(bytes);
-    let tag = format!("\"{}\"", hex::encode(&digest[..16]));
+    let tag = format!("\"{}\"", escape_types::hex::encode(&digest[..16]));
     HeaderValue::from_str(&tag).unwrap_or(HeaderValue::from_static("\"0\""))
 }
 

@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rand::Rng;
+use crate::random;
 
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -44,9 +44,8 @@ fn raw(descending: bool) -> String {
     let mut out = String::with_capacity(26);
     write!(out, "{:012x}", value & 0xffff_ffff_ffff).expect("writing to a String cannot fail");
 
-    let mut rng = rand::rng();
     for _ in 0..14 {
-        let idx = rng.random_range(0..BASE62.len());
+        let idx = random::random_index(BASE62.len());
         out.push(BASE62[idx] as char);
     }
     out

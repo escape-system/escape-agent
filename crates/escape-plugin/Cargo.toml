@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Native plugin surface and JS sidecar bridge for opencode-rust"
+description = "Native plugin surface and JS sidecar bridge for escape-agent"
 
 [dependencies]
 async-trait.workspace = true

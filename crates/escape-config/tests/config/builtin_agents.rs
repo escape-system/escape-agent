@@ -172,7 +172,7 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
 
     // ui: ui/** and web/** only.
     for (resource, expected) in [
-        ("ui/vendor/opencode/packages/app/src/app.tsx", Effect::Allow),
+        ("ui/app/packages/app/src/app.tsx", Effect::Allow),
         ("web/dist/index.html", Effect::Allow),
         ("crates/escape-server/src/lib.rs", Effect::Deny),
     ] {

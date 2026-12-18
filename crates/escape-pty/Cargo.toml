@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "In-process PTY manager with bounded scrollback for opencode-rust"
+description = "In-process PTY manager with bounded scrollback for escape-agent"
 
 [dependencies]
 bytes.workspace = true

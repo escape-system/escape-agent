@@ -1,4 +1,4 @@
-//! MCP client for opencode-rust.
+//! MCP client for escape-agent.
 //!
 //! Implements the JSON-RPC core, stdio and streamable-HTTP transports, the
 //! client lifecycle (initialize, catalogs, tools, resources, prompts, ping,

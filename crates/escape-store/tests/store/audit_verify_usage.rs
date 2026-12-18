@@ -76,14 +76,14 @@ fn hash_files(repo: &std::path::Path, files: &[&str]) -> String {
     for file in files {
         let digest = std::fs::read(repo.join(file)).map_or_else(
             |_| "missing".to_owned(),
-            |bytes| hex::encode(Sha256::digest(&bytes)),
+            |bytes| escape_types::hex::encode(Sha256::digest(&bytes)),
         );
         hasher.update(file.as_bytes());
         hasher.update([0]);
         hasher.update(digest.as_bytes());
         hasher.update(b"\n");
     }
-    hex::encode(hasher.finalize())
+    escape_types::hex::encode(hasher.finalize())
 }
 
 fn verification_event(

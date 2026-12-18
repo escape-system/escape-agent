@@ -36,7 +36,7 @@ fn embedded_credentials_match_known_sha256() {
     // same bytes the raw literal used to hold, without storing the literal.
     let digest = |value: &str| {
         use sha2::{Digest as _, Sha256};
-        hex::encode(Sha256::digest(value.as_bytes()))
+        escape_types::hex::encode(Sha256::digest(value.as_bytes()))
     };
     assert_eq!(
         digest(&ANTIGRAVITY_CLIENT_ID),
@@ -62,8 +62,8 @@ fn oauth_accessors_return_decoded_defaults() {
 
 #[test]
 fn masked_hex_constants_roundtrip_to_same_bytes() {
-    let id = hex::decode(ANTIGRAVITY_CLIENT_ID_MASKED_HEX).unwrap();
-    let secret = hex::decode(ANTIGRAVITY_CLIENT_SECRET_MASKED_HEX).unwrap();
+    let id = escape_types::hex::decode(ANTIGRAVITY_CLIENT_ID_MASKED_HEX).unwrap();
+    let secret = escape_types::hex::decode(ANTIGRAVITY_CLIENT_SECRET_MASKED_HEX).unwrap();
     assert_eq!(id.len(), 73);
     assert_eq!(secret.len(), 35);
     assert_eq!(
@@ -75,7 +75,7 @@ fn masked_hex_constants_roundtrip_to_same_bytes() {
         *ANTIGRAVITY_CLIENT_SECRET
     );
     // Re-masking the live value must reproduce the stored constant exactly.
-    let remasked = hex::encode(
+    let remasked = escape_types::hex::encode(
         ANTIGRAVITY_CLIENT_ID
             .bytes()
             .map(|byte| byte ^ CREDENTIAL_MASK)

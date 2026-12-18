@@ -54,7 +54,7 @@ pub fn authorization_url(
 
 pub(super) fn http_client() -> McpResult<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent(format!("opencode/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("escape-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(HTTP_TIMEOUT)
         .build()
         .map_err(|error| McpError::OAuth(error.to_string()))

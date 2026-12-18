@@ -1,21 +1,21 @@
 # 26 — Antigravity OAuth & Cloud Code Assist Gateway (Legacy / Disabled by Default)
 
 > **ToS Safety Lock**: Consumer Antigravity OAuth attachment is **disabled by default**
-> in `opencode serve`, `opencode run`, `opencode chat`, and `opencode mcp` per
+> in `escape-agent serve`, `escape-agent run`, `opencode chat`, and `escape-agent mcp` per
 > [docs/30-tos-safe-harness.md](30-tos-safe-harness.md). Background maintenance timers
 > default to off (`quota_refresh_interval_minutes = 0`, `proactive_token_refresh = false`,
 > `auto_update = false`), and enabling legacy OAuth attachment requires an explicit
 > opt-in (`OC_ALLOW_ANTIGRAVITY_OAUTH=1` or `antigravity.allow_legacy_consumer_oauth = true`).
 > For autonomous harness usage, use Paid Gemini Developer API (`google`), Vertex AI ADC
-> (`google-vertex`), OpenRouter, Anthropic, or inverted human-driven `opencode mcp`.
+> (`google-vertex`), OpenRouter, Anthropic, or inverted human-driven `escape-agent mcp`.
 >
 > **ToS-safe Antigravity integration now lives in
 > [31-antigravity-acp.md](31-antigravity-acp.md)**: the official `agy acp` runtime
-> runs as a child process and `oc-antigravity::acp` speaks ACP to it, so OAuth
+> runs as a child process and `escape-antigravity::acp` speaks ACP to it, so OAuth
 > tokens never leave the runtime and its agent loop is never replaced by ours.
 
-Architecture and interface contract for `oc-antigravity`, the native Rust port of
-`opencode-antigravity-auth` for `opencode-rust`.
+Architecture and interface contract for `escape-antigravity`, the native Rust port of
+`opencode-antigravity-auth` for `escape-agent`.
 
 ## Goals
 
@@ -24,7 +24,7 @@ Architecture and interface contract for `oc-antigravity`, the native Rust port o
   completion) and resolve Cloud Code Assist managed project context
   (`loadCodeAssist` / `onboardUser`).
 - Maintain both:
-  - the SQLite `credential` table in `oc-store` (`integrationID = "google"`,
+  - the SQLite `credential` table in `escape-store` (`integrationID = "google"`,
     `type = "oauth"`, `methodID = "antigravity"`, packed
     `refreshToken|projectId|managedProjectId`), and
   - the multi-account pool file `antigravity-accounts.json` (v4 format with
@@ -32,7 +32,7 @@ Architecture and interface contract for `oc-antigravity`, the native Rust port o
     cache, verification flags, and device fingerprints).
 - Route `google/antigravity-*` models (and `google/*` models backed by an active
   Antigravity OAuth credential) through the Cloud Code Assist Unified Gateway
-  (`/v1internal:streamGenerateContent?alt=sse`) using `oc-llm::LlmTransportHook`
+  (`/v1internal:streamGenerateContent?alt=sse`) using `escape-llm::LlmTransportHook`
   on `SharedLlmClient`, preserving standard API-key Gemini behavior when an API
   key (`GEMINI_API_KEY` or `key` credential) is used on non-Antigravity models.
 - Expose Antigravity model definitions (Gemini 2.5 / 3 / 3.1 Pro / 3.5 Flash Lite / 3.8 /
@@ -44,16 +44,16 @@ Architecture and interface contract for `oc-antigravity`, the native Rust port o
 
 ## Crate Placement & Boundaries
 
-- `crates/oc-antigravity` depends only on `oc-types`, `oc-store`, `oc-config`,
-  `oc-llm`, `oc-tools`, and workspace HTTP/async/crypto utilities. It **must
-  not** depend on `oc-runtime` or `oc-server`.
-- `oc-llm` exposes:
+- `crates/escape-antigravity` depends only on `escape-types`, `escape-store`, `escape-config`,
+  `escape-llm`, `escape-tools`, and workspace HTTP/async/crypto utilities. It **must
+  not** depend on `escape-runtime` or `escape-server`.
+- `escape-llm` exposes:
   - `LlmTransportHook` trait (`handles`, `stream`, `resolve_model`,
     `dynamic_models`) and hook attachment on `SharedLlmClient` / `LlmClient`
     (`with_hook`, `set_hook`, `resolve_model`, `dynamic_models`).
   - `Catalog::upsert_provider_models` to overlay `antigravity-*` and discovered
     models onto `"google"`.
-- `oc-server` exposes `AppState::antigravity()` and wires:
+- `escape-server` exposes `AppState::antigravity()` and wires:
   - `POST/GET/DELETE /api/integration/google/connect/oauth*` (real PKCE OAuth
     attempts when `methodID = "antigravity"`, returning 501 only for engines not
     yet attached such as remote MCP OAuth).
@@ -61,7 +61,7 @@ Architecture and interface contract for `oc-antigravity`, the native Rust port o
     `/api/antigravity/models/refresh`.
   - `AntigravityToolProvider` (`oc_runtime::ToolProvider`) providing
     `google_search`.
-- `oc-cli` provides `opencode auth <login|list|status|quota|use|enable|disable|remove|models>`
+- `escape-cli` provides `escape-agent auth <login|list|status|quota|use|enable|disable|remove|models>`
   and `/antigravity` (`/ag`) in interactive chat, and wires `AntigravityService`
   during `bootstrap`.
 
@@ -97,7 +97,7 @@ status. The decoder returns `StreamDecodeFailure::{QuotaExhausted, RateLimited}`
 and `in_band_or` maps them to `SingleAttempt::RateLimited { status: 200 }`, which
 makes the pool mark the serving account and rotate to the next one instead of
 failing the turn with raw provider text
-(`crates/oc-antigravity/src/gateway/stream.rs:122-146`). A frame without account
+(`crates/escape-antigravity/src/gateway/stream.rs:122-146`). A frame without account
 attribution stays fatal with its verbatim text. Once a stream has emitted its
 first event, rotation is impossible and the mid-stream message names the
 account-level cause instead (`gateway/stream.rs:154-171`).
@@ -106,38 +106,38 @@ account-level cause instead (`gateway/stream.rs:154-171`).
 `RESOURCE HAS BEEN EXHAUSTED`, `QUOTA_EXHAUSTED`, `INSUFFICIENT_QUOTA`,
 `MODEL_CAPACITY_EXHAUSTED`, `DAILY LIMIT` and `CHECK QUOTA` (case-insensitive) as
 `QuotaExhausted`, ahead of the generic 429 arm — a depleted quota window needs
-the longer cooldown, not a burst ceiling (`crates/oc-antigravity/src/rotation.rs:37-73`,
+the longer cooldown, not a burst ceiling (`crates/escape-antigravity/src/rotation.rs:37-73`,
 asserted by `resource_exhausted_is_quota`, `rotation.rs:513`). Consequently
 `classify_in_band_error` maps `QuotaExhausted` **and** `ModelCapacityExhausted`
 onto `StreamDecodeFailure::QuotaExhausted`, and only `RateLimitExceeded` onto
-`StreamDecodeFailure::RateLimited` (`crates/oc-antigravity/src/stream.rs:253-272`).
+`StreamDecodeFailure::RateLimited` (`crates/escape-antigravity/src/stream.rs:253-272`).
 
 Cooldown keys are per account, per quota bucket, and **variant-insensitive**:
 `quota_key(family, style, model)` strips the `#variant` suffix and lowercases the
 model, so `model#high` and `model#xhigh` share one bucket
-(`crates/oc-antigravity/src/accounts.rs:51-68`). A `QuotaExhausted` result on a
+(`crates/escape-antigravity/src/accounts.rs:51-68`). A `QuotaExhausted` result on a
 model writes the model key *and* the family base key (no model), because the
 quota stop is account-wide; other reasons write only the model key
 (`accounts.rs:568-590`).
 
 When no account can serve the request the gateway returns a typed error rather
-than provider prose (`crates/oc-antigravity/src/gateway/pool.rs:126-176`), e.g.
+than provider prose (`crates/escape-antigravity/src/gateway/pool.rs:126-176`), e.g.
 `all Antigravity accounts are cooling down until <untilMs> (every eligible
 account already failed this request)` and `… (next reset in Ns, exceeds the
 per-turn wait budget)`, plus
-`no usable Google Antigravity accounts configured; run "opencode auth login"`.
+`no usable Google Antigravity accounts configured; run "escape-agent auth login"`.
 Asserted by `gateway_rotates_on_in_band_quota_error`
-(`crates/oc-antigravity/src/gateway/mod.rs:369`) and
+(`crates/escape-antigravity/src/gateway/mod.rs:369`) and
 `all_accounts_cooling_down_is_reported` (`gateway/mod.rs:470`).
 
 Background maintenance runs in the served binary: `bootstrap` calls
 `AntigravityService::spawn_background_maintenance()`
-(`crates/oc-cli/src/bootstrap.rs:238`), which spawns the tick loop for proactive
+(`crates/escape-cli/src/bootstrap.rs:238`), which spawns the tick loop for proactive
 token refresh and periodic quota/model refresh unless both
 `proactive_token_refresh` is off and `quota_refresh_interval_minutes == 0`
-(`crates/oc-antigravity/src/service/mod.rs:268-297`; the disabled path is
+(`crates/escape-antigravity/src/service/mod.rs:268-297`; the disabled path is
 asserted by `background_maintenance_is_a_noop_when_disabled`,
-`crates/oc-antigravity/src/service/tests.rs:182`).
+`crates/escape-antigravity/src/service/tests.rs:182`).
 
 ## Request & Stream Transformation Pipeline
 
@@ -168,7 +168,7 @@ asserted by `background_maintenance_is_a_noop_when_disabled`,
 
 ## Credential Key Compatibility
 
-- OAuth credentials in `oc-store` follow OpenAPI's `Credential.OAuth` shape
+- OAuth credentials in `escape-store` follow OpenAPI's `Credential.OAuth` shape
   (`{ type: "oauth", methodID, refresh, access, expires, metadata? }`).
 - Runtime, observer, and scribe `credential_key` resolution check `access`
   before legacy `access_token`, and session export sanitization strips `access`

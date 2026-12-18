@@ -18,7 +18,7 @@ use rmcp::service::serve_server;
 use crate::cli::McpOptions;
 
 use self::bridge::RuntimeBridgeClient;
-pub(crate) use self::server::OpencodeMcpServer;
+pub(crate) use self::server::EscapeMcpServer;
 
 /// Serve workspace tools over stdio MCP until the host closes the transport.
 pub(crate) async fn run_mcp(opts: McpOptions) -> anyhow::Result<()> {
@@ -33,7 +33,7 @@ pub(crate) async fn run_mcp(opts: McpOptions) -> anyhow::Result<()> {
         Some(dir) => dir,
         None => std::env::current_dir().context("resolve current directory")?,
     };
-    let server = OpencodeMcpServer::with_options(
+    let server = EscapeMcpServer::with_options(
         directory,
         opts.read_only,
         opts.no_direct_tools,

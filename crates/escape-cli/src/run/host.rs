@@ -68,7 +68,7 @@ pub(super) fn resolve_prompt_text(parts: &[String]) -> anyhow::Result<String> {
             return Ok(buf);
         }
     }
-    bail!("Prompt must not be empty. Usage: `opencode run \"<prompt>\"`")
+    bail!("Prompt must not be empty. Usage: `escape-agent run \"<prompt>\"`")
 }
 
 pub(super) fn parse_and_validate_model(

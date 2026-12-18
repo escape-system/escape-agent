@@ -264,7 +264,7 @@ fn repair_args_hash(kind: &str, target: &str, reason: &str) -> String {
     hasher.update(target.as_bytes());
     hasher.update(b"\0");
     hasher.update(reason.as_bytes());
-    hex::encode(hasher.finalize())
+    escape_types::hex::encode(hasher.finalize())
 }
 
 fn repair_id() -> String {

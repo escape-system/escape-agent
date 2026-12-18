@@ -53,7 +53,7 @@ impl InstructionSource {
 #[must_use]
 pub fn hash_text(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
-    hex::encode(&digest[..8])
+    escape_types::hex::encode(&digest[..8])
 }
 
 /// Render sources in canonical order. Empty sources are skipped; parts are

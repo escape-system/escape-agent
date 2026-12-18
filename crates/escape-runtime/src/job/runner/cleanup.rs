@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use crate::job::JOB_DIR;
 
-/// Prunes stale job capture files older than `max_age` under `<temp>/opencode-jobs`.
+/// Prunes stale job capture files older than `max_age` under `<temp>/escape-agent-jobs`.
 pub fn cleanup_stale_job_logs(max_age: Duration) -> usize {
     cleanup_dir_logs(&std::env::temp_dir().join(JOB_DIR), max_age)
-        + cleanup_dir_logs(&std::env::temp_dir().join("opencode-lanes"), max_age)
+        + cleanup_dir_logs(&std::env::temp_dir().join("escape-agent-lanes"), max_age)
 }
 
 /// Compat alias.

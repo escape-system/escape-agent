@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-/// `<state>/opencode/service[-<channel>].json`.
+/// `<state>/escape-agent/service[-<channel>].json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceRegistration {
     pub id: String,
@@ -19,7 +19,7 @@ pub struct ServiceRegistration {
     pub password: Option<String>,
 }
 
-/// State root: `$ESCAPE_STATE_DIR`, `$XDG_STATE_HOME/opencode`, or
+/// State root: `$ESCAPE_STATE_DIR`, `$XDG_STATE_HOME/escape-agent`, or
 /// `$HOME/.local/state/escape-agent`.
 #[must_use]
 pub fn state_dir() -> PathBuf {

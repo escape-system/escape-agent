@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "HTTP, SSE and static server for opencode-rust"
+description = "HTTP, SSE and static server for escape-agent"
 
 [dependencies]
 async-trait.workspace = true
@@ -14,7 +14,6 @@ axum.workspace = true
 base64.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
-hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 ignore.workspace = true
@@ -34,7 +33,6 @@ escape-store.workspace = true
 escape-tools.workspace = true
 escape-types.workspace = true
 percent-encoding.workspace = true
-rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

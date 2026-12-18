@@ -5,9 +5,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::server::OpencodeMcpServer;
+use super::server::EscapeMcpServer;
 
-impl OpencodeMcpServer {
+impl EscapeMcpServer {
     pub(super) fn validate_workspace_args(
         &self,
         tool: &str,

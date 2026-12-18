@@ -121,7 +121,7 @@ impl McpDaemon {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {
-                    "name": "opencode-rust",
+                    "name": "escape-agent",
                     "version": env!("CARGO_PKG_VERSION"),
                 }
             }

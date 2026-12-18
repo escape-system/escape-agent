@@ -1,4 +1,4 @@
-//! Wire types for the opencode HTTP/SSE protocol.
+//! Wire types for the Escape Agent HTTP/SSE protocol.
 //!
 //! Rules encoded here:
 //! - optional fields are omitted, never `null`;
@@ -17,6 +17,7 @@ pub mod deploy;
 pub mod error;
 pub mod event;
 pub mod file;
+pub mod hex;
 pub mod id;
 pub mod inbox;
 pub mod info;
@@ -26,6 +27,7 @@ pub mod mission;
 pub mod payload;
 pub mod permission;
 pub mod policy;
+pub mod random;
 pub mod recipe;
 pub mod session;
 pub mod verification;

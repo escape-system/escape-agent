@@ -3,14 +3,14 @@ use rmcp::ServerHandler;
 use serde_json::{Map, Value, json};
 
 use super::bridge::RuntimeBridgeClient;
-use super::server::OpencodeMcpServer;
+use super::server::EscapeMcpServer;
 
 use crate::cli::McpOptions;
 
 #[test]
 fn read_only_mode_exposes_only_safe_inspection_tools() {
     let dir = tempfile::tempdir().unwrap();
-    let server = OpencodeMcpServer::new(dir.path().to_path_buf(), true, ShellSandboxMode::Auto);
+    let server = EscapeMcpServer::new(dir.path().to_path_buf(), true, ShellSandboxMode::Auto);
     let names: Vec<String> = server
         .mcp_tools()
         .into_iter()
@@ -28,7 +28,7 @@ async fn mcp_read_executes_inside_workspace_blocks_escapes_and_redacts_secrets()
     let secret_file = ws.path().join("notes.txt");
     std::fs::write(&secret_file, "ok line\ntoken=[REDACTED_SECRET]\n").unwrap();
 
-    let server = OpencodeMcpServer::new(ws.path().to_path_buf(), true, ShellSandboxMode::Auto);
+    let server = EscapeMcpServer::new(ws.path().to_path_buf(), true, ShellSandboxMode::Auto);
 
     let mut args = Map::new();
     args.insert("path".to_owned(), Value::String("notes.txt".to_owned()));
@@ -59,7 +59,7 @@ async fn mcp_read_executes_inside_workspace_blocks_escapes_and_redacts_secrets()
 #[test]
 fn no_direct_tools_removes_all_local_workspace_tools() {
     let dir = tempfile::tempdir().unwrap();
-    let server = OpencodeMcpServer::with_options(
+    let server = EscapeMcpServer::with_options(
         dir.path().to_path_buf(),
         false,
         true,
@@ -158,7 +158,7 @@ async fn runtime_bridge_client_lists_and_calls_tools_with_redaction() {
     let bridge = RuntimeBridgeClient::from_options(&opts)
         .expect("resolve bridge")
         .expect("some bridge");
-    let server = OpencodeMcpServer::with_options(
+    let server = EscapeMcpServer::with_options(
         ws.path().to_path_buf(),
         false,
         true,

@@ -2,9 +2,9 @@
 /dist
 /web/dist
 /ui/.work
-/ui/vendor/opencode/node_modules/
-/ui/vendor/opencode/packages/*/node_modules/
-/ui/vendor/opencode/packages/*/dist/
+/ui/app/node_modules/
+/ui/app/packages/*/node_modules/
+/ui/app/packages/*/dist/
 *.db
 *.db-wal
 *.db-shm
@@ -19,7 +19,7 @@
 /.tree*.json
 
 /.test-server/
-/.opencode/tool-output/
+/.escape-agent/tool-output/
 
 # Build/test scratch logs (not source)
 *.log
@@ -29,7 +29,6 @@ test-run.log
 /external/
 hermes-agent/
 opencode.prev
-opencode-deploy-restart.sh
 
 # Local scratch / agent artifacts that must never be committed.
 # session_audit_report.md carries a plaintext credential.

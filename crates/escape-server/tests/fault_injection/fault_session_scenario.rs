@@ -129,6 +129,7 @@ async fn session_scenario_denial_detach_verify_ladder_completion() {
                 part.pointer("/state/metadata/waitID")
                     .and_then(Value::as_str)
                     == Some(wait_id.as_str())
+                    && part.pointer("/state/status").and_then(Value::as_str) == Some("completed")
             });
         if let Some(part) = found {
             break part;

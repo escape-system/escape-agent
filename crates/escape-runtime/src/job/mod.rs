@@ -30,7 +30,7 @@ pub const MAX_LINES: usize = 2_000;
 /// Maximum trailing bytes returned inline by job tools.
 pub const MAX_BYTES: usize = 50 * 1024;
 const NO_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
-const JOB_DIR: &str = "opencode-jobs";
+const JOB_DIR: &str = "escape-agent-jobs";
 const TREE_REV_GIT_BUDGET: Duration = Duration::from_millis(500);
 
 /// Best-effort git tree revision used to coalesce identical cargo runs.

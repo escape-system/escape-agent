@@ -220,9 +220,9 @@ impl AntigravityAcpManager {
         } else if policy.read_only_direct_tools {
             args.push("--read-only".to_owned());
         }
-        if let Some(opencode_sid) = &policy.escape_session_id {
+        if let Some(escape_sid) = &policy.escape_session_id {
             args.push("--session".to_owned());
-            args.push(opencode_sid.clone());
+            args.push(escape_sid.clone());
         }
         let mut env: Vec<Value> = Vec::new();
         if let Some(bridge) = self.mcp_bridge() {

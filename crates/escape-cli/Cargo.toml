@@ -39,7 +39,6 @@ escape-server.workspace = true
 escape-store.workspace = true
 escape-tools.workspace = true
 escape-types.workspace = true
-rand.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
 serde.workspace = true

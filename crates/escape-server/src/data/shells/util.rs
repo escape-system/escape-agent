@@ -25,7 +25,10 @@ pub(super) fn create_capture(
     id: &str,
 ) -> Result<(PathBuf, std::fs::File), ApiError> {
     for _ in 0..8 {
-        let candidate = directory.join(format!("{id}-{:016x}.out", rand::random::<u64>()));
+        let candidate = directory.join(format!(
+            "{id}-{:016x}.out",
+            escape_types::random::random_u64()
+        ));
         match std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)

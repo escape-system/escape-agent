@@ -2,7 +2,7 @@
 name: "Multi-Agent Orchestration Discipline"
 description: "Use when orchestrating subagent waves on a large repo. Prevents step-limit loss, duplicate writers, disk exhaustion, and false \"done\" reports."
 metadata:
-  opencode/agent: true
+  escape-agent/agent: true
 ---
 # Multi-Agent Orchestration Discipline
 

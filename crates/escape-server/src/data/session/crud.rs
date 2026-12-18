@@ -29,7 +29,7 @@ use crate::error::ErrorResponse;
 ///
 /// `escape-store` records internal outcomes the wire enum does not know; today the
 /// only one is `step_limit` (a turn whose step budget ended it). The generated
-/// type in `ui/vendor/opencode/packages/client/src/promise/generated/types.ts`
+/// type in `ui/app/packages/client/src/promise/generated/types.ts`
 /// is exactly `succeeded | failed | interrupted`, so an unknown literal is
 /// omitted here — never `null`, never remapped to a wrong literal — while the
 /// store keeps recording it. Every other key is copied untouched.

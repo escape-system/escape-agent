@@ -63,7 +63,7 @@ fallback). `compaction` resolves its configured `models.chains.compaction`
 (else `models.chain`) entry or the turn's current model with a single attempt
 (`COMPACTION_MAX_ATTEMPTS = 1`) and no automatic model fallback; the model it
 reports on the completed compaction row and in `session.compaction.ended` is
-the one that produced the summary (`crates/oc-runtime/src/turn/compaction.rs`).
+the one that produced the summary (`crates/escape-runtime/src/turn/compaction.rs`).
 
 For omitted `model`, candidates are checked in hierarchy order with
 `CandidateFilter.deny` removing quota-denied models variant-insensitively (quota
@@ -159,7 +159,7 @@ chain.
   the chain mid-turn. `models.fallback.on` and `max_hops` are accepted for wire
   compatibility only (`FallbackPolicy::allows` always returns `false`). A turn
   that fails after same-model key rotation surfaces the typed provider error to
-  the caller without switching models (`crates/oc-runtime/src/turn/stream.rs`).
+  the caller without switching models (`crates/escape-runtime/src/turn/stream.rs`).
 - `oc_llm::ModelHealth` remains shared with `AppState::model_health()` for
   explicit control-plane reporting; it no longer drives turn fallback.
 
@@ -190,8 +190,8 @@ Two independent axes, and they must not be confused:
   `rate_limit`, `transport`) the runtime retries the same model with the next
   key and reuses the same assistant row. It MUST NOT emit
   `session.model.fallback`; that event means the model changed
-  (`crates/oc-types/src/payload/meta.rs:55`) and the runtime never publishes it
-  automatically (`crates/oc-runtime/src/turn/stream.rs`).
+  (`crates/escape-types/src/payload/meta.rs:55`) and the runtime never publishes it
+  automatically (`crates/escape-runtime/src/turn/stream.rs`).
 - **Model fallback is disabled.** When every key — and, for Antigravity, every
   account — of the current model is exhausted, the last typed failure is
   surfaced to the caller. Model selection belongs to the caller; the
@@ -200,15 +200,15 @@ Two independent axes, and they must not be confused:
 
 Classification is the same for both paths: `Resource has been exhausted (e.g.
 check quota).` classifies as `FailureKind::Quota`, never `RateLimit`
-(`crates/oc-llm/src/error.rs:87-98`, asserted at `:439`). Antigravity adds the
+(`crates/escape-llm/src/error.rs:87-98`, asserted at `:439`). Antigravity adds the
 in-band rule: Cloud Code can report exhaustion inside a 200 SSE stream as
 `{"error":{"message":…}}`, so the message, not the HTTP status, decides the
 class. Such a frame is no longer fatal — `classify_in_band_error` maps it to
 `StreamDecodeFailure::QuotaExhausted` (or `RateLimited`) and `in_band_or` turns
 that into `SingleAttempt::RateLimited { status: 200 }`, which marks the serving
 account and rotates to the next account on the *same* model
-(`crates/oc-antigravity/src/stream.rs:253-272`,
-`crates/oc-antigravity/src/gateway/stream.rs:122-146`; see
+(`crates/escape-antigravity/src/stream.rs:253-272`,
+`crates/escape-antigravity/src/gateway/stream.rs:122-146`; see
 [26](26-antigravity-auth.md)). Only a frame with no account attribution stays
 `StreamDecodeFailure::Fatal` with its verbatim provider text.
 
@@ -399,11 +399,11 @@ No transcript access through `roster`.
 
 ## Harness orchestration rules (shipped, commit `1a20e88`)
 
-Frozen harness contract implemented in `oc-subagents/src/{spawn,message,node,error}.rs`,
-`oc-config/src/flags.rs` + `agents/prompts.rs`,
-`oc-runtime/src/subagent/{rules,allow_peers,talk,write,tree,spawn/**,flags}.rs`,
+Frozen harness contract implemented in `escape-subagents/src/{spawn,message,node,error}.rs`,
+`escape-config/src/flags.rs` + `agents/prompts.rs`,
+`escape-runtime/src/subagent/{rules,allow_peers,talk,write,tree,spawn/**,flags}.rs`,
 `subagent/roster/entries.rs`, `key_health/selections.rs` and
-`oc-tools/src/key_health/mod.rs`; public wire/API contract in
+`escape-tools/src/key_health/mod.rs`; public wire/API contract in
 [17](17-interfaces.md#harness-orchestration-rules-shipped-commit-1a20e88).
 
 - **Root multiple organizers / reusable peers:** root may open multiple organizer
@@ -464,9 +464,9 @@ Frozen harness contract implemented in `oc-subagents/src/{spawn,message,node,err
   with message suffix `[reason_code=<code>; <alternative.description>]`.
   Reason codes: `organizer_nesting_denied`, `organizer_level_required`,
   `foreman_exists`, `peer_messaging_denied`, `foreman_direct_denied`,
-  `conveyor_topic_required`. Tests: `oc-subagents/tests/policy/harness_rules.rs`,
+  `conveyor_topic_required`. Tests: `escape-subagents/tests/policy/harness_rules.rs`,
   runtime `tests/runtime/subagents/{harness_rules,harness_talk}.rs`,
-  `coordinator/harness_visibility.rs`, `oc-tools/src/key_health/tests.rs`.
+  `coordinator/harness_visibility.rs`, `escape-tools/src/key_health/tests.rs`.
 
 ## Spawning subagents from subagents
 
@@ -583,7 +583,7 @@ The canonical built-in set is:
 `title`, `summary`.
 
 Canonical capability routing for every agent (mirrored in the builtin prompts at
-`crates/oc-config/src/agents.rs`): context boxes are session-tree shared, not
+`crates/escape-config/src/agents.rs`): context boxes are session-tree shared, not
 private per-session notes, alongside durable `project`-scoped boxes for cross-session project knowledge; `engineer` reads and writes boxes,
 `explore` only reads them. Multi-step work uses `goal_set`/`goal_update` with the
 observer as the judge of completion, and durable progress notes go into a

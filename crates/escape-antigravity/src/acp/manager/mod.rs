@@ -2,7 +2,7 @@
 //!
 //! Coordinates the explicit [`AntigravityInstaller`], isolated
 //! [`AntigravityProfile`], shared multi-session [`AcpClient`] lifecycle,
-//! serialized prompt execution, `opencode mcp` stdio bridge config, client-side
+//! serialized prompt execution, `escape-agent mcp` stdio bridge config, client-side
 //! permission policy & interactive `ask_question` round-trips, notification
 //! normalization (`ReadRepair`, `UpdateStepsPlanNormalizer`), SQLite turn
 //! outcome classification, and isolated `agy usage --json` reporting.
@@ -179,7 +179,7 @@ impl AntigravityAcpManager {
         self.shared.events_tx.subscribe()
     }
 
-    /// Configures the local server bridge target passed to spawned `opencode mcp` stdio helpers.
+    /// Configures the local server bridge target passed to spawned `escape-agent mcp` stdio helpers.
     pub fn set_mcp_bridge(&self, target: AcpMcpBridgeTarget) {
         *self
             .mcp_bridge

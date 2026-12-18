@@ -98,7 +98,8 @@ pub(super) async fn dispatch_pool_stream(
         };
 
         if cfg.request_jitter_max_ms > 0 {
-            let jitter = rand::random_range(0..=cfg.request_jitter_max_ms);
+            let jitter =
+                escape_types::random::random_range_inclusive_u64(cfg.request_jitter_max_ms);
             if jitter > 0 {
                 tokio::time::sleep(Duration::from_millis(jitter)).await;
             }
@@ -198,7 +199,7 @@ async fn wait_when_pool_exhausted(
             .or_else(|| state.last_error.take())
             .unwrap_or_else(|| LlmError::Provider {
                 message:
-                    "no usable Google Antigravity accounts configured; run `opencode auth login`"
+                    "no usable Google Antigravity accounts configured; run `escape-agent auth login`"
                         .to_owned(),
             }));
     };

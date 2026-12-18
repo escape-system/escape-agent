@@ -7,23 +7,23 @@ where the ecosystem forces it (MCP stdio servers, LSP servers, JS plugins).
 
 ```
                       ┌──────────────────────────────┐
-  web UI (static) ────│  oc-server (axum/hyper)      │
+  web UI (static) ────│  escape-server (axum/hyper)      │
   CLI / TUI      ────▶│  HTTP + SSE + WS             │
                       └──────────────┬───────────────┘
                                      │ commands / queries
                       ┌──────────────▼───────────────┐
-                      │  oc-runtime                  │
+                      │  escape-runtime                  │
                       │  SessionActor per session    │
                       │  turn loop, prompt, tools    │
                       └───┬────────┬────────┬────────┘
                           │        │        │
              ┌────────────▼─┐ ┌────▼────┐ ┌─▼─────────────┐
-             │ oc-llm       │ │oc-tools │ │ oc-observer   │
+             │ escape-llm       │ │escape-tools │ │ escape-observer   │
              │ providers    │ │registry │ │ goals+repair  │
              └──────────────┘ └────┬────┘ └───────┬───────┘
                                    │              │
              ┌─────────────────────▼──────────────▼───────┐
-             │ oc-store (SQLite WAL) + event bus           │
+             │ escape-store (SQLite WAL) + event bus           │
              └─────────────────────────────────────────────┘
 ```
 
@@ -34,29 +34,29 @@ Sidecars (each optional, each with its own lifecycle and RAM budget):
 | MCP stdio servers | user config | stdin/stdout JSON-RPC |
 | LSP servers | first file of a language | stdin/stdout JSON-RPC |
 | JS plugin host (Bun) | any JS plugin configured | stdin/stdout JSON-RPC |
-| `oc-pty` daemon | terminal feature used | named pipe, upstream frame protocol |
+| `escape-pty` daemon | terminal feature used | named pipe, upstream frame protocol |
 
 ## Crates
 
 | Crate | Responsibility | Must not depend on |
 |---|---|---|
-| `oc-types` | Wire types, IDs, events, errors, config types, JSON helpers | everything else |
-| `oc-store` | SQLite schema, migrations, repositories, event log, inbox | runtime/server |
-| `oc-config` | Discovery, merge/precedence, permissions, credentials | runtime/server |
-| `oc-llm` | Provider registry, models.dev catalog, streaming, retries, token estimate | tools/store |
-| `oc-antigravity` | Antigravity Google OAuth, multi-account pool, Cloud Code Assist gateway, transforms, quota & grounding search | runtime internals/server |
-| `oc-runtime` | Session actors, turn loop, prompt assembly, compaction, instructions | server/UI |
-| `oc-tools` | Tool registry, built-ins, lanes, subagent/session/goal tools | server |
-| `oc-observer` | Expectation registry, observer actor, goal judge, repair executor | server |
-| `oc-mcp` | MCP client, transports, OAuth, tool mapping | server |
-| `oc-lsp` | LSP client manager, diagnostics cache, tools | server |
-| `oc-plugin` | Native plugin host + JS sidecar bridge, transforms/hooks | server |
-| `oc-pty` | Port of upstream `packages/process-daemon` (Rust already) | server |
-| `oc-server` | axum routes, middleware, SSE/WS, static assets, OpenAPI | runtime internals |
-| `oc-cli` | `opencode serve|run|auth|models|session|…` | — |
-| `oc-testkit` | Golden fixtures, harness, fault injection | — |
+| `escape-types` | Wire types, IDs, events, errors, config types, JSON helpers | everything else |
+| `escape-store` | SQLite schema, migrations, repositories, event log, inbox | runtime/server |
+| `escape-config` | Discovery, merge/precedence, permissions, credentials | runtime/server |
+| `escape-llm` | Provider registry, models.dev catalog, streaming, retries, token estimate | tools/store |
+| `escape-antigravity` | Antigravity Google OAuth, multi-account pool, Cloud Code Assist gateway, transforms, quota & grounding search | runtime internals/server |
+| `escape-runtime` | Session actors, turn loop, prompt assembly, compaction, instructions | server/UI |
+| `escape-tools` | Tool registry, built-ins, lanes, subagent/session/goal tools | server |
+| `escape-observer` | Expectation registry, observer actor, goal judge, repair executor | server |
+| `escape-mcp` | MCP client, transports, OAuth, tool mapping | server |
+| `escape-lsp` | LSP client manager, diagnostics cache, tools | server |
+| `escape-plugin` | Native plugin host + JS sidecar bridge, transforms/hooks | server |
+| `escape-pty` | Port of upstream `packages/process-daemon` (Rust already) | server |
+| `escape-server` | axum routes, middleware, SSE/WS, static assets, OpenAPI | runtime internals |
+| `escape-cli` | `escape-agent serve|run|auth|models|session|…` | — |
+| `escape-testkit` | Golden fixtures, harness, fault injection | — |
 
-`oc-server` talks to `oc-runtime` through a command enum and a query trait; no
+`escape-server` talks to `escape-runtime` through a command enum and a query trait; no
 handler reaches into a repository directly. This keeps the HTTP layer testable
 without a live model.
 
@@ -83,10 +83,10 @@ without a live model.
 
 ## Turn data flow
 
-1. `POST /api/session/:id/prompt` → validate → `oc-store` insert inbox row →
+1. `POST /api/session/:id/prompt` → validate → `escape-store` insert inbox row →
    publish `session.inbox.enqueued` → notify actor.
 2. Actor promotes inbox → loads context → composes instructions → calls
-   `oc-llm`.
+   `escape-llm`.
 3. LLM stream events are mapped to protocol events, persisted as they finish
    (not per delta), and published to the bus.
 4. Tool calls get the `expectation` argument stripped, are authorized, then run

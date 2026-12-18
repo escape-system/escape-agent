@@ -2,7 +2,7 @@
 name: "Code Intel and Symbol Edit Mastery"
 description: "Use before searching, reading, refactoring, or reviewing any codebase. Teaches AI-guided structural navigation, git inspection, context packing, pattern search, lane conflict planning, and atomic symbol edits via `code_intel` (formerly `code_map`), `symbol_edit`, and `ripwire`."
 metadata:
-  opencode/agent: true
+  escape-agent/agent: true
 ---
 # Code Intel (`code_intel`) & Symbol Edit Playbook
 

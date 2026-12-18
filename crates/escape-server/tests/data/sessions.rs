@@ -266,7 +266,7 @@ async fn message_default_page_and_limit_clamp_are_unchanged() {
 }
 
 /// The generated wire type is exactly `succeeded | failed | interrupted`
-/// (`ui/vendor/opencode/packages/client/src/promise/generated/types.ts`), while
+/// (`ui/app/packages/client/src/promise/generated/types.ts`), while
 /// the store durably records the internal `step_limit` outcome. The server
 /// boundary omits that unknown literal — the key is absent, never `null`, never
 /// remapped — and every other field is unchanged.

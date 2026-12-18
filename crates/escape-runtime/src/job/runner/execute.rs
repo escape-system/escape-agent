@@ -132,7 +132,7 @@ impl JobRunner for ProcessJobRunner {
             }
             command
                 .env("TERM", "xterm-256color")
-                .env("OPENCODE", "1")
+                .env("ESCAPE_AGENT", "1")
                 .env("AGENT", "1")
                 .env(
                     "ESCAPE_SESSION_ID",

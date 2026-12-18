@@ -266,5 +266,5 @@ fn mcp_integration_id(name: &str, url: &str) -> String {
     hasher.update([0_u8]);
     hasher.update(url.as_bytes());
     let digest = hasher.finalize();
-    format!("mcp_{}", hex::encode(&digest[..8]))
+    format!("mcp_{}", escape_types::hex::encode(&digest[..8]))
 }

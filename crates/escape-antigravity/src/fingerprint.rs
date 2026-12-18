@@ -5,7 +5,7 @@ use crate::constants::{
     antigravity_user_agent,
 };
 use crate::version::VersionTracker;
-use rand::Rng;
+use escape_types::random;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -69,20 +69,19 @@ pub struct FingerprintVersion {
 /// Generate a fresh randomized [`Fingerprint`] at `now_ms`.
 #[must_use]
 pub fn generate_fingerprint(now_ms: i64, antigravity_version: &str) -> Fingerprint {
-    let mut rng = rand::rng();
-    let device_bytes: [u8; 16] = rng.random();
-    let session_bytes: [u8; 16] = rng.random();
+    let device_bytes: [u8; 16] = random::random_bytes();
+    let session_bytes: [u8; 16] = random::random_bytes();
     let device_id = format_uuid_v4(&device_bytes);
-    let session_token = hex::encode(session_bytes);
+    let session_token = escape_types::hex::encode(session_bytes);
 
-    let sdk_idx = rng.random_range(0..SDK_CLIENTS.len());
-    let ide_idx = rng.random_range(0..IDE_TYPES.len());
-    let plat_idx = rng.random_range(0..PLATFORMS.len());
+    let sdk_idx = random::random_index(SDK_CLIENTS.len());
+    let ide_idx = random::random_index(IDE_TYPES.len());
+    let plat_idx = random::random_index(PLATFORMS.len());
 
     let mut hasher = Sha256::new();
     hasher.update(device_id.as_bytes());
     let digest = hasher.finalize();
-    let short_hex = hex::encode(&digest[..8]);
+    let short_hex = escape_types::hex::encode(&digest[..8]);
 
     Fingerprint {
         device_id,
@@ -123,11 +122,11 @@ fn format_uuid_v4(raw: &[u8; 16]) -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(
         "{}-{}-{}-{}-{}",
-        hex::encode(&b[0..4]),
-        hex::encode(&b[4..6]),
-        hex::encode(&b[6..8]),
-        hex::encode(&b[8..10]),
-        hex::encode(&b[10..16]),
+        escape_types::hex::encode(&b[0..4]),
+        escape_types::hex::encode(&b[4..6]),
+        escape_types::hex::encode(&b[6..8]),
+        escape_types::hex::encode(&b[8..10]),
+        escape_types::hex::encode(&b[10..16]),
     )
 }
 

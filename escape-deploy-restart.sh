@@ -1,7 +1,7 @@
 #!/bin/bash
 # Deploys /root/escape-agent/target/release/escape-agent by restarting escape-agent.service.
 # Runs inside its own transient systemd unit so the service restart cannot kill it.
-# Rolls back to /root/escape-agent/opencode.prev (or escape-agent.prev) if the new binary does not come up healthy.
+# Rolls back to /root/escape-agent/escape-agent.prev if the new binary does not come up healthy.
 set -u
 LOG=/tmp/escape-agent-deploy.log
 exec >>"$LOG" 2>&1

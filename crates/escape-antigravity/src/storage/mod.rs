@@ -162,7 +162,7 @@ impl Default for AccountStorageV4 {
 #[must_use]
 pub fn account_token_hash(refresh_token: &str) -> String {
     let digest = Sha256::digest(refresh_token.as_bytes());
-    hex::encode(&digest[..8])
+    escape_types::hex::encode(&digest[..8])
 }
 
 /// Default location of `antigravity-accounts.json`.

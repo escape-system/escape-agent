@@ -46,7 +46,7 @@ Everything durable lives in **one SQLite database** (WAL):
 
 File resolution, first match wins:
 
-1. `opencode serve --db <path>` (or `$OPENCODE_DB`).
+1. `escape-agent serve --db <path>` (or `$OPENCODE_DB`).
 2. `$OPENCODE_DATA_DIR/opencode.db`.
 3. `$XDG_DATA_HOME/opencode/opencode.db`.
 4. `$HOME/.local/share/opencode/opencode.db`.
@@ -55,7 +55,7 @@ File resolution, first match wins:
 
 WAL sidecars are `<db>-wal` and `<db>-shm`. The DB is never inside the repo
 unless `--db` points there; the running test server uses
-`opencode-rust/.test-server/opencode.db` (ignored by `*.db`). `Store::open_memory`
+`escape-agent/.test-server/opencode.db` (ignored by `*.db`). `Store::open_memory`
 is for tests only. Browser/UI state is not authoritative — the server DB is.
 
 Deleting a session cascades its messages, parts, inbox rows, event rows, and
@@ -307,7 +307,7 @@ is a single indexed `status='active' AND next_due_at <= now` query. Status is
 `active|paused|done`; `run_count` counts attempts, `last_outcome` is one of
 `fired|late|skipped|disabled|failed`. Ids are `sch_…`.
 
-Snapshots are captured by the runtime (`oc-runtime::snapshot`) immediately
+Snapshots are captured by the runtime (`escape-runtime::snapshot`) immediately
 before a `write`, `edit` or `patch` tool executes, and inserted through
 `Store::insert_snapshot`. Rows are keyed by the assistant message and that
 message's dense `seq`, and `path` is the resolved absolute path. Only paths
@@ -321,7 +321,7 @@ message's own write. Ids are `snap_…`.
 
 ## Mission Runtime migrations (`0019`–`0021`, shipped)
 
-- **`0019_verification_ledger`** (`crates/oc-store/src/schema/extensions.rs`,
+- **`0019_verification_ledger`** (`crates/escape-store/src/schema/extensions.rs`,
   `column_guard: None`): `verification_record(id PK, created, session_id,
   actor_agent?, repo_root, snapshot_hash, scope, paths_json?, command,
   recipe_id?, job_id?, tool_call_id?, source, status, exit_code?, duration_ms?,
@@ -371,7 +371,7 @@ message's own write. Ids are `snap_…`.
   table is added: Session Audit is computed on demand from indexed tables
   (`policy_denied`, `verification_record`, `verify_nudge`, `mission_event`,
   `observer_repair`, `job`, `event`, `mission_checkpoint`). Upgrading a 0020 DB
-  journals 0021 without altering earlier checksums or rows (`oc-store/tests/
+  journals 0021 without altering earlier checksums or rows (`escape-store/tests/
   store/deploy_run_migrations.rs`). Deploy staging lives under
   `<workspace>/.escape-agent/deploy-staging/<job_id>` (transient, cleaned on
   terminal/recovery) and rollback backups are siblings
@@ -508,7 +508,7 @@ store exposes it as `oc_store::usage::model_usage(&UsageQuery) ->
 Vec<ModelUsageRow>` (`ModelUsageRow { provider_id, model_id, requests,
 tokens_in, tokens_out, tokens_reasoning, cost }`). Filter on the **`type`
 column**, not on `json_extract(data,'$.type')`: `id`/`sessionID`/`type` are
-injected at read time by `oc-store/src/message.rs:335-354` and are not stored in
+injected at read time by `escape-store/src/message.rs:335-354` and are not stored in
 `data`. No backfill and no write path change are involved, and cost is whatever
 the turn already recorded (a zero catalog price stays zero unless
 `models.pricing` overrides it, `docs/14-config-permissions.md`).
@@ -520,7 +520,7 @@ needed; the message index actually shipped as `0014_message_assistant_time_idx`
 `CREATE INDEX message_time ON session_message(time_created) WHERE
 type='assistant';`. Existing indices do not help a cross-session time filter
 (`message_session_time` leads with `session_id`). `session_part` is unused by
-readers and writers today (`crates/oc-store/src/schema.rs:95,104` only) and
+readers and writers today (`crates/escape-store/src/schema.rs:95,104` only) and
 stays that way; all conversation content, including the usage fields above,
 lives in `session_message.data`.
 
@@ -545,7 +545,7 @@ bounded to 50 ms of work per tick (WAL-friendly).
 
 ## Import from upstream
 
-Design target, **not implemented yet**: `oc-cli` only exposes `serve`, there is
+Design target, **not implemented yet**: `escape-cli` only exposes `serve`, there is
 no `db import` subcommand and no `OC_IMPORT_UPSTREAM` first-boot path.
 `GET /api/experimental/migration/v1` answers `501 NotImplementedError` rather
 than inventing migration state. The intended shape, for whoever builds it:

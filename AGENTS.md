@@ -36,33 +36,33 @@ design is documented first; code follows the docs.
 
 | Crate | Phase | State |
 |---|---|---|
-| `oc-types` | 1/2 | wire model, typed event payloads |
-| `oc-alloc` | 1 | global allocator wrapper (`yimalloc`) |
-| `oc-store` | 1 | SQLite schema/repos/event log/seq; migrations 0019–0021 + deploy/audit repos |
-| `oc-config` | 1 | discovery/JSONC/merge/permissions/agents; workspace manifest |
-| `oc-llm` | 2 | catalog + OpenAI/Anthropic/Gemini streaming |
-| `oc-antigravity` | 3 | Antigravity OAuth, multi-account pool, Cloud Code gateway, transforms; ACP control-plane & isolated multi-profile pool (`acp/`, ToS-safe path) |
-| `oc-tools` | 2 | read/write/edit/patch/glob/grep/shell |
-| `oc-mcp` | 3 | stdio + streamable HTTP client, tools/resources |
-| `oc-lsp` | 3 | supervisor, diagnostics, tool operations |
-| `oc-plugin` | 3 | native host + JS sidecar bridge |
-| `oc-runtime` | 2 | session actors, turn loop, prompt assembly; mission ledger, capability PDP, verification, deploy executor, audit |
-| `oc-observer` | 4 | expectations, observer, goals, progress-aware repair |
-| `oc-subagents` | 4 | session-tree policy: spawn limits, sibling messages, model resolution |
-| `oc-jobs` | 4 | job conveyor belt: classifier, timers/cron/deps, merge/split/hold, self-restart, semaphore concurrency; `DeployRunner` seam + budget preflight |
-| `oc-server` | 1 | axum routes, SSE, auth, static |
-| `oc-cli` | 1 | `opencode serve`, service registration |
-| `oc-pty` | 3 | upstream `process-daemon` port |
-| `oc-testkit` | 1 | fake SSE provider, server harness, HTTP/SSE helpers, `oc-bench`, mission-runtime fixtures |
+| `escape-types` | 1/2 | wire model, typed event payloads |
+| `escape-alloc` | 1 | global allocator wrapper (`yimalloc`) |
+| `escape-store` | 1 | SQLite schema/repos/event log/seq; migrations 0019–0021 + deploy/audit repos |
+| `escape-config` | 1 | discovery/JSONC/merge/permissions/agents; workspace manifest |
+| `escape-llm` | 2 | catalog + OpenAI/Anthropic/Gemini streaming |
+| `escape-antigravity` | 3 | Antigravity OAuth, multi-account pool, Cloud Code gateway, transforms; ACP control-plane & isolated multi-profile pool (`acp/`, ToS-safe path) |
+| `escape-tools` | 2 | read/write/edit/patch/glob/grep/shell |
+| `escape-mcp` | 3 | stdio + streamable HTTP client, tools/resources |
+| `escape-lsp` | 3 | supervisor, diagnostics, tool operations |
+| `escape-plugin` | 3 | native host + JS sidecar bridge |
+| `escape-runtime` | 2 | session actors, turn loop, prompt assembly; mission ledger, capability PDP, verification, deploy executor, audit |
+| `escape-observer` | 4 | expectations, observer, goals, progress-aware repair |
+| `escape-subagents` | 4 | session-tree policy: spawn limits, sibling messages, model resolution |
+| `escape-jobs` | 4 | job conveyor belt: classifier, timers/cron/deps, merge/split/hold, self-restart, semaphore concurrency; `DeployRunner` seam + budget preflight |
+| `escape-server` | 1 | axum routes, SSE, auth, static |
+| `escape-cli` | 1 | `escape-agent serve`, service registration |
+| `escape-pty` | 3 | upstream `process-daemon` port |
+| `escape-testkit` | 1 | fake SSE provider, server harness, HTTP/SSE helpers, `oc-bench`, mission-runtime fixtures |
 
-Wave D (P2) shipped workspace-manifest integration (`oc-config`, `oc-runtime`
-PDP, `oc-jobs` budget preflight, `oc-server` `/api/workspace`), Safe deploy
-(`oc-types`/`oc-store` migration `0021` + `deploy_run`, `oc-jobs` `JobKind::Deploy`,
-`oc-runtime/src/job/deploy/**`, `oc-server` `/api/job/deploy`, CLI wiring),
-Session Audit (`oc-store/src/audit*`, `oc-runtime/src/audit/**`, `oc-server`
+Wave D (P2) shipped workspace-manifest integration (`escape-config`, `escape-runtime`
+PDP, `escape-jobs` budget preflight, `escape-server` `/api/workspace`), Safe deploy
+(`escape-types`/`escape-store` migration `0021` + `deploy_run`, `escape-jobs` `JobKind::Deploy`,
+`escape-runtime/src/job/deploy/**`, `escape-server` `/api/job/deploy`, CLI wiring),
+Session Audit (`escape-store/src/audit*`, `escape-runtime/src/audit/**`, `escape-server`
 `/api/session/{sid}/audit`, UI `src/session/audit/**`) and the
-fault-injection/replay suite (`oc-server/tests/fault_injection/**`,
-`oc-testkit/fixtures/mission-runtime/`). Model policy (no automatic fallback;
+fault-injection/replay suite (`escape-server/tests/fault_injection/**`,
+`escape-testkit/fixtures/mission-runtime/`). Model policy (no automatic fallback;
 same-model multi-key rotation only) is unchanged.
 
 ## Agents and model policy
@@ -90,14 +90,14 @@ Legacy ids and tool aliases are normalized at config load and permission evaluat
 - **Reliability & Orchestration Contracts (`docs/04`, `05`, `08`, `13`, `17`, `33`)**:
   - **Single completion delivery**: When a `Coordinator` (`organizer`) replies via `talk(kind="answer")` during a `subagent` spawn/continue cycle, the watcher marks completion cleanly without waking the parent a second time with `<subagent state="completed">`.
   - **Tree-busy UI & ACP safety**: Asynchronous delegation (`organizer` / workers) never blocks ACP turns (`serialize_prompts = 1`), while the UI and tree endpoints surface `treeWorking` (root OR any peer/child/retry busy), full-tree `interrupt`, and live retry countdown controls (`SessionStatus::Retry` / `session.retry.scheduled`).
-  - **Goal ↔ `oc-jobs` verification gate & reopen**: `goal_complete` and `oc-observer` inspect tree-wide code mutations vs linked verification `job` outcomes before accepting `done`; user follow-ups on a session whose prior goal is terminal/blocked automatically reopen a runnable active goal epoch (preserving `409` on explicit `PATCH /api/experimental/goal/:id` reactivation).
-  - **Recoverable retries & restart auto-resume**: Exhausted in-step transient provider/transport failures (`503`/`429`/transport) schedule durable delayed `oc-jobs` `JobKind::Prompt` auto-retries (`runtime:auto_retry`, delivery key `retry:{session}:{attempt}:{assistant_msg}`, persisted Scheduled/Cancelled snapshots, same model only, explicit Retry-After honored, no fallback) emitting `SessionStatus::Retry` + `session.retry.scheduled`; non-user-stopped interrupted active goals/missions auto-resume with bounded crash-loop protection after boot recovery.
+  - **Goal ↔ `escape-jobs` verification gate & reopen**: `goal_complete` and `escape-observer` inspect tree-wide code mutations vs linked verification `job` outcomes before accepting `done`; user follow-ups on a session whose prior goal is terminal/blocked automatically reopen a runnable active goal epoch (preserving `409` on explicit `PATCH /api/experimental/goal/:id` reactivation).
+  - **Recoverable retries & restart auto-resume**: Exhausted in-step transient provider/transport failures (`503`/`429`/transport) schedule durable delayed `escape-jobs` `JobKind::Prompt` auto-retries (`runtime:auto_retry`, delivery key `retry:{session}:{attempt}:{assistant_msg}`, persisted Scheduled/Cancelled snapshots, same model only, explicit Retry-After honored, no fallback) emitting `SessionStatus::Retry` + `session.retry.scheduled`; non-user-stopped interrupted active goals/missions auto-resume with bounded crash-loop protection after boot recovery.
   - **Mission runtime (P0+P1+P2 shipped)**: durable mission ledger `0020_mission_ledger` (mission/plan/checkpoint/mutation/verification/policy/wait projections, `mis_` epochs, idempotent recovery resume), capability broker/PDP (`capability_not_in_profile`, primary core exemptions, `subagent` `capabilities`), async verification recipes (`verify:<recipe>` jobs, nudge suppression), mission-aware step extension + compacted `<mission-state>` + durable same-model retry; P2 (Wave D `ea74265`, `d81fa37`, `99d5257`, `94a1b95`, `5f7360a`, `2a36eec`) adds strict `.escape-agent/workspace.json` manifest (`workspace_manifest.rs`, `GET /api/workspace`), `live_path_protected` PDP protection for manifest live/protected/`*.db`/`*.db-wal`/`*.db-shm` paths (read-only core allowed, deploy-only writes, job-deploy alternative), budget preflight (`ResourceProbe`/`BudgetExceeded`), Safe deploy `JobKind::Deploy` + `deploy_run` migration `0021_deploy_audit` (`POST /api/job/deploy`, `job` action `deploy`, `deploy.phase` ledger-only event + ephemeral `job.deploy.phase`, staged atomic swap/rollback/boot recovery, DB/WAL/SHM untouched), Session Audit `GET /api/session/{sid}/audit` + UI dialog, and offline fault-injection/replay suite with constructed anonymized fixture. Residual: no dedicated UI deploy-phase renderer; invalid manifests fail open for runtime tool auth (`GET /api/workspace` 500); generated `../opencode` wire types/openapi not modified in Wave D. Docs: `docs/34-mission-runtime.md`, `docs/17-interfaces.md`.
   - **Harness orchestration rules (`1a20e88`)**: root may open multiple organizer peers; organizer is Level-4-gated (`organizer_level_required`) and cannot nest (`organizer_nesting_denied`); foreman is a per-tree singleton (`foreman_exists`); sibling subagent↔subagent talk is default-deny unless granted via spawn `allow_peers` (`subagent.allowPeers` metadata, `peer_messaging_denied`); workers cannot address foreman directly (`foreman_direct_denied`); organizer↔foreman talk/session_write require `topic` (`conveyor_topic_required`); `key_health(include_models=true)` exposes `agentSelections` and roster organizer/foreman credential labels. See `docs/05-subagents.md` / `docs/17-interfaces.md`.
 
 Model policy: `models.chain` / `models.chains.<agent>` and `models.fallback` are kept in configuration and `PUT /api/config/models` for compatibility with the Models control-plane UI, while **automatic model fallback is disabled**: turns and compaction execute only their resolved model (same-model multi-key rotation via `KeyPool` stays active, including balanced healthy-key selection for subagents), and subagent spawns never advance across `models.chain` or silently override an explicit `model:` argument (`organizer` is a dedicated coordinator role whose configured model selection resolves `agent.organizer.model` -> `subagents.agents.organizer.model` -> `models.chains.organizer[0]` -> `subagents.default_model` -> parent model without fallback hops). Chat-picker visibility is `!models.hidden[ref] && providerConnected`; the chain and `models.favorites` only reorder picker rows. `PUT /api/config/models` applies to the next spawn/turn without a restart; only an external edit of the config file needs one.
 
-## Build gates (run from `opencode-rust/`)
+## Build gates (run from `escape-agent/`)
 
 ```sh
 cargo fmt --all --check
@@ -123,7 +123,7 @@ manual asset upload. The tag must equal `[workspace.package] version` in
 `Cargo.toml` (minus the leading `v`), so bump the workspace version, refresh
 `Cargo.lock` (`cargo metadata --format-version 1 > /dev/null`), and commit both
 before tagging. `.github/workflows/release.yml` runs fmt/clippy/test, builds the
-UI plus the `oc-cli` binary, and ships them as one archive with `web/dist` next
+UI plus the `escape-cli` binary, and ships them as one archive with `web/dist` next
 to the binary (exe-relative discovery). `workflow_dispatch` re-publishes an
 existing tag. See `docs/23-release.md`.
 
@@ -133,7 +133,7 @@ existing tag. See `docs/23-release.md`.
   servers, no API keys.
 - Test behavior and wire shapes, not source text or getters.
 - A bug fix gets a regression test that fails before and passes after.
-- Scenario tests go through HTTP (`oc-server/tests/http.rs`), not internal
+- Scenario tests go through HTTP (`escape-server/tests/http.rs`), not internal
   functions, once the route exists.
 
 ## Coordination
@@ -141,7 +141,7 @@ existing tag. See `docs/23-release.md`.
 - One owner per crate per wave; never edit another owner's crate.
 - Public API changes are announced in `docs/17-interfaces.md` and in the
   handoff. Downstream crates must not be broken silently.
-- Shared file edits (workspace `Cargo.toml`, `oc-server/src/lib.rs`) belong to
+- Shared file edits (workspace `Cargo.toml`, `escape-server/src/lib.rs`) belong to
   the integration owner only.
 - Use the cargo lane protocol (`.opencode/skill/rust-build-test/SKILL.md` or
   the `job` conveyor `cargo:*` lane) when several agents share a target

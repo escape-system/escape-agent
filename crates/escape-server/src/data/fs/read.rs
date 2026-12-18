@@ -153,7 +153,7 @@ fn read_too_large(path: &str) -> ApiError {
 
 fn etag(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    format!("\"{}\"", hex::encode(digest))
+    format!("\"{}\"", escape_types::hex::encode(digest))
 }
 
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
