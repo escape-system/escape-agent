@@ -36,7 +36,7 @@ scope; the TUI must keep working against our server.
 | 20 | [engineering guide](20-handoff.md) | Architecture state, configuration, and verification |
 | 21 | [grouping](21-grouping.md) | `metadata.group` label convention, rejected alternatives |
 | 22 | [audit report](22-audit-report.md) | Verification audit, defect resolutions and regression tests |
-| 23 | [release](23-release.md) | Tag-triggered builds, archive layout, version-must-match rule |
+| 23 | [release](23-release.md) | Tag-triggered builds, archive layout, version-must-match rule, local systemd deployment |
 | 24 | [UI performance](24-ui-performance.md) | Served web client audit, budgets, measured hot paths |
 | 25 | [context boxes](25-context-boxes.md) | Durable `tree`/`session`/`project` context boxes, tool surface, expiry |
 | 26 | [Antigravity auth](26-antigravity-auth.md) | Native Google Antigravity OAuth, multi-account pool, Cloud Code gateway |

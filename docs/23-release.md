@@ -47,26 +47,28 @@ Two paths, one workflow (`.github/workflows/release.yml`):
    The input tag must already exist in the repo.
 
 Both paths run the same code: `verify` executes `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets -- -D warnings` and
-`cargo test --workspace`; `build` then builds the UI (`bash ui/build.sh`, bun
-`1.4.4`, `bun install --frozen-lockfile`), builds
-`cargo build --release -p oc-cli --bin opencode`, checks the binary reports the
-tag version, packages, and publishes.
+`cargo clippy --locked --workspace --all-targets -- -D warnings` and
+`cargo test --locked --workspace`; `build` then builds the UI (`bash ui/build.sh`,
+bun `1.4.4`, `bun install --frozen-lockfile --ignore-scripts`), builds
+`cargo build --locked --release -p oc-cli --bin opencode` for Linux
+(`x86_64-unknown-linux-gnu`) and Windows (`x86_64-pc-windows-gnu`), checks the
+Linux binary reports the tag version and has no unconditional AVX-512, packages,
+and publishes.
 
-`permissions: contents: write` is granted to the workflow; no third-party
-release action is used, only the `gh` CLI. Re-running on an existing tag does
-**not** delete the release: the publish step checks `gh release view` and, when
-the release exists, uploads the fresh assets with `--clobber`
-(`.github/workflows/release.yml:145-147`), which replaces same-named assets and
-keeps the release body, notes and other assets intact. Only a run whose tag has
-no release yet takes the `gh release create --generate-notes --verify-tag`
-branch.
+The workflow declares read-only default permissions (`permissions: contents: read`);
+only the `build and publish` job is granted `contents: write`, because only that
+job uploads release assets. No third-party release action is used, only the `gh`
+CLI. Re-running on an existing tag does **not** delete the release: the publish
+step checks `gh release view` and, when the release exists, uploads the fresh
+assets with `--clobber` (`.github/workflows/release.yml:150-152`), which replaces
+same-named assets and keeps the release body, notes and other assets intact. Only
+a run whose tag has no release yet takes the
+`gh release create --generate-notes --verify-tag` branch.
 
 ## The version-must-match rule
 
-The tag must equal `[workspace.package] version` in `Cargo.toml` (currently
-`0.3.26`) exactly, minus the leading `v`. The workflow fails before building if
-they differ:
+The tag must equal `[workspace.package] version` in `Cargo.toml` exactly, minus
+the leading `v`. The workflow fails before building if they differ:
 
 ```
 ::error::Cargo.toml version (0.1.0) != tag (0.1.1); bump [workspace.package] version first
@@ -118,6 +120,91 @@ The server finds `web/dist` next to the binary. Auth on the HTTP surface is
 HTTP Basic with user `opencode` and `OPENCODE_SERVER_PASSWORD` from the
 environment (`/etc/escape-agent.env` for the systemd deployment).
 
+## Local systemd deployment
+
+The host deployment runs `escape-agent.service` (unit under
+`/etc/systemd/system/`, with memory drop-ins).
+The unit starts:
+
+```sh
+/usr/local/bin/opencode serve --hostname <addr> --port 8788 \
+  --web-dist /root/escape-agent/web/dist
+```
+
+with `WorkingDirectory=/root/escape-agent`, an environment file at
+`/etc/escape-agent.env` (never print or commit its values), `Restart=always` and
+`KillMode=control-group`. The running binary is the installed copy at
+`/usr/local/bin/opencode` (`escape-agent` is a symlink to it), not the repo's
+`target/release/opencode`; the UI is served from `/root/escape-agent/web/dist`.
+
+Deployment rules:
+
+- **Never touch the live database/WAL** under `/root/.local/share/escape-agent/`
+  (the SQLite database, WAL, SHM and lock files). Deployment only replaces the
+  binary and `web/dist`.
+- **UI-only changes** are read from disk per request, so no restart is needed.
+  Validate the candidate, keep a timestamped backup of the old directory, and swap
+  directories with same-filesystem renames.
+- **Binary activation requires a service restart**, and restarting
+  `escape-agent.service` terminates every active session and the harness:
+  `KillMode=control-group` kills the whole cgroup (shells and child processes
+  included), and in-flight turns/SSE streams are lost. Never run
+  `systemctl restart` inline from a shell inside that cgroup, including the inline
+  restart path in `rebuild.sh`.
+
+Safe staged swap:
+
+```sh
+# 1. Build (gates already green) and validate
+bash ui/build.sh
+cargo build --release -p oc-cli --bin opencode
+./target/release/opencode --version
+
+# 2. Fresh timestamped backups (do not rely on a stale opencode.prev)
+ts=$(date -u +%Y%m%d-%H%M%S)
+install -m 0755 /usr/local/bin/opencode "/usr/local/bin/opencode.bak-${ts}"
+cp -a /root/escape-agent/web/dist "/root/escape-agent/web/dist.bak-${ts}"
+sha256sum /usr/local/bin/opencode "/usr/local/bin/opencode.bak-${ts}"
+
+# 3. Stage and validate the new binary on the same filesystem
+install -m 0755 target/release/opencode /usr/local/bin/opencode.new
+/usr/local/bin/opencode.new --version
+
+# 4. Atomic binary swap; UI dir swap (same filesystem) if the UI changed
+mv -f /usr/local/bin/opencode.new /usr/local/bin/opencode
+```
+
+For UI updates, validate the staged directory with
+`bun ui/verify-dist.mjs --dist <dir>` and
+`node ui/perf/check-dist-budget.mjs --dist <dir>`, then swap it into place beside
+the timestamped backup. Keep a fresh timestamped backup for every deploy; do not
+use a stale `opencode.prev` as the rollback target.
+
+Activation and health:
+
+- Restart only when no sessions are active. Because a restart kills the service
+  cgroup, schedule it detached from that cgroup, for example:
+
+  ```sh
+  systemd-run --unit="escape-agent-deploy-${ts}" --on-active=10s \
+    systemctl restart escape-agent.service
+  ```
+
+  Otherwise leave the staged binary/backups in place and hand off the exact swap
+  and restart commands to the operator.
+- Health check after restart: `/` returns `200` (unauthenticated static index) and
+  authenticated `GET /api/info` returns `200` with the expected `version` and a new
+  `pid`. Unauthenticated `/api/info` is `401`; `/api/health` is not a route.
+- Rollback: move the timestamped backups back atomically
+  (`/usr/local/bin/opencode.bak-<timestamp>` → `/usr/local/bin/opencode` and
+  `web/dist.bak-<timestamp>` → `web/dist`), then restart via the same detached
+  procedure.
+
+P2 Safe deploy (`JobKind::Deploy`) is not configured for this repo (there is no
+`.escape-agent/workspace.json` in the repo root), so local deployment uses the
+manual procedure above. The legacy `opencode.service` unit (port 8787) is disabled
+and must not be activated.
+
 ## Not gated
 
 These three are pre-existing red in this checkout and are deliberately excluded
@@ -130,10 +217,13 @@ unrelated to the change under test:
 | `bun run typecheck:e2e` | 459 errors | Same missing `packages/stories` surface plus e2e typings that depend on it. |
 | `bun run test:unit` | 929 pass / 1 fail | One stale assertion in `src/settings/search-results.test.ts`. |
 
-CI gates exactly the commands that are green: `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
-the `oc-bench idle-rss` performance gate (Linux only), and the UI build
-(`bash ui/build.sh` → `ui/verify-dist.mjs`).
+CI (`ci.yml`, push to `main` / `pull_request`) gates exactly the commands that are green:
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`, the `oc-bench idle-rss` performance gate (Linux only), and
+the UI build (`bash ui/build.sh` → `ui/verify-dist.mjs` and
+`ui/perf/check-dist-budget.mjs`). The release workflow's `verify` job runs the
+fmt/clippy/test gates (with `--locked`), and its `build` job runs `bash ui/build.sh`;
+release runs do not execute `oc-bench`.
 
 ## Operational notes
 

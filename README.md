@@ -131,6 +131,43 @@ The mission-runtime fault suite runs as part of `cargo test --workspace`
 (`oc-server/tests/fault_injection.rs`) and uses the constructed anonymized
 fixture under `crates/oc-testkit/fixtures/mission-runtime/`.
 
+### Release & Local Deployment
+
+Publishing a release requires a `vX.Y.Z` tag matching `[workspace.package] version`
+in `Cargo.toml` exactly (bump the version and refresh `Cargo.lock` first). Pushing
+the tag triggers `.github/workflows/release.yml`, which runs the verification gates,
+builds the UI and `oc-cli`, and publishes `opencode-<version>-linux-x86_64.tar.gz`
+(plus Windows archives and checksums) with `web/dist` packaged next to the binary;
+see [docs/23-release.md](docs/23-release.md) for archive layout and re-publishing.
+
+Local release build:
+
+```sh
+bash ui/build.sh
+cargo build --release -p oc-cli
+```
+
+The binary is written to `target/release/opencode` and the UI assets to `web/dist`
+(passed to the server with `--web-dist` when not located next to the binary). The
+systemd service runs the installed copy at `/usr/local/bin/opencode`.
+
+For safe local deployment on the systemd host:
+- **UI-only updates** do not require a restart: validate the new `web/dist`, keep a
+  timestamped backup of the old directory, and swap the directory atomically on the
+  same filesystem. (`ui/build.sh` recreates `web/dist` in place, so stage directories
+  when updating a live service.)
+- **Binary updates**: stage `/usr/local/bin/opencode.new`, validate `--version`, copy
+  the current binary to a fresh timestamped backup
+  (`/usr/local/bin/opencode.bak-<timestamp>`), then atomically `mv` the staged binary
+  into place. Rollback restores the timestamped backup the same way.
+- **Restarting `escape-agent.service` terminates active sessions and the harness**
+  (`KillMode=control-group` also kills child processes). Never run `systemctl restart`
+  inline from a session hosted by the service. Restart only when no sessions are
+  active, or schedule a detached restart (`systemd-run --on-active=...`), or hand off
+  the exact swap and restart commands to the operator.
+- Never edit or replace the live SQLite database/WAL files under
+  `~/.local/share/escape-agent/` during deployment.
+
 ### License
 This project is licensed under the [MIT License](LICENSE). Portions of the web UI and wire contracts are adapted from [OpenCode](https://github.com/opencode-ai/opencode) under the MIT License.
 
@@ -257,6 +294,45 @@ bash ui/build.sh
 Mission-runtime fault paketi `cargo test --workspace` kapsamında çalışır
 (`oc-server/tests/fault_injection.rs`) ve `crates/oc-testkit/fixtures/mission-runtime/`
 altındaki yapılandırılmış anonimleştirilmiş fixture'ı kullanır.
+
+### Sürüm ve Yerel Dağıtım
+
+Sürüm yayınlamak için `vX.Y.Z` etiketi `Cargo.toml` içindeki
+`[workspace.package] version` değeriyle tam olarak eşleşmelidir (önce sürümü artırıp
+`Cargo.lock` dosyasını yenileyin). Etiketi göndermek `.github/workflows/release.yml`
+iş akışını tetikler; doğrulama kapılarını çalıştırır, arayüzü ve `oc-cli` derlemesini
+yapar ve `web/dist` klasörü ikili dosyanın yanında olacak şekilde
+`opencode-<sürüm>-linux-x86_64.tar.gz` paketini (Windows arşivleri ve sağlama
+toplamlarıyla) yayınlar; arşiv düzeni ve yeniden yayınlama için
+[docs/23-release.md](docs/23-release.md).
+
+Yerel sürüm derlemesi:
+
+```sh
+bash ui/build.sh
+cargo build --release -p oc-cli
+```
+
+İkili dosya `target/release/opencode`, arayüz varlıkları ise `web/dist` altında
+üretilir (ikili dosyanın yanında olmadığında sunucuya `--web-dist` ile verilir).
+systemd servisi kurulu kopyayı, yani `/usr/local/bin/opencode` dosyasını çalıştırır.
+
+systemd ana makinesinde güvenli yerel dağıtım için:
+- **Yalnızca arayüz güncellemeleri** yeniden başlatma gerektirmez: yeni `web/dist`
+  klasörünü doğrulayın, eski dizinin zaman damgalı yedeğini saklayın ve dizini aynı
+  dosya sisteminde atomik olarak değiştirin. (`ui/build.sh` `web/dist` klasörünü yerinde
+  yeniden oluşturur; canlı serviste güncelleme için ayrı bir dizinde hazırlayın.)
+- **İkili dosya güncellemeleri**: `/usr/local/bin/opencode.new` dosyasını hazırlayın,
+  `--version` ile doğrulayın, mevcut ikiliyi yeni bir zaman damgalı yedeğe
+  (`/usr/local/bin/opencode.bak-<zaman>`) kopyalayın ve hazırlanan ikiliyi atomik `mv`
+  ile yerine koyun. Geri alma, zaman damgalı yedeği aynı şekilde geri koyar.
+- **`escape-agent.service` yeniden başlatmak etkin oturumları ve harness'i sonlandırır**
+  (`KillMode=control-group` alt süreçleri de sonlandırır). Servis tarafından barındırılan
+  bir oturumdan satır içi `systemctl restart` çalıştırmayın. Yalnızca etkin oturum yokken
+  yeniden başlatın; ya da ayrık zamanlanmış yeniden başlatma (`systemd-run --on-active=...`)
+  planlayın veya kesin takas ve yeniden başlatma komutlarını operatöre devredin.
+- Dağıtım sırasında `~/.local/share/escape-agent/` altındaki canlı SQLite
+  veritabanına/WAL dosyalarına asla dokunmayın veya bunları değiştirmeyin.
 
 ### Lisans
 Bu proje [MIT Lisansı](LICENSE) altında lisanslanmıştır. Web arayüzü ve protokol sözleşmelerinin ilgili kısımları MIT Lisansı kapsamında [OpenCode](https://github.com/opencode-ai/opencode) projesinden uyarlanmıştır.
