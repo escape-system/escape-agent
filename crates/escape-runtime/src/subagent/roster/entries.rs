@@ -61,7 +61,8 @@ pub(super) async fn build_roster_body(
             &children,
             &siblings,
             &counts_entries,
-        ),
+        )
+        .await,
     );
     body.insert(
         "wakeReason".to_owned(),
@@ -137,7 +138,7 @@ async fn collect_roster_entries(
     Ok((sibling_entries, child_values, counts_entries))
 }
 
-fn roster_summary_counts(
+async fn roster_summary_counts(
     runtime: &Runtime,
     caller: &str,
     role: escape_subagents::Role,
@@ -145,24 +146,32 @@ fn roster_summary_counts(
     siblings: &[SessionNodeRow],
     sibling_entries: &[(String, Value)],
 ) -> Value {
-    if role != escape_subagents::Role::Coordinator {
-        return children_counts(children);
+    let combined: Vec<&SessionNodeRow> = if role == escape_subagents::Role::Coordinator {
+        let watched = active_watcher_children(runtime, caller);
+        let managed_siblings: Vec<&SessionNodeRow> = siblings
+            .iter()
+            .filter(|row| {
+                watched.contains(&row.id)
+                    || sibling_entries
+                        .iter()
+                        .find(|(id, _)| id == &row.id)
+                        .and_then(|(_, entry)| entry.get("coordinatorID").and_then(Value::as_str))
+                        == Some(caller)
+            })
+            .collect();
+        let mut all: Vec<&SessionNodeRow> = children.iter().collect();
+        all.extend(managed_siblings);
+        all
+    } else {
+        children.iter().collect()
+    };
+    let mut retrying_ids = HashSet::new();
+    for row in &combined {
+        if row.status != "busy" && runtime.has_pending_retry(&row.id).await {
+            retrying_ids.insert(row.id.as_str());
+        }
     }
-    let watched = active_watcher_children(runtime, caller);
-    let managed_siblings: Vec<&SessionNodeRow> = siblings
-        .iter()
-        .filter(|row| {
-            watched.contains(&row.id)
-                || sibling_entries
-                    .iter()
-                    .find(|(id, _)| id == &row.id)
-                    .and_then(|(_, entry)| entry.get("coordinatorID").and_then(Value::as_str))
-                    == Some(caller)
-        })
-        .collect();
-    let mut combined: Vec<&SessionNodeRow> = children.iter().collect();
-    combined.extend(managed_siblings);
-    row_refs_counts(&combined)
+    row_refs_counts(&combined, &retrying_ids)
 }
 
 async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value, ToolError> {
@@ -202,13 +211,9 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
             value.insert("title".to_owned(), Value::String(title.to_owned()));
         }
         if !value.contains_key("model")
-            && let Some(model_obj) = session_obj.get("model")
-            && let (Some(pid), Some(mid)) = (
-                model_obj.get("providerID").and_then(Value::as_str),
-                model_obj.get("id").and_then(Value::as_str),
-            )
+            && let Some(reference) = session_obj.get("model").and_then(model_ref_from_obj)
         {
-            value.insert("model".to_owned(), Value::String(format!("{pid}/{mid}")));
+            value.insert("model".to_owned(), Value::String(reference));
         }
         if let Some(outcome) = session_obj
             .get("outcome")
@@ -222,6 +227,7 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or(node.coordinator_id.as_deref())
         {
             value.insert("coordinatorID".to_owned(), Value::String(coord.to_owned()));
         }
@@ -229,7 +235,7 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
             value.insert("time".to_owned(), time.clone());
         }
         if is_organizer_agent(&node.agent) || is_foreman_agent(&node.agent) {
-            add_credential_visibility(runtime, session_obj, &mut value).await;
+            add_credential_visibility(runtime, node, session_obj, &mut value).await;
         }
     }
     if let Ok(inbox) = store.list_inbox(&node.id).await
@@ -259,40 +265,131 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
     Ok(Value::Object(value))
 }
 
+fn model_ref_from_obj(model_obj: &Value) -> Option<String> {
+    let pid = model_obj.get("providerID").and_then(Value::as_str)?;
+    let mid = model_obj.get("id").and_then(Value::as_str)?;
+    let mut reference = format!("{pid}/{mid}");
+    if let Some(variant) = model_obj
+        .get("variant")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
+    {
+        reference.push('#');
+        reference.push_str(variant);
+    }
+    Some(reference)
+}
+
 async fn add_credential_visibility(
     runtime: &Runtime,
+    node: &SessionNodeRow,
     session_obj: &Value,
     value: &mut Map<String, Value>,
 ) {
     let store = &runtime.inner.config.store;
-    let Some(model_obj) = session_obj.get("model") else {
-        return;
-    };
-    let Some(provider) = model_obj
-        .get("providerID")
+    let model_obj = session_obj.get("model");
+    let provider = model_obj
+        .and_then(|m| m.get("providerID"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|provider| !provider.is_empty())
-    else {
+        .map(str::to_owned)
+        .or_else(|| {
+            node.model
+                .as_deref()
+                .and_then(|reference| reference.split_once('/'))
+                .map(|(provider, _)| provider.trim().to_owned())
+                .filter(|provider| !provider.is_empty())
+        });
+    let Some(provider) = provider else {
         return;
     };
     let pinned = model_obj
-        .get("credentialID")
+        .and_then(|m| m.get("credentialID"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    let rows = store.credential_pool(provider).await.unwrap_or_default();
-    let credential_row = pinned
-        .and_then(|id| rows.iter().find(|row| row.id == id))
-        .or_else(|| rows.iter().find(|row| row.active))
-        .or_else(|| rows.first());
-    if let Some(row) = credential_row {
-        value.insert("credentialID".to_owned(), Value::String(row.id.clone()));
+    if pinned.is_some_and(|id| id.eq_ignore_ascii_case("env")) {
         value.insert(
-            "credentialLabel".to_owned(),
-            Value::String(row.label.clone()),
+            "credentialSource".to_owned(),
+            Value::String("env".to_owned()),
         );
-    } else if pinned.is_some_and(|id| id.eq_ignore_ascii_case("env")) {
+        return;
+    }
+    let rows = store.credential_pool(&provider).await.unwrap_or_default();
+    if let Some(id) = pinned {
+        if let Some(row) = rows.iter().find(|row| row.id == id) {
+            insert_credential_row(value, row);
+        } else {
+            value.insert("credentialID".to_owned(), Value::String(id.to_owned()));
+        }
+        return;
+    }
+    insert_unpinned_credential(runtime, &provider, &rows, value);
+}
+
+fn insert_credential_row(value: &mut Map<String, Value>, row: &escape_store::CredentialRow) {
+    value.insert("credentialID".to_owned(), Value::String(row.id.clone()));
+    value.insert(
+        "credentialLabel".to_owned(),
+        Value::String(row.label.clone()),
+    );
+}
+
+fn insert_unpinned_credential(
+    runtime: &Runtime,
+    provider: &str,
+    rows: &[escape_store::CredentialRow],
+    value: &mut Map<String, Value>,
+) {
+    let now_ms = escape_types::now_millis();
+    let has_hook = runtime.inner.config.client.hook().is_some();
+    let pool = runtime.key_pool();
+    let usable: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            has_hook
+                || !provider.eq_ignore_ascii_case("google")
+                || row.value.get("type").and_then(Value::as_str) != Some("oauth")
+        })
+        .collect();
+    if let Some(row) = usable
+        .iter()
+        .find(|row| row.active && !pool.is_cooling(provider, Some(&row.id), now_ms))
+        .or_else(|| {
+            usable
+                .iter()
+                .find(|row| !pool.is_cooling(provider, Some(&row.id), now_ms))
+        })
+    {
+        insert_credential_row(value, row);
+        return;
+    }
+    let has_env = runtime
+        .inner
+        .config
+        .catalog
+        .provider(provider)
+        .is_some_and(|info| {
+            info.env
+                .iter()
+                .any(|name| std::env::var_os(name).is_some_and(|val| !val.is_empty()))
+        });
+    if has_env && !pool.is_cooling(provider, None, now_ms) {
+        value.insert(
+            "credentialSource".to_owned(),
+            Value::String("env".to_owned()),
+        );
+        return;
+    }
+    if let Some(row) = usable
+        .iter()
+        .find(|row| row.active)
+        .or_else(|| usable.first())
+    {
+        insert_credential_row(value, row);
+    } else if has_env {
         value.insert(
             "credentialSource".to_owned(),
             Value::String("env".to_owned()),
@@ -300,13 +397,9 @@ async fn add_credential_visibility(
     }
 }
 
-fn children_counts(children: &[SessionNodeRow]) -> Value {
-    let refs: Vec<&SessionNodeRow> = children.iter().collect();
-    row_refs_counts(&refs)
-}
-
-fn row_refs_counts(children: &[&SessionNodeRow]) -> Value {
+fn row_refs_counts(children: &[&SessionNodeRow], retrying_ids: &HashSet<&str>) -> Value {
     let mut busy = 0_u64;
+    let mut retrying = 0_u64;
     let mut completed = 0_u64;
     let mut failed = 0_u64;
     let mut interrupted = 0_u64;
@@ -314,6 +407,9 @@ fn row_refs_counts(children: &[&SessionNodeRow]) -> Value {
     let mut suspended = 0_u64;
     let mut archived = 0_u64;
     for child in children {
+        if retrying_ids.contains(child.id.as_str()) {
+            retrying += 1;
+        }
         match child.status.as_str() {
             "busy" => busy += 1,
             "completed" => completed += 1,
@@ -327,6 +423,7 @@ fn row_refs_counts(children: &[&SessionNodeRow]) -> Value {
     json!({
         "total": children.len(),
         "busy": busy,
+        "retrying": retrying,
         "completed": completed,
         "failed": failed,
         "interrupted": interrupted,

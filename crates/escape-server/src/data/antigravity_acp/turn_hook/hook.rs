@@ -54,6 +54,10 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         Some(fallback_resolved_model(clean_id, variant))
     }
 
+    fn dynamic_models(&self) -> Vec<escape_llm::ModelInfo> {
+        self.acp.acp_model_infos()
+    }
+
     fn pool_health(&self, now_ms: i64) -> Vec<escape_tools::key_health::KeyHealthProvider> {
         let keys: Vec<escape_tools::key_health::KeyHealthKey> = self
             .acp
@@ -71,10 +75,12 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     kind: cooling.then_some(snap.cooldown_reason).flatten(),
                     failures: cooling.then_some(snap.failures).filter(|&n| n > 0),
                     source: Some(
-                        if snap.auth_method.uses_browser() {
-                            "oauth"
-                        } else {
-                            "key"
+                        match snap.auth_method {
+                            escape_antigravity::acp::AntigravityAuthMethod::AgentPlatform => {
+                                "agent-platform"
+                            }
+                            other if other.uses_browser() => "oauth",
+                            _ => "key",
                         }
                         .to_owned(),
                     ),
@@ -123,7 +129,8 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         // so direct-tool session policy is not blanket-disabled at Complex root.
         let policy = AcpSessionPolicy {
             escape_session_id: Some(request.session_id.clone()),
-            restrict_direct_tools: false,
+            restrict_direct_tools: request.root_tools_mode
+                == escape_config::RootToolsMode::Orchestrator,
             read_only_direct_tools: !request.restricts_root_tools && canonical_agent == "organizer",
             policy_key: Some(request.policy_signature.clone()),
         };

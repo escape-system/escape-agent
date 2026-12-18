@@ -29,6 +29,8 @@ pub(in crate::subagent) struct SubagentTool {
     pub(in crate::subagent) background_default: bool,
     /// Whether `heavy` subagent spawning is enabled in active session flags.
     pub(in crate::subagent) heavy_enabled: Arc<AtomicBool>,
+    /// Whether `foreman` conveyor coordinator spawning is enabled in active session flags.
+    pub(in crate::subagent) foreman_enabled: Arc<AtomicBool>,
 }
 
 impl SubagentTool {
@@ -60,6 +62,9 @@ impl SubagentTool {
         let mut available = available_agents(config);
         if !self.heavy_enabled.load(Ordering::Relaxed) {
             available.retain(|id| id != "heavy");
+        }
+        if !self.foreman_enabled.load(Ordering::Relaxed) {
+            available.retain(|id| id != "foreman");
         }
         if available.is_empty() {
             format!(
@@ -204,19 +209,10 @@ impl Tool for SubagentTool {
         }
 
         let plan = normalize_partition_args(partitions, partition_index, partition_count)?;
-        if super::super::rules::is_foreman_agent(&agent)
-            && (partitions.is_some() || partition_index.is_some() || partition_count.is_some())
+        if super::super::rules::is_foreman_agent(&agent) && !warm.flags.effective_foreman_enabled()
         {
-            let existing =
-                super::super::rules::existing_foreman(runtime, &warm.parent.root_id, None).await?;
             let directory = ctx.directory.to_string_lossy().into_owned();
-            return Err(super::super::rules::foreman_partition_denied(
-                runtime,
-                &caller,
-                &directory,
-                existing.as_deref(),
-            )
-            .await);
+            return Err(super::super::rules::foreman_disabled(runtime, &caller, &directory).await);
         }
         let (partitions, manual_slice) = match plan {
             PartitionPlan::None => (None, None),

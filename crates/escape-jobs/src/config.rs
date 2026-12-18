@@ -81,6 +81,7 @@ fn builtin_concurrency(lane: &str) -> Option<usize> {
         Some(8)
     } else if lane == "gpu"
         || lane == "restart"
+        || lane == "deploy"
         || lane.starts_with("cargo:")
         || lane.starts_with("node:")
     {
@@ -104,6 +105,7 @@ mod tests {
         assert_eq!(cfg.concurrency_for("node:/other"), 1);
         assert_eq!(cfg.concurrency_for("network"), 4);
         assert_eq!(cfg.concurrency_for("restart"), 1);
+        assert_eq!(cfg.concurrency_for("deploy"), 1);
         assert_eq!(cfg.concurrency_for("unknown"), DEFAULT_CONCURRENCY);
     }
 

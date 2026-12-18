@@ -45,8 +45,9 @@ pub use commands::CommandInfo;
 pub use diagnostic::{Diagnostic, DiagnosticKind};
 use discovery::Discovery;
 pub use flags::{
-    ComplexFlag, ComplexFlagPatch, DEFAULT_COMPLEX_LEVEL, HeavyFlag, HeavyFlagPatch,
-    MAX_COMPLEX_LEVEL, MAX_OVERRIDE_DEPTH, SessionFlags, SessionFlagsPatch,
+    ComplexFlag, ComplexFlagPatch, DEFAULT_COMPLEX_LEVEL, ForemanFlag, ForemanFlagPatch, HeavyFlag,
+    HeavyFlagPatch, MAX_COMPLEX_LEVEL, MAX_OVERRIDE_DEPTH, RootToolsMode, SessionFlags,
+    SessionFlagsPatch,
 };
 pub use instructions::InstructionFile;
 pub(crate) use jsonc::parse_jsonc;
@@ -181,7 +182,7 @@ impl Serialize for ConfigEntry {
 }
 
 /// Immutable parsed snapshot swapped atomically on every live reload.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ConfigSnapshot {
     pub(crate) entries: Vec<ConfigEntry>,
     pub(crate) documents: Vec<Value>,

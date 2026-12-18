@@ -162,3 +162,101 @@ async fn waiting_dependents_retarget_on_merge_and_split() {
         JobState::Succeeded { exit: 0 }
     ));
 }
+
+#[tokio::test]
+async fn merge_rejects_cycles_retargets_held_dependents_and_suppress_preserves_peers() {
+    let clock = TestClock::new(1_000_000);
+    let runner = Arc::new(RecordingRunner::default());
+    let events = Arc::new(RecordingEvents::default());
+    let svc = JobService::new(JobConfig::default(), runner, events, clock);
+
+    let mut s1 = new_cmd("echo s1");
+    s1.hold = true;
+    s1.owner_session = Some("ses_foreman_a".to_owned());
+    s1.notify_session_id = Some("ses_foreman_a".to_owned());
+    let s1_id = svc.enqueue("default".to_owned(), s1).await.expect("s1");
+
+    let mut d = new_cmd("echo d");
+    d.depends_on = vec![s1_id.clone()];
+    let d_id = svc.enqueue("default".to_owned(), d).await.expect("d");
+
+    let mut s2 = new_cmd("echo s2");
+    s2.depends_on = vec![d_id.clone()];
+    let s2_id = svc.enqueue("default".to_owned(), s2).await.expect("s2");
+
+    let err = svc
+        .merge_jobs(MergeRequest {
+            job_ids: vec![s1_id.clone(), s2_id.clone()],
+            command: None,
+            separator: None,
+            priority: None,
+            label: None,
+            owner_session: None,
+            hold: false,
+        })
+        .await
+        .expect_err("merging s1 and s2 across d must reject cycle");
+    assert!(err.to_string().contains("cycle"), "{err}");
+
+    // Held dependent is retargeted when parent splits.
+    let mut held_dep = new_cmd("echo held-dep");
+    held_dep.hold = true;
+    held_dep.depends_on = vec![s1_id.clone()];
+    let held_dep_id = svc
+        .enqueue("default".to_owned(), held_dep)
+        .await
+        .expect("held dep");
+    let children = svc
+        .split_job(SplitRequest {
+            job_id: s1_id,
+            commands: vec!["echo c1".to_owned(), "echo c2".to_owned()],
+            sequential: true,
+            priority: None,
+            reason: None,
+        })
+        .await
+        .expect("split s1");
+    let updated_held = svc.job(&held_dep_id).await.expect("held row");
+    assert_eq!(
+        updated_held.depends_on,
+        vec![children[0].id.clone(), children[1].id.clone()]
+    );
+
+    // `suppress_notification_for` removes only the waiting session.
+    let mut shared = new_cmd("echo shared");
+    shared.hold = true;
+    shared.owner_session = Some("ses_a".to_owned());
+    shared.notify_session_id = Some("ses_a".to_owned());
+    let shared_id = svc
+        .enqueue("default".to_owned(), shared)
+        .await
+        .expect("shared");
+    // Coalesce a second subscriber via `tree_rev` doesn't apply to Held, so mutate via merge.
+    let mut other = new_cmd("echo other");
+    other.hold = true;
+    other.owner_session = Some("ses_b".to_owned());
+    other.notify_session_id = Some("ses_b".to_owned());
+    let other_id = svc
+        .enqueue("default".to_owned(), other)
+        .await
+        .expect("other");
+    let merged = svc
+        .merge_jobs(MergeRequest {
+            job_ids: vec![shared_id, other_id],
+            command: None,
+            separator: None,
+            priority: None,
+            label: None,
+            owner_session: None,
+            hold: true,
+        })
+        .await
+        .expect("merge");
+    assert!(merged.subscribers.contains(&"ses_a".to_owned()));
+    assert!(merged.subscribers.contains(&"ses_b".to_owned()));
+    svc.suppress_notification_for(&merged.id, "ses_a").await;
+    let after = svc.job(&merged.id).await.expect("after");
+    assert!(after.notify_on_finish);
+    assert_eq!(after.notify_session_id.as_deref(), Some("ses_b"));
+    assert_eq!(after.subscribers, vec!["ses_b".to_owned()]);
+}

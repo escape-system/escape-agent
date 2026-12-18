@@ -90,8 +90,7 @@ pub async fn put_models(
     // Publish the committed block to the live cell. This is what makes the PUT
     // take effect for the next spawn AND for the echo below without a restart:
     // the runtime re-parses `models` per spawn from this cell, and the registry
-    // reads the same cell. An external edit to the file still needs a restart
-    // (nothing watches it).
+    // reads the same cell. External edits are also picked up by the 1.5s file watcher.
     if let Some(config) = state.config() {
         config.set_models(written);
     }

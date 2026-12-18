@@ -40,6 +40,26 @@ impl Runtime {
         let mut tree = vec![session_id.to_owned()];
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(session_id.to_owned());
+        let tree_rows = match self.inner.config.store.session_node(session_id).await {
+            Ok(Some(node)) => match self
+                .inner
+                .config
+                .store
+                .session_tree(&node.root_id, 4096)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::warn!(root_id = %node.root_id, %error, "interrupt failed to load session tree");
+                    Vec::new()
+                }
+            },
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "interrupt failed to load session node");
+                Vec::new()
+            }
+        };
         while let Some(parent) = queue.pop_front() {
             if let Ok(children) = self.inner.config.store.children(&parent).await {
                 for child in children {
@@ -64,6 +84,19 @@ impl Runtime {
                     queue.push_back(peer.id.clone());
                     tree.push(peer.id);
                 }
+            }
+            for row in &tree_rows {
+                if row.coordinator_id.as_deref() != Some(parent.as_str()) {
+                    continue;
+                }
+                if !seen.insert(row.id.clone()) {
+                    continue;
+                }
+                if self.interrupt_single(&row.id, reason) {
+                    cancelled_any = true;
+                }
+                queue.push_back(row.id.clone());
+                tree.push(row.id.clone());
             }
         }
         for session in &tree {

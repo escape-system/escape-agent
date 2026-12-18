@@ -166,6 +166,7 @@ pub struct HarnessTurnRequest {
     pub orchestration_auto_allow: bool,
     pub flags: escape_config::SessionFlags,
     pub restricts_root_tools: bool,
+    pub root_tools_mode: escape_config::RootToolsMode,
     pub policy_signature: String,
 }
 
@@ -217,6 +218,11 @@ pub trait HarnessTurnHook: Send + Sync {
 
     /// Snapshot isolated harness credential/profile pool health (such as `antigravity-acp` profiles).
     fn pool_health(&self, _now_ms: i64) -> Vec<escape_tools::key_health::KeyHealthProvider> {
+        Vec::new()
+    }
+
+    /// Returns built-in and dynamically discovered models served by this harness.
+    fn dynamic_models(&self) -> Vec<escape_llm::ModelInfo> {
         Vec::new()
     }
 

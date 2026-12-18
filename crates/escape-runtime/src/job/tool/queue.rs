@@ -10,6 +10,27 @@ use super::JobTool;
 use super::helpers::{ok_json, resolve_cwd, string_array};
 
 impl JobTool {
+    async fn authorize_target_session(
+        &self,
+        ctx: &ToolContext,
+        target: &str,
+    ) -> Result<(), ToolError> {
+        self.ensure_session_in_tree(&ctx.session_id, target).await?;
+        let from_node = crate::subagent::tree::load_node(&self.runtime, &ctx.session_id).await?;
+        let to_node = crate::subagent::tree::load_node(&self.runtime, target).await?;
+        let directory = ctx.directory.to_string_lossy().into_owned();
+        crate::subagent::rules::check_foreman_direct(
+            &self.runtime,
+            &ctx.session_id,
+            &directory,
+            "job",
+            "SiblingScopeError",
+            &from_node,
+            &to_node,
+        )
+        .await
+    }
+
     pub(super) async fn queue(
         &self,
         ctx: &ToolContext,
@@ -25,13 +46,13 @@ impl JobTool {
         let owner_override =
             util::optional_string(input, "owner")?.filter(|s| !s.trim().is_empty());
         if let Some(ref target) = owner_override {
-            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+            self.authorize_target_session(ctx, target).await?;
         }
         let owner = owner_override.or_else(|| Some(ctx.session_id.clone()));
         let notify_target =
             util::optional_string(input, "session_id")?.filter(|s| !s.trim().is_empty());
         if let Some(ref target) = notify_target {
-            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+            self.authorize_target_session(ctx, target).await?;
         }
         let notify_session_id = notify_target.or_else(|| owner.clone());
         let notify_on_finish = util::optional_bool(input, "notify")?.unwrap_or(true);
@@ -125,13 +146,13 @@ impl JobTool {
         let owner_override =
             util::optional_string(input, "owner")?.filter(|s| !s.trim().is_empty());
         if let Some(ref target) = owner_override {
-            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+            self.authorize_target_session(ctx, target).await?;
         }
         let owner = owner_override.or_else(|| Some(ctx.session_id.clone()));
         let notify_target =
             util::optional_string(input, "session_id")?.filter(|s| !s.trim().is_empty());
         if let Some(ref target) = notify_target {
-            self.ensure_session_in_tree(&ctx.session_id, target).await?;
+            self.authorize_target_session(ctx, target).await?;
         }
         let notify_session_id = notify_target.or_else(|| owner.clone());
         let schedule = parse_schedule_spec(input)?;

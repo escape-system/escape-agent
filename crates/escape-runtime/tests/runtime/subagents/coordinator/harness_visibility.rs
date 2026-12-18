@@ -125,10 +125,11 @@ async fn organizer_and_foreman_prompts_assign_mechanical_work_to_runtime() {
     let foreman = harness.config.config.agent("foreman").expect("foreman");
     let foreman_prompt = foreman["system"].as_str().unwrap_or_default();
     assert!(
-        foreman_prompt.contains("singleton per session tree")
+        foreman_prompt.contains("Multiple `foreman` sessions may coexist")
+            && foreman_prompt.contains("foreman_nesting_denied")
             && foreman_prompt.contains("topic")
             && foreman_prompt.contains("runtime owns conveyor"),
-        "foreman prompt must explain singleton/topic/runtime ownership: {foreman_prompt}"
+        "foreman prompt must explain multi-instance/nesting/topic/runtime ownership: {foreman_prompt}"
     );
 }
 
@@ -199,4 +200,134 @@ async fn two_peer_organizers_share_tree_context_boxes_for_phase_handoff() {
         "peer organizers must share tree boxes across root_id: {output}"
     );
     assert_eq!(read_out.metadata.expect("meta")["scope"], "tree");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn session_selections_list_all_live_organizers_and_foremen() {
+    let harness = Harness::new(
+        vec![
+            text_script("org a ready"),
+            text_script("org b ready"),
+            text_script("belt a ready"),
+            text_script("belt b ready"),
+            named_tool_script("key_health", "call_kh", json!({"include_models": true})),
+            text_script("root done"),
+        ],
+        Arc::new(AllowAll),
+        json!({
+            "subagents": { "background_default": false },
+            "agents": {
+                "organizer": { "model": "test/beta" },
+                "foreman": { "model": "test/alpha" }
+            }
+        }),
+        None,
+    )
+    .await;
+    seed_selectable_catalog_and_creds(&harness).await;
+    enable_l4(&harness).await;
+    let spawn = subagent_tool(&harness, "subagent");
+    let root_ctx = tool_context(&harness, &harness.session);
+
+    let org_a = spawn
+        .execute(
+            &root_ctx,
+            json!({"agent": "organizer", "description": "Class A", "prompt": "go", "background": false}),
+        )
+        .await
+        .expect("org a")
+        .metadata
+        .unwrap()["sessionID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org_b = spawn
+        .execute(
+            &root_ctx,
+            json!({"agent": "organizer", "description": "Class B", "prompt": "go", "background": false}),
+        )
+        .await
+        .expect("org b")
+        .metadata
+        .unwrap()["sessionID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let belt_a = spawn
+        .execute(
+            &tool_context(&harness, &org_a),
+            json!({"agent": "foreman", "description": "Belt A", "prompt": "go", "background": false}),
+        )
+        .await
+        .expect("belt a")
+        .metadata
+        .unwrap()["sessionID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let belt_b = spawn
+        .execute(
+            &tool_context(&harness, &org_b),
+            json!({"agent": "foreman", "description": "Belt B", "prompt": "go", "background": false}),
+        )
+        .await
+        .expect("belt b")
+        .metadata
+        .unwrap()["sessionID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    harness.prompt("inspect coordinators").await;
+    let kh_request = harness
+        .model
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request_tool_result(request, 0).contains("sessionSelections"))
+        .expect("key_health result with sessionSelections");
+    let raw = request_tool_result(&kh_request, 0);
+    assert!(!raw.contains("sk-test"), "never key material: {raw}");
+    assert!(!raw.contains(":null"), "omit unset fields: {raw}");
+    let kh: Value = serde_json::from_str(&raw).expect("json");
+
+    // Backwards-compatible `agentSelections` keeps both role keys.
+    assert!(kh["agentSelections"]["organizer"]["sessionID"].is_string());
+    assert!(kh["agentSelections"]["foreman"]["sessionID"].is_string());
+
+    let sessions = kh["sessionSelections"]
+        .as_array()
+        .expect("sessionSelections array");
+    assert_eq!(sessions.len(), 4, "all 4 live coordinators: {sessions:?}");
+    let find = |id: &str| {
+        sessions
+            .iter()
+            .find(|s| s["sessionID"] == id)
+            .cloned()
+            .expect("session entry")
+    };
+    let a = find(&org_a);
+    assert_eq!(a["agent"], "organizer");
+    assert_eq!(a["peerID"], harness.session);
+    assert_eq!(a["model"], "test/beta");
+    assert_eq!(a["credentialID"], "cred_test");
+    assert_eq!(a["credentialLabel"], "test");
+
+    let b = find(&org_b);
+    assert_eq!(b["agent"], "organizer");
+    assert_eq!(b["peerID"], harness.session);
+    assert_eq!(b["model"], "test/beta");
+
+    let fa = find(&belt_a);
+    assert_eq!(fa["agent"], "foreman");
+    assert_eq!(fa["coordinatorID"], org_a);
+    assert_eq!(fa["model"], "test/alpha");
+    assert_eq!(fa["credentialLabel"], "test");
+
+    let fb = find(&belt_b);
+    assert_eq!(fb["agent"], "foreman");
+    assert_eq!(fb["coordinatorID"], org_b);
+    assert_eq!(fb["model"], "test/alpha");
+    assert_eq!(fb["credentialLabel"], "test");
 }

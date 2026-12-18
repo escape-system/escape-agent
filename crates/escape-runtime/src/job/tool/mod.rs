@@ -57,7 +57,8 @@ impl Tool for JobTool {
 
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let action = util::required_string(&input, "action")?;
-        match action.as_str() {
+        let normalized = action.trim().to_ascii_lowercase();
+        match normalized.as_str() {
             "queue" => self.queue(ctx, &input).await,
             "schedule" => self.schedule(ctx, &input).await,
             "order" => self.order(ctx, &input).await,

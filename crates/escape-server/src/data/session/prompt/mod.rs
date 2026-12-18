@@ -18,7 +18,10 @@ mod slash;
 
 pub use command::command;
 
-use slash::{ParsedFlagSlash, apply_heavy_flag, apply_subagent_mode, parse_flag_slash_command};
+use slash::{
+    ParsedFlagSlash, apply_foreman_flag, apply_heavy_flag, apply_root_tools_flag,
+    apply_subagent_mode, parse_flag_slash_command,
+};
 
 /// `POST /api/session/:sid/prompt`
 pub async fn prompt(
@@ -49,6 +52,14 @@ pub async fn prompt(
             }
             ParsedFlagSlash::Heavy { action, remainder } => {
                 apply_heavy_flag(&state, &session_id, action).await?;
+                remainder
+            }
+            ParsedFlagSlash::Foreman { action, remainder } => {
+                apply_foreman_flag(&state, &session_id, action).await?;
+                remainder
+            }
+            ParsedFlagSlash::RootTools { action, remainder } => {
+                apply_root_tools_flag(&state, &session_id, action).await?;
                 remainder
             }
         };

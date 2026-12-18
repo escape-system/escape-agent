@@ -280,6 +280,7 @@ impl KeyHealthSource for TestModelSource {
             chains,
             favorites: vec!["opencode-go/fast-1".to_owned()],
             agent_selections: BTreeMap::new(),
+            session_selections: Vec::new(),
         })
     }
 }
@@ -397,4 +398,113 @@ fn multi_day_cooldown_formats_calendar_date() {
     let ms = 1_905_085_800_000_i64;
     let formatted = super::clock(ms);
     assert_eq!(formatted, "2030-05-15 14:30 UTC");
+}
+
+#[derive(Debug)]
+struct RichReportSource;
+
+#[async_trait]
+impl KeyHealthSource for RichReportSource {
+    async fn providers(
+        &self,
+        _provider: Option<&str>,
+        _now_ms: i64,
+    ) -> Result<Vec<KeyHealthProvider>, String> {
+        Ok(vec![KeyHealthProvider {
+            provider_id: "test".to_owned(),
+            keys: vec![healthy("cred_a", "Primary", true)],
+        }])
+    }
+
+    async fn report_for_session(
+        &self,
+        _session_id: Option<&str>,
+        _provider: Option<&str>,
+        include_models: bool,
+        _now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        let mut report = KeyHealthReport {
+            providers: self.providers(None, 0).await?,
+            ..KeyHealthReport::default()
+        };
+        if include_models {
+            report.provider_models.insert(
+                "test".to_owned(),
+                vec![
+                    KeyHealthModel {
+                        model_id: "alpha".to_owned(),
+                        reference: "test/alpha".to_owned(),
+                        name: "Alpha".to_owned(),
+                        tools: true,
+                        remaining_percent: Some(0.0),
+                        remaining_requests: Some(0),
+                        quota_reserve_percent: Some(20),
+                        quota_limited: Some(true),
+                        allowed_agents: vec!["foreman".to_owned()],
+                        ..KeyHealthModel::default()
+                    },
+                    KeyHealthModel {
+                        model_id: "beta".to_owned(),
+                        reference: "test/beta".to_owned(),
+                        name: "Beta".to_owned(),
+                        tools: true,
+                        remaining_percent: Some(100.0),
+                        quota_reserve_percent: Some(0),
+                        quota_limited: Some(false),
+                        ..KeyHealthModel::default()
+                    },
+                ],
+            );
+            report.session_selections.push(KeyHealthSessionSelection {
+                session_id: "ses_org_1".to_owned(),
+                agent: "organizer".to_owned(),
+                title: Some("Class A".to_owned()),
+                peer_id: Some("ses_root".to_owned()),
+                coordinator_id: None,
+                model: "test/alpha".to_owned(),
+                credential_id: Some("cred_a".to_owned()),
+                credential_label: Some("Primary".to_owned()),
+                credential_source: None,
+            });
+        }
+        Ok(report)
+    }
+}
+
+#[tokio::test]
+async fn quota_allowlist_and_session_selections_omit_unset_fields() {
+    let result = with_key_health_source(
+        Some(Arc::new(RichReportSource)),
+        KeyHealthTool.execute(&ctx(), json!({"include_models": true})),
+    )
+    .await
+    .expect("rich report");
+    let raw = result.output.expect("compact json");
+    assert!(
+        !raw.contains(":null"),
+        "optional fields must be omitted, never null: {raw}"
+    );
+    let payload = result.metadata.expect("metadata");
+    let alpha = &payload["providers"][0]["models"][0];
+    assert_eq!(alpha["quota"]["remainingPercent"], json!(0.0));
+    assert_eq!(alpha["quota"]["remainingRequests"], json!(0));
+    assert_eq!(alpha["quota"]["reservePercent"], json!(20));
+    assert_eq!(alpha["quota"]["limited"], json!(true));
+    assert_eq!(alpha["allowedAgents"], json!(["foreman"]));
+
+    let beta = &payload["providers"][0]["models"][1];
+    assert!(beta["quota"].get("remainingRequests").is_none());
+    assert!(beta["quota"].get("reservePercent").is_none());
+    assert!(beta.get("allowedAgents").is_none());
+
+    let sessions = payload["sessionSelections"]
+        .as_array()
+        .expect("sessionSelections");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["sessionID"], json!("ses_org_1"));
+    assert_eq!(sessions[0]["agent"], json!("organizer"));
+    assert_eq!(sessions[0]["title"], json!("Class A"));
+    assert_eq!(sessions[0]["peerID"], json!("ses_root"));
+    assert!(sessions[0].get("coordinatorID").is_none());
+    assert!(sessions[0].get("credentialSource").is_none());
 }

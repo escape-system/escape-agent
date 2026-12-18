@@ -186,6 +186,9 @@ pub(super) struct RegistryUsage {
 // Write body
 // ---------------------------------------------------------------------------
 
+pub(super) type NullableNotesMap = BTreeMap<String, Option<String>>;
+pub(super) type AgentNotesPatch = BTreeMap<String, Option<NullableNotesMap>>;
+
 /// The `models` config subset `PUT /api/config/models` accepts.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -193,19 +196,19 @@ pub struct ModelsPatch {
     #[serde(default)]
     pub(super) chain: Option<Vec<String>>,
     #[serde(default)]
-    pub(super) chains: Option<BTreeMap<String, Vec<String>>>,
+    pub(super) chains: Option<BTreeMap<String, Option<Vec<String>>>>,
     #[serde(default)]
     pub(super) fallback: Option<FallbackPatch>,
     #[serde(default)]
-    pub(super) notes: Option<BTreeMap<String, String>>,
+    pub(super) notes: Option<NullableNotesMap>,
     #[serde(default)]
-    pub(super) agent_notes: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    pub(super) agent_notes: Option<AgentNotesPatch>,
     #[serde(default)]
     pub(super) hidden: Option<Vec<String>>,
     #[serde(default)]
     pub(super) favorites: Option<Vec<String>>,
     #[serde(default)]
-    pub(super) pricing: Option<BTreeMap<String, PricingEntry>>,
+    pub(super) pricing: Option<BTreeMap<String, Option<PricingEntry>>>,
     #[serde(default)]
     pub(super) quota: Option<QuotaPatch>,
 }
@@ -230,6 +233,16 @@ pub(super) struct PricingEntry {
     pub(super) cache_write: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(clippy::option_option)]
+pub(super) struct QuotaRulePatch {
+    #[serde(default, deserialize_with = "double_option_f64")]
+    pub(super) max_cost_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "double_option_max_requests")]
+    pub(super) max_requests: Option<Option<i64>>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct QuotaPatch {
@@ -238,9 +251,9 @@ pub(super) struct QuotaPatch {
     #[serde(default, deserialize_with = "window_hours_patch")]
     pub(super) window_hours: Option<i64>,
     #[serde(default)]
-    pub(super) default: Option<QuotaRule>,
+    pub(super) default: Option<QuotaRulePatch>,
     #[serde(default)]
-    pub(super) models: Option<BTreeMap<String, QuotaRule>>,
+    pub(super) models: Option<BTreeMap<String, Option<QuotaRulePatch>>>,
 }
 
 /// Decode an optional integer config field, accepting an integral float.
@@ -297,5 +310,44 @@ fn max_requests_patch<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    integer_field(deserializer, 0, i64::MAX)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Number {
+        Integer(i64),
+        Float(f64),
+    }
+
+    let Some(number) = Option::<Number>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    match number {
+        Number::Integer(value) if value >= 0 => Ok(Some(value)),
+        Number::Float(value) if value.is_finite() && value >= 0.0 && value.fract() == 0.0 =>
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Ok(Some(value as i64))
+        }
+        Number::Integer(value) => Err(serde::de::Error::custom(format!(
+            "maxRequests must be a non-negative integer, got {value}"
+        ))),
+        Number::Float(value) => Err(serde::de::Error::custom(format!(
+            "maxRequests must be a non-negative integer, got {value}"
+        ))),
+    }
+}
+
+#[allow(clippy::option_option)]
+fn double_option_f64<'de, D>(deserializer: D) -> Result<Option<Option<f64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<f64>::deserialize(deserializer).map(Some)
+}
+
+#[allow(clippy::option_option)]
+fn double_option_max_requests<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    max_requests_patch(deserializer).map(Some)
 }

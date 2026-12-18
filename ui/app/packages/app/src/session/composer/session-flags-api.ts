@@ -3,6 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { useServerSDK } from "@/runtime/server/client"
 import { isConfigObject, serverMessage, useAgenticRequest } from "@/settings/agentic/config"
 
+export type RootToolsMode = "full" | "readonly" | "orchestrator"
+export type FlagSource = "auto" | "manual"
+
 export interface ComplexFlagState {
   enabled: boolean
   level: number
@@ -14,17 +17,30 @@ export interface HeavyFlagState {
   primary: boolean
 }
 
+export interface ForemanFlagState {
+  enabled?: boolean
+}
+
 export interface SessionFlagsState {
   complex: ComplexFlagState
   heavy: HeavyFlagState
+  rootTools?: RootToolsMode
+  foreman?: ForemanFlagState
 }
 
 export interface EffectiveFlagsState {
   maxDepth: number
   maxChildren: number
+  rootTools: RootToolsMode
+  rootToolsSource: FlagSource
   restrictsRootTools: boolean
+  restrictsAllDirectTools: boolean
+  foremanEnabled: boolean
+  foremanSource: FlagSource
   heavySubagent: boolean
   heavyPrimary: boolean
+  heavyPrimaryEffective: boolean
+  organizerAllowed: boolean
 }
 
 export interface SessionFlagsEnvelope {
@@ -42,11 +58,27 @@ export interface SessionFlagsPatchInput {
     enabled?: boolean
     primary?: boolean
   }
+  rootTools?: RootToolsMode | null
+  foreman?: {
+    enabled?: boolean | null
+  }
 }
 
 export const DEFAULT_SESSION_FLAGS: SessionFlagsState = {
   complex: { enabled: false, level: 0 },
   heavy: { enabled: true, primary: false },
+}
+
+export function defaultRootToolsForComplex(complex: ComplexFlagState): RootToolsMode {
+  if (!complex.enabled) return "full"
+  const level = Math.max(1, Math.min(4, complex.level || 2))
+  if (level <= 1) return "full"
+  if (level < 4) return "readonly"
+  return "orchestrator"
+}
+
+function isRootToolsMode(value: unknown): value is RootToolsMode {
+  return value === "full" || value === "readonly" || value === "orchestrator"
 }
 
 export function effectiveForFlags(flags: SessionFlagsState): EffectiveFlagsState {
@@ -58,12 +90,24 @@ export function effectiveForFlags(flags: SessionFlagsState): EffectiveFlagsState
         ? 1
         : level + 1
   const maxChildren = level === 0 ? 8 : level === 1 ? 32 : level === 2 ? 64 : level === 3 ? 96 : 128
+  const rootTools = flags.rootTools ?? defaultRootToolsForComplex(flags.complex)
+  const rootToolsSource: FlagSource = flags.rootTools !== undefined ? "manual" : "auto"
+  const foremanOverride = flags.foreman?.enabled
+  const foremanEnabled = foremanOverride !== undefined ? foremanOverride : flags.complex.enabled
+  const foremanSource: FlagSource = foremanOverride !== undefined ? "manual" : "auto"
   return {
     maxDepth,
     maxChildren,
-    restrictsRootTools: flags.complex.enabled && level >= 2,
+    rootTools,
+    rootToolsSource,
+    restrictsRootTools: rootTools !== "full",
+    restrictsAllDirectTools: rootTools === "orchestrator",
+    foremanEnabled,
+    foremanSource,
     heavySubagent: flags.heavy.enabled,
     heavyPrimary: flags.heavy.primary,
+    heavyPrimaryEffective: flags.heavy.primary && rootTools !== "orchestrator",
+    organizerAllowed: flags.complex.enabled && level >= 4,
   }
 }
 
@@ -85,6 +129,18 @@ export function patchDraftFlags(draftId: string, patch: SessionFlagsPatchInput):
       : patch.complex?.maxDepth !== undefined
         ? patch.complex.maxDepth
         : prev.complex.maxDepth
+  const rootTools =
+    patch.rootTools === null
+      ? undefined
+      : patch.rootTools !== undefined
+        ? patch.rootTools
+        : prev.rootTools
+  const foremanEnabled =
+    patch.foreman?.enabled === null
+      ? undefined
+      : patch.foreman?.enabled !== undefined
+        ? patch.foreman.enabled
+        : prev.foreman?.enabled
   const next: SessionFlagsState = {
     complex: {
       enabled: complexEnabled,
@@ -95,6 +151,8 @@ export function patchDraftFlags(draftId: string, patch: SessionFlagsPatchInput):
       enabled: patch.heavy?.enabled ?? prev.heavy.enabled,
       primary: patch.heavy?.primary ?? prev.heavy.primary,
     },
+    ...(rootTools !== undefined ? { rootTools } : {}),
+    ...(foremanEnabled !== undefined ? { foreman: { enabled: foremanEnabled } } : {}),
   }
   setDraftStore((current) => ({ ...current, [draftId]: next }))
   return next
@@ -114,7 +172,9 @@ export function hasCustomDraftFlags(draftId = "default"): boolean {
     cur.complex.enabled !== DEFAULT_SESSION_FLAGS.complex.enabled ||
     cur.complex.level !== DEFAULT_SESSION_FLAGS.complex.level ||
     cur.heavy.enabled !== DEFAULT_SESSION_FLAGS.heavy.enabled ||
-    cur.heavy.primary !== DEFAULT_SESSION_FLAGS.heavy.primary
+    cur.heavy.primary !== DEFAULT_SESSION_FLAGS.heavy.primary ||
+    cur.rootTools !== undefined ||
+    cur.foreman?.enabled !== undefined
   )
 }
 
@@ -136,8 +196,11 @@ export function parseFlagsEnvelope(raw: unknown): SessionFlagsEnvelope | undefin
   if (!isConfigObject(raw) || !isConfigObject(raw.flags)) return undefined
   const complexRaw = isConfigObject(raw.flags.complex) ? raw.flags.complex : {}
   const heavyRaw = isConfigObject(raw.flags.heavy) ? raw.flags.heavy : {}
+  const foremanRaw = isConfigObject(raw.flags.foreman) ? raw.flags.foreman : {}
   const enabled = complexRaw.enabled === true
   const rawLevel = typeof complexRaw.level === "number" ? complexRaw.level : enabled ? 2 : 0
+  const rootTools = isRootToolsMode(raw.flags.rootTools) ? raw.flags.rootTools : undefined
+  const foremanEnabled = typeof foremanRaw.enabled === "boolean" ? foremanRaw.enabled : undefined
   const flags: SessionFlagsState = {
     complex: {
       enabled,
@@ -148,6 +211,8 @@ export function parseFlagsEnvelope(raw: unknown): SessionFlagsEnvelope | undefin
       enabled: heavyRaw.enabled !== false,
       primary: heavyRaw.primary === true,
     },
+    ...(rootTools !== undefined ? { rootTools } : {}),
+    ...(foremanEnabled !== undefined ? { foreman: { enabled: foremanEnabled } } : {}),
   }
   const effRaw = isConfigObject(raw.effective) ? raw.effective : undefined
   const computed = effectiveForFlags(flags)
@@ -155,14 +220,39 @@ export function parseFlagsEnvelope(raw: unknown): SessionFlagsEnvelope | undefin
     ? {
         maxDepth: typeof effRaw.maxDepth === "number" ? effRaw.maxDepth : computed.maxDepth,
         maxChildren: typeof effRaw.maxChildren === "number" ? effRaw.maxChildren : computed.maxChildren,
+        rootTools: isRootToolsMode(effRaw.rootTools) ? effRaw.rootTools : computed.rootTools,
+        rootToolsSource:
+          effRaw.rootToolsSource === "manual" || effRaw.rootToolsSource === "auto"
+            ? effRaw.rootToolsSource
+            : computed.rootToolsSource,
         restrictsRootTools:
           typeof effRaw.restrictsRootTools === "boolean"
             ? effRaw.restrictsRootTools
             : computed.restrictsRootTools,
+        restrictsAllDirectTools:
+          typeof effRaw.restrictsAllDirectTools === "boolean"
+            ? effRaw.restrictsAllDirectTools
+            : computed.restrictsAllDirectTools,
+        foremanEnabled:
+          typeof effRaw.foremanEnabled === "boolean"
+            ? effRaw.foremanEnabled
+            : computed.foremanEnabled,
+        foremanSource:
+          effRaw.foremanSource === "manual" || effRaw.foremanSource === "auto"
+            ? effRaw.foremanSource
+            : computed.foremanSource,
         heavySubagent:
           typeof effRaw.heavySubagent === "boolean" ? effRaw.heavySubagent : computed.heavySubagent,
         heavyPrimary:
           typeof effRaw.heavyPrimary === "boolean" ? effRaw.heavyPrimary : computed.heavyPrimary,
+        heavyPrimaryEffective:
+          typeof effRaw.heavyPrimaryEffective === "boolean"
+            ? effRaw.heavyPrimaryEffective
+            : computed.heavyPrimaryEffective,
+        organizerAllowed:
+          typeof effRaw.organizerAllowed === "boolean"
+            ? effRaw.organizerAllowed
+            : computed.organizerAllowed,
       }
     : computed
   return { flags, effective }
@@ -208,8 +298,13 @@ export function useSessionFlags(
       const event = raw as { type: string; data: unknown }
       const data = isConfigObject(event.data) ? event.data : {}
       const eventSid = typeof data.sessionID === "string" ? data.sessionID : undefined
-      if (eventSid !== sid) return
-      if (event.type === "session.flags.updated" || event.type === "session.metadata.updated") {
+      // Invalidate on any `session.flags.updated` (root flag updates propagate to
+      // peer coordinators and child sessions) as well as matching metadata events.
+      if (event.type === "session.flags.updated") {
+        void client.invalidateQueries({ queryKey: [sdk.scope, "session-flags", sid] })
+        return
+      }
+      if (event.type === "session.metadata.updated" && (!eventSid || eventSid === sid)) {
         void client.invalidateQueries({ queryKey: [sdk.scope, "session-flags", sid] })
       }
     })

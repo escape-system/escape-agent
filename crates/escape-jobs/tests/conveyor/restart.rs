@@ -102,3 +102,36 @@ async fn restart_checkpoints_before_hook_and_emits_wakeup_on_restore() {
     let _ = Arc::<AtomicUsize>::default();
     let _ = JobError::Shutdown;
 }
+
+#[tokio::test]
+async fn duplicate_request_restart_returns_existing_pending_restart() {
+    let clock = TestClock::new(1_000_000);
+    let runner = Arc::new(RecordingRunner::default());
+    let events = Arc::new(RecordingEvents::default());
+    let hook = Arc::new(TestRestartHook::default());
+    let svc = JobService::new(JobConfig::default(), runner, events, clock).with_restart_hook(hook);
+
+    let first = svc
+        .request_restart(RestartRequest {
+            session_id: Some("ses_f1".to_owned()),
+            reason: Some("first".to_owned()),
+            resume_prompt: None,
+            cwd: PathBuf::from("/repo"),
+            delay_ms: None,
+            depends_on: Vec::new(),
+        })
+        .await
+        .expect("first restart");
+    let second = svc
+        .request_restart(RestartRequest {
+            session_id: Some("ses_f2".to_owned()),
+            reason: Some("second".to_owned()),
+            resume_prompt: None,
+            cwd: PathBuf::from("/repo"),
+            delay_ms: None,
+            depends_on: Vec::new(),
+        })
+        .await
+        .expect("second restart deduped");
+    assert_eq!(first.id, second.id);
+}

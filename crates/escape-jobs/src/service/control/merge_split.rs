@@ -345,6 +345,11 @@ fn build_merge_plan(
             }
         }
     }
+    if merge_creates_cycle(state, &source_set, &depends_on) {
+        return Err(JobError::MergeInvalid(
+            "merging these jobs would create a dependency cycle".to_owned(),
+        ));
+    }
 
     Ok(MergePlan {
         lane: first.lane.clone(),
@@ -391,6 +396,30 @@ fn finalize_split_parent(
     (p_snap, retargeted)
 }
 
+fn merge_creates_cycle(state: &State, source_set: &HashSet<&str>, initial_deps: &[String]) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack: Vec<&str> = initial_deps.iter().map(String::as_str).collect();
+    while let Some(id) = stack.pop() {
+        if source_set.contains(id) {
+            return true;
+        }
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(entry) = state.jobs.get(id) {
+            for dep in &entry.job.depends_on {
+                stack.push(dep.as_str());
+            }
+            if let JobState::WaitingDep { depends_on } = &entry.job.state {
+                for dep in depends_on {
+                    stack.push(dep.as_str());
+                }
+            }
+        }
+    }
+    false
+}
+
 fn retarget_waiting_dependents(
     state: &mut State,
     old_ids: &[String],
@@ -398,13 +427,16 @@ fn retarget_waiting_dependents(
 ) -> Vec<Job> {
     let mut updated = Vec::new();
     for entry in state.jobs.values_mut() {
-        let touches_dep = matches!(
+        let state_has_dep = matches!(
             &entry.job.state,
             JobState::WaitingDep { depends_on }
                 if depends_on.iter().any(|d| old_ids.contains(d))
-        ) || (matches!(entry.job.state, JobState::WaitingDep { .. })
-            && entry.job.depends_on.iter().any(|d| old_ids.contains(d)));
-        if !touches_dep || replacements.iter().any(|rep| rep == &entry.job.id) {
+        );
+        let list_has_dep = matches!(
+            entry.job.state,
+            JobState::WaitingDep { .. } | JobState::Held
+        ) && entry.job.depends_on.iter().any(|d| old_ids.contains(d));
+        if !(state_has_dep || list_has_dep) || replacements.iter().any(|rep| rep == &entry.job.id) {
             continue;
         }
         if let JobState::WaitingDep { depends_on } = &mut entry.job.state {

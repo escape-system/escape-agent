@@ -36,7 +36,10 @@ pub(crate) mod verify;
 
 pub use permissions::tool_action;
 pub(crate) use pressure::ContextPressure;
-pub use session::is_complex_root_restricted_tool;
+pub use session::{
+    is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,
+    is_orchestrator_blocked_tool,
+};
 pub(crate) use tools::{current_tool_call_id, report_tool_progress};
 pub(crate) use types::{PendingToolCall, ToolOutcome};
 

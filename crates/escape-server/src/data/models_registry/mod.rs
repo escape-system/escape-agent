@@ -48,8 +48,8 @@ const MAX_MODELS: usize = 1000;
 const MAX_CHAIN: usize = 16;
 /// Bound on the session tree walk a `sessionID` scope may cover.
 const MAX_SUBTREE_SESSIONS: usize = 500;
-/// Documented default reserve share when `models.quota.reserve_percent` is absent.
-const DEFAULT_RESERVE_PERCENT: i64 = 10;
+/// Default reserve share when `models.quota.reserve_percent` is absent (matches runtime `parse_quota`).
+const DEFAULT_RESERVE_PERCENT: i64 = 0;
 /// Documented default quota window when `models.quota.window_hours` is absent.
 const DEFAULT_QUOTA_WINDOW_HOURS: i64 = 5;
 /// Documented default hop limit on the wire when `fallback.max_hops` is absent.

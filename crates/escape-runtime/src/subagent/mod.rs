@@ -55,6 +55,7 @@ use write::WriteSessionTool;
 pub struct SubagentTools {
     runtime: Runtime,
     heavy_enabled: bool,
+    foreman_enabled: bool,
 }
 
 impl SubagentTools {
@@ -65,6 +66,7 @@ impl SubagentTools {
         Self {
             runtime,
             heavy_enabled: defaults.heavy.enabled,
+            foreman_enabled: defaults.effective_foreman_enabled(),
         }
     }
 
@@ -73,6 +75,7 @@ impl SubagentTools {
         Self {
             runtime,
             heavy_enabled: flags.heavy.enabled,
+            foreman_enabled: flags.effective_foreman_enabled(),
         }
     }
 
@@ -84,6 +87,7 @@ impl SubagentTools {
             runtime: self.runtime.clone(),
             background_default: load_settings(&self.runtime.inner.config.config).background_default,
             heavy_enabled: Arc::new(AtomicBool::new(self.heavy_enabled)),
+            foreman_enabled: Arc::new(AtomicBool::new(self.foreman_enabled)),
         }));
         registry.register(Arc::new(TalkTool {
             runtime: self.runtime.clone(),

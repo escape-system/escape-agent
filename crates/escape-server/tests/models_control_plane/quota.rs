@@ -87,3 +87,48 @@ async fn quota_remaining_percent_is_the_minimum_of_cost_and_requests() {
     );
     assert_eq!(quota["limited"], false, "{quota}");
 }
+
+#[tokio::test]
+async fn quota_handles_zero_caps_and_ieee754_reserve_boundary() {
+    // 7/10 requests with reserve_percent=30 used to evaluate `100*(1 - 7/10) = 30.000000000000004`
+    // and report healthy while runtime integer math denied spawns.
+    let harness = harness(
+        json!({
+            "quota": {
+                "reserve_percent": 30,
+                "models": {
+                    "test/alpha": {"max_requests": 10},
+                    "test/beta": {"max_cost_usd": 0.0}
+                }
+            }
+        }),
+        None,
+    )
+    .await;
+    let store = harness.state.store().unwrap().clone();
+    let now = escape_types::now_millis();
+    let msgs: Vec<(String, serde_json::Value)> = (0..7)
+        .map(|i| {
+            (
+                format!("msg_b_{i}"),
+                json!({
+                    "model": {"providerID": "test", "id": "alpha"},
+                    "tokens": {"input": 1, "output": 1, "reasoning": 0},
+                    "cost": 0.0,
+                    "time": {"created": now}
+                }),
+            )
+        })
+        .collect();
+    seed(&store, "ses_models_boundary", &msgs).await;
+    let app = router(harness.state);
+
+    let (status, _, body) = send(&app, Method::GET, "/api/models/registry", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let alpha_q = &row(&body, "alpha")["quota"];
+    assert_eq!(alpha_q["limited"], true, "{alpha_q}");
+    assert_eq!(alpha_q["remainingPercent"], 0.0, "{alpha_q}");
+    let beta_q = &row(&body, "beta")["quota"];
+    assert_eq!(beta_q["limited"], true, "{beta_q}");
+    assert_eq!(beta_q["remainingPercent"], 0.0, "{beta_q}");
+}

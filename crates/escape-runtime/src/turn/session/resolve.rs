@@ -104,8 +104,7 @@ impl Runtime {
         let session_rules = session_rules(info);
         let flags = SessionFlags::resolve_map(info.metadata.as_ref(), &merged);
         let is_primary = agent_is_primary(&config.config, &agent_id);
-        let heavy_mode = agent_id == "heavy"
-            || (is_primary && flags.heavy.primary && !flags.complex.restricts_root_tools());
+        let heavy_mode = agent_id == "heavy" || (is_primary && flags.primary_heavy_active());
         let (registry, tools, tool_names) = if build_tools {
             self.build_session_tools(info, &agent_id, &session_rules, flags)
         } else {

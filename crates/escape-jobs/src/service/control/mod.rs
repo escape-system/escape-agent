@@ -14,11 +14,42 @@ impl super::JobService {
 
     /// Suppresses automatic finish notifications (used when a caller collected output inline).
     pub async fn suppress_notification(&self, id: &str) {
-        let mut state = self.inner.state.lock().await;
-        if let Some(entry) = state.jobs.get_mut(id) {
-            entry.job.notify_on_finish = false;
-            entry.job.subscribers.clear();
-            entry.sender.send_replace(entry.job.clone());
+        let updated = {
+            let mut state = self.inner.state.lock().await;
+            state.jobs.get_mut(id).map(|entry| {
+                entry.job.notify_on_finish = false;
+                entry.job.subscribers.clear();
+                let snapshot = entry.job.clone();
+                entry.sender.send_replace(snapshot.clone());
+                snapshot
+            })
+        };
+        if let Some(job) = updated {
+            self.inner.events.changed(&job);
+        }
+    }
+
+    /// Suppresses finish notifications only for `session_id`, preserving other
+    /// foremen/subscribers waiting on the same job.
+    pub async fn suppress_notification_for(&self, id: &str, session_id: &str) {
+        let updated = {
+            let mut state = self.inner.state.lock().await;
+            state.jobs.get_mut(id).map(|entry| {
+                entry.job.subscribers.retain(|sub| sub != session_id);
+                if entry.job.notify_session_id.as_deref() == Some(session_id) {
+                    if let Some(next_sub) = entry.job.subscribers.first().cloned() {
+                        entry.job.notify_session_id = Some(next_sub);
+                    } else {
+                        entry.job.notify_on_finish = false;
+                    }
+                }
+                let snapshot = entry.job.clone();
+                entry.sender.send_replace(snapshot.clone());
+                snapshot
+            })
+        };
+        if let Some(job) = updated {
+            self.inner.events.changed(&job);
         }
     }
 

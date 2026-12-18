@@ -198,9 +198,9 @@ impl Runtime {
         let flags = policy.flags;
         let was_heavy = turn.heavy_mode;
         let root_restricted = policy.root_restricted;
-        turn.heavy_mode = turn.agent_id == "heavy"
-            || (policy.is_primary_session && flags.heavy.primary && !root_restricted);
-        turn.max_steps = if policy.is_primary_session && flags.heavy.primary && !root_restricted {
+        let primary_heavy = policy.primary_heavy_active();
+        turn.heavy_mode = turn.agent_id == "heavy" || primary_heavy;
+        turn.max_steps = if primary_heavy {
             turn.base_max_steps.max(HEAVY_PRIMARY_MIN_STEPS)
         } else {
             turn.base_max_steps
@@ -243,6 +243,9 @@ impl Runtime {
             has_project_boxes,
             &initial,
         );
+        let is_harness = self
+            .harness_turn()
+            .is_some_and(|hook| hook.handles(&turn.model_ref));
         for mode_block in
             crate::subagent::flags::mode_instructions(crate::subagent::flags::ModePromptContext {
                 flags,
@@ -251,7 +254,7 @@ impl Runtime {
                 role: policy.mode_role,
                 is_heavy_agent: turn.agent_id == "heavy",
                 can_spawn: policy.can_spawn,
-                is_harness: false,
+                is_harness,
             })
         {
             turn.system.push(mode_block);
@@ -262,13 +265,24 @@ impl Runtime {
         if let Some(coord_block) = team_role_instructions(policy.node.as_ref(), info, flags) {
             turn.system.push(coord_block);
         }
-        if root_restricted {
-            turn.system.push(format!(
-                "[Primary Capability Preservation — Complex Level {}/4]\n\
-                 - Core direct capabilities remain available on this root session: `read`, `glob`, `grep`, `code_intel`/`code_map`, `shell` (for reads, builds, tests, git; governed by normal permissions/sandbox), `job`/`lane`, plus orchestration, goals, boxes, skills, plan and verify tools.\n\
-                 - Only side-effecting direct mutation tools (`write`, `edit`, `patch`, `symbol_edit`) are restricted at this level and fail with `reason_code=complex_side_effect_denied` / alternative `delegate` to `subagent(agent=\"organizer\", ...)`.",
-                flags.complex.level
-            ));
+        match policy.root_tools_mode {
+            escape_config::RootToolsMode::Full => {}
+            escape_config::RootToolsMode::Readonly => {
+                turn.system.push(format!(
+                    "[Primary Capability Preservation — Readonly Root (Complex Level {}/4)]\n\
+                     - Core direct capabilities remain available on this root session: `read`, `glob`, `grep`, `code_intel`/`code_map`, `shell` (for reads, builds, tests, git; governed by normal permissions/sandbox), `job`/`lane`, plus orchestration, goals, boxes, skills, plan and verify tools.\n\
+                     - Direct mutation tools (`write`, `edit`, `patch`, `symbol_edit`) are restricted (`reason_code=complex_side_effect_denied` / alternative `delegate` to a class `subagent(agent=\"organizer\", ...)`).",
+                    flags.complex.level
+                ));
+            }
+            escape_config::RootToolsMode::Orchestrator => {
+                turn.system.push(format!(
+                    "[Pure Orchestrator Root — rootTools=orchestrator (Complex Level {}/4)]\n\
+                     - Direct file, search, code_intel, shell, lane, and mutation tools (`read`, `glob`, `grep`, `code_intel`, `shell`, `write`, `edit`, `patch`, `symbol_edit`) are disabled on this root session (`complex_side_effect_denied` for mutations; `complex_orchestrator_tool_denied` for read/search/shell/job mutations).\n\
+                     - Orchestration tools remain available: `subagent`, `roster`, `talk`, `session_write`, `digest`, `key_health`, `box_*`, `goal_*`, `skill*`, `compact_context`, and read-only `job` (`status`/`list`/`wait`). Open separate `organizer` instances per class/phase and pass state through shared `tree` context boxes.",
+                    flags.complex.level
+                ));
+            }
         }
         if let Some(key_health) = crate::key_health::key_health_block(self).await {
             turn.system.push(key_health);

@@ -36,6 +36,8 @@ export const percentUsed = (model: RegistryModel): number | undefined => {
   const usage = model.usage
   const quota: ModelQuota | undefined = model.quota
 
+  if (quota?.remainingPercent !== undefined) return Math.max(0, Math.min(100, 100 - quota.remainingPercent))
+
   if (!usage || usage.windowHours <= 0) return undefined
 
   if (quota?.maxRequests !== undefined && quota.maxRequests > 0) {
@@ -43,8 +45,6 @@ export const percentUsed = (model: RegistryModel): number | undefined => {
 
     return Math.max(0, Math.min(100, (used / quota.maxRequests) * 100))
   }
-
-  if (quota?.remainingPercent !== undefined) return Math.max(0, Math.min(100, 100 - quota.remainingPercent))
 
   if (quota?.maxCostUsd !== undefined && quota.maxCostUsd > 0) {
     const used = quota.usedCostUsd ?? usage.costUsd
@@ -63,6 +63,7 @@ export const CommitInput: Component<{
   label: string
   placeholder?: string
   numeric?: boolean
+  step?: string
   disabled?: boolean
   onCommit: (value: string) => void
 }> = (props) => {
@@ -80,7 +81,7 @@ export const CommitInput: Component<{
       type={props.numeric ? "number" : "text"}
       numeric={props.numeric}
       min={props.numeric ? "0" : undefined}
-      step={props.numeric ? "0.01" : undefined}
+      step={props.numeric ? (props.step ?? "0.01") : undefined}
       class="w-full"
       value={draft()}
       placeholder={props.placeholder}

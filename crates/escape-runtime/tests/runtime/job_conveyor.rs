@@ -142,7 +142,13 @@ async fn job_tool_supports_hold_merge_split_schedule_and_restart() {
 
 #[tokio::test]
 async fn root_spawning_foreman_places_coordinator_peer_at_root_level() {
-    let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    let harness = Harness::new(
+        vec![],
+        Arc::new(AllowAll),
+        json!({"flags": {"complex": {"enabled": true, "level": 1}}}),
+        None,
+    )
+    .await;
     let spawn = subagent_tool(&harness, "subagent");
     let res = spawn
         .execute(

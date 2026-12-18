@@ -13,6 +13,7 @@ pub(in crate::turn) struct SessionPolicyContext {
     pub(in crate::turn) explicit_mode: Option<String>,
     pub(in crate::turn) is_primary_session: bool,
     pub(in crate::turn) root_restricted: bool,
+    pub(in crate::turn) root_tools_mode: escape_config::RootToolsMode,
     pub(in crate::turn) can_spawn: bool,
     pub(in crate::turn) mode_role: crate::subagent::flags::ModeSessionRole,
 }
@@ -23,6 +24,12 @@ impl SessionPolicyContext {
             self.mode_role,
             crate::subagent::flags::ModeSessionRole::Coordinator
         )
+    }
+
+    pub(in crate::turn) fn primary_heavy_active(&self) -> bool {
+        self.is_primary_session
+            && self.flags.heavy.primary
+            && self.root_tools_mode != escape_config::RootToolsMode::Orchestrator
     }
 }
 
@@ -60,7 +67,12 @@ impl Runtime {
             && node
                 .as_ref()
                 .is_none_or(|n| n.role == "primary" && n.peer_id.is_none());
-        let root_restricted = is_primary_root && flags.complex.restricts_root_tools();
+        let root_tools_mode = if is_primary_root {
+            flags.effective_root_tools()
+        } else {
+            escape_config::RootToolsMode::Full
+        };
+        let root_restricted = root_tools_mode != escape_config::RootToolsMode::Full;
         let can_spawn =
             self.effect(agent_id, session_rules, "subagent", "*") != escape_config::Effect::Deny;
         let mode_role = if is_primary_root {
@@ -81,6 +93,7 @@ impl Runtime {
             explicit_mode,
             is_primary_session,
             root_restricted,
+            root_tools_mode,
             can_spawn,
             mode_role,
         })

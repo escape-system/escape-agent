@@ -47,7 +47,9 @@ pub(crate) fn policy_tool_error(denial: &PolicyDenial) -> escape_tools::ToolErro
 #[must_use]
 pub fn policy_error_kind(reason_code: &str) -> &'static str {
     match reason_code {
-        "complex_side_effect_denied" => "ComplexModePolicyError",
+        "complex_side_effect_denied" | "complex_orchestrator_tool_denied" => {
+            "ComplexModePolicyError"
+        }
         "protected_artifact" | "shell_guard_denied" => "PolicyGuardError",
         _ => "PermissionDeniedError",
     }
@@ -202,6 +204,48 @@ pub(crate) fn denied_by_complex_side_effect(
         "fs.write",
         resource,
         PolicyAlternative::delegate("organizer", "Delegate the edit."),
+        message,
+        "complex",
+    )
+    .with_tool(tool)
+}
+
+/// Pure `orchestrator` root-mode denial for non-mutation direct execution tools
+/// (`read`, `glob`, `grep`, `code_intel`, `shell`, `lane`, mutating `job` actions).
+pub(crate) fn denied_by_complex_orchestrator_tool(
+    tool: &str,
+    input: &Map<String, Value>,
+    directory: &str,
+    level: u8,
+) -> PolicyDenial {
+    let action = if normalize_tool_name(tool) == "job" {
+        trimmed_field(input, "action").unwrap_or("job").to_owned()
+    } else {
+        super::actions::tool_action(tool).to_owned()
+    };
+    let resource = if normalize_tool_name(tool) == "job" {
+        action.clone()
+    } else {
+        complex_side_effect_resource(tool, input, directory)
+    };
+    let label = if normalize_tool_name(tool) == "job" {
+        format!("job(action={action:?})")
+    } else {
+        format!("Tool {tool:?}")
+    };
+    let message = format!(
+        "{label} is disabled for the root orchestrator (depth 0, rootTools=orchestrator, Complex Level {level}). \
+         Delegate code reading, searching, edits, shell commands, and build jobs to a scoped class \
+         `subagent(agent=\"organizer\", ...)` (or focused worker `subagent`)."
+    );
+    PolicyDenial::new(
+        "complex_orchestrator_tool_denied",
+        action,
+        resource,
+        PolicyAlternative::delegate(
+            "organizer",
+            "Delegate execution to a class organizer (e.g. research or implementation).",
+        ),
         message,
         "complex",
     )

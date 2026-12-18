@@ -84,7 +84,8 @@ impl KeyHealthSource for RuntimeKeyHealth {
                 ..KeyHealthReport::default()
             });
         }
-        let inventory = inventory::collect_model_inventory(&self.runtime, &providers, now_ms).await;
+        let inventory =
+            inventory::collect_model_inventory(&self.runtime, &providers, provider, now_ms).await;
         Ok(KeyHealthReport {
             providers,
             provider_models: inventory.by_provider,
@@ -105,12 +106,14 @@ impl KeyHealthSource for RuntimeKeyHealth {
     ) -> Result<KeyHealthReport, String> {
         let mut report = self.report(provider, include_models, now_ms).await?;
         if include_models && let Some(session_id) = session_id {
-            report.agent_selections = selections::collect_agent_selections(
+            let collected = selections::collect_agent_selections(
                 &self.runtime,
                 session_id,
                 &report.agent_models,
             )
             .await;
+            report.agent_selections = collected.agent_selections;
+            report.session_selections = collected.session_selections;
         }
         Ok(report)
     }
@@ -284,12 +287,39 @@ pub(super) fn env_key_present(runtime: &Runtime, provider: &str) -> bool {
 /// which key it switched to.
 pub(crate) async fn key_health_block(runtime: &Runtime) -> Option<String> {
     let now_ms = escape_types::now_millis();
-    let cooling = runtime.key_pool().entries(now_ms);
+    let mut cooling = runtime.key_pool().entries(now_ms);
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(harness) = runtime.harness_turn() {
+        for provider in harness.pool_health(now_ms) {
+            let pid = provider.provider_id.trim().to_ascii_lowercase();
+            let count = provider.keys.len();
+            totals.insert(pid.clone(), count);
+            for key in provider.keys {
+                if !key.limited {
+                    continue;
+                }
+                let kind = match key.kind.as_deref() {
+                    Some("quota") => escape_llm::FailureKind::Quota,
+                    Some("auth") => escape_llm::FailureKind::Auth,
+                    Some("transport") => escape_llm::FailureKind::Transport,
+                    Some("empty_response") => escape_llm::FailureKind::EmptyResponse,
+                    Some("model_unavailable") => escape_llm::FailureKind::ModelUnavailable,
+                    _ => escape_llm::FailureKind::RateLimit,
+                };
+                cooling.push(KeyHealthEntry {
+                    provider: pid.clone(),
+                    credential_id: key.credential_id,
+                    until_ms: key.cooldown_until_ms.unwrap_or(now_ms),
+                    kind,
+                    failures: key.failures.unwrap_or(1),
+                });
+            }
+        }
+    }
     if cooling.is_empty() {
         return None;
     }
     let has_hook = runtime.inner.config.client.hook().is_some();
-    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &cooling {
         let provider = entry.provider.trim().to_ascii_lowercase();
         if totals.contains_key(&provider) {
@@ -331,12 +361,9 @@ pub(crate) fn block_from(
     let count = entries.len();
     let total = totals.get(provider).copied().unwrap_or(count);
     let usable = total.saturating_sub(count);
-    let until = entries
-        .iter()
-        .map(|entry| entry.until_ms)
-        .min()
-        .unwrap_or(0);
-    let kind = entries[0].kind.as_str();
+    let earliest = entries.iter().min_by_key(|entry| entry.until_ms)?;
+    let until = earliest.until_ms;
+    let kind = earliest.kind.as_str();
     let mut text = format!(
         "<key-health>{count} {keys} for {provider} {verb} cooling down ({kind}) until {clock}; \
          {usable} {usable_keys} {usable_verb} usable. Say which key you switched to when it happens.",

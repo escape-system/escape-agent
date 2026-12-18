@@ -122,6 +122,7 @@ export const ModelsHealthAndLimits: Component<{
               </label>
               <CommitInput
                 numeric
+                step="1"
                 value={props.quotaRule?.maxRequests !== undefined ? String(props.quotaRule.maxRequests) : ""}
                 label={language.t("settings.models.quota.maxRequests")}
                 placeholder={language.t("settings.models.quota.unset")}

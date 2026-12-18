@@ -12,7 +12,10 @@ use escape_types::{
 use serde_json::{Value, json};
 
 use super::super::bodies::CommandBody;
-use super::slash::{ParsedFlagSlash, apply_heavy_flag, apply_subagent_mode, command_flag_action};
+use super::slash::{
+    ParsedFlagSlash, apply_foreman_flag, apply_heavy_flag, apply_root_tools_flag,
+    apply_subagent_mode, command_flag_action,
+};
 use super::{admit, admit_compaction, build_prompt_extra};
 use crate::AppState;
 use crate::data::events::publish_durable;
@@ -66,6 +69,12 @@ pub async fn command(
             }
             ParsedFlagSlash::Heavy { action, .. } => {
                 apply_heavy_flag(&state, &session_id, action).await?;
+            }
+            ParsedFlagSlash::Foreman { action, .. } => {
+                apply_foreman_flag(&state, &session_id, action).await?;
+            }
+            ParsedFlagSlash::RootTools { action, .. } => {
+                apply_root_tools_flag(&state, &session_id, action).await?;
             }
         }
         if !arguments.trim().is_empty() {

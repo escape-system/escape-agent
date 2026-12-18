@@ -303,3 +303,88 @@ async fn put_notes_only_preserves_the_existing_chain() {
         "deep merge dropped the chain: {on_disk:#}"
     );
 }
+
+#[tokio::test]
+async fn put_null_deletes_note_and_chain_and_rejects_invalid_fallback_or_negative_quota() {
+    let harness = harness(json!({}), None).await;
+    let global_file = harness.global_file.clone();
+    let app = router(harness.state.clone());
+
+    let (status, _, body) = send(
+        &app,
+        Method::PUT,
+        "/api/config/models",
+        Some(json!({
+            "notes": { "test/alpha": "temporary note" },
+            "chains": { "heavy": ["test/beta"] }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(row(&body, "alpha")["note"], "temporary note");
+    assert_eq!(body["data"]["chains"]["heavy"], json!(["test/beta"]));
+
+    // Clear note and remove chains.heavy with explicit JSON null.
+    let (status, _, body) = send(
+        &app,
+        Method::PUT,
+        "/api/config/models",
+        Some(json!({
+            "notes": { "test/alpha": null },
+            "chains": { "heavy": null }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(row(&body, "alpha").get("note").is_none(), "{body}");
+    assert!(
+        body["data"].get("chains").is_none() || body["data"]["chains"].get("heavy").is_none(),
+        "chains.heavy must be removed: {body}"
+    );
+    let on_disk: Value = jsonc_parser::parse_to_serde_value(
+        &std::fs::read_to_string(&global_file).unwrap(),
+        &jsonc_parser::ParseOptions::default(),
+    )
+    .unwrap();
+    assert!(on_disk["models"]["notes"].get("test/alpha").is_none());
+    assert!(on_disk["models"]["chains"].get("heavy").is_none());
+
+    // Invalid fallback class, maxHops > 5, negative maxCostUsd, and negative maxRequests must return 400.
+    for bad in [
+        json!({"fallback": {"on": ["auth"]}}),
+        json!({"fallback": {"maxHops": 9}}),
+        json!({"quota": {"default": {"maxCostUsd": -1.0}}}),
+        json!({"quota": {"default": {"maxRequests": -5}}}),
+    ] {
+        let (status, _, err_body) =
+            send(&app, Method::PUT, "/api/config/models", Some(bad), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err_body}");
+    }
+
+    // Clearing one quota field with null preserves the sibling cap.
+    let (status, _, body) = send(
+        &app,
+        Method::PUT,
+        "/api/config/models",
+        Some(json!({"quota": {"models": {"test/alpha": {"maxCostUsd": 5.0, "maxRequests": 10}}}})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = send(
+        &app,
+        Method::PUT,
+        "/api/config/models",
+        Some(json!({"quota": {"models": {"test/alpha": {"maxCostUsd": null}}}})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        row(&body, "alpha")["quota"].get("maxCostUsd").is_none(),
+        "{body}"
+    );
+    assert_eq!(row(&body, "alpha")["quota"]["maxRequests"], 10, "{body}");
+}

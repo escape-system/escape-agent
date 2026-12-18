@@ -299,7 +299,10 @@ async fn primary_core_tools_survive_complex_l4_with_structured_mutation_denial()
             &harness.session,
             escape_store::SessionPatch {
                 metadata: Some(json!({
-                    "flags": {"complex": {"enabled": true, "level": 4}}
+                    "flags": {
+                        "complex": {"enabled": true, "level": 4},
+                        "rootTools": "readonly"
+                    }
                 })),
                 ..Default::default()
             },

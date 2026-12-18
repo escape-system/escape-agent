@@ -125,4 +125,7 @@ pub use tokens::{
     estimate_text, precompute_threshold, reserve, should_compact,
 };
 pub use turn::verify::QueuedVerification;
-pub use turn::{is_complex_root_restricted_tool, tool_action};
+pub use turn::{
+    is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,
+    is_orchestrator_blocked_tool, tool_action,
+};

@@ -12,7 +12,9 @@ async fn subagent_depth_prefix_accepts_unicode_separators() {
     let app = router(harness.state.clone());
     let sid = session_id(&create_session(&app, json!({})).await);
 
-    for (text, depth, remainder) in [("\u{00a0}7 run", 7, "run"), ("\u{3000}3 abc", 3, "abc")] {
+    // `/complex 1..=4` selects Complex Level 1..=4 (default `max_depth = level + 1`);
+    // `/complex 5+` selects Level 4 with a custom `max_depth`.
+    for (text, depth, remainder) in [("\u{00a0}7 run", 7, "run"), ("\u{3000}3 abc", 4, "abc")] {
         let (status, body) = call(
             &app,
             Method::POST,

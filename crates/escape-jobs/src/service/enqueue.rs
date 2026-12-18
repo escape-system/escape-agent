@@ -201,7 +201,7 @@ impl super::JobService {
         };
 
         let now = self.inner.clock.now_ms();
-        let (job, lane_name, start_dispatcher, needs_timer) = {
+        let (job, lane_name, start_dispatcher, needs_timer, coalesced) = {
             let mut state = self.inner.state.lock().await;
             if state.shutdown {
                 return Err(JobError::Shutdown);
@@ -212,21 +212,25 @@ impl super::JobService {
                 new.owner_session.as_deref(),
                 new.notify_session_id.as_deref(),
             ) {
-                return Ok(EnqueueResult {
-                    id: existing.id,
-                    subscribed: true,
-                });
+                (existing, String::new(), false, false, true)
+            } else {
+                if !coalesce_eligible {
+                    new.tree_rev = None;
+                }
+                let (job, start_dispatcher, needs_timer) = self
+                    .inner
+                    .insert_job(&mut state, &lane, new, key, None, now, metadata)?;
+                (job, lane, start_dispatcher, needs_timer, false)
             }
-            if !coalesce_eligible {
-                new.tree_rev = None;
-            }
-            let (job, start_dispatcher, needs_timer) = self
-                .inner
-                .insert_job(&mut state, &lane, new, key, None, now, metadata)?;
-            (job, lane, start_dispatcher, needs_timer)
         };
 
         self.inner.events.changed(&job);
+        if coalesced {
+            return Ok(EnqueueResult {
+                id: job.id,
+                subscribed: true,
+            });
+        }
         if start_dispatcher {
             tokio::spawn(Arc::clone(&self.inner).dispatch(lane_name));
         } else if let Some(notify) = self.inner.notify_for(&lane_name).await {

@@ -1,17 +1,5 @@
 use escape_tools::ToolError;
 
-use crate::subagent::settings::normalize_model_ref;
-
-pub(super) fn find_usage_row<'a>(
-    usage: &'a [escape_store::ModelUsageRow],
-    reference: &str,
-) -> Option<&'a escape_store::ModelUsageRow> {
-    let target = normalize_model_ref(reference);
-    usage
-        .iter()
-        .find(|row| target == normalize_model_ref(&format!("{}/{}", row.provider_id, row.model_id)))
-}
-
 pub(super) fn collect_quota_denials(
     candidates: &[String],
     models: &crate::subagent::settings::ModelsPolicy,
@@ -21,30 +9,31 @@ pub(super) fn collect_quota_denials(
     let mut denied: Vec<String> = Vec::new();
     let mut quota_denials: Vec<(String, String)> = Vec::new();
     if let (Some(quota), Some(usage)) = (&models.quota, quota_usage) {
-        let fraction = quota.usable_fraction();
-        // `(100 - reserve_percent)` as an integer so request counts never go
-        // through a lossy float.
-        let paid_percent = 100_u128.saturating_sub(u128::from(quota.reserve_percent));
         for reference in candidates {
-            let Some(budget) = quota.budget_for(reference) else {
+            let Some(state) = quota.evaluate(reference, usage) else {
                 continue;
             };
-            let row = find_usage_row(usage, reference);
-            let cost = row.map_or(0.0, |row| row.cost);
-            let requests = u64::try_from(row.map_or(0, |row| row.requests)).unwrap_or(0);
-            let cost_cap = budget.max_cost_usd.map(|max| max * fraction);
-            let over_cost = cost_cap.is_some_and(|cap| cost >= cap);
-            let over_requests = budget
-                .max_requests
-                .is_some_and(|max| u128::from(requests) * 100 >= u128::from(max) * paid_percent);
-            if over_cost || over_requests {
-                let reason = if over_cost {
-                    format!("quota_cost {cost:.2}/{:.2}", cost_cap.unwrap_or_default())
-                } else {
+            if state.limited {
+                let reason = if state.over_cost {
                     format!(
-                        "quota_requests {requests}/{}",
-                        budget.max_requests.unwrap_or_default()
+                        "quota_cost {:.2}/{:.2}",
+                        state.spend_usd.unwrap_or(0.0),
+                        state.cost_cap.unwrap_or_default()
                     )
+                } else {
+                    let max = state.max_requests.unwrap_or_default();
+                    let paid_percent =
+                        100_u128.saturating_sub(u128::from(quota.reserve_percent.min(100)));
+                    let usable_cap = u64::try_from((u128::from(max) * paid_percent).div_ceil(100))
+                        .unwrap_or(u64::MAX);
+                    if quota.reserve_percent > 0 && usable_cap != max {
+                        format!(
+                            "quota_requests {}/{max} (usable {usable_cap}, reserve {}%)",
+                            state.requests, quota.reserve_percent
+                        )
+                    } else {
+                        format!("quota_requests {}/{max}", state.requests)
+                    }
                 };
                 denied.push(reference.clone());
                 quota_denials.push((reference.clone(), reason));

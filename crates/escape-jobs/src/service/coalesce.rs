@@ -22,12 +22,18 @@ pub(super) fn coalesced_target(
         })
         .map(|(id, _)| id.clone())?;
     let entry = state.jobs.get_mut(&id)?;
+    let mut added = false;
     for session in [owner_session, notify_session].into_iter().flatten() {
         if !entry.job.subscribers.iter().any(|known| known == session) {
             entry.job.subscribers.push(session.to_owned());
+            added = true;
         }
     }
-    Some(entry.job.clone())
+    let snapshot = entry.job.clone();
+    if added {
+        entry.sender.send_replace(snapshot.clone());
+    }
+    Some(snapshot)
 }
 
 /// Builds the coalescing key when `tree_rev` is present and non-empty.

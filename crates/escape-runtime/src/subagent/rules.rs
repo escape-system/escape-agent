@@ -1,6 +1,6 @@
-//! Harness orchestration rules (organizer nesting/level, foreman singleton,
-//! sibling grants, foreman topic gating) and their structured `PolicyDenial`
-//! mapping.
+//! Harness orchestration rules (organizer nesting/level, multi-instance foreman
+//! enablement/nesting, sibling grants, foreman topic gating) and their
+//! structured `PolicyDenial` mapping.
 
 use escape_subagents::{MessageError, Role, SessionNode};
 use escape_tools::ToolError;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::runtime::Runtime;
 
-use super::tree::{message_error, store_error};
+use super::tree::message_error;
 
 pub(crate) const ALLOWED_CONVEYOR_TOPICS: [&str; 6] =
     ["build", "test", "conveyor", "deploy", "verification", "job"];
@@ -134,77 +134,44 @@ pub(crate) async fn organizer_level_required(
     deny(runtime, session, directory, "SpawnForbiddenError", denial).await
 }
 
-pub(crate) fn foreman_exists_denial(existing: &str) -> PolicyDenial {
-    PolicyDenial::new(
-        "foreman_exists",
+pub(crate) async fn foreman_disabled(
+    runtime: &Runtime,
+    session: &str,
+    directory: &str,
+) -> ToolError {
+    let denial = PolicyDenial::new(
+        "foreman_disabled",
         "subagent.spawn",
         "foreman",
         PolicyAlternative::tool(
-            "subagent",
-            format!(
-                "Reuse the existing foreman session {existing} via subagent(sessionID=\"{existing}\")."
-            ),
+            "job",
+            "Enable Foreman in execution flags, or delegate build/test commands to a `general` worker / `job` conveyor.",
         ),
-        format!(
-            "a foreman session already exists in this session tree: {existing}; continue it instead of spawning another"
-        ),
+        "foreman is disabled in session flags (flags.foreman.enabled=false)",
         "builtin",
     )
-    .with_tool("subagent")
+    .with_tool("subagent");
+    deny(runtime, session, directory, "SpawnForbiddenError", denial).await
 }
 
-pub(crate) async fn foreman_exists(
+pub(crate) async fn foreman_nesting_denied(
     runtime: &Runtime,
     session: &str,
     directory: &str,
-    existing: &str,
+    caller_agent: &str,
+    requested_agent: &str,
 ) -> ToolError {
-    deny(
-        runtime,
-        session,
-        directory,
-        "SpawnForbiddenError",
-        foreman_exists_denial(existing),
-    )
-    .await
-}
-
-pub(crate) async fn foreman_partition_denied(
-    runtime: &Runtime,
-    session: &str,
-    directory: &str,
-    existing: Option<&str>,
-) -> ToolError {
-    let alternative = existing.map_or_else(
-        || {
-            PolicyAlternative::tool(
-                "subagent",
-                "Spawn a single foreman session (foreman is a singleton per tree).",
-            )
-        },
-        |id| {
-            PolicyAlternative::tool(
-                "subagent",
-                format!(
-                    "Reuse the existing foreman session {id} via subagent(sessionID=\"{id}\")."
-                ),
-            )
-        },
-    );
-    let message = existing.map_or_else(
-        || "foreman is a singleton per session tree; partition expansion would create multiple foreman sessions".to_owned(),
-        |id| {
-            format!(
-                "foreman is a singleton per session tree; a foreman session already exists ({id}) and partition expansion is not allowed"
-            )
-        },
-    );
     let denial = PolicyDenial::new(
-        "foreman_exists",
+        "foreman_nesting_denied",
         "subagent.spawn",
-        "foreman",
-        alternative,
-        message,
+        requested_agent,
+        PolicyAlternative::delegate(
+            "organizer",
+            "Ask your organizer or root session to open an additional foreman instance.",
+        ),
+        format!(
+            "foreman {caller_agent} may not spawn or continue another foreman (requested agent {requested_agent})"
+        ),
         "builtin",
     )
     .with_tool("subagent");
@@ -326,29 +293,6 @@ pub(crate) async fn check_conveyor_topic(
     )
     .with_tool(tool);
     Err(deny(runtime, session, directory, prefix, denial).await)
-}
-
-/// Find a non-archived foreman session in `root_id`'s tree, excluding `exclude`.
-pub(crate) async fn existing_foreman(
-    runtime: &Runtime,
-    root_id: &str,
-    exclude: Option<&str>,
-) -> Result<Option<String>, ToolError> {
-    let rows = runtime
-        .inner
-        .config
-        .store
-        .session_tree(root_id, 1000)
-        .await
-        .map_err(|error| store_error(&error))?;
-    Ok(rows
-        .into_iter()
-        .find(|row| {
-            row.status != "archived"
-                && exclude != Some(row.id.as_str())
-                && is_foreman_agent(&row.agent)
-        })
-        .map(|row| row.id))
 }
 
 pub(crate) use super::allow_peers::{

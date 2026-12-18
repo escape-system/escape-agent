@@ -51,8 +51,7 @@ impl Runtime {
         {
             let was_heavy = turn.heavy_mode;
             let root_restricted = policy.root_restricted;
-            turn.heavy_mode = turn.agent_id == "heavy"
-                || (policy.is_primary_session && policy.flags.heavy.primary && !root_restricted);
+            turn.heavy_mode = turn.agent_id == "heavy" || policy.primary_heavy_active();
             let profile =
                 crate::capability::profile_for_session(self, session, Some(&turn.agent_id)).await;
             if !turn.tools_built || policy.flags != turn.flags || was_heavy != turn.heavy_mode {

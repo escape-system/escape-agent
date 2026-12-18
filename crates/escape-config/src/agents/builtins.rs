@@ -106,7 +106,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
 
     let mut organizer = AgentState::new("organizer", "Organizer", "subagent");
     organizer.description = Some(
-        "Persistent peer broker (`role: coordinator`). Sits beside the main session (`peerID`), inspects `key_health(include_models=true)`, spawns worker and `foreman` subagents directly onto the main session while handling completions/retries/`roster`, and reports one synthesis back."
+        "Per-class peer coordinator (`role: coordinator`). Sits beside the main session (`peerID`), inspects `key_health(include_models=true)`, spawns worker and optional `foreman` subagents directly onto the main session while handling completions/retries/`roster`, and reports one synthesis back."
             .to_owned(),
     );
     organizer.system = Some(PROMPT_ORGANIZER.to_owned());
@@ -115,14 +115,16 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     ] {
         organizer.permissions.push(deny(action, "*"));
     }
-    for action in ["status", "wait"] {
+    for action in ["status", "list", "wait"] {
         organizer.permissions.push(allow("job", action));
+    }
+    for action in ["status", "wait"] {
         organizer.permissions.push(allow("lane", action));
     }
 
     let mut foreman = AgentState::new("foreman", "Foreman", "subagent");
     foreman.description = Some(
-        "Persistent LLM conveyor-belt supervisor (`role: coordinator`). Manages the `job` belt (status/queue/schedule/hold/release/merge/split/order/cancel/restart), serializes verification gates without modifying source files, and notifies requesters on completion."
+        "Multi-instance LLM conveyor-belt supervisor (`role: coordinator`). Manages the `job` belt (status/queue/schedule/hold/release/merge/split/order/cancel/restart), serializes verification gates via lane semaphores without modifying source files, and notifies requesters on completion."
             .to_owned(),
     );
     foreman.system = Some(PROMPT_FOREMAN.to_owned());

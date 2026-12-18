@@ -372,10 +372,18 @@ async fn deploy_jobs_never_merge_split_or_coalesce() {
         .unwrap();
     assert!(!second_res.subscribed);
     assert_ne!(first_id, second_res.id);
-    wait_until("deploy concurrency", || {
-        deploy.calls.load(Ordering::SeqCst) == 2
+    wait_until("first deploy starts", || {
+        deploy.calls.load(Ordering::SeqCst) == 1
     })
     .await;
+    // Built-in `deploy` lane serializes deploys (`concurrency = 1`), so the second
+    // deploy remains queued until the first finishes instead of racing the live target.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(deploy.calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        service.job(&second_res.id).await.unwrap().state,
+        JobState::Queued
+    ));
     let merged = service
         .merge_jobs(MergeRequest {
             job_ids: vec![first_id.clone(), second_res.id.clone()],
@@ -401,8 +409,12 @@ async fn deploy_jobs_never_merge_split_or_coalesce() {
         .expect_err("deploy jobs cannot split");
     assert!(split.to_string().contains("not a command job"), "{split}");
     deploy.release();
-    deploy.release();
     let _ = wait_terminal(&service, &first_id).await;
+    wait_until("second deploy starts after first finishes", || {
+        deploy.calls.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    deploy.release();
     let _ = wait_terminal(&service, &second_res.id).await;
 
     let command_gate = GateCommandRunner::new();

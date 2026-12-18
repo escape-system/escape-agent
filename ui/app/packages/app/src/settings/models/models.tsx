@@ -219,7 +219,7 @@ export const SettingsModels: Component<{
     } catch (cause) {
       revert?.()
       if (cause instanceof ModelsSaveError) {
-        const ref = cause.status === 422 ? invalidModelRef(cause.message) : undefined
+        const ref = cause.status === 400 ? invalidModelRef(cause.message) : undefined
         setError(
           ref
             ? language.t("settings.models.error.invalidModel", { model: ref })
@@ -331,17 +331,30 @@ export const SettingsModels: Component<{
     return role ? state()?.agentNotes[role]?.[ref] : undefined
   }
   const saveQuota = (key: "maxCostUsd" | "maxRequests", raw: string) => {
-    const value = parseNumber(raw)
-    if (value === undefined) return
-    void persist({ quota: { models: { [focusRef()]: { [key]: value } } } })
+    const ref = focusRef()
+    if (!ref) return
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      const existing = state()?.quota.models?.[ref]
+      if (!existing) return
+      const otherKey = key === "maxCostUsd" ? "maxRequests" : "maxCostUsd"
+      if (existing[otherKey] === undefined) {
+        void persist({ quota: { models: { [ref]: null } } })
+      } else {
+        void persist({ quota: { models: { [ref]: { [key]: null } } } })
+      }
+      return
+    }
+    const parsed = parseNumber(trimmed)
+    if (parsed === undefined) return
+    const value = key === "maxRequests" ? Math.round(parsed) : parsed
+    const base = state()?.quota.models?.[ref] ?? state()?.quota.default ?? {}
+    void persist({ quota: { models: { [ref]: { ...base, [key]: value } } } })
   }
   const saveNoteFor = (ref: string, raw: string) => {
     if (!ref) return
-    const notes: Record<string, string> = {}
-    for (const model of all()) if (model.note) notes[refOf(model)] = model.note
-    if (raw) notes[ref] = raw
-    else delete notes[ref]
-    void persist({ notes })
+    const trimmed = raw.trim()
+    void persist({ notes: { [ref]: trimmed ? raw : null } })
   }
 
   const canRetry = () => snapshot() !== undefined && unavailable() !== undefined
@@ -454,8 +467,8 @@ export const SettingsModels: Component<{
                   noteAt={noteAt}
                   nameAt={nameAt}
                   legacyNote={legacyNote}
-                  onSaveOrganizerModel={(ref) => void persist({ chains: { organizer: ref ? [ref] : [] } })}
-                  onSaveHeavyModel={(ref) => void persist({ chains: { heavy: ref ? [ref] : [] } })}
+                  onSaveOrganizerModel={(ref) => void persist({ chains: { organizer: ref ? [ref] : null } })}
+                  onSaveHeavyModel={(ref) => void persist({ chains: { heavy: ref ? [ref] : null } })}
                   onSetScope={setScope}
                   onMoveChain={(idx, delta) => void saveChain(applyChainMove(scopeChain(), idx, delta))}
                   onDropFromChain={(ref) => void saveChain(removeFromChain(scopeChain(), ref))}

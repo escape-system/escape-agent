@@ -148,11 +148,11 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     assert_eq!(state["metadata"]["whole"], true);
     assert_eq!(state["metadata"]["truncated"], false);
 
-    // 2. Complex Level 4 with `heavy.primary = true` and `heavy.enabled = true`
-    // preserves primary core capabilities (`read`, `glob`, `grep`, `code_intel`,
-    // `shell`, `job`, orchestration) while restricting ONLY side-effecting direct
-    // mutation tools (`write`, `edit`, `patch`, `symbol_edit`) with structured
-    // `complex_side_effect_denied` denials and a delegate alternative.
+    // 2. Complex Level 4 with explicit `rootTools: "readonly"`, `heavy.primary = true`,
+    // and `heavy.enabled = true` preserves primary core capabilities (`read`, `glob`,
+    // `grep`, `code_intel`, `shell`, `job`, orchestration) while restricting ONLY
+    // side-effecting direct mutation tools (`write`, `edit`, `patch`, `symbol_edit`)
+    // with structured `complex_side_effect_denied` denials and a delegate alternative.
     let l4_harness = Harness::new(
         vec![
             named_tool_script("read", "call_core_read", json!({"path": "core.txt"})),
@@ -192,7 +192,8 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
                 metadata: Some(json!({
                     "flags": {
                         "complex": { "enabled": true, "level": 4 },
-                        "heavy": { "enabled": true, "primary": true }
+                        "heavy": { "enabled": true, "primary": true },
+                        "rootTools": "readonly"
                     }
                 })),
                 ..Default::default()
@@ -228,21 +229,23 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
     }
     let root_sys = root_req.system.join("\n");
     assert!(
-        root_sys.contains("ALWAYS open or reuse persistent coordinator `agent: \"organizer\"`"),
-        "Complex L4 root prompt keeps organizer-first delegation guidance: {root_sys}"
+        root_sys.contains(
+            "SEPARATE fresh `subagent(agent=\"organizer\", ...)` per distinct class/phase"
+        ),
+        "Complex L4 root prompt enforces per-class organizer workflow: {root_sys}"
     );
     assert!(
         root_sys.contains("[Primary Capability Preservation")
             && root_sys.contains("complex_side_effect_denied"),
-        "Complex L4 root prompt must explain retained core tools and structured side-effect denial: {root_sys}"
+        "Complex L4 readonly root prompt must explain retained core tools and structured side-effect denial: {root_sys}"
     );
     assert!(
         !root_sys.contains("root file/search/edit/shell tools remain disabled"),
-        "Complex L4 root prompt must not claim core read/search/shell tools are disabled: {root_sys}"
+        "Complex L4 readonly root prompt must not claim core read/search/shell tools are disabled: {root_sys}"
     );
     assert!(
-        !root_sys.contains("[Heavy Mode Active"),
-        "Complex L4 root must not receive solo direct-read Heavy Mode Active block: {root_sys}"
+        root_sys.contains("[Heavy Mode Active"),
+        "Readonly root with heavy.primary=true retains whole-file direct reads: {root_sys}"
     );
     let read_result = request_tool_result(&reqs[1], 0);
     assert!(
@@ -486,6 +489,248 @@ async fn heavy_subagent_toggle_and_primary_heavy_mode_read_whole_files() {
         err.message.contains("HeavyAgentDisabledError"),
         "{}",
         err.message
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn complex_l4_defaults_to_pure_orchestrator_with_readonly_job_only() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script("read", "call_orch_read", json!({"path": "demo.txt"})),
+            named_tool_script("shell", "call_orch_shell", json!({"command": "echo nope"})),
+            named_tool_script(
+                "write",
+                "call_orch_write",
+                json!({"path": "nope.txt", "content": "x"}),
+            ),
+            named_tool_script(
+                "job",
+                "call_orch_job_queue",
+                json!({"action": "queue", "command": "echo no"}),
+            ),
+            named_tool_script("job", "call_orch_job_status", json!({"action": "status"})),
+            text_script("pure orchestrator finished"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": false}}),
+        None,
+    )
+    .await;
+    std::fs::write(harness.work.join("demo.txt"), "secret\n").unwrap();
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            escape_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": {
+                        "complex": { "enabled": true, "level": 4 },
+                        "heavy": { "enabled": true, "primary": true }
+                    }
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch L4 default orchestrator flags");
+
+    harness.prompt("coordinate classes cleanly").await;
+
+    let reqs = harness.model.requests();
+    let root_req = &reqs[0];
+    let tools: Vec<&str> = root_req.tools.iter().map(|t| t.name.as_str()).collect();
+    for blocked in [
+        "write",
+        "edit",
+        "patch",
+        "symbol_edit",
+        "read",
+        "glob",
+        "grep",
+        "code_intel",
+        "shell",
+    ] {
+        assert!(
+            !tools.contains(&blocked),
+            "L4 pure orchestrator must strip `{blocked}`: {tools:?}"
+        );
+    }
+    for kept in ["subagent", "roster", "talk", "box_write", "box_read", "job"] {
+        assert!(
+            tools.contains(&kept),
+            "L4 pure orchestrator must keep `{kept}`: {tools:?}"
+        );
+    }
+    let sys = root_req.system.join("\n");
+    assert!(
+        sys.contains("[Pure Orchestrator Root")
+            && sys.contains(
+                "SEPARATE fresh `subagent(agent=\"organizer\", ...)` per distinct class/phase"
+            )
+            && sys.contains("Multiple `foreman` conveyor supervisors are allowed")
+            && !sys.contains("[Heavy Mode Active"),
+        "L4 pure orchestrator prompt mismatch: {sys}"
+    );
+    let read_res = request_tool_result(&reqs[1], 0);
+    assert!(
+        read_res.contains("complex_orchestrator_tool_denied"),
+        "{read_res}"
+    );
+    let shell_res = request_tool_result(&reqs[2], 1);
+    assert!(
+        shell_res.contains("complex_orchestrator_tool_denied"),
+        "{shell_res}"
+    );
+    let write_res = request_tool_result(&reqs[3], 2);
+    assert!(
+        write_res.contains("complex_side_effect_denied"),
+        "{write_res}"
+    );
+    let job_queue_res = request_tool_result(&reqs[4], 3);
+    assert!(
+        job_queue_res.contains("complex_orchestrator_tool_denied"),
+        "{job_queue_res}"
+    );
+    let job_status_res = request_tool_result(&reqs[5], 4);
+    assert!(
+        !job_status_res.contains("complex_orchestrator_tool_denied")
+            && !job_status_res.contains("ComplexModePolicyError"),
+        "read-only job status must stay allowed in orchestrator mode: {job_status_res}"
+    );
+    assert!(!harness.work.join("nope.txt").exists());
+}
+
+#[tokio::test]
+async fn orchestrator_denies_all_mutating_job_actions_and_allows_status_list_wait() {
+    let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            escape_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": {
+                        "complex": { "enabled": true, "level": 4 },
+                        "foreman": { "enabled": false }
+                    }
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch L4 orchestrator with foreman off");
+
+    for action in [
+        "queue", "schedule", "hold", "release", "merge", "split", "order", "cancel", "restart",
+        "notify", "deploy",
+    ] {
+        let err = harness
+            .runtime
+            .mcp_bridge_call_tool(&harness.session, true, "job", json!({"action": action}))
+            .await
+            .expect("bridge result")
+            .expect_err("mutating job action must be denied in orchestrator mode");
+        assert!(
+            err.message.contains("complex_orchestrator_tool_denied"),
+            "action {action}: {}",
+            err.message
+        );
+    }
+
+    for action in ["status", "list"] {
+        let res = harness
+            .runtime
+            .mcp_bridge_call_tool(&harness.session, true, "job", json!({"action": action}))
+            .await
+            .expect("bridge result");
+        if let Err(err) = res {
+            assert!(
+                !err.message.contains("complex_orchestrator_tool_denied"),
+                "read-only job action `{action}` must not be blocked: {}",
+                err.message
+            );
+        }
+    }
+
+    // Even when `include_direct_tools` is false (real ACP `--no-direct-tools` bridge),
+    // pure Orchestrator root must still expose `job` for read-only status/list/wait.
+    let defs = harness
+        .runtime
+        .mcp_bridge_tool_definitions(&harness.session, false)
+        .await
+        .expect("bridge defs");
+    assert!(
+        defs.iter().any(|d| d.name == "job"),
+        "Orchestrator ACP bridge must expose read-only `job`: {:?}",
+        defs.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+    let list_res = harness
+        .runtime
+        .mcp_bridge_call_tool(&harness.session, false, "job", json!({"action": "LIST"}))
+        .await
+        .expect("bridge result");
+    if let Err(err) = list_res {
+        assert!(
+            !err.message.contains("not enabled")
+                && !err.message.contains("complex_orchestrator_tool_denied")
+                && !err.message.contains("unknown job action"),
+            "case-insensitive read-only job action must pass bridge & tool dispatch: {}",
+            err.message
+        );
+    }
+}
+
+#[tokio::test]
+async fn full_root_tools_override_and_disabled_foreman_prompt_behavior() {
+    let harness = Harness::new(
+        vec![
+            named_tool_script(
+                "write",
+                "call_full_write",
+                json!({"path": "override-ok.txt", "content": "allowed"}),
+            ),
+            text_script("full override done"),
+        ],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": false}}),
+        None,
+    )
+    .await;
+    harness
+        .store
+        .patch_session(
+            &harness.session,
+            escape_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": {
+                        "complex": { "enabled": true, "level": 4 },
+                        "rootTools": "full",
+                        "foreman": { "enabled": false }
+                    }
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch L4 with rootTools=full and foreman=false");
+
+    harness.prompt("write directly under full override").await;
+    let reqs = harness.model.requests();
+    let names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        names.contains(&"write"),
+        "rootTools=full must keep write: {names:?}"
+    );
+    let sys = reqs[0].system.join("\n");
+    assert!(
+        sys.contains("`foreman` is disabled via flags")
+            && sys.contains("open a fresh `organizer` per distinct class/phase"),
+        "prompt must reflect foreman disabled and per-class organizer: {sys}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.work.join("override-ok.txt")).unwrap(),
+        "allowed"
     );
 }
 

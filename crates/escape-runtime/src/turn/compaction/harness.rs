@@ -115,6 +115,7 @@ impl Runtime {
             orchestration_auto_allow: false,
             flags: escape_config::SessionFlags::default(),
             restricts_root_tools: false,
+            root_tools_mode: escape_config::RootToolsMode::Full,
             policy_signature: format!("agent={}", turn.agent_id),
         }
     }

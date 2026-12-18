@@ -172,15 +172,18 @@ impl JobService {
                 .unwrap_or_else(PoisonError::into_inner);
             overrides.clone_from(&clamped);
         }
-        for (lane_name, new_limit) in clamped {
-            let entry = state
+        for lane_name in clamped.keys() {
+            state
                 .lanes
-                .entry(lane_name)
-                .or_insert_with(|| LaneState::new(new_limit));
-            let target_permits = new_limit;
-            // Replace semaphore with the new concurrency limit so both increases
-            // and decreases take effect immediately for upcoming dispatches.
-            if entry.limit != target_permits {
+                .entry(lane_name.clone())
+                .or_insert_with(|| LaneState::new(self.effective_concurrency(lane_name)));
+        }
+        let lane_names: Vec<String> = state.lanes.keys().cloned().collect();
+        for lane_name in lane_names {
+            let target_permits = self.effective_concurrency(&lane_name);
+            if let Some(entry) = state.lanes.get_mut(&lane_name)
+                && entry.limit != target_permits
+            {
                 let busy = entry.active;
                 let available = target_permits.saturating_sub(busy);
                 entry.semaphore = Arc::new(Semaphore::new(available));

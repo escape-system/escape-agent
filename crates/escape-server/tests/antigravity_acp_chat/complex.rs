@@ -193,8 +193,9 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    // Toggle Complex L4 mid-session!
-    let (st, put_flags) = call_auth(
+    // Toggle Complex L4 mid-session: verify default L4 resolves to pure orchestrator + foreman enabled,
+    // then explicitly switch rootTools to "readonly" to exercise preserved core-read/shell ACP parity.
+    let (st, put_l4) = call_auth(
         Method::PUT,
         format!("/api/session/{sid}/flags"),
         Some(json!({
@@ -204,8 +205,115 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         None,
     )
     .await;
+    assert_eq!(st, StatusCode::OK, "{put_l4:?}");
+    assert_eq!(put_l4["data"]["effective"]["rootTools"], "orchestrator");
+    assert_eq!(put_l4["data"]["effective"]["rootToolsSource"], "auto");
+    assert_eq!(put_l4["data"]["effective"]["restrictsRootTools"], true);
+    assert_eq!(put_l4["data"]["effective"]["restrictsAllDirectTools"], true);
+    assert_eq!(put_l4["data"]["effective"]["foremanEnabled"], true);
+    assert_eq!(put_l4["data"]["effective"]["foremanSource"], "auto");
+    assert_eq!(put_l4["data"]["effective"]["heavyPrimaryEffective"], false);
+    assert_eq!(put_l4["data"]["effective"]["organizerAllowed"], true);
+
+    // Confirm pure orchestrator hides shell/lane and keeps read-only job + orchestration on MCP bridge.
+    let (st, orch_tools) = call_auth(
+        Method::GET,
+        format!("/api/experimental/mcp/tools?sessionID={sid}&directTools=true"),
+        None,
+        Some(bridge_token.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{orch_tools:?}");
+    let orch_names: Vec<&str> = orch_tools["data"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(!orch_names.contains(&"shell"), "{orch_names:?}");
+    assert!(!orch_names.contains(&"lane"), "{orch_names:?}");
+    assert!(orch_names.contains(&"job"), "{orch_names:?}");
+    assert!(orch_names.contains(&"subagent"), "{orch_names:?}");
+
+    let (st, denied_shell) = call_auth(
+        Method::POST,
+        "/api/experimental/mcp/tools/call".to_owned(),
+        Some(json!({
+            "sessionID": sid,
+            "directTools": true,
+            "name": "shell",
+            "arguments": { "command": "echo no" }
+        })),
+        Some(bridge_token.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{denied_shell:?}");
+    assert_eq!(denied_shell["data"]["isError"], true);
+    assert_eq!(
+        denied_shell["data"]["metadata"]["policy"]["reasonCode"],
+        "complex_orchestrator_tool_denied"
+    );
+
+    let (st, denied_job_queue) = call_auth(
+        Method::POST,
+        "/api/experimental/mcp/tools/call".to_owned(),
+        Some(json!({
+            "sessionID": sid,
+            "directTools": true,
+            "name": "job",
+            "arguments": { "action": "queue", "command": "echo no" }
+        })),
+        Some(bridge_token.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{denied_job_queue:?}");
+    assert_eq!(denied_job_queue["data"]["isError"], true);
+    assert_eq!(
+        denied_job_queue["data"]["metadata"]["policy"]["reasonCode"],
+        "complex_orchestrator_tool_denied"
+    );
+
+    let (st, allowed_job_status) = call_auth(
+        Method::POST,
+        "/api/experimental/mcp/tools/call".to_owned(),
+        Some(json!({
+            "sessionID": sid,
+            "directTools": true,
+            "name": "job",
+            "arguments": { "action": "status" }
+        })),
+        Some(bridge_token.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{allowed_job_status:?}");
+    let status_out = allowed_job_status["data"]["output"].as_str().unwrap_or("");
+    assert!(
+        !status_out.contains("complex_orchestrator_tool_denied")
+            && allowed_job_status["data"].get("metadata").is_none(),
+        "job status must pass orchestrator PDP even when job service is unattached: {allowed_job_status:?}"
+    );
+
+    let (st, put_flags) = call_auth(
+        Method::PUT,
+        format!("/api/session/{sid}/flags"),
+        Some(json!({
+            "rootTools": "readonly"
+        })),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{put_flags:?}");
+    assert_eq!(put_flags["data"]["effective"]["rootTools"], "readonly");
+    assert_eq!(put_flags["data"]["effective"]["rootToolsSource"], "manual");
     assert_eq!(put_flags["data"]["effective"]["restrictsRootTools"], true);
+    assert_eq!(
+        put_flags["data"]["effective"]["restrictsAllDirectTools"],
+        false
+    );
+    assert_eq!(
+        put_flags["data"]["effective"]["heavyPrimaryEffective"],
+        true
+    );
 
     // Verify /api/experimental/mcp/tools with bearer bridge token under Complex L4:
     let (st, mcp_tools) = call_auth(
@@ -398,7 +506,7 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
     assert_eq!(sess1["params"]["mcpServers"][0]["name"], "escape-agent");
     assert_eq!(
         sess2["params"]["mcpServers"][0]["name"], "escape-agent",
-        "Complex L4 keeps core direct tools available (mutation restriction is enforced by hook/bridge)"
+        "Complex L4 with rootTools=readonly keeps core direct tools available (mutation restriction is enforced by hook/bridge)"
     );
     let sess2_args: Vec<&str> = sess2["params"]["mcpServers"][0]["args"]
         .as_array()

@@ -96,19 +96,46 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
         return Ok(Some(mv));
     }
 
+    resolve_key_only_continuation(
+        runtime,
+        target_info,
+        models,
+        warm.quota_usage.as_deref(),
+        effective_agent,
+        requested_key.as_deref(),
+    )
+    .await
+}
+
+async fn resolve_key_only_continuation(
+    runtime: &Runtime,
+    target_info: &escape_types::SessionInfo,
+    models: &crate::subagent::settings::ModelsPolicy,
+    quota_usage: Option<&[escape_store::ModelUsageRow]>,
+    effective_agent: &str,
+    requested_key: Option<&str>,
+) -> Result<Option<Value>, ToolError> {
     let Some(existing) = target_info.model.as_ref() else {
         return Err(ToolError::new(
             "ModelUnavailableError: session has no configured model for key rotation; pass `model` explicitly",
         ));
     };
+    let existing_ref = existing.to_reference();
+    ensure_continuation_quota(&existing_ref, models, quota_usage, effective_agent)?;
     let mut mv = serde_json::to_value(existing)
         .map_err(|error| ToolError::new(format!("InvalidModelState: {error}")))?;
+    let keep_existing = requested_key.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "default" | "primary" | "active" | "inherit" | "parent"
+        )
+    });
     let chosen_credential = runtime
         .resolve_spawn_credential(
             &existing.provider_id,
-            requested_key.as_deref(),
+            requested_key,
             Some(existing),
-            false,
+            keep_existing,
         )
         .await
         .map_err(ToolError::new)?;
@@ -118,4 +145,25 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
         obj.insert("credentialID".to_owned(), Value::String(cid));
     }
     Ok(Some(mv))
+}
+
+fn ensure_continuation_quota(
+    reference: &str,
+    models: &crate::subagent::settings::ModelsPolicy,
+    quota_usage: Option<&[escape_store::ModelUsageRow]>,
+    effective_agent: &str,
+) -> Result<(), ToolError> {
+    let (_, quota_denials) = collect_quota_denials(
+        std::slice::from_ref(&reference.to_owned()),
+        models,
+        quota_usage,
+        effective_agent,
+    );
+    if !quota_denials.is_empty() {
+        return Err(format_model_unavailable_error(
+            format!("model `{reference}` is quota-exhausted"),
+            &quota_denials,
+        ));
+    }
+    Ok(())
 }

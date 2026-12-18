@@ -214,15 +214,28 @@ impl Tool for WriteSessionTool {
             let description = to_info
                 .and_then(|info| info.title)
                 .unwrap_or_else(|| to.clone());
-            super::wait::spawn_watcher(
-                runtime.clone(),
-                report_target,
-                to.clone(),
-                to_node.agent,
-                description,
-                item_id,
-                settings.timeout,
-            );
+            if to_node.role == escape_subagents::Role::Coordinator {
+                super::wait::spawn_talk_reply_watcher(
+                    runtime.clone(),
+                    report_target,
+                    to.clone(),
+                    to_node.agent,
+                    description,
+                    item_id,
+                    escape_types::now_millis(),
+                    settings.timeout,
+                );
+            } else {
+                super::wait::spawn_watcher(
+                    runtime.clone(),
+                    report_target,
+                    to.clone(),
+                    to_node.agent,
+                    description,
+                    item_id,
+                    settings.timeout,
+                );
+            }
         }
         let notice = match delivery {
             Delivery::Steer => format!("wrote to {to} (delivery: steer)"),

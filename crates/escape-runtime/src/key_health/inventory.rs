@@ -62,7 +62,6 @@ fn has_direct_google_access(runtime: &Runtime, credentials: &[serde_json::Value]
             .get("integrationID")
             .and_then(serde_json::Value::as_str)
             == Some("google")
-            && entry.get("active").and_then(serde_json::Value::as_bool) == Some(true)
             && entry
                 .pointer("/value/type")
                 .and_then(serde_json::Value::as_str)
@@ -74,7 +73,10 @@ fn has_direct_google_access(runtime: &Runtime, credentials: &[serde_json::Value]
 }
 
 fn merged_catalog_models(runtime: &Runtime, credentials: &[serde_json::Value]) -> Vec<ModelInfo> {
-    let dynamic = runtime.inner.config.client.dynamic_models();
+    let mut dynamic = runtime.inner.config.client.dynamic_models();
+    if let Some(harness) = runtime.harness_turn() {
+        dynamic.extend(harness.dynamic_models());
+    }
     let direct_google = has_direct_google_access(runtime, credentials);
     let mut all = runtime.inner.config.catalog.current().models();
     if !direct_google {
@@ -93,26 +95,15 @@ fn merged_catalog_models(runtime: &Runtime, credentials: &[serde_json::Value]) -
     all
 }
 
-fn model_remaining_percent(
-    quota: Option<&crate::subagent::settings::QuotaPolicy>,
-    usage: Option<&[escape_store::ModelUsageRow]>,
-    reference: &str,
-    norm: &str,
-) -> Option<f64> {
-    let (Some(quota), Some(rows)) = (quota, usage) else {
-        return None;
-    };
-    let budget = quota.budget_for(reference)?;
-    let max = budget.max_cost_usd?;
-    if max <= 0.0 {
-        return Some(0.0);
-    }
-    let spend = rows
-        .iter()
-        .find(|r| norm == normalize_model_ref(&format!("{}/{}", r.provider_id, r.model_id)))
-        .map_or(0.0, |r| r.cost);
-    Some((((max - spend) / max) * 100.0).clamp(0.0, 100.0))
-}
+const SUBAGENT_ROLES: &[&str] = &[
+    "docs",
+    "explore",
+    "foreman",
+    "general",
+    "heavy",
+    "organizer",
+    "ui",
+];
 
 fn collect_agent_models(
     config: &escape_config::ConfigService,
@@ -122,6 +113,8 @@ fn collect_agent_models(
     let mut agent_models = BTreeMap::new();
     for id in [
         "engineer",
+        "architect",
+        "review",
         "organizer",
         "heavy",
         "foreman",
@@ -150,11 +143,21 @@ fn collect_agent_models(
     agent_models
 }
 
-fn is_selectable_model(model: &ModelInfo, catalog: &escape_llm::Catalog) -> bool {
+fn is_selectable_model(
+    model: &ModelInfo,
+    catalog: &escape_llm::Catalog,
+    harness: Option<&dyn crate::runtime::HarnessTurnHook>,
+) -> bool {
     let is_chat = model.kind.as_deref().is_none_or(|kind| kind == "chat");
+    let harness_served = harness.is_some_and(|hook| {
+        hook.handles(&escape_types::ModelRef::new(
+            model.provider_id.clone(),
+            model.id.clone(),
+        ))
+    });
     is_chat
         && model.enabled
-        && model.protocol != Protocol::Unsupported
+        && (model.protocol != Protocol::Unsupported || harness_served)
         && model.status != ModelStatus::Deprecated
         && model.capabilities.tools
         && catalog
@@ -196,6 +199,7 @@ pub(super) struct ModelInventory {
 pub(super) async fn collect_model_inventory(
     runtime: &Runtime,
     providers: &[KeyHealthProvider],
+    provider_filter: Option<&str>,
     now_ms: i64,
 ) -> ModelInventory {
     let config = &runtime.inner.config.config;
@@ -216,35 +220,47 @@ pub(super) async fn collect_model_inventory(
         .enumerate()
         .map(|(idx, reference)| (normalize_model_ref(reference), idx))
         .collect();
-    let credentials = runtime
-        .inner
-        .config
-        .store
-        .list_credentials()
-        .await
-        .unwrap_or_default();
+    let credentials = match runtime.inner.config.store.list_credentials().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(error = %error, "key_health failed to list credentials");
+            Vec::new()
+        }
+    };
     let unavail_map: BTreeMap<String, _> =
         runtime.model_health().entries(now_ms).into_iter().collect();
     let usage = match &settings.models.quota {
         Some(quota) => {
             let window_ms = i64::from(quota.window_hours) * 3_600_000;
-            runtime
+            match runtime
                 .inner
                 .config
                 .store
                 .model_usage(now_ms.saturating_sub(window_ms))
                 .await
-                .ok()
+            {
+                Ok(rows) => Some(rows),
+                Err(error) => {
+                    tracing::warn!(error = %error, "key_health failed to load model usage for quotas");
+                    None
+                }
+            }
         }
         None => None,
     };
 
     let mut by_provider: BTreeMap<String, Vec<KeyHealthModel>> = BTreeMap::new();
     let mut selectable_refs: HashSet<String> = HashSet::new();
+    let harness = runtime.harness_turn();
     for model in merged_catalog_models(runtime, &credentials) {
-        if !is_selectable_model(&model, &catalog) {
+        if !is_selectable_model(&model, &catalog, harness.as_deref()) {
             continue;
         }
+        let reference = format!("{}/{}", model.provider_id, model.id);
+        let norm = normalize_model_ref(&reference);
+        // Track all selectable catalog refs across providers so `provider` filters
+        // and chat-picker `hidden` entries do not erase global `chain`/`agentModels`.
+        selectable_refs.insert(norm.clone());
         let Some(matched_provider) = providers
             .iter()
             .find(|p| same_provider(&p.provider_id, &model.provider_id))
@@ -252,44 +268,30 @@ pub(super) async fn collect_model_inventory(
         else {
             continue;
         };
-        let reference = format!("{}/{}", model.provider_id, model.id);
-        let norm = normalize_model_ref(&reference);
+        if provider_filter.is_some_and(|filter| !same_provider(&matched_provider, filter)) {
+            continue;
+        }
         if hidden.contains(&norm) {
             continue;
         }
-        selectable_refs.insert(norm.clone());
-        let unavail = unavail_map.get(&norm);
-        let remaining_pct = model_remaining_percent(
-            settings.models.quota.as_ref(),
-            usage.as_deref(),
-            &reference,
-            &norm,
-        );
-        let first_cost = model.cost.first();
         by_provider
             .entry(matched_provider)
             .or_default()
-            .push(KeyHealthModel {
-                model_id: model.id.clone(),
+            .push(build_key_health_model(
+                &model,
                 reference,
-                name: model.name.clone(),
-                context_limit: Some(model.limit.context),
-                output_limit: Some(model.limit.output),
-                tools: model.capabilities.tools,
-                variants: model.variants.iter().map(|v| v.id.clone()).collect(),
-                cost_input_usd: first_cost.map(|c| c.input),
-                cost_output_usd: first_cost.map(|c| c.output),
-                favorite: favorites.contains(&norm),
-                note: notes.get(&norm).cloned(),
-                unavailable_kind: unavail.map(|u| u.kind.as_str().to_owned()),
-                unavailable_until_ms: unavail.map(|u| u.until_ms),
-                remaining_percent: remaining_pct,
-                quota_limited: remaining_pct.map(|pct| pct <= 0.0),
-            });
+                &norm,
+                &favorites,
+                &notes,
+                unavail_map.get(&norm),
+                settings.models.quota.as_ref(),
+                usage.as_deref(),
+            ));
     }
     sort_provider_models(&mut by_provider, &chain_order);
     let agent_models = collect_agent_models(config, &settings);
-    scope_to_curated_models(&mut by_provider, &settings, &agent_models);
+    let role_allowlists = collect_role_allowlists(config, &settings);
+    scope_to_curated_models(&mut by_provider, &role_allowlists);
     build_curated_inventory(
         agent_models,
         &settings,
@@ -299,27 +301,93 @@ pub(super) async fn collect_model_inventory(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_key_health_model(
+    model: &ModelInfo,
+    reference: String,
+    norm: &str,
+    favorites: &HashSet<String>,
+    notes: &BTreeMap<String, String>,
+    unavail: Option<&escape_llm::Unavailable>,
+    quota: Option<&crate::subagent::settings::QuotaPolicy>,
+    usage: Option<&[escape_store::ModelUsageRow]>,
+) -> KeyHealthModel {
+    let quota_state = quota
+        .zip(usage)
+        .and_then(|(policy, rows)| policy.evaluate(&reference, rows));
+    let quota_reserve_percent = quota_state
+        .and_then(|_| quota.map(|policy| policy.reserve_percent))
+        .filter(|pct| *pct > 0);
+    let first_cost = model.cost.first();
+    KeyHealthModel {
+        model_id: model.id.clone(),
+        reference,
+        name: model.name.clone(),
+        context_limit: Some(model.limit.context),
+        output_limit: Some(model.limit.output),
+        tools: model.capabilities.tools,
+        variants: model.variants.iter().map(|v| v.id.clone()).collect(),
+        cost_input_usd: first_cost.map(|c| c.input),
+        cost_output_usd: first_cost.map(|c| c.output),
+        favorite: favorites.contains(norm),
+        note: notes.get(norm).cloned(),
+        unavailable_kind: unavail.map(|u| u.kind.as_str().to_owned()),
+        unavailable_until_ms: unavail.map(|u| u.until_ms),
+        remaining_percent: quota_state.and_then(|s| s.remaining_percent),
+        remaining_requests: quota_state.and_then(|s| s.remaining_requests),
+        quota_reserve_percent,
+        quota_limited: quota_state.map(|s| s.limited),
+        allowed_agents: Vec::new(),
+    }
+}
+
+fn collect_role_allowlists(
+    config: &escape_config::ConfigService,
+    settings: &crate::subagent::settings::SubagentSettings,
+) -> Vec<(&'static str, Option<HashSet<String>>)> {
+    SUBAGENT_ROLES
+        .iter()
+        .map(|&role| {
+            let defaults =
+                crate::subagent::settings::model_defaults_for_agent(config, settings, role);
+            let allowed = settings
+                .models
+                .coordinator_allowlist_for(role, &defaults)
+                .map(|list| list.into_iter().map(|r| normalize_model_ref(&r)).collect());
+            (role, allowed)
+        })
+        .collect()
+}
+
 fn scope_to_curated_models(
     by_provider: &mut BTreeMap<String, Vec<KeyHealthModel>>,
-    settings: &crate::subagent::settings::SubagentSettings,
-    agent_models: &BTreeMap<String, String>,
+    role_allowlists: &[(&'static str, Option<HashSet<String>>)],
 ) {
-    if !settings.models.has_any_curated_list() {
-        return;
+    let all_roles_restricted = role_allowlists.iter().all(|(_, list)| list.is_some());
+    if all_roles_restricted {
+        let union: HashSet<String> = role_allowlists
+            .iter()
+            .filter_map(|(_, list)| list.as_ref())
+            .flat_map(|list| list.iter().cloned())
+            .collect();
+        by_provider.retain(|_, models| {
+            models.retain(|model| union.contains(&normalize_model_ref(&model.reference)));
+            !models.is_empty()
+        });
     }
-    let allowed: HashSet<String> = settings
-        .models
-        .chain
-        .iter()
-        .chain(settings.models.chains.values().flat_map(|list| list.iter()))
-        .chain(settings.models.favorites.iter())
-        .chain(agent_models.values())
-        .map(|reference| normalize_model_ref(reference))
-        .collect();
-    by_provider.retain(|_, models| {
-        models.retain(|model| allowed.contains(&normalize_model_ref(&model.reference)));
-        !models.is_empty()
-    });
+    for models in by_provider.values_mut() {
+        for model in models.iter_mut() {
+            let norm = normalize_model_ref(&model.reference);
+            let permitted: Vec<String> = role_allowlists
+                .iter()
+                .filter(|(_, list)| list.as_ref().is_none_or(|allowed| allowed.contains(&norm)))
+                .map(|(role, _)| (*role).to_owned())
+                .collect();
+            if permitted.len() < SUBAGENT_ROLES.len() {
+                model.allowed_agents = permitted;
+            }
+        }
+    }
 }
 
 fn build_curated_inventory(

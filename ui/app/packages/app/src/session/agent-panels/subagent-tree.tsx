@@ -198,7 +198,7 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
         >
           <button
             type="button"
-            class="flex w-full items-center gap-2 px-4 py-1.5 text-left text-11-regular text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover md:px-6"
+            class="flex w-full flex-wrap items-center gap-2 px-4 py-1.5 text-left text-11-regular text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover md:px-6"
             aria-expanded={!collapsed()}
             aria-label={language.t(collapsed() ? "session.agentPanels.tree.expand" : "session.agentPanels.tree.collapse")}
             onClick={toggleCollapsed}
@@ -213,7 +213,17 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                 {ext("flags.tree.complexBadge", { level: activeComplexLevel() })}
               </span>
             </Show>
-            <Show when={sessionFlags.flags().heavy.primary}>
+            <Show when={sessionFlags.effective().rootTools !== "full"}>
+              <span class="shrink-0 rounded-full bg-v2-surface-surface-muted px-2 py-0.5 text-[11px] font-medium text-v2-text-text-muted">
+                {ext(`flags.rootTools.${sessionFlags.effective().rootTools}Short`)}
+              </span>
+            </Show>
+            <Show when={sessionFlags.effective().foremanEnabled}>
+              <span class="shrink-0 rounded-full bg-v2-state-bg-info/20 px-2 py-0.5 text-[11px] font-medium text-v2-state-fg-info">
+                {ext("flags.foreman.short")}
+              </span>
+            </Show>
+            <Show when={sessionFlags.effective().heavyPrimaryEffective}>
               <span class="shrink-0 rounded-full bg-v2-state-bg-warning/20 px-2 py-0.5 text-[11px] font-medium text-v2-state-fg-warning">
                 {ext("flags.heavy.main")}
               </span>
@@ -247,6 +257,12 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
               }}
               onWheel={stopTreeScrollIfOverflowing}
               onTouchMove={stopTreeScrollIfOverflowing}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !props.inline) {
+                  event.stopPropagation()
+                  toggleCollapsed()
+                }
+              }}
             >
               <Show when={nodes().length > 5}>
                 <div class="flex flex-wrap items-center justify-between gap-2 border-b border-v2-border-border-base/60 bg-v2-background-bg-layer-01 px-4 py-1.5 md:px-6">

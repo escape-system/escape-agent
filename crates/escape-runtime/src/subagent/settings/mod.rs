@@ -122,7 +122,8 @@ pub(crate) fn load_settings(config: &ConfigService) -> SubagentSettings {
     let mut overrides = BTreeMap::new();
     if let Some(agents) = field("agents").and_then(Value::as_object) {
         for (id, value) in agents {
-            overrides.insert(id.clone(), parse_override(value));
+            let canonical = escape_config::normalize_agent_id(id).to_owned();
+            overrides.insert(canonical, parse_override(value));
         }
     }
 
@@ -255,7 +256,10 @@ pub(super) fn candidate_available_models(
     client: &SharedLlmClient,
     harness: Option<&dyn crate::runtime::HarnessTurnHook>,
 ) -> Vec<String> {
-    let dynamic = client.dynamic_models();
+    let mut dynamic = client.dynamic_models();
+    if let Some(hook) = harness {
+        dynamic.extend(hook.dynamic_models());
+    }
     let mut available = Vec::with_capacity(candidates.len());
     for raw in candidates {
         let trimmed = raw.trim();

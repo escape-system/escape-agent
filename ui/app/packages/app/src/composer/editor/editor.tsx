@@ -89,8 +89,15 @@ export type ComposerEditorProps = {
 
 export function ComposerEditor(props: ComposerEditorProps) {
   const i18n = useI18n()
+  const mobile = createMediaQuery("(max-width: 767px)")
   const state = props.controller.state
   const view = props.controller.view
+  const alternateAction = createMemo(() => {
+    const queue = view.submit.queue
+    if (!queue || state.mode !== "normal" || !props.controller.canSubmit()) return undefined
+    if (queue.editing()) return "steer" as const
+    return queue.alternate()
+  })
   const suggestionsID = createUniqueId()
   let composer: HTMLFormElement | undefined
   let content: HTMLDivElement | undefined
@@ -392,6 +399,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
           </div>
         </div>
 
+        <Show when={!mobile() && alternateAction()}>
+          <div
+            data-slot="composer-delivery-bar"
+            class="flex h-8 shrink-0 items-center justify-end gap-2 border-t border-v2-border-border-muted/60 px-2.5"
+          >
+            <ComposerEditorAlternateDelivery
+              controller={props.controller}
+              keybind={props.alternateKeybind ?? ["Mod", "Enter"]}
+              stacked
+            />
+          </div>
+        </Show>
+
         <div class="flex h-11 shrink-0 items-center px-2">
           <div
             class="flex shrink-0 items-center"
@@ -459,7 +479,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
             </div>
           </div>
           <div data-slot="composer-actions" class="flex shrink-0 items-center">
-            <Show when={state.mode === "normal"}>
+            <Show when={mobile() && state.mode === "normal"}>
               <ComposerEditorAlternateDelivery
                 controller={props.controller}
                 keybind={props.alternateKeybind ?? ["Mod", "Enter"]}
@@ -1428,7 +1448,7 @@ function ComposerEditorPopover(props: {
   })
 
   createEffect(() => {
-    if (!props.history) return
+    if (!props.onClose) return
 
     const dismiss = (event: Event) => {
       if (!(event.target instanceof Node) || container?.contains(event.target)) return
@@ -1535,10 +1555,15 @@ function ComposerEditorPopover(props: {
           {(search) => (
             <div class="shrink-0 px-2 py-1">
               <input
-                ref={(element) => requestAnimationFrame(() => element.focus())}
+                ref={(element) => requestAnimationFrame(() => element.isConnected && element.focus())}
                 value={search().value}
                 aria-label={search().label}
                 placeholder={search().placeholder}
+                role="combobox"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-controls={listID}
+                aria-activedescendant={props.activeID ? `${listID}-${props.activeID}` : undefined}
                 class="w-full bg-transparent text-[13px] leading-5 text-v2-text-text-base outline-none placeholder:text-v2-text-text-faint"
                 onInput={(event) => search().onValueChange(event.currentTarget.value)}
                 onKeyDown={(event) => search().onKeyDown(event)}
@@ -1547,37 +1572,42 @@ function ComposerEditorPopover(props: {
             </div>
           )}
         </Show>
-        <Show
-          when={props.items.length > 0}
-          fallback={<div class="px-2 py-1 text-v2-text-text-muted">{props.emptyLabel}</div>}
-        >
-          <For each={props.items}>
-            {(item) => (
-              <button
-                type="button"
-                data-suggestion-id={item.id}
-                data-active={props.activeID === item.id ? "" : undefined}
-                class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-v2-overlay-simple-overlay-hover"
-                classList={{ "bg-v2-overlay-simple-overlay-hover": props.activeID === item.id }}
-                onPointerMove={() => props.onActiveChange(item)}
-                onClick={() => props.onSelect(item)}
-              >
-                <div class="flex min-w-0 flex-1 items-center gap-2">
-                  <ComposerSuggestionIcon item={item} />
-                  <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
-                    {item.label}
-                  </bdi>
-                  <Show when={item.description}>
-                    <span class="min-w-0 truncate text-v2-text-text-muted">{item.description}</span>
+        <div id={listID} role="listbox" class="flex flex-col">
+          <Show
+            when={props.items.length > 0}
+            fallback={<div class="px-2 py-1 text-v2-text-text-muted">{props.emptyLabel}</div>}
+          >
+            <For each={props.items}>
+              {(item) => (
+                <button
+                  id={`${listID}-${item.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={props.activeID === item.id}
+                  data-suggestion-id={item.id}
+                  data-active={props.activeID === item.id ? "" : undefined}
+                  class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-v2-overlay-simple-overlay-hover"
+                  classList={{ "bg-v2-overlay-simple-overlay-hover": props.activeID === item.id }}
+                  onPointerMove={() => props.onActiveChange(item)}
+                  onClick={() => props.onSelect(item)}
+                >
+                  <div class="flex min-w-0 flex-1 items-center gap-2">
+                    <ComposerSuggestionIcon item={item} />
+                    <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
+                      {item.label}
+                    </bdi>
+                    <Show when={item.description}>
+                      <span class="min-w-0 truncate text-v2-text-text-muted">{item.description}</span>
+                    </Show>
+                  </div>
+                  <Show when={item.keybind?.length}>
+                    <span class="shrink-0 text-v2-text-text-muted">{item.keybind?.join("+")}</span>
                   </Show>
-                </div>
-                <Show when={item.keybind?.length}>
-                  <span class="shrink-0 text-v2-text-text-muted">{item.keybind?.join("+")}</span>
-                </Show>
-              </button>
-            )}
-          </For>
-        </Show>
+                </button>
+              )}
+            </For>
+          </Show>
+        </div>
       </Show>
     </div>
   )
@@ -1600,7 +1630,11 @@ function composerSuggestionMaxHeight(boundaryHeight: number, search: boolean, hi
 // delivery opposite to what plain Enter does. Visible only while the queue
 // exposes an alternate (turn running and composer holding a value), so it
 // disappears on its own when the current turn ends.
-function ComposerEditorAlternateDelivery(props: { controller: ComposerEditorModel; keybind: string[] }) {
+function ComposerEditorAlternateDelivery(props: {
+  controller: ComposerEditorModel
+  keybind: string[]
+  stacked?: boolean
+}) {
   const i18n = useI18n()
   const view = props.controller.view
 
@@ -1624,7 +1658,7 @@ function ComposerEditorAlternateDelivery(props: { controller: ComposerEditorMode
             type="button"
             variant="ghost-faint"
             size="small"
-            class="me-3 gap-1.5 px-1.5 ![font-weight:530]"
+            class={props.stacked ? "gap-1.5 px-2 ![font-weight:530]" : "me-3 gap-1.5 px-1.5 ![font-weight:530]"}
             onClick={() => props.controller.submit({ alternate: true })}
           >
             {delivery === "steer" ? i18n.t("ui.promptInput.steer") : i18n.t("ui.promptInput.queue")}

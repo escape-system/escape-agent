@@ -10,7 +10,8 @@ use escape_config::Effect as ConfigEffect;
 use serde_json::{Map, Value};
 
 use super::denial::{
-    capability_denial, denied_by_complex_side_effect, denied_permission, shell_guard_denial,
+    capability_denial, denied_by_complex_orchestrator_tool, denied_by_complex_side_effect,
+    denied_permission, shell_guard_denial,
 };
 use super::parse::parse_tool_intents;
 use super::plan::build_permission_plan;
@@ -68,13 +69,39 @@ pub(crate) fn evaluate_pdp(
             ConfigEffect::Ask => check_asks.push((action.clone(), resource.clone())),
         }
     }
-    if ctx.root_restricted && crate::is_complex_root_restricted_tool(tool) {
-        return PdpDecision::Deny(denied_by_complex_side_effect(
-            tool,
-            input,
-            ctx.directory,
-            ctx.flags.complex.level,
-        ));
+    if ctx.root_restricted {
+        if crate::is_complex_root_restricted_tool(tool) {
+            return PdpDecision::Deny(denied_by_complex_side_effect(
+                tool,
+                input,
+                ctx.directory,
+                ctx.flags.complex.level,
+            ));
+        }
+        if ctx.root_tools_mode == escape_config::RootToolsMode::Orchestrator {
+            if crate::is_orchestrator_blocked_tool(tool) {
+                return PdpDecision::Deny(denied_by_complex_orchestrator_tool(
+                    tool,
+                    input,
+                    ctx.directory,
+                    ctx.flags.complex.level,
+                ));
+            }
+            if super::actions::normalize_tool_name(tool) == "job" {
+                let action = input
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !crate::is_orchestrator_allowed_job_action(action) {
+                    return PdpDecision::Deny(denied_by_complex_orchestrator_tool(
+                        tool,
+                        input,
+                        ctx.directory,
+                        ctx.flags.complex.level,
+                    ));
+                }
+            }
+        }
     }
     if let Some(denial) = shell_guard_denial(tool, input) {
         return PdpDecision::Deny(denial);

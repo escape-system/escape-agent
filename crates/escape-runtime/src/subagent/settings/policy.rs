@@ -41,15 +41,6 @@ impl ModelsPolicy {
             .map_or(self.chain.as_slice(), Vec::as_slice)
     }
 
-    /// Whether any curated preference list (`models.chain`, `models.chains`,
-    /// or `models.favorites`) is non-empty.
-    #[must_use]
-    pub(crate) fn has_any_curated_list(&self) -> bool {
-        !self.chain.is_empty()
-            || self.chains.values().any(|list| !list.is_empty())
-            || !self.favorites.is_empty()
-    }
-
     /// Curated models allowed when a coordinator spawns `agent`, or `None`
     /// when neither `chain_for(agent)` nor `favorites` is configured.
     #[must_use]
@@ -265,10 +256,9 @@ fn parse_models_policy_inner(
             if entries.is_null() {
                 continue;
             }
+            let canonical = escape_config::normalize_agent_id(agent).to_owned();
             let key = format!("chains.{agent}");
-            policy
-                .chains
-                .insert(agent.clone(), parse_chain(entries, &key)?);
+            policy.chains.insert(canonical, parse_chain(entries, &key)?);
         }
     }
     policy.favorites = parse_favorites(object.get("favorites"));

@@ -16,6 +16,21 @@ pub(crate) struct QuotaPolicy {
     pub(crate) models: BTreeMap<String, ModelBudget>,
 }
 
+/// Single-source-of-truth quota evaluation shared by `collect_quota_denials`,
+/// `QuotaSnapshot`, and `key_health(include_models: true)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ModelQuotaState {
+    pub(crate) spend_usd: Option<f64>,
+    pub(crate) requests: u64,
+    pub(crate) cost_cap: Option<f64>,
+    pub(crate) remaining_percent: Option<f64>,
+    pub(crate) remaining_requests: Option<u64>,
+    pub(crate) over_cost: bool,
+    pub(crate) over_requests: bool,
+    pub(crate) limited: bool,
+    pub(crate) max_requests: Option<u64>,
+}
+
 impl QuotaPolicy {
     /// Effective budget for `reference`: the per-model entry wins over
     /// `models.quota.default`.
@@ -34,6 +49,79 @@ impl QuotaPolicy {
     /// exhausted: `(100 - reserve_percent) / 100`.
     pub(crate) fn usable_fraction(&self) -> f64 {
         f64::from(100_u8.saturating_sub(self.reserve_percent.min(100))) / 100.0
+    }
+
+    /// Evaluate live usage for `reference` using the exact reserve and
+    /// request-count arithmetic enforced at spawn time.
+    pub(crate) fn evaluate(
+        &self,
+        reference: &str,
+        usage: &[escape_store::ModelUsageRow],
+    ) -> Option<ModelQuotaState> {
+        let budget = self.budget_for(reference)?;
+        let target = normalize_model_ref(reference);
+        let mut spend_sum = 0.0_f64;
+        let mut requests_sum = 0_u64;
+        let mut matched = false;
+        for row in usage {
+            if target == normalize_model_ref(&format!("{}/{}", row.provider_id, row.model_id)) {
+                matched = true;
+                spend_sum += row.cost;
+                requests_sum =
+                    requests_sum.saturating_add(u64::try_from(row.requests.max(0)).unwrap_or(0));
+            }
+        }
+        let spend_usd = matched.then_some(spend_sum);
+        let cost = spend_sum;
+        let requests = requests_sum;
+        let fraction = self.usable_fraction();
+        let paid_percent = 100_u128.saturating_sub(u128::from(self.reserve_percent.min(100)));
+
+        let cost_cap = budget.max_cost_usd.map(|max| max * fraction);
+        let over_cost = cost_cap.is_some_and(|cap| cost >= cap);
+        let over_requests = budget
+            .max_requests
+            .is_some_and(|max| u128::from(requests) * 100 >= u128::from(max) * paid_percent);
+        let remaining_requests = budget.max_requests.map(|max| {
+            let usable_cap =
+                u64::try_from((u128::from(max) * paid_percent).div_ceil(100)).unwrap_or(u64::MAX);
+            usable_cap.saturating_sub(requests)
+        });
+        let cost_percent = cost_cap.map(|cap| {
+            if cap <= 0.0 {
+                0.0
+            } else {
+                (((cap - cost) / cap) * 100.0).clamp(0.0, 100.0)
+            }
+        });
+        let request_percent = budget.max_requests.map(|max| {
+            let usable_cap =
+                u64::try_from((u128::from(max) * paid_percent).div_ceil(100)).unwrap_or(u64::MAX);
+            if usable_cap == 0 {
+                0.0
+            } else {
+                #[allow(clippy::cast_precision_loss)]
+                let pct =
+                    ((usable_cap.saturating_sub(requests) as f64) / (usable_cap as f64)) * 100.0;
+                pct.clamp(0.0, 100.0)
+            }
+        });
+        let remaining_percent = match (cost_percent, request_percent) {
+            (Some(c), Some(r)) => Some(c.min(r)),
+            (c, r) => c.or(r),
+        };
+
+        Some(ModelQuotaState {
+            spend_usd,
+            requests,
+            cost_cap,
+            remaining_percent,
+            remaining_requests,
+            over_cost,
+            over_requests,
+            limited: over_cost || over_requests,
+            max_requests: budget.max_requests,
+        })
     }
 }
 
@@ -58,7 +146,12 @@ pub(super) fn as_count(value: &Value) -> Option<u64> {
         return Some(number);
     }
     let number = value.as_f64()?;
-    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
+    // Reject finite whole floats at/above 2^64 rather than saturating to `u64::MAX`.
+    if !number.is_finite()
+        || number < 0.0
+        || number.fract() != 0.0
+        || number >= 18_446_744_073_709_551_616.0
+    {
         return None;
     }
     Some(number as u64)

@@ -72,7 +72,12 @@ pub struct KeyHealthModel {
     pub unavailable_kind: Option<String>,
     pub unavailable_until_ms: Option<i64>,
     pub remaining_percent: Option<f64>,
+    pub remaining_requests: Option<u64>,
+    pub quota_reserve_percent: Option<u8>,
     pub quota_limited: Option<bool>,
+    /// Subagent ids permitted to use this model when per-agent allowlists differ
+    /// (omitted when allowed for every subagent role).
+    pub allowed_agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -89,6 +94,21 @@ pub struct KeyHealthSelection {
     pub credential_source: Option<String>,
 }
 
+/// One live `organizer` or `foreman` session's resolved model/credential choice
+/// (supports multi-instance coordinators alongside legacy `agentSelections`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHealthSessionSelection {
+    pub session_id: String,
+    pub agent: String,
+    pub title: Option<String>,
+    pub peer_id: Option<String>,
+    pub coordinator_id: Option<String>,
+    pub model: String,
+    pub credential_id: Option<String>,
+    pub credential_label: Option<String>,
+    pub credential_source: Option<String>,
+}
+
 /// Combined provider-key, verified-model, and configured preference snapshot.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyHealthReport {
@@ -98,8 +118,10 @@ pub struct KeyHealthReport {
     pub chain: Vec<String>,
     pub chains: BTreeMap<String, Vec<String>>,
     pub favorites: Vec<String>,
-    /// Runtime-resolved current selection for organizer/foreman sessions.
+    /// Runtime-resolved latest selection per coordinator role (`organizer`, `foreman`).
     pub agent_selections: BTreeMap<String, KeyHealthSelection>,
+    /// All non-archived `organizer`/`foreman` sessions in the caller's tree.
+    pub session_selections: Vec<KeyHealthSessionSelection>,
 }
 
 /// Host-supplied credential state for `key_health`.
@@ -182,7 +204,7 @@ impl Tool for KeyHealthTool {
     }
 
     fn description(&self) -> &str {
-        "Show the provider credentials this runtime holds and which of them are cooling down after a quota, rate-limit or auth failure. Read-only: returns credential ids, labels and cooldown deadlines, never key material. Pass `include_models: true` (used by `organizer`) to also list selectable tool-capable chat models (scoped to operator-curated `chain`/`chains`/`favorites`/`agentModels` when configured), cooldowns, quotas, favorites/notes, and configured agent model defaults for connected providers."
+        "Show the provider credentials this runtime holds and which of them are cooling down after a quota, rate-limit or auth failure. Read-only: returns credential ids, labels and cooldown deadlines, never key material. Pass `include_models: true` (used by `organizer`) to also list selectable tool-capable chat models (scoped only when every subagent role has an operator allowlist; per-role differences appear in `allowedAgents`), cooldowns, quotas (`remainingPercent`, `remainingRequests`, `reservePercent`, `limited`), favorites/notes, configured agent model defaults, and live coordinator `agentSelections`/`sessionSelections` for connected providers."
     }
 
     fn schema(&self) -> Value {
@@ -195,7 +217,7 @@ impl Tool for KeyHealthTool {
                 },
                 "include_models": {
                     "type": "boolean",
-                    "description": "Include selectable chat models (excluding hidden, deprecated, non-tool, and unconfigured direct entries), limits, costs, unavailability windows, quotas, favorites/notes, and configured agent model defaults for connected providers."
+                    "description": "Include selectable chat models (excluding hidden, deprecated, non-tool, and unconfigured direct entries), limits, costs, unavailability windows, quotas (`remainingPercent`, `remainingRequests`, `reservePercent`, `limited`), favorites/notes, `allowedAgents` when per-role allowlists differ, configured agent model defaults, and live coordinator `agentSelections`/`sessionSelections`."
                 }
             },
             "additionalProperties": false
@@ -259,50 +281,62 @@ impl Tool for KeyHealthTool {
         payload.insert("summary".to_owned(), Value::String(summary));
         payload.insert("providers".to_owned(), Value::Array(providers_json));
         if include_models {
-            if !report.favorites.is_empty() {
-                payload.insert("favorites".to_owned(), json!(report.favorites));
-            }
-            if !report.chain.is_empty() {
-                payload.insert("chain".to_owned(), json!(report.chain));
-            }
-            if !report.chains.is_empty() {
-                payload.insert("chains".to_owned(), json!(report.chains));
-            }
-            if !report.agent_models.is_empty() {
-                let mut agent_map = Map::new();
-                for (agent, reference) in &report.agent_models {
-                    agent_map.insert(agent.clone(), Value::String(reference.clone()));
-                }
-                payload.insert("agentModels".to_owned(), Value::Object(agent_map));
-            }
-            if !report.agent_selections.is_empty() {
-                let mut selections = Map::new();
-                for (agent, selection) in &report.agent_selections {
-                    let mut entry = Map::new();
-                    entry.insert("model".to_owned(), Value::String(selection.model.clone()));
-                    if let Some(session_id) = &selection.session_id {
-                        entry.insert("sessionID".to_owned(), Value::String(session_id.clone()));
-                    }
-                    if let Some(credential_id) = &selection.credential_id {
-                        entry.insert(
-                            "credentialID".to_owned(),
-                            Value::String(credential_id.clone()),
-                        );
-                    }
-                    if let Some(label) = &selection.credential_label {
-                        entry.insert("credentialLabel".to_owned(), Value::String(label.clone()));
-                    }
-                    if let Some(source) = &selection.credential_source {
-                        entry.insert("credentialSource".to_owned(), Value::String(source.clone()));
-                    }
-                    selections.insert(agent.clone(), Value::Object(entry));
-                }
-                payload.insert("agentSelections".to_owned(), Value::Object(selections));
-            }
+            insert_model_report(&mut payload, &report);
         }
         let payload = Value::Object(payload);
         let text = payload.to_string();
         Ok(ToolResult::text(text).with_metadata(payload))
+    }
+}
+
+fn insert_model_report(payload: &mut Map<String, Value>, report: &KeyHealthReport) {
+    if !report.favorites.is_empty() {
+        payload.insert("favorites".to_owned(), json!(report.favorites));
+    }
+    if !report.chain.is_empty() {
+        payload.insert("chain".to_owned(), json!(report.chain));
+    }
+    if !report.chains.is_empty() {
+        payload.insert("chains".to_owned(), json!(report.chains));
+    }
+    if !report.agent_models.is_empty() {
+        let mut agent_map = Map::new();
+        for (agent, reference) in &report.agent_models {
+            agent_map.insert(agent.clone(), Value::String(reference.clone()));
+        }
+        payload.insert("agentModels".to_owned(), Value::Object(agent_map));
+    }
+    if !report.agent_selections.is_empty() {
+        let mut selections = Map::new();
+        for (agent, selection) in &report.agent_selections {
+            let mut entry = Map::new();
+            entry.insert("model".to_owned(), Value::String(selection.model.clone()));
+            if let Some(session_id) = &selection.session_id {
+                entry.insert("sessionID".to_owned(), Value::String(session_id.clone()));
+            }
+            if let Some(credential_id) = &selection.credential_id {
+                entry.insert(
+                    "credentialID".to_owned(),
+                    Value::String(credential_id.clone()),
+                );
+            }
+            if let Some(label) = &selection.credential_label {
+                entry.insert("credentialLabel".to_owned(), Value::String(label.clone()));
+            }
+            if let Some(source) = &selection.credential_source {
+                entry.insert("credentialSource".to_owned(), Value::String(source.clone()));
+            }
+            selections.insert(agent.clone(), Value::Object(entry));
+        }
+        payload.insert("agentSelections".to_owned(), Value::Object(selections));
+    }
+    if !report.session_selections.is_empty() {
+        let items: Vec<Value> = report
+            .session_selections
+            .iter()
+            .map(session_selection_json)
+            .collect();
+        payload.insert("sessionSelections".to_owned(), Value::Array(items));
     }
 }
 
@@ -367,17 +401,69 @@ fn model_json(model: &KeyHealthModel) -> Value {
         }
         map.insert("unavailable".to_owned(), Value::Object(unavail));
     }
-    if model.remaining_percent.is_some() || model.quota_limited.is_some() {
+    if model.remaining_percent.is_some()
+        || model.remaining_requests.is_some()
+        || model.quota_limited.is_some()
+    {
         let mut quota = Map::new();
         if let Some(pct) = model.remaining_percent {
             quota.insert("remainingPercent".to_owned(), json!(pct));
+        }
+        if let Some(reqs) = model.remaining_requests {
+            quota.insert("remainingRequests".to_owned(), json!(reqs));
+        }
+        if let Some(reserve) = model.quota_reserve_percent.filter(|pct| *pct > 0) {
+            quota.insert("reservePercent".to_owned(), json!(reserve));
         }
         if let Some(limited) = model.quota_limited {
             quota.insert("limited".to_owned(), json!(limited));
         }
         map.insert("quota".to_owned(), Value::Object(quota));
     }
+    if !model.allowed_agents.is_empty() {
+        map.insert("allowedAgents".to_owned(), json!(model.allowed_agents));
+    }
     Value::Object(map)
+}
+
+fn session_selection_json(selection: &KeyHealthSessionSelection) -> Value {
+    let mut entry = Map::new();
+    entry.insert(
+        "sessionID".to_owned(),
+        Value::String(selection.session_id.clone()),
+    );
+    entry.insert("agent".to_owned(), Value::String(selection.agent.clone()));
+    if let Some(title) = selection
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        entry.insert("title".to_owned(), Value::String(title.to_owned()));
+    }
+    if let Some(peer_id) = &selection.peer_id {
+        entry.insert("peerID".to_owned(), Value::String(peer_id.clone()));
+    }
+    if let Some(coordinator_id) = &selection.coordinator_id {
+        entry.insert(
+            "coordinatorID".to_owned(),
+            Value::String(coordinator_id.clone()),
+        );
+    }
+    entry.insert("model".to_owned(), Value::String(selection.model.clone()));
+    if let Some(credential_id) = &selection.credential_id {
+        entry.insert(
+            "credentialID".to_owned(),
+            Value::String(credential_id.clone()),
+        );
+    }
+    if let Some(label) = &selection.credential_label {
+        entry.insert("credentialLabel".to_owned(), Value::String(label.clone()));
+    }
+    if let Some(source) = &selection.credential_source {
+        entry.insert("credentialSource".to_owned(), Value::String(source.clone()));
+    }
+    Value::Object(entry)
 }
 
 /// One key, with every optional field omitted rather than `null`.

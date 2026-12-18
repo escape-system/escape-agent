@@ -15,7 +15,7 @@ use crate::error::StoreError;
 
 /// Hard cap on grouped `(provider, model)` rows returned by [`model_usage`],
 /// so one pathological database cannot produce an unbounded response.
-pub const MAX_USAGE_ROWS: usize = 200;
+pub const MAX_USAGE_ROWS: usize = 2000;
 
 pub(crate) const FIVE_HOURS_MS: i64 = 5 * 3_600_000;
 pub(crate) const ONE_DAY_MS: i64 = 86_400_000;
@@ -83,7 +83,13 @@ SELECT json_extract(m.data,'$.model.providerID') provider_id,
        CAST(SUM(COALESCE(json_extract(m.data,'$.tokens.reasoning'),0)) AS INTEGER) tokens_reasoning,
        CAST(SUM(COALESCE(json_extract(m.data,'$.cost'),0.0)) AS REAL) cost
 FROM session_message m
-WHERE m.type='assistant' AND m.time_created >= ?1 AND json_extract(m.data,'$.model.id') IS NOT NULL
+WHERE m.type='assistant'
+  AND (CASE
+         WHEN json_type(m.data,'$.time') IS NULL THEN m.time_created
+         WHEN json_type(m.data,'$.time.created') IN ('integer','real') THEN CAST(json_extract(m.data,'$.time.created') AS INTEGER)
+         ELSE 0
+       END) >= ?1
+  AND json_extract(m.data,'$.model.id') IS NOT NULL
 GROUP BY 1,2 ORDER BY cost DESC LIMIT ?2";
 
 const LOCAL_USAGE_SQL: &str = "

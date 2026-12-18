@@ -20,7 +20,10 @@ use super::permissions::{
     authorize_tool_call, denied_by_complex_side_effect, emit_policy_denied, policy_tool_error,
     tool_action,
 };
-use super::session::is_complex_root_restricted_tool;
+use super::session::{
+    is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,
+    is_orchestrator_blocked_tool,
+};
 use super::tools::{
     build_shell_run_config, record_tree_verification_for_tool, redact_metadata,
     redact_structured_error, strip_expectation, tool_content_with_limit,
@@ -35,7 +38,7 @@ struct PreparedBridgeTool {
     sanitized_input: Value,
     pending: PendingToolCall,
     cancel: Arc<CancelToken>,
-    root_restricted: bool,
+    root_tools_mode: escape_config::RootToolsMode,
     heavy_primary: bool,
 }
 
@@ -66,13 +69,34 @@ fn is_orchestration_bridge_tool(name: &str) -> bool {
     )
 }
 
-fn is_bridge_exposed_tool(name: &str, include_direct_tools: bool, root_restricted: bool) -> bool {
-    if is_orchestration_bridge_tool(name) {
+fn is_bridge_exposed_tool(
+    name: &str,
+    include_direct_tools: bool,
+    root_tools_mode: escape_config::RootToolsMode,
+    allow_readonly_job: bool,
+) -> bool {
+    let normalized = name.trim().to_ascii_lowercase();
+    if is_orchestration_bridge_tool(&normalized) {
         return true;
     }
-    include_direct_tools
-        && matches!(name, "job" | "lane" | "shell")
-        && !(root_restricted && is_complex_root_restricted_tool(name))
+    if normalized == "job"
+        && (root_tools_mode == escape_config::RootToolsMode::Orchestrator || allow_readonly_job)
+    {
+        return true;
+    }
+    if !include_direct_tools {
+        return false;
+    }
+    match root_tools_mode {
+        escape_config::RootToolsMode::Full => {
+            matches!(normalized.as_str(), "job" | "lane" | "shell")
+        }
+        escape_config::RootToolsMode::Readonly => {
+            matches!(normalized.as_str(), "job" | "lane" | "shell")
+                && !is_complex_root_restricted_tool(&normalized)
+        }
+        escape_config::RootToolsMode::Orchestrator => normalized == "job",
+    }
 }
 
 impl Runtime {
@@ -122,17 +146,32 @@ impl Runtime {
             policy.flags,
             Some(&profile),
         );
+        let allow_readonly_job = self.effect(&turn.agent_id, &turn.session_rules, "job", "*")
+            == ConfigEffect::Deny
+            && super::permissions::has_resource_scoped_allow(
+                self,
+                &turn.agent_id,
+                &turn.session_rules,
+                "job",
+            );
         Ok(registry
             .definitions()
             .into_iter()
             .filter(|def| {
-                is_bridge_exposed_tool(&def.name, include_direct_tools, policy.root_restricted)
-                    && self.effect(
+                let action = tool_action(&def.name);
+                is_bridge_exposed_tool(
+                    &def.name,
+                    include_direct_tools,
+                    policy.root_tools_mode,
+                    allow_readonly_job,
+                ) && (self.effect(&turn.agent_id, &turn.session_rules, action, "*")
+                    != ConfigEffect::Deny
+                    || super::permissions::has_resource_scoped_allow(
+                        self,
                         &turn.agent_id,
                         &turn.session_rules,
-                        tool_action(&def.name),
-                        "*",
-                    ) != ConfigEffect::Deny
+                        action,
+                    ))
                     && capability::tool_visible_with_profile(&profile, &def.name)
             })
             .collect())
@@ -186,7 +225,7 @@ impl Runtime {
             directory: PathBuf::from(&prepared.turn.directory),
             cwd: PathBuf::from(&prepared.turn.directory),
             cancel: Some(tool_token.clone()),
-            whole_read: !prepared.root_restricted
+            whole_read: prepared.root_tools_mode != escape_config::RootToolsMode::Orchestrator
                 && (prepared.turn.agent_id == "heavy" || prepared.heavy_primary),
         };
         let shell_cfg = build_shell_run_config(self, &prepared.turn);
@@ -246,10 +285,77 @@ impl Runtime {
                 None,
             )
             .await?;
-        if !is_bridge_exposed_tool(tool_name, include_direct_tools, policy.root_restricted) {
-            if is_complex_root_restricted_tool(tool_name) && policy.root_restricted {
+        let allow_readonly_job = self.effect(&turn.agent_id, &turn.session_rules, "job", "*")
+            == ConfigEffect::Deny
+            && super::permissions::has_resource_scoped_allow(
+                self,
+                &turn.agent_id,
+                &turn.session_rules,
+                "job",
+            );
+        let normalized_tool = tool_name.trim().to_ascii_lowercase();
+        if !is_bridge_exposed_tool(
+            tool_name,
+            include_direct_tools,
+            policy.root_tools_mode,
+            allow_readonly_job,
+        ) {
+            if is_complex_root_restricted_tool(&normalized_tool) && policy.root_restricted {
                 let input_obj = input.as_object().cloned().unwrap_or_default();
                 let denial = denied_by_complex_side_effect(
+                    &normalized_tool,
+                    &input_obj,
+                    &directory,
+                    policy.flags.complex.level,
+                );
+                emit_policy_denied(
+                    self,
+                    session_id,
+                    &directory,
+                    None,
+                    None,
+                    &normalized_tool,
+                    &denial,
+                )
+                .await;
+                return Ok(Err(policy_tool_error(&denial)));
+            }
+            if policy.root_tools_mode == escape_config::RootToolsMode::Orchestrator
+                && is_orchestrator_blocked_tool(&normalized_tool)
+            {
+                let input_obj = input.as_object().cloned().unwrap_or_default();
+                let denial = crate::capability::denied_by_complex_orchestrator_tool(
+                    &normalized_tool,
+                    &input_obj,
+                    &directory,
+                    policy.flags.complex.level,
+                );
+                emit_policy_denied(
+                    self,
+                    session_id,
+                    &directory,
+                    None,
+                    None,
+                    &normalized_tool,
+                    &denial,
+                )
+                .await;
+                return Ok(Err(policy_tool_error(&denial)));
+            }
+            return Ok(Err(ToolError::new(format!(
+                "Tool `{tool_name}` is not enabled for this MCP bridge session."
+            ))));
+        }
+        if policy.root_tools_mode == escape_config::RootToolsMode::Orchestrator
+            && tool_name.trim().eq_ignore_ascii_case("job")
+        {
+            let action = input
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !is_orchestrator_allowed_job_action(action) {
+                let input_obj = input.as_object().cloned().unwrap_or_default();
+                let denial = crate::capability::denied_by_complex_orchestrator_tool(
                     tool_name,
                     &input_obj,
                     &directory,
@@ -259,9 +365,6 @@ impl Runtime {
                     .await;
                 return Ok(Err(policy_tool_error(&denial)));
             }
-            return Ok(Err(ToolError::new(format!(
-                "Tool `{tool_name}` is not enabled for this MCP bridge session."
-            ))));
         }
 
         let profile = capability::profile_for_session(self, session_id, Some(&turn.agent_id)).await;
@@ -330,7 +433,7 @@ impl Runtime {
             sanitized_input,
             pending,
             cancel,
-            root_restricted: policy.root_restricted,
+            root_tools_mode: policy.root_tools_mode,
             heavy_primary: policy.flags.heavy.primary,
         }))
     }

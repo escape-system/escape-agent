@@ -8,7 +8,7 @@ use crate::subagent::spawn::QuotaSnapshot;
 use crate::subagent::tree::optional_str;
 
 use super::policy::enforce_coordinator_allowlist;
-use super::quota::{collect_quota_denials, find_usage_row, format_model_unavailable_error};
+use super::quota::{collect_quota_denials, format_model_unavailable_error};
 use super::types::{SelectModelParams, SelectedChildModel};
 
 #[allow(clippy::too_many_lines)] // Sequential candidate/quota/credential resolution.
@@ -298,28 +298,12 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
             let provider_id = normalize_model_ref(&choice.reference)
                 .split_once('/')
                 .map_or_else(String::new, |(provider, _)| provider.to_owned());
-            let row = find_usage_row(usage, &choice.reference);
-            let spend = row.map(|row| row.cost);
-            let requests = u64::try_from(row.map_or(0, |row| row.requests)).unwrap_or(0);
-            let paid_percent = 100_u128.saturating_sub(u128::from(quota.reserve_percent));
-            let budget = quota.budget_for(&choice.reference);
-            let remaining_pct = budget.and_then(|budget| {
-                let max = budget.max_cost_usd?;
-                if max <= 0.0 {
-                    return Some(0.0);
-                }
-                Some((((max - spend.unwrap_or(0.0)) / max) * 100.0).clamp(0.0, 100.0))
-            });
-            let over_requests = budget.is_some_and(|budget| {
-                budget
-                    .max_requests
-                    .is_some_and(|max| u128::from(requests) * 100 >= u128::from(max) * paid_percent)
-            });
+            let evaluated = quota.evaluate(&choice.reference, usage);
             Some(QuotaSnapshot {
                 provider_id,
-                remaining_pct,
-                limited: remaining_pct.is_some_and(|pct| pct <= 0.0) || over_requests,
-                spend_usd: spend,
+                remaining_pct: evaluated.and_then(|s| s.remaining_percent),
+                limited: evaluated.is_some_and(|s| s.limited),
+                spend_usd: evaluated.and_then(|s| s.spend_usd),
                 window_hours: quota.window_hours,
             })
         }

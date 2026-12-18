@@ -184,7 +184,7 @@ impl Runtime {
             let Some(node) = store.session_node(&cursor).await? else {
                 break;
             };
-            let Some(parent) = node.parent_id else {
+            let Some(parent) = node.peer_id.or(node.parent_id) else {
                 break;
             };
             if parent == cursor || chain.contains(&parent) {
@@ -198,14 +198,15 @@ impl Runtime {
     }
 }
 
-/// Root-session Complex side-effect restriction flag for `session_id`.
-pub(crate) async fn root_restricted_for(
+/// Root-session effective tool policy (`Full` for non-root or unrestricted sessions).
+pub(crate) async fn root_tools_mode_for(
     runtime: &Runtime,
     session_id: &str,
     flags: SessionFlags,
-) -> bool {
-    if !flags.complex.restricts_root_tools() {
-        return false;
+) -> escape_config::RootToolsMode {
+    let mode = flags.effective_root_tools();
+    if mode == escape_config::RootToolsMode::Full {
+        return escape_config::RootToolsMode::Full;
     }
     let node = runtime
         .inner
@@ -216,10 +217,26 @@ pub(crate) async fn root_restricted_for(
         .ok()
         .flatten();
     let depth = node.as_ref().map_or(0, |row| row.depth);
-    depth == 0
+    let is_primary_root = depth == 0
         && node
             .as_ref()
-            .is_none_or(|row| row.role == "primary" && row.peer_id.is_none())
+            .is_none_or(|row| row.role == "primary" && row.peer_id.is_none());
+    if is_primary_root {
+        mode
+    } else {
+        escape_config::RootToolsMode::Full
+    }
+}
+
+/// Root-session Complex side-effect restriction flag for `session_id`.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) async fn root_restricted_for(
+    runtime: &Runtime,
+    session_id: &str,
+    flags: SessionFlags,
+) -> bool {
+    root_tools_mode_for(runtime, session_id, flags).await != escape_config::RootToolsMode::Full
 }
 
 /// Loads the effective profile for policy adapters, falling back to the

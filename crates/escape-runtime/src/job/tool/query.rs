@@ -64,7 +64,8 @@ impl JobTool {
         let timeout = wait_timeout(input)?;
         let result = jobs.wait(&job_id, timeout).await;
         if result.is_ok() {
-            jobs.suppress_notification(&job_id).await;
+            jobs.suppress_notification_for(&job_id, &ctx.session_id)
+                .await;
         }
         let current = if matches!(&result, Err(JobError::Timeout { .. })) {
             jobs.job(&job_id).await

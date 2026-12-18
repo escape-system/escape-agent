@@ -240,7 +240,7 @@ pub(crate) fn job_permission_plan(
     let action_name = trimmed_field(input, "action");
     let action_res = action_name.unwrap_or("*");
     let mut checks = vec![("job".to_owned(), action_res.to_owned())];
-    if !matches!(action_res, "status" | "wait")
+    if !matches!(action_res, "status" | "list" | "wait")
         && let Some(lane) = trimmed_field(input, "lane")
         && lane != action_res
     {

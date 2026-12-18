@@ -87,8 +87,9 @@ impl Store {
                        OR json_extract(s.metadata, '$.peerID') = t.id
                  )
                  SELECT {NODE_COLUMNS} FROM session_v2
-                 WHERE id IN (SELECT id FROM tree LIMIT ?2)
-                 ORDER BY depth ASC, time_created ASC, id ASC"
+                 WHERE id IN (SELECT id FROM tree)
+                 ORDER BY depth ASC, time_created ASC, id ASC
+                 LIMIT ?2"
             );
             let mut statement = connection.prepare(&sql)?;
             let mut rows = statement.query(params![&root_id, cap])?;

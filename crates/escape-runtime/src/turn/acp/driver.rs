@@ -151,6 +151,7 @@ impl Runtime {
             orchestration_auto_allow,
             flags: policy.flags,
             restricts_root_tools: policy.root_restricted,
+            root_tools_mode: policy.root_tools_mode,
             policy_signature: policy_signature.clone(),
         };
 

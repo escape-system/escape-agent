@@ -15,7 +15,7 @@ use crate::data::model::{
 use crate::data::{require_catalog, require_config};
 use crate::error::ErrorResponse;
 
-use super::config::ParsedModels;
+use super::config::{ParsedModels, normalize_model_ref};
 use super::usage::{model_usage_since, session_scope};
 use super::wire::{
     ModelQuota, ModelUsage, QuotaRule, RegistryBody, RegistryHealth, RegistryKeyHealth,
@@ -118,29 +118,65 @@ pub(super) async fn build_registry(
 
     let mut models = Vec::with_capacity(infos.len());
     for info in infos {
-        let key = (info.provider_id.clone(), info.id.clone());
         let reference = format!("{}/{}", info.provider_id, info.id);
-        let accum = usage.get(&key).copied().unwrap_or_default();
+        let norm = normalize_model_ref(&reference);
+        let sum_usage = |map: &BTreeMap<(String, String), UsageAccum>| -> UsageAccum {
+            let mut total = UsageAccum::default();
+            for ((pid, mid), row) in map {
+                if normalize_model_ref(&format!("{pid}/{mid}")) == norm {
+                    total.requests += row.requests;
+                    total.tokens_input += row.tokens_input;
+                    total.tokens_output += row.tokens_output;
+                    total.tokens_reasoning += row.tokens_reasoning;
+                    total.cost_usd += row.cost_usd;
+                }
+            }
+            total
+        };
+        let accum = sum_usage(&usage);
         let quota = parsed.quota.rule(&reference).map(|rule| {
             let used = quota_usage
                 .as_ref()
-                .and_then(|scan| scan.get(&key))
-                .copied()
-                .unwrap_or_default();
+                .map_or_else(UsageAccum::default, sum_usage);
             model_quota(rule, used, reserve_percent)
         });
         let cost = parsed
             .pricing
             .get(&reference)
+            .or_else(|| {
+                parsed
+                    .pricing
+                    .iter()
+                    .find(|(k, _)| normalize_model_ref(k) == norm)
+                    .map(|(_, v)| v)
+            })
             .map_or_else(|| info.cost.clone(), |entry| entry.cost());
         let note = parsed
             .notes
             .get(&reference)
+            .or_else(|| {
+                parsed
+                    .notes
+                    .iter()
+                    .find(|(k, _)| normalize_model_ref(k) == norm)
+                    .map(|(_, v)| v)
+            })
+            .map(|note| note.trim())
             .filter(|note| !note.is_empty())
-            .cloned();
+            .map(str::to_owned);
+        let is_hidden = parsed.hidden.contains(&reference)
+            || parsed
+                .hidden
+                .iter()
+                .any(|entry| normalize_model_ref(entry) == norm);
+        let is_favorite = parsed.favorites.contains(&reference)
+            || parsed
+                .favorites
+                .iter()
+                .any(|entry| normalize_model_ref(entry) == norm);
         models.push(RegistryModel {
-            visible: !parsed.hidden.contains(&reference),
-            favorite: parsed.favorites.contains(&reference),
+            visible: !is_hidden,
+            favorite: is_favorite,
             provider_id: info.provider_id,
             id: info.id,
             name: info.name,
@@ -215,34 +251,49 @@ pub(super) async fn build_registry(
     })
 }
 
-// Request counts are tiny relative to f64's integer range, so the lossy cast
-// is bounded by construction; clippy cannot see that.
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
 fn model_quota(rule: QuotaRule, used: UsageAccum, reserve_percent: i64) -> ModelQuota {
-    // Mirrors the spawn resolver (`crates/escape-runtime/src/subagent/spawn/prepare.rs`):
-    // a model is spent once `used >= cap * (100 - reserve) / 100`, for EITHER
-    // cap. On the "share of the cap still free" scale that is exactly
-    // `remaining <= reserve`, so both caps must be evaluated and the smaller
-    // remaining share wins — a cost cap must never mask an exhausted request
-    // cap, or the UI reads "healthy" while every spawn is refused.
-    // `reserve_percent` is clamped to 0..=100 on read, so the f64 conversion is
-    // exact for every value the field can hold.
-    let reserve = reserve_percent as f64;
-    let cost_percent = rule
-        .max_cost_usd
-        .filter(|max| *max > 0.0)
-        .map(|max| 100.0 * (1.0 - used.cost_usd / max));
-    let requests_percent = rule
-        .max_requests
-        .filter(|max| *max > 0)
-        .map(|max| 100.0 * (1.0 - used.requests as f64 / max as f64));
-    let cost_denied = cost_percent.is_some_and(|percent| percent <= reserve);
-    let requests_denied = requests_percent.is_some_and(|percent| percent <= reserve);
+    // Matches `escape_runtime::subagent::settings::QuotaPolicy::evaluate` identically:
+    // usable cap is `max * (100 - reserve) / 100`, integer arithmetic guards
+    // request reserve boundaries against IEEE-754 rounding, zero caps deny
+    // immediately, and `remainingPercent` reports % of the usable cap (min across
+    // cost and requests when both are configured).
+    let clamped_reserve = reserve_percent.clamp(0, 100) as u128;
+    let paid_percent = 100_u128.saturating_sub(clamped_reserve);
+    let usable_fraction = (paid_percent as f64) / 100.0;
+
+    let cost_cap = rule.max_cost_usd.map(|max| max * usable_fraction);
+    let cost_denied = cost_cap.is_some_and(|cap| used.cost_usd >= cap);
+    let cost_percent = cost_cap.map(|cap| {
+        if cap <= 0.0 {
+            0.0
+        } else {
+            (((cap - used.cost_usd) / cap) * 100.0).clamp(0.0, 100.0)
+        }
+    });
+
+    let used_requests = u64::try_from(used.requests.max(0)).unwrap_or(u64::MAX);
+    let (requests_denied, requests_percent) = match rule.max_requests {
+        Some(max) => {
+            let max_u64 = u64::try_from(max.max(0)).unwrap_or(u64::MAX);
+            let denied = u128::from(used_requests) * 100 >= u128::from(max_u64) * paid_percent;
+            let usable_cap = u64::try_from((u128::from(max_u64) * paid_percent).div_ceil(100))
+                .unwrap_or(u64::MAX);
+            let pct = if usable_cap == 0 {
+                0.0
+            } else {
+                ((usable_cap.saturating_sub(used_requests) as f64) / (usable_cap as f64)) * 100.0
+            };
+            (denied, Some(pct.clamp(0.0, 100.0)))
+        }
+        None => (false, None),
+    };
+
     let remaining_percent = match (cost_percent, requests_percent) {
         (Some(cost), Some(requests)) => Some(cost.min(requests)),
         (cost, requests) => cost.or(requests),
     }
-    .map(|percent| round_tenth(percent.clamp(0.0, 100.0)));
+    .map(round_tenth);
     ModelQuota {
         max_cost_usd: rule.max_cost_usd,
         max_requests: rule.max_requests,

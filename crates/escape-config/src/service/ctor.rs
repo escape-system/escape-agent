@@ -205,18 +205,18 @@ impl ConfigService {
         let before = self.snapshot();
         let changed_keys = schema::diff_keys(&before.merged, &new_snap.merged);
 
+        // Acquire `snapshot` -> `models` in the same lock order as `set_models`
+        // so concurrent reloads and `PUT /api/config/models` never diverge.
         {
             let mut slot = self
                 .snapshot
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *slot = Arc::new(new_snap);
-        }
-        {
             let mut models_slot = self
                 .models
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *slot = Arc::new(new_snap);
             if models_slot.value != new_models {
                 models_slot.value = new_models;
                 models_slot.revision = models_slot.revision.wrapping_add(1);

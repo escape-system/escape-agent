@@ -246,13 +246,22 @@ pub(super) async fn prepare_spawn_context(
         )
         .await);
     }
-    if crate::subagent::rules::is_foreman_agent(agent)
-        && let Some(existing) =
-            crate::subagent::rules::existing_foreman(runtime, &caller_node.root_id, None).await?
-    {
-        return Err(
-            crate::subagent::rules::foreman_exists(runtime, caller, &directory, &existing).await,
-        );
+    if crate::subagent::rules::is_foreman_agent(agent) {
+        if !warm.flags.effective_foreman_enabled() {
+            return Err(
+                crate::subagent::rules::foreman_disabled(runtime, caller, &directory).await,
+            );
+        }
+        if crate::subagent::rules::is_foreman_agent(&caller_node.agent) {
+            return Err(crate::subagent::rules::foreman_nesting_denied(
+                runtime,
+                caller,
+                &directory,
+                &caller_node.agent,
+                agent,
+            )
+            .await);
+        }
     }
     let allow_peers = crate::subagent::rules::parse_allow_peers(
         runtime,

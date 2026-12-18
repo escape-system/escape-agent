@@ -132,6 +132,7 @@ pub struct PolicyContext<'a> {
     pub session_rules: &'a [PermissionRule],
     pub flags: SessionFlags,
     pub root_restricted: bool,
+    pub root_tools_mode: escape_config::RootToolsMode,
     pub profile: &'a EffectiveCapabilityProfile,
 }
 

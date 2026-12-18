@@ -123,6 +123,15 @@ async fn reserve_threshold_denies_at_the_boundary_and_allows_below_it() {
     assert_eq!(snapshot["providerID"], "test");
     assert_eq!(snapshot["windowHours"], 5);
     assert_eq!(snapshot["limited"], false);
+    // Remaining percent must reflect usable budget (4.50 after 10% reserve), not gross 5.00.
+    let expected_pct = ((4.50_f64 - 4.49_f64) / 4.50_f64) * 100.0;
+    let actual_pct = snapshot["remainingPercent"]
+        .as_f64()
+        .expect("remainingPercent");
+    assert!(
+        (actual_pct - expected_pct).abs() < 1e-6,
+        "expected usable remainingPercent {expected_pct}, got {actual_pct}"
+    );
 
     let boundary = Harness::new(
         vec![],

@@ -1121,11 +1121,12 @@ callers adding a local key must send the merged object.
 - Frozen denial `reasonCode` values: P0 ships `permission_rule_denied`,
   `user_denied`, `shell_search_builtin_deny`, `protected_artifact`,
   `shell_guard_denied`, `external_directory_denied`,
-  `complex_side_effect_denied` (`turn/permissions/denial.rs`); P1 broker ships
-  `capability_not_in_profile` (`capability/denial.rs`); P1 harness ships
-  `organizer_nesting_denied`, `organizer_level_required`, `foreman_exists`,
-  `peer_messaging_denied`, `foreman_direct_denied`, `conveyor_topic_required`
-  (`subagent/rules.rs`); P2 ships `live_path_protected` (manifest live/protected
+  `complex_side_effect_denied`, `complex_orchestrator_tool_denied`
+  (`turn/permissions/denial.rs`, `capability/denial.rs`); P1 broker ships
+  `capability_not_in_profile` (`capability/denial.rs`); P1/updated harness ships
+  `organizer_nesting_denied`, `organizer_level_required`, `foreman_disabled`,
+  `foreman_nesting_denied`, `peer_messaging_denied`, `foreman_direct_denied`,
+  `conveyor_topic_required` (`subagent/rules.rs`); P2 ships `live_path_protected` (manifest live/protected
   path or DB sidecar; source `manifest_live_path`; alternative
   `{kind:"tool", tool:"job", description:"Use Safe deploy (job deploy)."}`).
 
@@ -1638,24 +1639,44 @@ implemented in `escape-subagents/src/{spawn,message,node,error}.rs`,
 allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
 `key_health/selections.rs` and `escape-tools/src/key_health/mod.rs`.
 
-- **Hierarchy:** root may open multiple reusable `organizer` peer instances per
-  phase (peer placement; two peers share the tree root's context boxes for
-  phase handoff). An organizer MUST NOT spawn or continue another organizer
-  (including continuation agent/role changes and partition expansion; organizer
-  cannot promote a non-foreman agent to coordinator role) → structured
-  `organizer_nesting_denied` (action `subagent.spawn`, source `builtin`, tool
-  `subagent`, prefix `SpawnForbiddenError`, alternative delegate `engineer`/
-  root/parent coordinator). Organizer spawn/continue/partition requires
-  `flags.complex.enabled && flags.complex.level >= 4`
-  (`oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
+- **Hierarchy & SessionFlags rework:** root may open multiple `organizer` peer
+  instances per class/phase (peer placement; two peers share the tree root's
+  context boxes for cross-class handoff). At Complex Level 4 the standard
+  pattern is a fresh `organizer` per distinct class/phase (research vs
+  implementation vs verification), reusing `subagent(sessionID=...)` only for
+  follow-up waves within the same class. An organizer MUST NOT spawn or continue
+  another organizer (including continuation agent/role changes and partition
+  expansion; organizer cannot promote a non-foreman agent to coordinator role)
+  → structured `organizer_nesting_denied` (action `subagent.spawn`, source
+  `builtin`, tool `subagent`, prefix `SpawnForbiddenError`, alternative delegate
+  `engineer`/root/parent coordinator). Organizer spawn/continue/partition
+  requires `flags.complex.enabled && flags.complex.level >= 4`
+  (`escape_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
   `ComplexFlag::allows_organizer()`) → below it `organizer_level_required`
-  (alternative "enable /complex 4 and open organizer from root"). `foreman` is a
-  singleton per root tree (at most one non-archived foreman session across root/
-  peers/descendants, checked via stored session tree so it survives restart;
-  spawning/continuing/partitioning a second foreman denies `foreman_exists` with
-  the existing session id and a `subagent(sessionID="…")` reuse hint; continuing
-  the existing foreman is allowed; partition expansion uses the same frozen
-  code).
+  (alternative "enable /complex 4 and open organizer from root").
+  `foreman` is **multi-instance** per tree (the `foreman_exists` singleton cap
+  and `foreman_partition_denied` restriction are removed); each organizer or
+  root may open its own `foreman` sessions while `escape-jobs` lane semaphores
+  serialize shared-target builds and server-wide `restart`/`deploy`.
+  `foreman` is gated by `SessionFlags.foreman.enabled` (optional override;
+  omitted = auto: `false` at Basic / level 0, `true` at Complex L1–L4) →
+  disabled denies `foreman_disabled`. A `foreman` may not spawn or continue
+  another `foreman` → `foreman_nesting_denied`.
+  `SessionFlags.rootTools` (`"full" | "readonly" | "orchestrator"`, omitted =
+  auto: `full` at Basic/L1, `readonly` at L2–L3, `orchestrator` at L4; reset to
+  auto via `null` in `PUT /api/session/{sid}/flags`). `GET`/`PUT
+  /api/session/{sid}/flags` `effective` returns `maxDepth`, `maxChildren`,
+  `rootTools`, `rootToolsSource` (`"auto" | "manual"`), `restrictsRootTools`,
+  `restrictsAllDirectTools`, `foremanEnabled`, `foremanSource`
+  (`"auto" | "manual"`), `heavySubagent`, `heavyPrimary`,
+  `heavyPrimaryEffective`, `organizerAllowed`. Optional `flags.rootTools` and
+  `flags.foreman` are omitted when unset (never `null`).
+  `readonly` blocks `write`/`edit`/`patch`/`symbol_edit` with
+  `complex_side_effect_denied`; `orchestrator` additionally blocks direct
+  read/search/shell/lane tools and mutating `job` actions (allowing only
+  `job` `status`/`list`/`wait`) with `complex_orchestrator_tool_denied`.
+  Reason codes add `foreman_disabled`, `foreman_nesting_denied`, and
+  `complex_orchestrator_tool_denied` (replacing `foreman_exists`).
 - **Communication:** sibling subagent↔subagent talk/messages are default-denied.
   The explicit organizer grant is the optional `subagent` input
   `allow_peers: Vec<String>` with accepted targets `ses_...` (must exist in the
@@ -1679,8 +1700,16 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
 - **Visibility / runtime ownership:** `key_health(include_models=true)` adds
   `agentSelections` (`KeyHealthSelection {model, sessionID?, credentialID?,
   credentialLabel?, credentialSource?}` — ids/labels only, never key material)
-  resolved live for organizer/foreman sessions with `agentModels` fallback;
-  organizer/foreman `roster` entries carry `credentialID?`/`credentialLabel?`/
+  resolved live for the latest organizer/foreman session per role with
+  `agentModels` fallback, plus `sessionSelections` (`KeyHealthSessionSelection[]`
+  listing every non-archived `organizer`/`foreman` session in the tree with
+  `sessionID`, `agent`, `title?`, `peerID?`, `coordinatorID?`, `model`,
+  `credentialID?`, `credentialLabel?`, `credentialSource?`). Model `quota`
+  reuses `QuotaPolicy::evaluate` (`remainingPercent`, `remainingRequests?`,
+  `reservePercent?` when `> 0`, `limited`). Uncurated models stay visible unless
+  every spawnable subagent role has an allowlist; per-role allowlist differences
+  emit `allowedAgents`. `agentModels` also includes `architect` and `review`.
+  Organizer/foreman `roster` entries carry `credentialID?`/`credentialLabel?`/
   `credentialSource?`. Prompts state the runtime owns default resolution, key
   rotation, waits/retries and budgets; strict explicit model and no-fallback
   invariants are unchanged. Cross-phase state transfers through tree context
@@ -1691,16 +1720,18 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
   error prefixes (`SpawnForbiddenError`, `SiblingScopeError`, `WriteScopeError`);
   message suffix `[reason_code=<code>; <alternative.description>]`.
   Reason codes: `organizer_nesting_denied`, `organizer_level_required`,
-  `foreman_exists`, `peer_messaging_denied`, `foreman_direct_denied`,
-  `conveyor_topic_required` (actions/resources/alternatives listed above; all
-  defined in `subagent/rules.rs`).
+  `foreman_disabled`, `foreman_nesting_denied`,
+  `complex_orchestrator_tool_denied`, `peer_messaging_denied`,
+  `foreman_direct_denied`, `conveyor_topic_required` (actions/resources/
+  alternatives listed above; defined in `subagent/rules.rs` and
+  `capability/denial.rs`).
 - **Tests:** `escape-subagents/tests/policy/harness_rules.rs`
   (`organizer_cannot_spawn_another_organizer`,
   `sibling_talk_is_default_deny_and_requires_an_explicit_grant`,
   `worker_organizer_and_parent_child_messaging_is_preserved`),
   `escape-runtime/tests/runtime/subagents/harness_rules.rs`
   (`organizer_level_gate_nesting_and_multiple_root_instances`,
-  `foreman_is_singleton_across_root_peer_attached_partition_and_restart`),
+  (`foreman_is_multi_instance_toggle_gated_partitionable_and_cannot_nest`),
   `harness_talk.rs` (`sibling_peer_messaging_grants_and_foreman_topic_gating`),
   `coordinator/harness_visibility.rs`
   (`key_health_and_roster_expose_organizer_foreman_model_and_active_credential`,
@@ -2330,19 +2361,28 @@ implementation (`escape-runtime/src/key_health/{mod,selections}.rs`) joins
 
 - Arguments: none required; optional `provider` (string, exact provider id);
   `include_models = true` includes selectable models, quotas, favorites/notes,
-  agent model defaults and `agentSelections`.
+  `allowedAgents` (when per-role allowlists differ), `agentModels` (including
+  `architect` and `review`), `agentSelections`, and `sessionSelections`.
 - Result: `{"summary": "<one line>", "providers": [{"providerID": "...",
   "keys": [...]}], "agentModels": {...}, "agentSelections": {"organizer":
   {"model": "provider/id[#variant]", "sessionID?", "credentialID?",
-  "credentialLabel?", "credentialSource?"}, "foreman": {...}}}` (`models`/quota
-  fields appear when `include_models = true`; `KeyHealthSelection` is
-  `oc_tools::key_health::KeyHealthSelection`). Each key carries
+  "credentialLabel?", "credentialSource?"}, "foreman": {...}},
+  "sessionSelections": [{"sessionID": "...", "agent": "organizer|foreman",
+  "title?", "peerID?", "coordinatorID?", "model": "...", "credentialID?",
+  "credentialLabel?", "credentialSource?"}]}` (`models`/quota fields appear
+  when `include_models = true`; `quota` carries `remainingPercent?`,
+  `remainingRequests?`, `reservePercent?` when `> 0`, and `limited?` from
+  `QuotaPolicy::evaluate`; `providers[*].models` is scoped to the union of
+  per-role allowlists only when every subagent role has an allowlist, and
+  omits `allowedAgents` when all 7 subagent roles allow the model;
+  `KeyHealthSelection` and `KeyHealthSessionSelection` live in
+  `oc_tools::key_health`). Each key carries
   `credentialID?`, `label?`, `active`, `limited`, and — only when `limited` —
   `cooldownUntilMs`, `kind`, `failures`. The environment key has
   `source: "env"` and no `credentialID`; `credentialSource: "env"` marks the
   environment credential. Every optional field is omitted, never `null`. Key
   material is never present: the structs have no field for it, and
-  `agentSelections` carries only id/label/model metadata.
+  `agentSelections`/`sessionSelections` carry only id/label/model metadata.
 - A provider with at least one key is always listed, even when nothing is
   cooling, so the model can say "2 keys for opencode-go, both healthy". An
   unknown `provider` filter yields an empty `providers` array, not an error.

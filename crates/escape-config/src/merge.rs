@@ -38,7 +38,7 @@ pub(super) fn merge_documents(documents: &[Value]) -> Value {
                 "mcp" => merge_mcp(&mut merged, value),
                 "tools" | "permissions_policy" | "flags" | "observer" | "goal" | "subagents"
                 | "lanes" | "jobs" | "compaction" | "step_budget" | "events" | "media"
-                | "watcher" | "tool_output" => {
+                | "watcher" | "tool_output" | "models" => {
                     let target = merged
                         .entry(key.clone())
                         .or_insert_with(|| Value::Object(Map::new()));

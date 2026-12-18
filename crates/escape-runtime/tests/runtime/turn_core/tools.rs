@@ -676,7 +676,10 @@ async fn complex_l4_mcp_bridge_exposes_core_tools_and_denies_mutations_structura
             &harness.session,
             escape_store::SessionPatch {
                 metadata: Some(json!({
-                    "flags": {"complex": {"enabled": true, "level": 4}}
+                    "flags": {
+                        "complex": {"enabled": true, "level": 4},
+                        "rootTools": "readonly"
+                    }
                 })),
                 ..Default::default()
             },

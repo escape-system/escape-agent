@@ -116,6 +116,7 @@ export interface ModelRegistry {
   chain: string[]
   chains: Record<string, string[]>
   fallback: FallbackPolicy
+  fallbackDisabled?: string[]
   agentNotes: Record<string, Record<string, string>>
   quota: QuotaConfig
   usage: RegistryUsage
@@ -123,17 +124,20 @@ export interface ModelRegistry {
   keyHealth: KeyHealth[]
 }
 
-/** The `models` config block subset the PUT accepts; omitted keys are left untouched. */
+/** The `models` config block subset the PUT accepts; omitted keys are left untouched, `null` deletes map keys. */
 export interface ModelsConfigPatch {
   chain?: string[]
-  chains?: Record<string, string[]>
+  chains?: Record<string, string[] | null>
   fallback?: Partial<FallbackPolicy>
-  notes?: Record<string, string>
-  agentNotes?: Record<string, Record<string, string>>
+  notes?: Record<string, string | null>
+  agentNotes?: Record<string, Record<string, string | null> | null>
   hidden?: string[]
   favorites?: string[]
-  pricing?: Record<string, ModelCost>
-  quota?: QuotaConfig
+  pricing?: Record<string, ModelCost | null>
+  quota?: Omit<QuotaConfig, "default" | "models"> & {
+    default?: { maxCostUsd?: number | null; maxRequests?: number | null }
+    models?: Record<string, { maxCostUsd?: number | null; maxRequests?: number | null } | null>
+  }
 }
 
 export type AgentMode = "primary" | "subagent" | "all"

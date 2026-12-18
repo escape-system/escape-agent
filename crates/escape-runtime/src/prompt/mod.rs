@@ -128,17 +128,17 @@ fn append_coordination_and_box_routing(
              files or running commands; give each child a self-contained prompt. Otherwise delegate \
              self-contained parallel work with `subagent` instead of doing everything yourself; omit \
              `agent` to use the configured default, use `explore` for read-only searches, and use \
-             `foreman` for conveyor-supervised compile/lint/test/schedule/restart workflows. Pass \
+             `foreman` (when enabled) for conveyor-supervised compile/lint/test/schedule/restart workflows. Pass \
              `partitions` (2..16) to auto-split cross-module tasks using `code_intel` graph partitioning \
-             so parallel workers stay disjoint with minimal `<shared_core>` overhead. For multi-worker \
-             tasks that need `key_health` inspection, model/key routing across providers, retries, and \
-             single-report consolidation, delegate to persistent coordinator `agent: \"organizer\"` \
-             (`role: \"coordinator\"`, placed as a `peerID` peer at your level — reuse its \
-             `sessionID` across waves if already present in `roster`, and let it call `key_health` \
-             and attach workers onto your session while managing `roster` barriers until it wakes \
-             you with its single synthesis). Use `sessionID` to continue an \
-             existing child rather than spawning duplicates. Several independent spawns may be issued in \
-             one step; `background: true` returns immediately and wakes you automatically when finished \
+             so parallel workers stay disjoint with minimal `<shared_core>` overhead. At Complex Level 4, \
+             for multi-worker tasks that need `key_health` inspection, model/key routing across providers, \
+             retries, and single-report consolidation, delegate to per-class coordinator `agent: \"organizer\"` \
+             (`role: \"coordinator\"`, placed as a `peerID` peer at your level — open a fresh \
+             `organizer` per distinct class/phase such as research vs implementation vs verification \
+             and hand off state via shared `tree` context boxes; reuse a class's `sessionID` only for \
+             follow-up waves inside that same class). Multiple `foreman` instances are allowed when \
+             enabled (per class or lane; no nested `foreman`). Several independent spawns may be issued \
+             in one step; `background: true` returns immediately and wakes you automatically when finished \
              (do not poll `roster` repeatedly between steps).\n",
         );
     }
@@ -217,7 +217,7 @@ fn append_workspace_and_workflow_routing(prompt: &mut String, tool_names: &[Stri
     }
     if has_tool(tool_names, "job") {
         prompt.push_str(
-            "- Job conveyor & timer scheduler (`job`): inspect `status`/`list` for active/queued/held/scheduled jobs before submitting duplicate runs; `queue` submits a command with automatic `tree_rev` cargo coalescing and automatic completion wakeup when `notify: true`; `schedule` sets delayed/interval/cron/dependency timers; `hold`/`release`/`order`/`merge`/`split` supervise the belt (assign to `foreman` for multi-gate coordination); `restart` requests a clean self-restart with post-boot LLM resume.\n",
+            "- Job conveyor & timer scheduler (`job`): inspect `status`/`list` for active/queued/held/scheduled jobs before submitting duplicate runs; when mutating `job` actions are allowed by the current mode/role, `queue` submits a command with automatic `tree_rev` cargo coalescing and completion wakeup (`notify: true`), `schedule` sets delayed/interval/cron/dependency timers, `hold`/`release`/`order`/`merge`/`split` supervise the belt (assign to `foreman` when enabled), and `restart` requests a clean self-restart with post-boot LLM resume.\n",
         );
     } else if has_tool(tool_names, "shell") {
         prompt.push_str(
@@ -258,7 +258,7 @@ fn append_harness_mechanics(prompt: &mut String, tool_names: &[String]) {
     }
     if has_tool(tool_names, "subagent") {
         notes.push(
-            "- `subagent` consequences: runs in the background by default unless `background: false`. Pass `sessionID` to continue an existing direct child or peer coordinator (`organizer`) across waves with guaranteed completion delivery (prefer `subagent(sessionID=...)` over `talk` when launching another work turn). Only pass `model` when intentionally choosing a verified model listed in `key_health(include_models=true)` (when `favorites`, `chain`/`chains`, or `agentModels` are configured, stay strictly within those curated models; omit `model` to follow configured defaults/parent model). Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
+            "- `subagent` consequences: runs in the background by default unless `background: false`. Pass `sessionID` to continue an existing direct child, or the same class's peer coordinator (`organizer`) for follow-up waves inside that class, with guaranteed completion delivery (prefer `subagent(sessionID=...)` over `talk` when launching another work turn; for a distinct class/phase such as research vs implementation vs verification, open a fresh `organizer` and hand off via `tree` context boxes). Only pass `model` when intentionally choosing a verified model listed in `key_health(include_models=true)` (when `favorites`, `chain`/`chains`, or `agentModels` are configured, stay strictly within those curated models; omit `model` to follow configured defaults/parent model). Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
         );
     }
     if has_tool(tool_names, "roster") {

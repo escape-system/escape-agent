@@ -22,8 +22,9 @@ pub(in crate::turn) async fn authorize_tool_call(
 ) -> Result<(), AuthorizationFailure> {
     let profile =
         capability::load_profile_or_default(runtime, turn.info.id.as_ref(), &turn.agent_id).await;
-    let root_restricted =
-        capability::root_restricted_for(runtime, turn.info.id.as_ref(), turn.flags).await;
+    let root_tools_mode =
+        capability::root_tools_mode_for(runtime, turn.info.id.as_ref(), turn.flags).await;
+    let root_restricted = root_tools_mode != escape_config::RootToolsMode::Full;
     let ctx = PolicyContext {
         config: &runtime.inner.config.config,
         directory: &turn.directory,
@@ -31,6 +32,7 @@ pub(in crate::turn) async fn authorize_tool_call(
         session_rules: &turn.session_rules,
         flags: turn.flags,
         root_restricted,
+        root_tools_mode,
         profile: &profile,
     };
     match capability::evaluate_pdp(&ctx, &call.name, &call.input) {
@@ -83,6 +85,7 @@ pub(in crate::turn) fn is_auto_allowed(
         session_rules: &turn.session_rules,
         flags: turn.flags,
         root_restricted: false,
+        root_tools_mode: escape_config::RootToolsMode::Full,
         profile: &profile,
     };
     capability::rules_allow_all(&ctx, &call.name, &call.input)

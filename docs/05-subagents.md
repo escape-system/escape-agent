@@ -406,11 +406,15 @@ Frozen harness contract implemented in `escape-subagents/src/{spawn,message,node
 `escape-tools/src/key_health/mod.rs`; public wire/API contract in
 [17](17-interfaces.md#harness-orchestration-rules-shipped-commit-1a20e88).
 
-- **Root multiple organizers / reusable peers:** root may open multiple organizer
-  peer instances per phase (`spawn.attach = "peer"`, depth 0 beside root,
-  `metadata.peerID`); organizers stay wakeable/reusable across phases and share
-  the tree root's context boxes (`box_write`/`box_read`, scope `tree`) for
-  cross-phase handoff.
+- **Root multiple organizers / per-class default:** root may open multiple
+  organizer peer instances per class/phase (`spawn.attach = "peer"`, depth 0
+  beside root, `metadata.peerID`). At Complex Level 4, the **default pattern**
+  is one fresh `organizer` per distinct class/phase (for example Class A:
+  research/code reading, Class B: implementation/edits, Class C: verification)
+  to avoid context bloat; cross-class handoff goes strictly through the tree
+  root's context boxes (`box_write`/`box_read`, scope `tree`). Continuing an
+  existing `organizer` via `subagent(sessionID=...)` is reserved for follow-up
+  waves within the same class.
 - **No nested organizer:** organizer → organizer is denied for spawn, continue
   (agent/role changes) and partition expansion; an organizer also cannot promote
   a non-foreman agent to `role: "coordinator"`. Structured reason
@@ -419,16 +423,32 @@ Frozen harness contract implemented in `escape-subagents/src/{spawn,message,node
   allowed.
 - **Organizer Level 4 gate:** organizer spawn/continue/partition requires
   `flags.complex.enabled && flags.complex.level >= 4`
-  (`oc_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
+  (`escape_config::flags::ORGANIZER_MIN_COMPLEX_LEVEL = 4`,
   `ComplexFlag::allows_organizer()`); below it denial `organizer_level_required`
   (alternative "enable /complex 4 and open organizer from root",
   `SpawnForbiddenError`).
-- **Foreman singleton:** at most one non-archived foreman session per root tree
-  across root/peers/attached/partition paths, backed by the stored session tree
-  so it survives restart. A second foreman denies `foreman_exists` naming the
-  existing session and a `subagent(sessionID="…")` reuse hint; continuing the
-  existing foreman is allowed; archiving frees the slot. Partition expansion
-  uses the same frozen `foreman_exists` code even when no foreman exists yet.
+- **Multi-instance `foreman`, toggle, and no nesting:** the tree-wide
+  `foreman_exists` singleton cap is removed. Multiple non-archived `foreman`
+  sessions may coexist in one tree (for example one per class organizer via
+  `coordinatorID`, or multiple root peers by lane/pipeline), while `escape-jobs`
+  lane semaphores keep shared-target builds (`cargo:*`, `node:*`) and
+  server-wide `restart`/`deploy` executions strictly serialized. Spawning or
+  continuing `foreman` is gated by `flags.effective_foreman_enabled()` (auto:
+  `false` at Basic / level 0, `true` at Complex L1–L4; overridable in
+  `SessionFlags`); when disabled, spawn/continue denies `foreman_disabled`.
+  A `foreman` cannot spawn or continue another `foreman`
+  (`foreman_nesting_denied`). Partition expansion on `foreman` is allowed when
+  `foreman` is enabled.
+- **Root tool mode (`flags.rootTools`):** `SessionFlags` exposes a 3-way
+  `rootTools` control (`full` | `readonly` | `orchestrator`; omitted = auto
+  from `complex.level`: `full` at Basic/L1, `readonly` at L2–L3, `orchestrator`
+  at L4). Manual overrides persist across level changes until reset to auto
+  (`null`). `readonly` blocks direct mutation tools (`write`, `edit`, `patch`,
+  `symbol_edit`) with `complex_side_effect_denied`. `orchestrator` keeps mutation
+  tools returning `complex_side_effect_denied` and additionally blocks direct
+  read/search/shell/lane execution tools and mutating `job` actions (allowing
+  only `job` `status`/`list`/`wait` alongside orchestration, box, goal, skill,
+  digest, and key-health tools) with `complex_orchestrator_tool_denied`.
 - **Sibling talk default-deny + `allow_peers`:** sibling subagent↔subagent
   `talk`/peer messages are denied unless the sender's session metadata carries
   an explicit organizer grant. Spawn/continuation input `allow_peers` accepts
@@ -452,8 +472,15 @@ Frozen harness contract implemented in `escape-subagents/src/{spawn,message,node
 - **Model/key visibility & runtime ownership:** `key_health(include_models=true)`
   returns `agentSelections` (`KeyHealthSelection {model, sessionID?,
   credentialID?, credentialLabel?, credentialSource?}`, never key material)
-  resolved live for organizer/foreman sessions with `agentModels` fallback;
-  roster entries for organizer/foreman add `credentialID?`,
+  resolved live for the latest organizer/foreman session per role with
+  `agentModels` fallback (including `architect` and `review`), plus
+  `sessionSelections` listing every non-archived `organizer`/`foreman` session
+  in the tree (`title?`, `peerID?`, `coordinatorID?`, `model`, credential
+  ids/labels). Model `quota` (`remainingPercent`, `remainingRequests?`,
+  `reservePercent?` when `> 0`, `limited`) shares `QuotaPolicy::evaluate` with
+  spawn-time checks. Uncurated models stay visible unless every subagent role
+  has an allowlist, and per-role allowlist differences emit `allowedAgents`.
+  Roster entries for organizer/foreman add `credentialID?`,
   `credentialLabel?`, `credentialSource?`. Prompts state the runtime owns
   default model/key resolution, waits/retries, budgets and completion routing;
   strict explicit-model and no-fallback invariants are unchanged. Full batch
@@ -463,8 +490,9 @@ Frozen harness contract implemented in `escape-subagents/src/{spawn,message,node
   and keep prefixes `SpawnForbiddenError`/`SiblingScopeError`/`WriteScopeError`
   with message suffix `[reason_code=<code>; <alternative.description>]`.
   Reason codes: `organizer_nesting_denied`, `organizer_level_required`,
-  `foreman_exists`, `peer_messaging_denied`, `foreman_direct_denied`,
-  `conveyor_topic_required`. Tests: `escape-subagents/tests/policy/harness_rules.rs`,
+  `foreman_disabled`, `foreman_nesting_denied`,
+  `complex_orchestrator_tool_denied`, `peer_messaging_denied`,
+  `foreman_direct_denied`, `conveyor_topic_required`. Tests: `escape-subagents/tests/policy/harness_rules.rs`,
   runtime `tests/runtime/subagents/{harness_rules,harness_talk}.rs`,
   `coordinator/harness_visibility.rs`, `escape-tools/src/key_health/tests.rs`.
 

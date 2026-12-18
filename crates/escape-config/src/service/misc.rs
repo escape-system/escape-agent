@@ -52,13 +52,25 @@ impl ConfigService {
         } else {
             Value::Object(serde_json::Map::new())
         };
-        let mut cell = self
-            .models
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cell.value = value;
-        cell.revision = cell.revision.wrapping_add(1);
-        drop(cell);
+        // Acquire `snapshot` -> `models` in the same lock order as `reload_from_disk`
+        // so both cells always publish the same `models` block atomically.
+        {
+            let mut snap_guard = self
+                .snapshot
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cell = self
+                .models
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut next = (**snap_guard).clone();
+            if let Some(obj) = next.merged.as_object_mut() {
+                obj.insert("models".to_owned(), value.clone());
+            }
+            *snap_guard = std::sync::Arc::new(next);
+            cell.value = value;
+            cell.revision = cell.revision.wrapping_add(1);
+        }
         self.emit_reload("models", vec!["models".to_owned()]);
     }
 

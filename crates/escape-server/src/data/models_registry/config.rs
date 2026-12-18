@@ -67,6 +67,15 @@ pub(super) struct ParsedQuota {
     models: BTreeMap<String, QuotaRule>,
 }
 
+pub(super) fn normalize_model_ref(reference: &str) -> String {
+    reference
+        .split_once('#')
+        .map_or(reference, |(base, _)| base)
+        .trim()
+        .to_ascii_lowercase()
+        .replace('.', "-")
+}
+
 impl ParsedQuota {
     fn parse(value: Option<&Value>) -> Self {
         let Some(object) = value.and_then(Value::as_object) else {
@@ -98,7 +107,7 @@ impl ParsedQuota {
                     .get("window_hours")
                     .or_else(|| object.get("windowHours")),
             )
-            .filter(|hours| *hours > 0),
+            .map(|hours| hours.clamp(1, 720)),
             default: object.get("default").and_then(QuotaRule::parse),
             models,
         }
@@ -109,7 +118,15 @@ impl ParsedQuota {
     }
 
     pub(super) fn rule(&self, reference: &str) -> Option<QuotaRule> {
-        self.models.get(reference).copied().or(self.default)
+        if let Some(rule) = self.models.get(reference) {
+            return Some(*rule);
+        }
+        let target = normalize_model_ref(reference);
+        self.models
+            .iter()
+            .find(|(key, _)| normalize_model_ref(key) == target)
+            .map(|(_, rule)| *rule)
+            .or(self.default)
     }
 
     pub(super) fn effective_reserve_percent(&self) -> i64 {
@@ -253,7 +270,14 @@ fn number_i64(value: Option<&Value>) -> Option<i64> {
 }
 
 fn number_u32(value: Option<&Value>) -> Option<u32> {
-    value
-        .and_then(Value::as_u64)
-        .and_then(|number| u32::try_from(number).ok())
+    let value = value?;
+    if let Some(number) = value.as_u64() {
+        return u32::try_from(number).ok();
+    }
+    let number = value.as_f64()?;
+    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    u32::try_from(number as u64).ok()
 }

@@ -22,6 +22,15 @@ fn is_orchestration_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
     !escape_runtime::is_complex_root_restricted_tool(tool)
 }
 
+fn is_orchestrator_blocked_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
+    if !is_our_mcp_server(perm) {
+        return false;
+    }
+    perm.mcp_tool_name
+        .as_deref()
+        .is_some_and(escape_runtime::is_orchestrator_blocked_tool)
+}
+
 fn title_lower(perm: &PendingPermissionSnapshot) -> String {
     perm.title
         .as_deref()
@@ -114,6 +123,24 @@ fn capability_profile_blocks(req: &HarnessTurnRequest, perm: &PendingPermissionS
     true
 }
 
+fn coordinator_blocks_permission(
+    agent_id: &str,
+    orchestration_mcp: bool,
+    perm: &PendingPermissionSnapshot,
+) -> Option<&'static str> {
+    if orchestration_mcp {
+        return None;
+    }
+    let canonical = escape_config::normalize_agent_id(agent_id);
+    if canonical == "organizer" && is_coordinator_blocked_permission(perm) {
+        return Some("blocked direct shell/edit ACP tool call on organizer coordinator");
+    }
+    if canonical == "foreman" && is_side_effect_mutation_permission(perm) {
+        return Some("blocked direct file mutation ACP tool call on foreman coordinator");
+    }
+    None
+}
+
 pub(super) async fn decide_acp_permission(
     req: &HarnessTurnRequest,
     perm: &PendingPermissionSnapshot,
@@ -156,13 +183,30 @@ pub(super) async fn decide_acp_permission(
         );
         return reject_opt;
     }
-    if req.agent_id == "organizer" && !orchestration_mcp && is_coordinator_blocked_permission(perm)
+    if req.root_tools_mode == escape_config::RootToolsMode::Orchestrator
+        && (is_orchestrator_blocked_mcp_permission(perm) || !orchestration_mcp)
     {
+        let tool = perm
+            .mcp_tool_name
+            .as_deref()
+            .or(perm.kind.as_deref())
+            .unwrap_or("acp");
         tracing::info!(
             session_id = %req.session_id,
+            agent_id = %req.agent_id,
+            tool = %tool,
+            reason_code = "complex_orchestrator_tool_denied",
+            "blocked direct execution ACP tool call under pure orchestrator root policy"
+        );
+        return reject_opt;
+    }
+    if let Some(reason) = coordinator_blocks_permission(&req.agent_id, orchestration_mcp, perm) {
+        tracing::info!(
+            session_id = %req.session_id,
+            agent_id = %req.agent_id,
             kind = ?perm.kind,
             title = ?perm.title,
-            "blocked direct shell/edit ACP tool call on organizer coordinator"
+            "{reason}"
         );
         return reject_opt;
     }

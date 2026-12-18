@@ -39,17 +39,15 @@ pub async fn sync_once(state: &AppState, changed_keys: &[String]) {
         && let Some(jobs) = state.jobs()
     {
         let merged = config.merged();
+        let mut lanes = HashMap::new();
         if let Some(lanes_obj) = merged.get("lanes").and_then(Value::as_object) {
-            let mut lanes = HashMap::new();
             for (k, v) in lanes_obj {
                 if let Some(n) = v.as_u64() {
                     lanes.insert(k.clone(), usize::try_from(n.max(1)).unwrap_or(1));
                 }
             }
-            if !lanes.is_empty() {
-                jobs.update_lanes(lanes).await;
-            }
         }
+        jobs.update_lanes(lanes).await;
     }
 
     if touched("observer")

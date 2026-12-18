@@ -121,14 +121,22 @@ pub(super) async fn continue_child(
         )
         .await);
     }
-    if crate::subagent::rules::is_foreman_agent(&effective_agent)
-        && let Some(existing) =
-            crate::subagent::rules::existing_foreman(runtime, &target_node.root_id, Some(target))
-                .await?
+    let effective_is_foreman = crate::subagent::rules::is_foreman_agent(&effective_agent);
+    let target_is_foreman = crate::subagent::rules::is_foreman_agent(&target_node.agent);
+    if effective_is_foreman && !warm.flags.effective_foreman_enabled() {
+        return Err(crate::subagent::rules::foreman_disabled(runtime, caller, &directory).await);
+    }
+    if crate::subagent::rules::is_foreman_agent(&caller_node.agent)
+        && (effective_is_foreman || target_is_foreman)
     {
-        return Err(
-            crate::subagent::rules::foreman_exists(runtime, caller, &directory, &existing).await,
-        );
+        return Err(crate::subagent::rules::foreman_nesting_denied(
+            runtime,
+            caller,
+            &directory,
+            &caller_node.agent,
+            &effective_agent,
+        )
+        .await);
     }
     let updated_allow_peers = crate::subagent::rules::parse_allow_peers(
         runtime,
