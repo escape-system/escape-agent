@@ -1,0 +1,151 @@
+use escape_store::{Delivery, MessageQuery, NewInbox, Order};
+use escape_types::{MessageId, now_millis};
+use serde_json::{Value, json};
+
+use crate::runtime::{Runtime, RuntimeError};
+
+impl Runtime {
+    /// Enqueue an observer synthetic message and notify its session.
+    ///
+    /// Returns whether a new row was queued: `false` means an observer
+    /// synthetic was already pending and this call dropped a duplicate, so the
+    /// caller must not report that it delivered anything.
+    pub(crate) async fn observer_synthetic(
+        &self,
+        session: &str,
+        text: &str,
+        root: &str,
+    ) -> Result<bool, RuntimeError> {
+        if let Ok(pending) = self.inner.config.store.list_inbox(session).await {
+            let already_pending = pending.iter().any(|item| {
+                item.get("type").and_then(Value::as_str) == Some("synthetic")
+                    && item
+                        .pointer("/payload/metadata/observer")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+            });
+            if already_pending {
+                tracing::debug!(
+                    session = %session,
+                    "observer synthetic already pending in inbox; dropping duplicate"
+                );
+                return Ok(false);
+            }
+        }
+        let payload = json!({
+            "text": text,
+            "metadata": { "observer": true, "target": root, "sessionID": session },
+            "time": { "created": now_millis() },
+        });
+        self.enqueue_and_emit(NewInbox {
+            id: MessageId::new().into_inner(),
+            session_id: session.to_owned(),
+            kind: "synthetic".to_owned(),
+            payload,
+            delivery: Delivery::Steer,
+        })
+        .await?;
+        self.notify_local(session).await?;
+        Ok(true)
+    }
+
+    pub(super) async fn observer_compaction(
+        &self,
+        session: &str,
+        note: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("time".to_owned(), json!({ "created": now_millis() }));
+        payload.insert("status".to_owned(), Value::String("pending".to_owned()));
+        payload.insert("reason".to_owned(), Value::String("observer".to_owned()));
+        if let Some(note) = note {
+            payload.insert("note".to_owned(), Value::String(note.to_owned()));
+        }
+        self.enqueue_and_emit(NewInbox {
+            id: MessageId::new().into_inner(),
+            session_id: session.to_owned(),
+            kind: "compaction".to_owned(),
+            payload: Value::Object(payload),
+            delivery: Delivery::Queue,
+        })
+        .await?;
+        self.notify_local(session).await
+    }
+
+    /// Whether a `compaction` inbox row is already waiting for the actor.
+    pub(super) async fn pending_compaction(&self, session: &str) -> Result<bool, RuntimeError> {
+        let items = self.inner.config.store.list_inbox(session).await?;
+        Ok(items
+            .iter()
+            .any(|item| item.get("type").and_then(Value::as_str) == Some("compaction")))
+    }
+
+    /// Text of the first/last message of `kind` in a session's transcript.
+    pub(super) async fn session_text(
+        &self,
+        session: &str,
+        kind: &str,
+        order: Order,
+    ) -> Result<Option<String>, RuntimeError> {
+        let page = self
+            .inner
+            .config
+            .store
+            .list_messages(MessageQuery {
+                session_id: session.to_owned(),
+                limit: 1,
+                order,
+                cursor: None,
+                kind: Some(kind.to_owned()),
+            })
+            .await?;
+        Ok(page
+            .items
+            .first()
+            .and_then(|message| message.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
+    /// Root session that owns `session` (the session itself when unknown).
+    pub(super) async fn session_root(&self, session: &str) -> Result<String, RuntimeError> {
+        Ok(match self.inner.config.store.session_node(session).await? {
+            Some(node) => node.root_id,
+            None => session.to_owned(),
+        })
+    }
+
+    /// Whether the session has input the runner would deliver.
+    pub(super) async fn has_pending_deliverable(
+        &self,
+        session: &str,
+    ) -> Result<bool, RuntimeError> {
+        let items = self.inner.config.store.list_inbox(session).await?;
+        Ok(items.iter().any(|item| {
+            matches!(
+                item.get("type").and_then(Value::as_str),
+                Some("user" | "synthetic" | "peer" | "observer" | "compaction")
+            )
+        }))
+    }
+
+    /// `step_budget.extension_steps` from the merged config.
+    pub(super) fn configured_extension_steps(&self) -> u32 {
+        let policy =
+            crate::turn::budget::BudgetPolicy::from_merged(&self.inner.config.config.merged());
+        u32::try_from(policy.extension_steps).unwrap_or(15)
+    }
+
+    /// `observer.escalation_model` from the merged config, when set.
+    pub(super) fn configured_escalation_model(&self) -> Option<String> {
+        self.inner
+            .config
+            .config
+            .merged()
+            .pointer("/observer/escalation_model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned)
+    }
+}

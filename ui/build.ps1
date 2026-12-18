@@ -1,15 +1,11 @@
 $ErrorActionPreference = "Stop"
 
-# Builds the web app and installs it at web/dist.
-#
-# The default source is the vendored copy in ui/vendor/opencode, which already
-# contains patches 0001-0004 from ui/patches. If OC_UPSTREAM points at an
-# external opencode checkout, that tree must already have those patches applied;
-# this script does not apply them.
+# Builds the Escape Agent web app and installs it at web/dist.
+# Source lives in ui/app (decoupled from upstream opencode).
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
-$upstream = if ($env:OC_UPSTREAM) { $env:OC_UPSTREAM } else { Join-Path $root "ui/vendor/opencode" }
+$upstream = if ($env:ESCAPE_UI_DIR) { $env:ESCAPE_UI_DIR } else { Join-Path $root "ui/app" }
 
 if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
     Write-Error "bun is required to build the web app (docs/13-ui.md)"
@@ -17,7 +13,7 @@ if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
 }
 
 if (-not (Test-Path (Join-Path $upstream "packages/app/package.json"))) {
-    Write-Error "app workspace not found at $upstream/packages/app; set OC_UPSTREAM to an already patched checkout or restore ui/vendor/opencode"
+    Write-Error "app workspace not found at $upstream/packages/app; set ESCAPE_UI_DIR or restore ui/app"
     exit 1
 }
 
@@ -31,7 +27,7 @@ Push-Location $upstream
 try {
     bun install --frozen-lockfile
     if ($LASTEXITCODE -ne 0) { throw "bun install failed (exit $LASTEXITCODE)" }
-    bun run --filter "@opencode/app" build
+    bun run --filter "@escape/app" build
     if ($LASTEXITCODE -ne 0) { throw "vite build failed (exit $LASTEXITCODE)" }
 }
 finally {

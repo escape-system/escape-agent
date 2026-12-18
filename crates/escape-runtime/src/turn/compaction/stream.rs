@@ -1,0 +1,321 @@
+use std::sync::Arc;
+
+use escape_llm::{LlmMessage, LlmOptions, LlmRequest};
+use escape_types::MessageId;
+use escape_types::payload::SessionCompactionDelta;
+use futures_util::StreamExt;
+
+use crate::runtime::{CancelToken, Runtime};
+
+use super::prepare::compaction_summary_instruction;
+use super::types::{CompactionAttempt, CompactionOutcome, RecordPolicy, compaction_failure};
+use super::{is_context_overflow_message, shorten_messages_for_compaction_to_limit};
+
+impl Runtime {
+    /// Open the summary stream for one candidate, selecting exactly one key.
+    ///
+    /// A request that overflows the provider's context window is retried once on
+    /// the SAME candidate with masked tool output and inline media: the model did
+    /// not fail, the prompt was too large. Any other open failure is classified
+    /// here and reported against the model AND the key, because it says the model
+    /// could not serve the request at all. The selected key is returned on
+    /// success so an in-band failure can still be recorded against it.
+    pub(super) async fn open_compaction_stream(
+        &self,
+        attempt: &CompactionAttempt<'_>,
+    ) -> Result<(escape_llm::LlmStream, Option<escape_llm::PoolKey>), Box<CompactionOutcome>> {
+        let CompactionAttempt {
+            session,
+            turn,
+            model,
+            context: _,
+            messages,
+            system,
+            cancel,
+            input_id: _,
+        } = *attempt;
+        let preferred_key = (turn.model_ref.provider_id == model.provider.id)
+            .then_some(turn.model_ref.credential_id.as_deref())
+            .flatten();
+        let mut request = LlmRequest {
+            model: model.clone(),
+            system: system.to_vec(),
+            messages: messages.to_vec(),
+            tools: turn.tools.clone(),
+            options: LlmOptions {
+                api_key: None,
+                credential_id: preferred_key.map(ToOwned::to_owned),
+                tool_choice: Some("none".to_owned()),
+                cache_key: Some(session.to_owned()),
+                ..LlmOptions::default()
+            },
+        };
+        let hook_owns_pool = self
+            .inner
+            .config
+            .client
+            .hook()
+            .is_some_and(|hook| hook.handles(&request));
+        let pool = if hook_owns_pool {
+            Vec::new()
+        } else {
+            match self
+                .credential_pool_status_for(
+                    &model.provider.id,
+                    preferred_key,
+                    escape_types::now_millis(),
+                )
+                .await
+            {
+                super::super::session::CredentialPoolStatus::Ready(keys) => keys,
+                super::super::session::CredentialPoolStatus::Empty => Vec::new(),
+                super::super::session::CredentialPoolStatus::AllCooling {
+                    kind,
+                    retry_after_ms,
+                } => {
+                    let error =
+                        Runtime::all_cooling_llm_error(&model.provider.id, kind, retry_after_ms);
+                    return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                        error,
+                        None,
+                        RecordPolicy::KeyOnly,
+                    ))));
+                }
+            }
+        };
+        let credential = pool.into_iter().next();
+        let api_key = credential.as_ref().map(|entry| entry.secret().to_owned());
+        request.options.api_key = api_key.clone();
+        request.options.credential_id = credential
+            .as_ref()
+            .and_then(|entry| entry.credential_id.clone())
+            .or_else(|| preferred_key.map(ToOwned::to_owned));
+        let stream_result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            result = self.inner.model.stream(request) => Some(result),
+        };
+        let Some(stream_result) = stream_result else {
+            return Err(Box::new(CompactionOutcome::Cancelled));
+        };
+        match stream_result {
+            Ok(stream) => Ok((stream, credential)),
+            Err(error) if is_context_overflow_message(&error.to_string()) => {
+                self.retry_compaction_overflow(attempt, api_key, credential)
+                    .await
+            }
+            Err(error) => Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                Self::classify_compaction_open_error(&error),
+                credential,
+                RecordPolicy::ModelAndKey,
+            )))),
+        }
+    }
+
+    async fn retry_compaction_overflow(
+        &self,
+        attempt: &CompactionAttempt<'_>,
+        api_key: Option<String>,
+        credential: Option<escape_llm::PoolKey>,
+    ) -> Result<(escape_llm::LlmStream, Option<escape_llm::PoolKey>), Box<CompactionOutcome>> {
+        let CompactionAttempt {
+            session,
+            turn,
+            model,
+            context,
+            messages,
+            system,
+            cancel,
+            input_id: _,
+        } = *attempt;
+        let instr = messages.last().cloned().unwrap_or_else(|| {
+            LlmMessage::user(compaction_summary_instruction(None, "overflow", 0, ""))
+        });
+        let instr_tokens = escape_llm::estimate_messages_tokens(std::slice::from_ref(&instr));
+        let sys_tokens: u64 = system
+            .iter()
+            .map(|s| u64::try_from(s.len() / 4).unwrap_or(0))
+            .sum();
+        let max_input_tokens = if model.model.limit.context > 0 {
+            (model.model.limit.context * 7 / 10)
+                .saturating_sub(instr_tokens.saturating_add(sys_tokens))
+                .max(2_048)
+        } else {
+            0
+        };
+        let mut shortened = shorten_messages_for_compaction_to_limit(context, max_input_tokens);
+        shortened.push(instr);
+        let preferred_key = (turn.model_ref.provider_id == model.provider.id)
+            .then(|| turn.model_ref.credential_id.clone())
+            .flatten();
+        let retry = LlmRequest {
+            model: model.clone(),
+            system: system.to_vec(),
+            messages: shortened,
+            tools: turn.tools.clone(),
+            options: LlmOptions {
+                api_key,
+                credential_id: credential
+                    .as_ref()
+                    .and_then(|entry| entry.credential_id.clone())
+                    .or(preferred_key),
+                tool_choice: Some("none".to_owned()),
+                cache_key: Some(session.to_owned()),
+                ..LlmOptions::default()
+            },
+        };
+        let retry_result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            result = self.inner.model.stream(retry) => Some(result),
+        };
+        match retry_result {
+            Some(Ok(stream)) => Ok((stream, credential)),
+            Some(Err(error)) => Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                Self::classify_compaction_open_error(&error),
+                credential,
+                RecordPolicy::ModelAndKey,
+            )))),
+            None => Err(Box::new(CompactionOutcome::Cancelled)),
+        }
+    }
+
+    fn classify_compaction_open_error(error: &escape_llm::LlmError) -> escape_llm::LlmError {
+        match error {
+            escape_llm::LlmError::Provider { message } => {
+                super::super::stream::classified_provider_error(message)
+            }
+            escape_llm::LlmError::Failure { kind, message } => escape_llm::LlmError::Failure {
+                kind: *kind,
+                message: message.clone(),
+            },
+            other => escape_llm::LlmError::Provider {
+                message: other.to_string(),
+            },
+        }
+    }
+
+    /// Record a key-level compaction failure so the next turn skips that key.
+    /// Compaction keeps the single-request shape (it reuses one shortened
+    /// prompt), so it never rotates mid-attempt: a `Quota`/`Auth`/`RateLimit`
+    /// failure only cools the key inside [`escape_llm::KeyPool`]. The durable primary
+    /// pointer is left alone here — a turn step owns that decision
+    /// (`Runtime::mark_key_failure`) so a compaction never rewrites credential
+    /// order on its own.
+    pub(super) fn mark_compaction_key(
+        &self,
+        provider: &str,
+        credential: Option<&escape_llm::PoolKey>,
+        error: &escape_llm::LlmError,
+    ) {
+        let Some(credential) = credential else {
+            return;
+        };
+        let kind = match error {
+            escape_llm::LlmError::Failure { kind, .. } => *kind,
+            escape_llm::LlmError::Http { status, .. } => match status {
+                401..=403 => escape_llm::FailureKind::Auth,
+                429 => escape_llm::FailureKind::RateLimit,
+                _ => return,
+            },
+            _ => return,
+        };
+        self.key_pool().mark(
+            provider,
+            credential.credential_id.as_deref(),
+            kind,
+            escape_types::now_millis(),
+        );
+    }
+}
+
+/// Read one summary stream to completion.
+///
+/// A stream that ends without text is [`CompactionOutcome::Empty`]; an in-band
+/// provider frame is classified and recorded against the KEY only, because the
+/// request was accepted and the model itself may still be fine.
+pub(super) async fn read_compaction_summary(
+    runtime: &Runtime,
+    mut stream: escape_llm::LlmStream,
+    session: &str,
+    directory: &str,
+    input_id: &MessageId,
+    cancel: &Arc<CancelToken>,
+    credential: Option<escape_llm::PoolKey>,
+) -> CompactionOutcome {
+    let mut summary = String::new();
+    let mut usage = None;
+    let mut failure = None;
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return CompactionOutcome::Cancelled,
+            event = stream.next() => event,
+        };
+        let Some(event) = event else {
+            break;
+        };
+        match event {
+            escape_llm::LlmEvent::TextDelta { delta } => {
+                summary.push_str(&delta);
+                emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+            }
+            escape_llm::LlmEvent::ReasoningDelta { delta } => {
+                // Reasoning streams are progress too: forward them as ephemeral deltas so
+                // slow reasoning compactions are visibly alive instead of appearing stalled.
+                emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+            }
+            escape_llm::LlmEvent::TextEnd { text } => summary = text,
+            escape_llm::LlmEvent::Finish { usage: finish, .. } => usage = Some(finish),
+            escape_llm::LlmEvent::ProviderError { message } => {
+                failure = Some(message);
+                break;
+            }
+            _ => {}
+        }
+    }
+    if let Some(message) = failure {
+        let error = super::super::stream::classified_provider_error(&message);
+        // An in-band quota/auth frame on the summary request still costs the
+        // key: record it so the next turn rotates away from it.
+        return CompactionOutcome::Failed(compaction_failure(
+            error,
+            credential,
+            RecordPolicy::KeyOnly,
+        ));
+    }
+    if summary.trim().is_empty() {
+        return CompactionOutcome::Empty;
+    }
+    CompactionOutcome::Produced { summary, usage }
+}
+
+async fn emit_compaction_delta(
+    runtime: &Runtime,
+    session: &str,
+    directory: &str,
+    input_id: &MessageId,
+    delta: &str,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    if let Err(error) = runtime
+        .emit(
+            session,
+            directory,
+            SessionCompactionDelta {
+                session_id: Runtime::session_id(session),
+                input_id: Some(input_id.clone()),
+                text: delta.to_owned(),
+            },
+        )
+        .await
+    {
+        tracing::warn!(
+            session = %session,
+            error = %error,
+            "could not publish session.compaction.delta"
+        );
+    }
+}

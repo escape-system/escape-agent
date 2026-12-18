@@ -1,8 +1,17 @@
-# 14 — Config and permissions
+# 14 — Config and permissions (Escape Agent v2)
 
-Wire-compatible with upstream v2 config loading, including V1 alias
-translation. Existing user configs must keep their behavior; new keys are
-additive and namespaced.
+> [!IMPORTANT]
+> **Escape Agent v2 decoupling & hot-reload contract (active)**:
+> - All 18 workspace crates are named `escape-*` (`crates/escape-*`), binary is `escape-agent`, env vars are `ESCAPE_*`, HTTP headers are `x-escape-*`, and CORS origin scheme is `escape://renderer`. The `opencode-go` / `opencode` (Zen) LLM providers and `OPENCODE_API_KEY` remain supported as external inference providers.
+> - Canonical config root: `$ESCAPE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/escape-agent` (fallback `~/.config/escape-agent`); project directory: `.escape-agent/`; files: `escape.json` / `escape.jsonc` (`escape.jsonc` preferred as write target). System dir: `/etc/escape-agent` (macOS `/Library/Application Support/escape-agent`, Windows `%ProgramData%\escape-agent`).
+> - One-time non-destructive legacy migration (`POST /api/config/migrate-legacy`, `escape-agent config migrate`) copies `~/.config/opencode/` (`opencode.jsonc`/`opencode.json` → `escape.jsonc`, `antigravity-accounts.json`, `antigravity-models.json`, `antigravity.json(c)`, `service.json`) without deleting originals.
+> - **Default permissions are open (`Effect::Allow`)**: `Effect::default()` and implicit fallback are `Allow`, default rules are `[{"action":"*","resource":"*","effect":"allow"}]` (no `*.env` `ask` rules), and builtin `shell_search_builtin_deny` is removed (controlled live via `tools.shell_search_policy`: `"allow"` default | `"deny_readonly"` | `"deny_all"`). Hardline catastrophic shell guards (`rm -rf /`, fork bombs, raw block device writes, shutdown/reboot) and protected credential-store paths (`antigravity-accounts.json`, `acp-profiles.json`, `antigravity-oauth-token`, `application_default_credentials.json`, `escape.db`, `.ssh/id_*`, `.aws/credentials`, `.aws/config`, `.netrc`) remain enforced.
+> - **Gitignored & hidden access defaults**: `tools.search.include_gitignored` and `tools.search.include_hidden` default to `true` across `glob`, `grep`, and `/api/fs/find` (`.git/` and protected credential-store files stay excluded; callers may explicitly pass `no_ignore: false` / `hidden: false`). `tools.search.code_intel_include_gitignored` defaults to `false` to prevent indexing `node_modules/`/`target/` into RAM unless opted in.
+> - **Zero-restart live hot reload**: `ConfigService` stores `RwLock<Arc<ConfigSnapshot>>` with monotonic `revision`, deep-merge validated `PATCH /api/config`, raw JSONC `GET`/`PUT /api/config/raw`, schema metadata `GET /api/config/schema`, state introspection `GET /api/config/state` (effective values + source layer + diagnostics + legacy availability), reset `POST /api/config/reset`, rolling history & rollback `GET /api/config/history` + `POST /api/config/rollback`, manual reload `POST /api/config/reload`, and a background polling file watcher (1.5s, atomic-rename safe). Every reload emits ephemeral SSE `config.updated` (`{ revision, changedKeys, source, at }`) and `x-escape-config-reloaded` header, live-updating tools search defaults, observer/goal configs, job lane concurrency, MCP servers, models/providers, permissions, agents, and flags with **no restart**.
+
+---
+
+## Historical v1 reference (superseded where noted above)
 
 ## Files and roots
 

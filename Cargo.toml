@@ -1,24 +1,24 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/oc-types",
-    "crates/oc-alloc",
-    "crates/oc-store",
-    "crates/oc-config",
-    "crates/oc-llm",
-    "crates/oc-runtime",
-    "crates/oc-tools",
-    "crates/oc-observer",
-    "crates/oc-subagents",
-    "crates/oc-jobs",
-    "crates/oc-mcp",
-    "crates/oc-lsp",
-    "crates/oc-plugin",
-    "crates/oc-antigravity",
-    "crates/oc-pty",
-    "crates/oc-server",
-    "crates/oc-testkit",
-    "crates/oc-cli",
+    "crates/escape-types",
+    "crates/escape-alloc",
+    "crates/escape-store",
+    "crates/escape-config",
+    "crates/escape-llm",
+    "crates/escape-runtime",
+    "crates/escape-tools",
+    "crates/escape-observer",
+    "crates/escape-subagents",
+    "crates/escape-jobs",
+    "crates/escape-mcp",
+    "crates/escape-lsp",
+    "crates/escape-plugin",
+    "crates/escape-antigravity",
+    "crates/escape-pty",
+    "crates/escape-server",
+    "crates/escape-testkit",
+    "crates/escape-cli",
 ]
 
 [workspace.package]
@@ -27,25 +27,25 @@ edition = "2024"
 rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/escape-system/escape-agent"
-authors = ["opencode-rust contributors"]
+authors = ["Escape Agent contributors"]
 
 [workspace.dependencies]
-oc-alloc = { path = "crates/oc-alloc" }
-oc-types = { path = "crates/oc-types" }
-oc-store = { path = "crates/oc-store" }
-oc-config = { path = "crates/oc-config" }
-oc-llm = { path = "crates/oc-llm" }
-oc-runtime = { path = "crates/oc-runtime" }
-oc-tools = { path = "crates/oc-tools" }
-oc-observer = { path = "crates/oc-observer" }
-oc-subagents = { path = "crates/oc-subagents" }
-oc-mcp = { path = "crates/oc-mcp" }
-oc-lsp = { path = "crates/oc-lsp" }
-oc-plugin = { path = "crates/oc-plugin" }
-oc-antigravity = { path = "crates/oc-antigravity" }
-oc-pty = { path = "crates/oc-pty" }
-oc-server = { path = "crates/oc-server" }
-oc-testkit = { path = "crates/oc-testkit" }
+escape-alloc = { path = "crates/escape-alloc" }
+escape-types = { path = "crates/escape-types" }
+escape-store = { path = "crates/escape-store" }
+escape-config = { path = "crates/escape-config" }
+escape-llm = { path = "crates/escape-llm" }
+escape-runtime = { path = "crates/escape-runtime" }
+escape-tools = { path = "crates/escape-tools" }
+escape-observer = { path = "crates/escape-observer" }
+escape-subagents = { path = "crates/escape-subagents" }
+escape-mcp = { path = "crates/escape-mcp" }
+escape-lsp = { path = "crates/escape-lsp" }
+escape-plugin = { path = "crates/escape-plugin" }
+escape-antigravity = { path = "crates/escape-antigravity" }
+escape-pty = { path = "crates/escape-pty" }
+escape-server = { path = "crates/escape-server" }
+escape-testkit = { path = "crates/escape-testkit" }
 
 anyhow = "1"
 async-trait = "0.1"

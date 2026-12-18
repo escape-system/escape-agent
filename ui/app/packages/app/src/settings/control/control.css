@@ -1,0 +1,159 @@
+.escape-ctrl-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.2));
+  background: var(--v2-surface-raised, rgba(128, 128, 128, 0.06));
+  margin-bottom: 1rem;
+}
+
+.escape-ctrl-live-dot {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+  margin-right: 0.45rem;
+}
+
+.escape-ctrl-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-bottom: 1rem;
+}
+
+.escape-ctrl-pill {
+  padding: 0.3rem 0.7rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  border: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.25));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.escape-ctrl-pill:hover {
+  background: rgba(128, 128, 128, 0.12);
+}
+
+.escape-ctrl-pill[data-active="true"] {
+  background: var(--v2-accent-bg, rgba(59, 130, 246, 0.18));
+  border-color: var(--v2-accent-border, rgba(59, 130, 246, 0.55));
+}
+
+.escape-ctrl-card {
+  border-radius: 0.625rem;
+  border: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.2));
+  background: var(--v2-surface-base, rgba(128, 128, 128, 0.03));
+  margin-bottom: 1rem;
+  overflow: hidden;
+}
+
+.escape-ctrl-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.16));
+  background: rgba(128, 128, 128, 0.04);
+}
+
+.escape-ctrl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.1));
+}
+
+.escape-ctrl-row:last-child {
+  border-bottom: none;
+}
+
+.escape-ctrl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 0.375rem;
+  font-size: 0.6875rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  opacity: 0.85;
+}
+
+.escape-ctrl-badge[data-source="global"] {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.escape-ctrl-badge[data-source="project"] {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.12);
+}
+
+.escape-ctrl-badge[data-source="env"],
+.escape-ctrl-badge[data-source="system"] {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.escape-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.65rem;
+  border-radius: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  border: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.28));
+  background: rgba(128, 128, 128, 0.08);
+  color: inherit;
+  cursor: pointer;
+}
+
+.escape-ctrl-btn:hover:not(:disabled) {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.escape-ctrl-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.escape-ctrl-btn-primary {
+  border-color: rgba(59, 130, 246, 0.6);
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.escape-ctrl-btn-danger {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.escape-ctrl-select,
+.escape-ctrl-textarea {
+  border-radius: 0.4rem;
+  border: 1px solid var(--v2-border-subtle, rgba(128, 128, 128, 0.3));
+  background: var(--v2-surface-input, rgba(0, 0, 0, 0.15));
+  color: inherit;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.8125rem;
+}
+
+.escape-ctrl-textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.45;
+  resize: vertical;
+}

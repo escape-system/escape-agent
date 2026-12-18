@@ -36,8 +36,8 @@ jobs:
         include:
           - os: ubuntu-latest
             experimental: false
-          # Several modules use unix-only APIs (oc-cli service registration,
-          # oc-mcp stdio transport, oc-pty shell, oc-runtime lanes, oc-server
+          # Several modules use unix-only APIs (escape-cli service registration,
+          # escape-mcp stdio transport, escape-pty shell, escape-runtime lanes, escape-server
           # shell manager), so Windows does not build yet. Keep the leg visible
           # but non-blocking until those paths are cfg-gated.
           - os: windows-latest
@@ -59,13 +59,13 @@ jobs:
       # binary; without this build it cannot resolve one and measures nothing.
       - name: Build release server binary for performance gates
         if: runner.os == 'Linux'
-        run: cargo build --locked --release -p oc-cli --bin opencode
+        run: cargo build --locked --release -p escape-cli --bin escape-agent
       # Blocking gate: the idle-RSS budget is met (see docs/15-performance.md
       # "Measured"), so this must fail a PR that regresses it. `idle-rss`
       # reports SKIP on non-Linux runners.
       - name: Performance gates
         if: runner.os == 'Linux'
-        run: cargo run --locked --release -p oc-testkit --bin oc-bench -- idle-rss
+        run: cargo run --locked --release -p escape-testkit --bin oc-bench -- idle-rss
 
   ui:
     name: ui build

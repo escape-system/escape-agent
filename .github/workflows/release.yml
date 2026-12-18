@@ -68,7 +68,7 @@ jobs:
           fi
           VER="${TAG#v}"
           CARGO_VER=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "oc-cli") | .version')
+            | jq -r '.packages[] | select(.name == "escape-cli") | .version')
           echo "tag=$TAG cargo_version=$CARGO_VER"
           if [ "$CARGO_VER" != "$VER" ]; then
             echo "::error::Cargo.toml version ($CARGO_VER) != tag ($VER); bump [workspace.package] version first"
@@ -83,23 +83,23 @@ jobs:
         run: bash ui/build.sh
       - name: Build server binaries (Linux and Windows)
         run: |
-          cargo build --locked --release -p oc-cli --bin opencode --target x86_64-unknown-linux-gnu
+          cargo build --locked --release -p escape-cli --bin escape-agent --target x86_64-unknown-linux-gnu
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
-            cargo build --locked --release -p oc-cli --bin opencode --target x86_64-pc-windows-gnu
+            cargo build --locked --release -p escape-cli --bin escape-agent --target x86_64-pc-windows-gnu
       - name: Verify binary reports the tag version
         run: |
           set -euo pipefail
           VER="${{ steps.v.outputs.version }}"
-          GOT=$(./target/x86_64-unknown-linux-gnu/release/opencode --version)
+          GOT=$(./target/x86_64-unknown-linux-gnu/release/escape-agent --version)
           echo "binary reports: $GOT"
-          if [ "$GOT" != "opencode $VER" ]; then
-            echo "::error::binary reports '$GOT', expected 'opencode $VER'"
+          if [ "$GOT" != "escape-agent $VER" ]; then
+            echo "::error::binary reports '$GOT', expected 'escape-agent $VER'"
             exit 1
           fi
       - name: Verify release binary is portable (no unconditional AVX-512)
         run: |
           set -euo pipefail
-          BIN=target/x86_64-unknown-linux-gnu/release/opencode
+          BIN=target/x86_64-unknown-linux-gnu/release/escape-agent
           # AVX-512 is fine only inside functions that are runtime-dispatched
           # via is_x86_feature_detected! (crc32fast names them *avx512*).
           # Anything else means the binary was built with native/AVX-512 codegen
@@ -119,12 +119,12 @@ jobs:
         run: |
           set -euo pipefail
           VER="${{ steps.v.outputs.version }}"
-          LINUX_NAME="opencode-${VER}-linux-x86_64"
-          WIN_NAME="opencode-${VER}-windows-x86_64"
+          LINUX_NAME="escape-agent-${VER}-linux-x86_64"
+          WIN_NAME="escape-agent-${VER}-windows-x86_64"
 
           mkdir -p "dist/$LINUX_NAME/web" "dist/$WIN_NAME/web"
-          cp target/x86_64-unknown-linux-gnu/release/opencode "dist/$LINUX_NAME/opencode"
-          cp target/x86_64-pc-windows-gnu/release/opencode.exe "dist/$WIN_NAME/opencode.exe"
+          cp target/x86_64-unknown-linux-gnu/release/escape-agent "dist/$LINUX_NAME/escape-agent"
+          cp target/x86_64-pc-windows-gnu/release/escape-agent.exe "dist/$WIN_NAME/escape-agent.exe"
           for NAME in "$LINUX_NAME" "$WIN_NAME"; do
             cp -a web/dist "dist/$NAME/web/dist"
             cp README.md "dist/$NAME/" 2>/dev/null || true

@@ -1,7 +1,7 @@
 {
   "note": "Measured after removing sourcemaps, trimming the PWA precache, dropping agent-panel polling, and removing the third-party favicon fetch. Budgets are enforced by ui/perf/check-dist-budget.mjs.",
   "measured_at": "2026-11-07T22:51Z",
-  "dist": "ui/vendor/opencode/packages/app/dist (deployed to web/dist)",
+  "dist": "ui/app/packages/app/dist (deployed to web/dist)",
   "dist_bytes": 88493398,
   "dist_files": 2887,
   "map_files": 0,

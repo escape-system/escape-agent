@@ -1,4 +1,7 @@
-# AGENTS.md — opencode-rust
+# AGENTS.md — escape-agent
+
+> [!IMPORTANT]
+> **Escape Agent v2** — All 18 workspace crates are named `escape-*` (`crates/escape-*`), binary is `escape-agent`, env vars are `ESCAPE_*`, HTTP headers are `x-escape-*`, canonical config is `~/.config/escape-agent/escape.jsonc` (project `.escape-agent/`), and `opencode-go` / `opencode` (Zen) LLM providers remain supported as external inference providers. Default permissions are `Effect::Allow`, builtin `shell_search_builtin_deny` is replaced by live `permissions_policy.shell_search_policy` (default `"allow"`), and `tools.search.{include_gitignored,include_hidden}` default to `true` across `glob`, `grep`, and `/api/fs/find`. `ConfigService` hot-reloads atomically (`RwLock<Arc<ConfigSnapshot>>` + 1.5s polling watcher + SSE `config.updated`) via `GET /api/config/{state,schema,raw,history}`, `PATCH /api/config`, `PUT /api/config/raw`, `POST /api/config/{reload,reset,rollback,migrate-legacy,evaluate}` with zero restart. Web UI lives at `ui/app` (`@escape/*`).
 
 Read `docs/README.md` and `docs/17-interfaces.md` before touching code. The
 design is documented first; code follows the docs.

@@ -5,6 +5,25 @@ authoritative for names and ownership; implementations may add methods but must
 not rename these. If an implementation must deviate, it reports the deviation
 in its handoff and updates this file.
 
+> [!IMPORTANT]
+> **Escape Agent v2** — All workspace crates are renamed `oc-*` → `escape-*`
+> (`crates/escape-*`), binary is `escape-agent`, env vars are `ESCAPE_*`, HTTP
+> headers are `x-escape-*` (`x-escape-directory`, `x-escape-capabilities`,
+> `x-escape-ticket`, `x-escape-path`, `x-escape-config-reloaded`), and canonical
+> config is `~/.config/escape-agent/escape.jsonc` (project `.escape-agent/`).
+> Default permission effect is `Allow` (`permissions_policy.shell_search_policy`
+> defaults to `"allow"`), and `tools.search.{include_gitignored,include_hidden}`
+> default to `true`. `ConfigService` hot-reloads atomically via
+> `RwLock<Arc<ConfigSnapshot>>` + 1.5s polling watcher + ephemeral SSE
+> `config.updated`. Live config control-plane routes (no restart):
+> `GET`/`PATCH /api/config`, `PATCH /api/experimental/config` (compat alias),
+> `GET /api/config/{state,schema,raw,history}`, `PUT /api/config/raw`,
+> `POST /api/config/{reload,reset,rollback,migrate-legacy,evaluate}`.
+> Schema `FieldKind::Model` accepts either a model ref string
+> (`provider/model[#variant]`) or normalized `{ providerID, model, variant? }`.
+> External LLM providers `opencode-go` / `opencode` (Zen) remain supported.
+> Historical sections below retain original `oc-*` names where unchanged.
+
 ## Landed APIs — source is normative after landing
 
 These crates are implemented and green. The signatures below are the actual

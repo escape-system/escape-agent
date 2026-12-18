@@ -1,0 +1,57 @@
+[package]
+name = "escape-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Escape Agent command line"
+
+[[bin]]
+name = "escape-agent"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enables yimalloc allocation profiling in escape-alloc and turn-boundary profile
+# flushes in escape-runtime. Off by default so release/default builds stay
+# uninstrumented; enable explicitly with `--features profile`.
+profile = ["escape-alloc/profile", "escape-runtime/profile"]
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+escape-alloc.workspace = true
+escape-antigravity.workspace = true
+escape-config.workspace = true
+escape-jobs = { path = "../escape-jobs" }
+escape-llm.workspace = true
+escape-lsp.workspace = true
+escape-mcp.workspace = true
+escape-plugin.workspace = true
+escape-pty.workspace = true
+escape-runtime.workspace = true
+escape-server.workspace = true
+escape-store.workspace = true
+escape-tools.workspace = true
+escape-types.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+escape-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,316 @@
+use std::time::Duration;
+
+use escape_tools::ToolError;
+use serde_json::Value;
+
+use crate::runtime::{Runtime, WaitHandle};
+use crate::subagent::protocol::{
+    after_prompt, assistant_failure, child_state, final_assistant_text,
+};
+use crate::subagent::roster::{has_busy_coordinated_child, has_busy_harness_child};
+use crate::subagent::tree::{runtime_error, store_error};
+
+/// Safety wakeup interval while waiting for [`Runtime::roster_wake`] notifications.
+/// Normal completion, inbox emission, background detach, and actor stop wake
+/// immediately via `roster_wake`; this cap bounds detection of direct store
+/// mutations such as session deletion.
+const WAIT_SAFETY_WAKE: Duration = Duration::from_millis(400);
+
+/// Grace allowed for an interrupted child to settle before a timeout report is
+/// delivered to the parent.
+pub(super) const TIMEOUT_SETTLE_GRACE: Duration = Duration::from_millis(500);
+
+/// Duration a queued prompt may stay unpromoted before the child is considered dead.
+const CHILD_START_GRACE: Duration = Duration::from_secs(2);
+
+/// Wait on the child until this prompt's turn has produced a final answer.
+///
+/// Completion requires the prompt marker to exist **and** either a non-empty
+/// final assistant text while idle, or a durable failure/cancel outcome. An
+/// idle session before the marker is delivered (or before any assistant
+/// message exists) keeps waiting until the start grace expires: it is the
+/// actor's pre-execution state, not a completed turn.
+///
+/// Error paths that bypass [`crate::turn`]'s settle step leave no idle row, so
+/// the child session's existence, an errored assistant message and a prompt
+/// that was never promoted are all treated as terminal failures.
+///
+/// `detach` is the foreground wait handle: when its Wait Manager wait is
+/// detached, the wait returns `("detached", "")` **without** touching the child.
+/// Watchers pass `None`, so a detach request can never shorten a background
+/// delivery.
+fn evaluate_idle_child(
+    durable: Option<&str>,
+    tail: &[Value],
+    observed_activity: bool,
+) -> Option<(String, String)> {
+    let has_assistant = tail
+        .iter()
+        .any(|message| message.get("type").and_then(Value::as_str) == Some("assistant"));
+    let state = child_state(tail, durable);
+    if let Some(state @ ("failed" | "cancelled")) = state {
+        let text = match final_assistant_text(tail).trim() {
+            "" => format!("subagent {state}"),
+            text => text.to_owned(),
+        };
+        return Some((state.to_owned(), text));
+    }
+    if let Some((state, text)) = assistant_failure(tail) {
+        return Some((state, text));
+    }
+    if has_assistant {
+        let text = final_assistant_text(tail);
+        if text.trim().is_empty() {
+            return Some((
+                "failed".to_owned(),
+                "subagent finished without final text".to_owned(),
+            ));
+        }
+        // Assistant text alone is not a result: only a turn the child
+        // settled as `succeeded` may be reported as completed. A child
+        // that went idle without settling (the actor died, or an error
+        // path bypassed `turn::settle`) did not deliver.
+        if state == Some("completed") {
+            return Some(("completed".to_owned(), text));
+        }
+        return Some((
+            "failed".to_owned(),
+            "subagent ended without a settled outcome".to_owned(),
+        ));
+    }
+    observed_activity.then(|| {
+        (
+            "failed".to_owned(),
+            "subagent ended without a final message".to_owned(),
+        )
+    })
+}
+
+async fn coordinator_holds_on_busy_children(
+    runtime: &Runtime,
+    store: &escape_store::Store,
+    child: &str,
+    tail: &[Value],
+    outcome_state: &str,
+    yielded_after_assistants: &mut Option<usize>,
+    yield_drained_since: &mut Option<tokio::time::Instant>,
+) -> bool {
+    if outcome_state != "completed" {
+        return false;
+    }
+    let child_node = store.session_node(child).await.ok().flatten();
+    if child_node
+        .as_ref()
+        .is_none_or(|node| node.role != "coordinator")
+    {
+        return false;
+    }
+    let assistant_count = tail
+        .iter()
+        .filter(|m| m.get("type").and_then(Value::as_str) == Some("assistant"))
+        .count();
+    let session_uses_harness = child_node
+        .as_ref()
+        .and_then(|node| node.model.as_deref())
+        .and_then(|raw| raw.split_once('/'))
+        .filter(|(p, id)| !p.is_empty() && !id.is_empty())
+        .is_some_and(|(p, id)| {
+            let clean_id = id.split('#').next().unwrap_or(id);
+            runtime.model_uses_harness(&escape_types::ModelRef::new(p, clean_id))
+        });
+    let busy_coordinator_work = has_busy_harness_child(runtime, child, None).await
+        || (session_uses_harness && has_busy_coordinated_child(runtime, child).await);
+    if busy_coordinator_work {
+        *yielded_after_assistants = Some(assistant_count);
+        *yield_drained_since = None;
+        true
+    } else if let Some(prev_count) = *yielded_after_assistants
+        && assistant_count <= prev_count
+    {
+        let drained_start = *yield_drained_since.get_or_insert_with(tokio::time::Instant::now);
+        drained_start.elapsed() < CHILD_START_GRACE
+    } else {
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_child_step(
+    runtime: &Runtime,
+    store: &escape_store::Store,
+    child: &str,
+    prompt_id: &str,
+    settled_idle: bool,
+    durable: Option<&str>,
+    started_observed: &mut bool,
+    observed_activity: &mut bool,
+    unstarted_since: &mut Option<tokio::time::Instant>,
+    yield_state: &mut (Option<usize>, Option<tokio::time::Instant>),
+) -> Result<Option<(String, String)>, ToolError> {
+    let messages = runtime
+        .list_all_messages(child)
+        .await
+        .map_err(|error| runtime_error(&error))?;
+    let (started, tail) = after_prompt(&messages, prompt_id);
+    if started {
+        *started_observed = true;
+        if !settled_idle {
+            *observed_activity = true;
+        }
+        *unstarted_since = None;
+    } else if messages.is_empty() && settled_idle {
+        let start = *unstarted_since.get_or_insert_with(tokio::time::Instant::now);
+        if start.elapsed() >= CHILD_START_GRACE {
+            return Ok(Some((
+                "failed".to_owned(),
+                "child never started".to_owned(),
+            )));
+        }
+    } else {
+        *unstarted_since = None;
+    }
+    if settled_idle
+        && started
+        && let Some(outcome) = evaluate_idle_child(durable, tail, *observed_activity)
+        && !coordinator_holds_on_busy_children(
+            runtime,
+            store,
+            child,
+            tail,
+            &outcome.0,
+            &mut yield_state.0,
+            &mut yield_state.1,
+        )
+        .await
+    {
+        return Ok(Some(outcome));
+    }
+    Ok(None)
+}
+
+pub(super) async fn wait_child(
+    runtime: &Runtime,
+    child: &str,
+    prompt_id: &str,
+    timeout: Option<Duration>,
+    detach: Option<&WaitHandle>,
+) -> Result<(String, String), ToolError> {
+    let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+    let store = &runtime.inner.config.store;
+    let mut started_observed = false;
+    let mut observed_activity = false;
+    let mut unstarted_since: Option<tokio::time::Instant> = None;
+    let mut yield_state = (None::<usize>, None::<tokio::time::Instant>);
+    let detach_future = async {
+        match detach {
+            Some(handle) => handle.detached().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(detach_future);
+    loop {
+        if runtime.inner.shutdown.is_cancelled() {
+            return Err(runtime_error(&crate::RuntimeError::Shutdown));
+        }
+        // Register wake BEFORE inspecting store/actor state so no completion,
+        // emit, or background detach occurring mid-check can be lost.
+        let wake = runtime.inner.roster_wake.notified();
+        tokio::pin!(wake);
+        wake.as_mut().enable();
+
+        if detach.is_some_and(WaitHandle::is_detached) {
+            return Ok(("detached".to_owned(), String::new()));
+        }
+        let Some(session) = store
+            .get_session(child)
+            .await
+            .map_err(|error| store_error(&error))?
+        else {
+            return Ok(("failed".to_owned(), "session deleted".to_owned()));
+        };
+        // The durable terminal outcome of the child's last settled turn. It is
+        // written before the idle message, so it is the first source to trust.
+        let durable = session
+            .get("outcome")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let idle = if runtime.is_actor_running(child) {
+            false
+        } else {
+            runtime
+                .is_idle(child)
+                .await
+                .map_err(|error| runtime_error(&error))?
+        };
+        // A child waiting out a scheduled transient auto-retry timer or an atomic
+        // observer restart handoff has not settled: keep watching until it finishes.
+        let retrying = idle && runtime.has_pending_retry(child).await;
+        let restarting = runtime
+            .inner
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .restarting
+            .contains(child);
+        let settled_idle = idle && !retrying && !restarting;
+        let idle_eval = if started_observed && !settled_idle {
+            unstarted_since = None;
+            None
+        } else {
+            evaluate_child_step(
+                runtime,
+                store,
+                child,
+                prompt_id,
+                settled_idle,
+                durable.as_deref(),
+                &mut started_observed,
+                &mut observed_activity,
+                &mut unstarted_since,
+                &mut yield_state,
+            )
+            .await?
+        };
+        if let Some(outcome) = idle_eval {
+            return Ok(outcome);
+        }
+        if let Some(next_wake) = wait_timeout_step(deadline, unstarted_since) {
+            tokio::select! {
+                biased;
+                () = runtime.inner.shutdown.cancelled() => {
+                    return Err(runtime_error(&crate::RuntimeError::Shutdown));
+                }
+                () = &mut detach_future => {
+                    return Ok(("detached".to_owned(), String::new()));
+                }
+                () = &mut wake => {}
+                () = tokio::time::sleep(next_wake) => {}
+            }
+        } else if detach.is_some_and(WaitHandle::is_detached) {
+            return Ok(("detached".to_owned(), String::new()));
+        } else {
+            return Ok(("running".to_owned(), String::new()));
+        }
+    }
+}
+
+fn wait_timeout_step(
+    deadline: Option<tokio::time::Instant>,
+    unstarted_since: Option<tokio::time::Instant>,
+) -> Option<Duration> {
+    let now = tokio::time::Instant::now();
+    if let Some(deadline) = deadline
+        && now >= deadline
+    {
+        return None;
+    }
+    let mut next_wake = WAIT_SAFETY_WAKE;
+    if let Some(deadline) = deadline {
+        next_wake = next_wake.min(deadline.saturating_duration_since(now));
+    }
+    if let Some(start) = unstarted_since {
+        let remaining_grace = CHILD_START_GRACE.saturating_sub(start.elapsed());
+        next_wake = next_wake.min(remaining_grace.max(Duration::from_millis(20)));
+    }
+    Some(next_wake)
+}

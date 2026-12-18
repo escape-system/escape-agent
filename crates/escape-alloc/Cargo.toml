@@ -1,0 +1,21 @@
+[package]
+name = "escape-alloc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Allocator wrapper configuring yimalloc for bounded RSS and page purging"
+
+[features]
+default = []
+# Enables yimalloc's per-thread allocation histograms and slow-path counters.
+# Off by default: instrumentation has a measurable per-allocation cost.
+profile = ["yimalloc/profile"]
+
+[dependencies]
+yimalloc.workspace = true
+
+[lints]
+workspace = true

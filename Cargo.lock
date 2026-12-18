@@ -555,6 +555,346 @@ dependencies = [
 ]
 
 [[package]]
+name = "escape-alloc"
+version = "0.7.0"
+dependencies = [
+ "yimalloc",
+]
+
+[[package]]
+name = "escape-antigravity"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "escape-llm",
+ "escape-store",
+ "escape-tools",
+ "escape-types",
+ "flate2",
+ "futures-util",
+ "hex",
+ "http",
+ "jsonc-parser",
+ "percent-encoding",
+ "rand 0.9.5",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "escape-cli"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "escape-alloc",
+ "escape-antigravity",
+ "escape-config",
+ "escape-jobs",
+ "escape-llm",
+ "escape-lsp",
+ "escape-mcp",
+ "escape-plugin",
+ "escape-pty",
+ "escape-runtime",
+ "escape-server",
+ "escape-store",
+ "escape-testkit",
+ "escape-tools",
+ "escape-types",
+ "futures-util",
+ "rand 0.9.5",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "escape-config"
+version = "0.7.0"
+dependencies = [
+ "escape-types",
+ "jsonc-parser",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "escape-jobs"
+version = "0.7.0"
+dependencies = [
+ "escape-config",
+ "escape-observer",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "shell-words",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "escape-llm"
+version = "0.7.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "governor",
+ "percent-encoding",
+ "rand 0.9.5",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "escape-lsp"
+version = "0.7.0"
+dependencies = [
+ "futures-util",
+ "parking_lot",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "escape-mcp"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "escape-observer"
+version = "0.7.0"
+dependencies = [
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "escape-plugin"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "escape-pty"
+version = "0.7.0"
+dependencies = [
+ "bytes",
+ "portable-pty",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "escape-runtime"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "escape-alloc",
+ "escape-config",
+ "escape-jobs",
+ "escape-llm",
+ "escape-observer",
+ "escape-store",
+ "escape-subagents",
+ "escape-tools",
+ "escape-types",
+ "futures-util",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "escape-server"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "escape-antigravity",
+ "escape-config",
+ "escape-jobs",
+ "escape-llm",
+ "escape-lsp",
+ "escape-mcp",
+ "escape-observer",
+ "escape-plugin",
+ "escape-pty",
+ "escape-runtime",
+ "escape-store",
+ "escape-tools",
+ "escape-types",
+ "flate2",
+ "futures-util",
+ "hex",
+ "hmac",
+ "http",
+ "http-body-util",
+ "ignore",
+ "jsonc-parser",
+ "mime_guess",
+ "percent-encoding",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tokio-tungstenite 0.28.0",
+ "tower",
+ "tower-http",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "escape-store"
+version = "0.7.0"
+dependencies = [
+ "base64 0.22.1",
+ "escape-types",
+ "hex",
+ "parking_lot",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "escape-subagents"
+version = "0.7.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "escape-testkit"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "escape-store",
+ "futures-util",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "escape-tools"
+version = "0.7.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "escape-types",
+ "globset",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
+name = "escape-types"
+version = "0.7.0"
+dependencies = [
+ "bytes",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1390,343 +1730,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "oc-alloc"
-version = "0.7.0"
-dependencies = [
- "yimalloc",
-]
-
-[[package]]
-name = "oc-antigravity"
-version = "0.7.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "flate2",
- "futures-util",
- "hex",
- "http",
- "jsonc-parser",
- "oc-llm",
- "oc-store",
- "oc-tools",
- "oc-types",
- "percent-encoding",
- "rand 0.9.5",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "oc-cli"
-version = "0.7.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "clap",
- "futures-util",
- "oc-alloc",
- "oc-antigravity",
- "oc-config",
- "oc-jobs",
- "oc-llm",
- "oc-lsp",
- "oc-mcp",
- "oc-plugin",
- "oc-pty",
- "oc-runtime",
- "oc-server",
- "oc-store",
- "oc-testkit",
- "oc-tools",
- "oc-types",
- "rand 0.9.5",
- "reqwest",
- "rmcp",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oc-config"
-version = "0.7.0"
-dependencies = [
- "jsonc-parser",
- "oc-types",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "oc-jobs"
-version = "0.7.0"
-dependencies = [
- "futures-util",
- "oc-config",
- "oc-observer",
- "serde",
- "serde_json",
- "shell-words",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "oc-llm"
-version = "0.7.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "governor",
- "percent-encoding",
- "rand 0.9.5",
- "reqwest",
- "ring",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "oc-lsp"
-version = "0.7.0"
-dependencies = [
- "futures-util",
- "parking_lot",
- "percent-encoding",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "oc-mcp"
-version = "0.7.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "futures-util",
- "rand 0.9.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "oc-observer"
-version = "0.7.0"
-dependencies = [
- "parking_lot",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "oc-plugin"
-version = "0.7.0"
-dependencies = [
- "async-trait",
- "parking_lot",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "oc-pty"
-version = "0.7.0"
-dependencies = [
- "bytes",
- "portable-pty",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "oc-runtime"
-version = "0.7.0"
-dependencies = [
- "async-trait",
- "futures-util",
- "hex",
- "oc-alloc",
- "oc-config",
- "oc-jobs",
- "oc-llm",
- "oc-observer",
- "oc-store",
- "oc-subagents",
- "oc-tools",
- "oc-types",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "oc-server"
-version = "0.7.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "flate2",
- "futures-util",
- "hex",
- "hmac",
- "http",
- "http-body-util",
- "ignore",
- "jsonc-parser",
- "mime_guess",
- "oc-antigravity",
- "oc-config",
- "oc-jobs",
- "oc-llm",
- "oc-lsp",
- "oc-mcp",
- "oc-observer",
- "oc-plugin",
- "oc-pty",
- "oc-runtime",
- "oc-store",
- "oc-tools",
- "oc-types",
- "percent-encoding",
- "rand 0.9.5",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tokio-tungstenite 0.28.0",
- "tower",
- "tower-http",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "oc-store"
-version = "0.7.0"
-dependencies = [
- "base64 0.22.1",
- "hex",
- "oc-types",
- "parking_lot",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "oc-subagents"
-version = "0.7.0"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "oc-testkit"
-version = "0.7.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "oc-store",
- "reqwest",
- "rusqlite",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "oc-tools"
-version = "0.7.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "globset",
- "grep-regex",
- "grep-searcher",
- "ignore",
- "oc-types",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "url",
-]
-
-[[package]]
-name = "oc-types"
-version = "0.7.0"
-dependencies = [
- "bytes",
- "rand 0.9.5",
- "serde",
- "serde_json",
 ]
 
 [[package]]
