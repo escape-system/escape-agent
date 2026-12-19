@@ -1,11 +1,14 @@
 import { createMediaQuery } from "@solid-primitives/media"
-import { createSignal, For, lazy, Show, Suspense, type Accessor, type ComponentProps } from "solid-js"
+import { createEffect, createSignal, For, lazy, on, onCleanup, Show, Suspense, type Accessor } from "solid-js"
+import { Button } from "@escape/ui/button"
+import { useDialog } from "@escape/ui/context/dialog"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@escape/ui/dialog"
 import { Icon } from "@escape/ui/icon"
-import { Popover } from "@escape/ui/popover"
 import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import { useSessionFlags, type RootToolsMode } from "./session-flags-api"
+import "./session-flags-control.css"
 
 const MobilePanelDrawer = lazy(async () => {
   const { MobilePanelDrawer } = await import("@/shell/mobile-panel-drawer")
@@ -15,17 +18,38 @@ const MobilePanelDrawer = lazy(async () => {
 const LEVELS = [0, 1, 2, 3, 4] as const
 const ROOT_TOOL_MODES: readonly RootToolsMode[] = ["full", "readonly", "orchestrator"]
 
+const ROOT_TOOL_ICONS = {
+  full: "code-slash",
+  readonly: "outline-eye",
+  orchestrator: "branch-out",
+} as const
+
+function ToggleSwitch(props: { checked: boolean; tone: "info" | "success" | "warning" }) {
+  return (
+    <span
+      class="session-flags-switch"
+      data-checked={props.checked ? "true" : "false"}
+      data-tone={props.tone}
+      aria-hidden="true"
+    >
+      <span class="session-flags-switch-thumb" />
+    </span>
+  )
+}
+
 export function SessionFlagsControl(props: {
   sessionID?: Accessor<string | undefined>
   draftID?: string
 }) {
   const ext = useExtText()
   const language = useLanguage()
+  const dialog = useDialog()
   const mobile = createMediaQuery("(max-width: 767px)")
   const flags = useSessionFlags(props.sessionID ?? (() => undefined), props.draftID)
   const [busy, setBusy] = createSignal(false)
   const [open, setOpen] = createSignal(false)
   let triggerRef: HTMLButtonElement | undefined
+  const dialogID = `session-flags-${props.draftID ?? "session"}`
 
   const currentLevel = () => (flags.flags().complex.enabled ? Math.max(1, flags.flags().complex.level || 2) : 0)
   const eff = () => flags.effective()
@@ -55,10 +79,9 @@ export function SessionFlagsControl(props: {
     void applyPatch({ complex: { enabled: true, level: lvl, maxDepth: null } })
   }
 
-  const levelBadge = (lvl: number) => {
-    if (lvl === 0) return ext("flags.complex.off")
-    return `L${lvl}`
-  }
+  const levelBadge = (lvl: number) => (lvl === 0 ? ext("flags.complex.off") : `L${lvl}`)
+  const levelTier = (lvl: number) => ext(`flags.complex.tier${lvl as 0 | 1 | 2 | 3 | 4}`)
+  const levelDepth = (lvl: number) => (lvl === 0 ? 1 : lvl + 1)
 
   const levelLabel = () => {
     const cur = currentLevel()
@@ -66,7 +89,6 @@ export function SessionFlagsControl(props: {
   }
 
   const levelHint = () => ext(`flags.complex.l${currentLevel() as 0 | 1 | 2 | 3 | 4}Hint`)
-
   const rootToolsLabel = (mode: RootToolsMode) => ext(`flags.rootTools.${mode}`)
   const rootToolsShort = (mode: RootToolsMode) => ext(`flags.rootTools.${mode}Short`)
   const rootToolsTip = (mode: RootToolsMode) => ext(`flags.rootTools.${mode}Tip`)
@@ -93,13 +115,13 @@ export function SessionFlagsControl(props: {
     testId: string,
     onReset: () => void,
   ) => (
-    <div class="flex items-center gap-1.5">
+    <div class="flex shrink-0 items-center gap-1.5">
       <span
         data-testid={testId}
         class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
         classList={{
-          "bg-v2-background-bg-base text-v2-text-text-muted border border-v2-border-border-muted": source === "auto",
-          "bg-v2-state-bg-info/20 text-v2-state-fg-info": source === "manual",
+          "border border-v2-border-border-muted bg-v2-background-bg-base text-v2-text-text-muted": source === "auto",
+          "bg-v2-state-fg-info/15 text-v2-state-fg-info": source === "manual",
         }}
       >
         {source === "auto" ? ext("flags.source.auto") : ext("flags.source.manual")}
@@ -109,28 +131,85 @@ export function SessionFlagsControl(props: {
           type="button"
           disabled={busy()}
           data-testid={`${testId}-reset`}
-          class="text-[11px] font-medium text-v2-text-text-muted underline-offset-2 transition-colors hover:text-v2-text-text-base hover:underline"
+          class="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base disabled:opacity-50"
           onClick={onReset}
         >
-          {ext("flags.source.reset")}
+          <Icon name="outline-reset" size="small" class="size-3 shrink-0" />
+          <span>{ext("flags.source.reset")}</span>
         </button>
       </Show>
     </div>
   )
 
-  const panelBody = () => (
-    <div class="flex flex-col gap-3.5 text-start" data-testid="session-flags-panel">
-      {/* 1. Complexity level */}
-      <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between gap-2 px-0.5">
-          <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.complex.label")}</span>
-          <span class="text-[11px] tabular-nums text-v2-text-text-muted">
-            {levelLabel()} · {ext("flags.complex.depth", { depth: eff().maxDepth })} ·{" "}
-            {ext("flags.complex.children", { count: eff().maxChildren })}
-          </span>
+  const renderSummaryChips = () => (
+    <div
+      data-testid="flag-effective-summary"
+      aria-label={summaryLine()}
+      class="flex flex-wrap items-center gap-1.5 text-[11px]"
+    >
+      <span class="inline-flex items-center gap-1 rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 text-v2-text-text-muted">
+        <span>{ext("flags.summary.root")}:</span>
+        <strong class="font-semibold text-v2-text-text-base">{rootToolsLabel(eff().rootTools)}</strong>
+      </span>
+      <span class="inline-flex items-center gap-1 rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 tabular-nums text-v2-text-text-muted">
+        <span>{ext("flags.summary.depth")}:</span>
+        <strong class="font-semibold text-v2-text-text-base">{eff().maxDepth}</strong>
+      </span>
+      <span class="inline-flex items-center gap-1 rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 tabular-nums text-v2-text-text-muted">
+        <span>{ext("flags.summary.children")}:</span>
+        <strong class="font-semibold text-v2-text-text-base">{eff().maxChildren}</strong>
+      </span>
+      <span
+        class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5"
+        classList={{
+          "border-v2-state-fg-info/40 bg-v2-state-fg-info/12 text-v2-state-fg-info": eff().foremanEnabled,
+          "border-v2-border-border-muted bg-v2-background-bg-layer-01 text-v2-text-text-muted": !eff().foremanEnabled,
+        }}
+      >
+        <span>{ext("flags.summary.foreman")}:</span>
+        <strong class="font-semibold">{eff().foremanEnabled ? ext("flags.on") : ext("flags.off")}</strong>
+      </span>
+      <span class="inline-flex items-center gap-1 rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 text-v2-text-text-muted">
+        <span>{ext("flags.summary.heavy")}:</span>
+        <strong class="font-semibold text-v2-text-text-base">{heavySummary()}</strong>
+      </span>
+    </div>
+  )
+
+  const panelBody = (compactMobile: boolean) => (
+    <div class={compactMobile ? "flex flex-col gap-3 text-start" : "flex flex-col gap-2.5 text-start"} data-testid="session-flags-panel">
+      {/* Row 1: Complexity level — full width horizontal tier cards */}
+      <section class="flex flex-col gap-2 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-base/70 p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.complex.label")}</span>
+            <span class="rounded-full bg-v2-overlay-simple-overlay-active px-2 py-0.5 text-[10px] font-semibold text-v2-text-text-base">
+              {levelLabel()}
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+            <span class="rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 text-v2-text-text-muted">
+              {ext("flags.complex.depth", { depth: eff().maxDepth })}
+            </span>
+            <span class="rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 text-v2-text-text-muted">
+              {ext("flags.complex.children", { count: eff().maxChildren })}
+            </span>
+            <span
+              class="rounded-md border px-2 py-0.5 font-medium"
+              classList={{
+                "border-v2-state-fg-success/40 bg-v2-state-fg-success/10 text-v2-state-fg-success":
+                  eff().organizerAllowed,
+                "border-v2-border-border-muted bg-v2-background-bg-layer-01 text-v2-text-text-faint":
+                  !eff().organizerAllowed,
+              }}
+            >
+              {eff().organizerAllowed ? ext("flags.complex.organizerReady") : ext("flags.complex.organizerLocked")}
+            </span>
+          </div>
         </div>
+
         <div
-          class="grid grid-cols-5 gap-1 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-1"
+          class="grid grid-cols-5 gap-1.5"
           role="group"
           aria-label={ext("flags.complex.label")}
         >
@@ -143,202 +222,215 @@ export function SessionFlagsControl(props: {
                   disabled={busy()}
                   data-testid={`flag-complex-l${lvl}`}
                   aria-pressed={active()}
-                  class="flex min-h-[34px] items-center justify-center rounded-lg px-2 text-[12px] transition-colors"
+                  class={
+                    compactMobile
+                      ? "relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border px-1.5 py-1.5 text-center transition-all disabled:opacity-50"
+                      : "relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-lg border px-2 py-1.5 text-center transition-all disabled:opacity-50"
+                  }
                   classList={{
-                    "bg-v2-overlay-simple-overlay-active font-semibold text-v2-text-text-base shadow-xs": active(),
-                    "text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base": !active(),
+                    "border-v2-state-fg-info/60 bg-v2-state-fg-info/12 text-v2-text-text-base shadow-xs": active(),
+                    "border-v2-border-border-muted bg-v2-background-bg-layer-01 text-v2-text-text-muted hover:border-v2-border-border-base hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base":
+                      !active(),
                   }}
                   onClick={() => selectLevel(lvl)}
                 >
-                  {levelBadge(lvl)}
+                  <span class="flex items-center gap-1 text-[12px] font-semibold leading-tight">
+                    <span>{levelBadge(lvl)}</span>
+                    <Show when={active()}>
+                      <Icon name="check" size="small" class="size-3 shrink-0 text-v2-state-fg-info" />
+                    </Show>
+                  </span>
+                  <Show when={!compactMobile}>
+                    <span
+                      class="max-w-full truncate text-[10px] leading-tight"
+                      classList={{
+                        "text-v2-state-fg-info font-medium": active(),
+                        "text-v2-text-text-faint": !active(),
+                      }}
+                    >
+                      {levelTier(lvl)} · d{levelDepth(lvl)}
+                    </span>
+                  </Show>
                 </button>
               )
             }}
           </For>
         </div>
-        <p class="px-0.5 text-[11px] leading-relaxed text-v2-text-text-muted">{levelHint()}</p>
-      </div>
 
-      {/* 2. Main agent tool access (3-way) */}
-      <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between gap-2 px-0.5">
-          <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.rootTools.label")}</span>
-          {renderSourceBadge(eff().rootToolsSource, "flag-root-tools-source", () =>
-            void applyPatch({ rootTools: null }),
-          )}
+        <div class="flex items-start gap-2 rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2.5 py-1.5 text-[11px] leading-[1.35] text-v2-text-text-muted">
+          <Icon name="info" size="small" class="mt-0.5 size-3.5 shrink-0 text-v2-icon-icon-muted" />
+          <p class="min-w-0 flex-1">{levelHint()}</p>
         </div>
-        <div
-          class="grid grid-cols-3 gap-1 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-1"
-          role="group"
-          aria-label={ext("flags.rootTools.label")}
-        >
-          <For each={ROOT_TOOL_MODES}>
-            {(mode) => {
-              const active = () => eff().rootTools === mode
-              return (
-                <button
-                  type="button"
-                  disabled={busy()}
-                  data-testid={`flag-root-tools-${mode}`}
-                  aria-pressed={active()}
-                  class="flex min-h-[34px] items-center justify-center rounded-lg px-2 text-[12px] transition-colors"
-                  classList={{
-                    "bg-v2-overlay-simple-overlay-active font-semibold text-v2-text-text-base shadow-xs": active(),
-                    "text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base": !active(),
-                  }}
-                  onClick={() => void applyPatch({ rootTools: mode })}
-                >
-                  {rootToolsLabel(mode)}
-                </button>
-              )
-            }}
-          </For>
-        </div>
-        <p class="px-0.5 text-[11px] leading-relaxed text-v2-text-text-muted">{rootToolsTip(eff().rootTools)}</p>
-      </div>
+      </section>
 
-      {/* 3. Foreman conveyor toggle (multi-instance) */}
-      <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between gap-2 px-0.5">
-          <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.foreman.label")}</span>
-          {renderSourceBadge(eff().foremanSource, "flag-foreman-source", () =>
-            void applyPatch({ foreman: { enabled: null } }),
-          )}
-        </div>
-        <button
-          type="button"
-          disabled={busy()}
-          data-testid="flag-foreman-enabled"
-          aria-pressed={eff().foremanEnabled}
-          class="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-start transition-colors"
-          classList={{
-            "border-v2-state-fg-info/40 bg-v2-state-bg-info/10": eff().foremanEnabled,
-            "border-v2-border-border-muted bg-v2-background-bg-layer-01": !eff().foremanEnabled,
-          }}
-          onClick={() => void applyPatch({ foreman: { enabled: !eff().foremanEnabled } })}
-        >
-          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div class="flex items-center gap-2">
-              <span
-                class="size-2 shrink-0 rounded-full"
-                classList={{
-                  "bg-v2-state-fg-info": eff().foremanEnabled,
-                  "bg-v2-text-text-faint/40": !eff().foremanEnabled,
-                }}
-              />
-              <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.foreman.label")}</span>
+      {/* Row 2: Balanced 2-column grid on desktop (Tools+Foreman | Heavy), stacked on mobile */}
+      <div class={compactMobile ? "flex flex-col gap-3" : "grid grid-cols-1 gap-2.5 md:grid-cols-2"}>
+        {/* Left: Main Agent Tools + Foreman */}
+        <div class={compactMobile ? "flex flex-col gap-3" : "flex flex-col gap-2.5"}>
+          {/* Main Agent Tools */}
+          <section class="flex flex-col gap-2 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-base/70 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.rootTools.label")}</span>
+              {renderSourceBadge(eff().rootToolsSource, "flag-root-tools-source", () =>
+                void applyPatch({ rootTools: null }),
+              )}
             </div>
-            <span class="text-[11px] leading-snug text-v2-text-text-muted">
-              {eff().foremanEnabled ? ext("flags.foreman.tipOn") : ext("flags.foreman.tipOff")}
+
+            <div
+              class="grid grid-cols-3 gap-1.5"
+              role="group"
+              aria-label={ext("flags.rootTools.label")}
+            >
+              <For each={ROOT_TOOL_MODES}>
+                {(mode) => {
+                  const active = () => eff().rootTools === mode
+                  return (
+                    <button
+                      type="button"
+                      disabled={busy()}
+                      data-testid={`flag-root-tools-${mode}`}
+                      aria-pressed={active()}
+                      class="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-center transition-all disabled:opacity-50"
+                      classList={{
+                        "border-v2-state-fg-info/60 bg-v2-state-fg-info/12 font-semibold text-v2-text-text-base shadow-xs":
+                          active(),
+                        "border-v2-border-border-muted bg-v2-background-bg-layer-01 text-v2-text-text-muted hover:border-v2-border-border-base hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base":
+                          !active(),
+                      }}
+                      onClick={() => void applyPatch({ rootTools: mode })}
+                    >
+                      <Icon
+                        name={ROOT_TOOL_ICONS[mode]}
+                        size="small"
+                        class={active() ? "text-v2-state-fg-info" : "text-v2-icon-icon-muted"}
+                      />
+                      <span class="text-[11px] leading-tight">{rootToolsLabel(mode)}</span>
+                    </button>
+                  )
+                }}
+              </For>
+            </div>
+
+            <div class="rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2.5 py-1.5 text-[11px] leading-[1.35] text-v2-text-text-muted">
+              {rootToolsTip(eff().rootTools)}
+            </div>
+          </section>
+
+          {/* Foreman */}
+          <section class="flex flex-col gap-2 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-base/70 p-3">
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <div class="flex items-center gap-1.5">
+                <Icon name="outline-console" size="small" class="size-3.5 shrink-0 text-v2-icon-icon-muted" />
+                <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.foreman.label")}</span>
+              </div>
+              {renderSourceBadge(eff().foremanSource, "flag-foreman-source", () =>
+                void applyPatch({ foreman: { enabled: null } }),
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={busy()}
+              data-testid="flag-foreman-enabled"
+              aria-pressed={eff().foremanEnabled}
+              class="flex w-full items-center justify-between gap-3 rounded-lg border px-2.5 py-2 text-start transition-all disabled:opacity-50"
+              classList={{
+                "border-v2-state-fg-info/55 bg-v2-state-fg-info/10": eff().foremanEnabled,
+                "border-v2-border-border-muted bg-v2-background-bg-layer-01 hover:border-v2-border-border-base":
+                  !eff().foremanEnabled,
+              }}
+              onClick={() => void applyPatch({ foreman: { enabled: !eff().foremanEnabled } })}
+            >
+              <span class="min-w-0 flex-1 text-[11px] leading-[1.35] text-v2-text-text-muted">
+                {eff().foremanEnabled ? ext("flags.foreman.tipOn") : ext("flags.foreman.tipOff")}
+              </span>
+              <ToggleSwitch checked={eff().foremanEnabled} tone="info" />
+            </button>
+          </section>
+        </div>
+
+        {/* Right: Heavy mode */}
+        <section class="flex flex-col gap-2 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-base/70 p-3">
+          <div class="flex items-center justify-between gap-2 px-0.5">
+            <div class="flex items-center gap-1.5">
+              <Icon name="file-document" size="small" class="size-3.5 shrink-0 text-v2-icon-icon-muted" />
+              <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.heavy.section")}</span>
+            </div>
+            <span class="rounded-full border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-v2-text-text-muted">
+              {heavyCount()}/2
             </span>
           </div>
-          <span
-            class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-            classList={{
-              "bg-v2-state-bg-info/25 text-v2-state-fg-info": eff().foremanEnabled,
-              "bg-v2-background-bg-base text-v2-text-text-faint": !eff().foremanEnabled,
-            }}
-          >
-            {eff().foremanEnabled ? ext("flags.on") : ext("flags.off")}
-          </span>
-        </button>
-      </div>
 
-      {/* 4. Heavy toggles */}
-      <div class="flex flex-col gap-1.5">
-        <span class="px-0.5 text-[12px] font-semibold text-v2-text-text-base">{ext("flags.heavy.section")}</span>
-        <div class="flex flex-col gap-2">
-          <button
-            type="button"
-            disabled={busy()}
-            data-testid="flag-heavy-subagent"
-            aria-pressed={heavySubagent()}
-            class="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-start transition-colors"
-            classList={{
-              "border-v2-state-fg-success/40 bg-v2-overlay-simple-overlay-active": heavySubagent(),
-              "border-v2-border-border-muted bg-v2-background-bg-layer-01": !heavySubagent(),
-            }}
-            onClick={() => void applyPatch({ heavy: { enabled: !heavySubagent() } })}
-          >
-            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div class="flex items-center gap-2">
-                <span
-                  class="size-2 shrink-0 rounded-full"
-                  classList={{
-                    "bg-v2-state-fg-success": heavySubagent(),
-                    "bg-v2-text-text-faint/40": !heavySubagent(),
-                  }}
-                />
-                <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.heavy.subagent")}</span>
-              </div>
-              <span class="text-[11px] leading-snug text-v2-text-text-muted">{ext("flags.heavy.subagentTip")}</span>
-            </div>
-            <span
-              class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+          <div class="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={busy()}
+              data-testid="flag-heavy-subagent"
+              aria-pressed={heavySubagent()}
+              class="flex w-full items-center justify-between gap-3 rounded-lg border px-2.5 py-2 text-start transition-all disabled:opacity-50"
               classList={{
-                "bg-v2-state-fg-success/15 text-v2-state-fg-success": heavySubagent(),
-                "bg-v2-background-bg-base text-v2-text-text-faint": !heavySubagent(),
+                "border-v2-state-fg-success/45 bg-v2-state-fg-success/10": heavySubagent(),
+                "border-v2-border-border-muted bg-v2-background-bg-layer-01 hover:border-v2-border-border-base":
+                  !heavySubagent(),
               }}
+              onClick={() => void applyPatch({ heavy: { enabled: !heavySubagent() } })}
             >
-              {heavySubagent() ? ext("flags.on") : ext("flags.off")}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={busy()}
-            data-testid="flag-heavy-primary"
-            aria-pressed={heavyPrimary()}
-            class="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-start transition-colors"
-            classList={{
-              "border-v2-state-fg-warning/40 bg-v2-state-bg-warning/15": heavyPrimary(),
-              "border-v2-border-border-muted bg-v2-background-bg-layer-01": !heavyPrimary(),
-            }}
-            onClick={() => void applyPatch({ heavy: { primary: !heavyPrimary() } })}
-          >
-            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div class="flex items-center gap-2">
-                <span
-                  class="size-2 shrink-0 rounded-full"
-                  classList={{
-                    "bg-v2-state-fg-warning": heavyPrimary(),
-                    "bg-v2-text-text-faint/40": !heavyPrimary(),
-                  }}
-                />
-                <span class="text-[12px] font-semibold text-v2-text-text-base">{ext("flags.heavy.main")}</span>
-              </div>
-              <span class="text-[11px] leading-snug text-v2-text-text-muted">{ext("flags.heavy.mainTip")}</span>
-              <Show when={heavyPrimary() && eff().rootTools === "orchestrator"}>
-                <span
-                  data-testid="flag-heavy-orchestrator-note"
-                  class="text-[11px] font-medium leading-snug text-v2-state-fg-warning"
-                >
-                  {ext("flags.heavy.orchestratorNote")}
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span class="text-[12px] font-medium leading-tight text-v2-text-text-base">
+                  {ext("flags.heavy.subagent")}
                 </span>
-              </Show>
-            </div>
-            <span
-              class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                <span class="text-[11px] leading-[1.35] text-v2-text-text-muted">
+                  {ext("flags.heavy.subagentTip")}
+                </span>
+              </div>
+              <ToggleSwitch checked={heavySubagent()} tone="success" />
+            </button>
+
+            <button
+              type="button"
+              disabled={busy()}
+              data-testid="flag-heavy-primary"
+              aria-pressed={heavyPrimary()}
+              class="flex w-full items-center justify-between gap-3 rounded-lg border px-2.5 py-2 text-start transition-all disabled:opacity-50"
               classList={{
-                "bg-v2-state-bg-warning/25 text-v2-state-fg-warning": heavyPrimary(),
-                "bg-v2-background-bg-base text-v2-text-text-faint": !heavyPrimary(),
+                "border-v2-state-fg-warning/45 bg-v2-state-bg-warning/15": heavyPrimary(),
+                "border-v2-border-border-muted bg-v2-background-bg-layer-01 hover:border-v2-border-border-base":
+                  !heavyPrimary(),
               }}
+              onClick={() => void applyPatch({ heavy: { primary: !heavyPrimary() } })}
             >
-              {heavyPrimary() ? ext("flags.on") : ext("flags.off")}
-            </span>
-          </button>
-        </div>
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span class="text-[12px] font-medium leading-tight text-v2-text-text-base">
+                  {ext("flags.heavy.main")}
+                </span>
+                <span class="text-[11px] leading-[1.35] text-v2-text-text-muted">
+                  {ext("flags.heavy.mainTip")}
+                </span>
+              </div>
+              <ToggleSwitch checked={heavyPrimary()} tone="warning" />
+            </button>
+
+            <Show when={heavyPrimary() && eff().rootTools === "orchestrator"}>
+              <div
+                data-testid="flag-heavy-orchestrator-note"
+                class="flex items-start gap-1.5 rounded-lg border border-v2-state-fg-warning/35 bg-v2-state-bg-warning/10 px-2.5 py-1.5 text-[11px] leading-[1.35] text-v2-state-fg-warning"
+              >
+                <Icon name="outline-hexagonal-warning" size="small" class="mt-0.5 size-3.5 shrink-0" />
+                <span>{ext("flags.heavy.orchestratorNote")}</span>
+              </div>
+            </Show>
+          </div>
+        </section>
       </div>
 
-      {/* 5. Live effective summary */}
-      <div class="rounded-lg border border-v2-border-border-muted bg-v2-background-bg-base px-2.5 py-2">
-        <div class="text-[10px] font-semibold uppercase tracking-wide text-v2-text-text-faint">
-          {ext("flags.summary.label")}
+      {/* Mobile-only summary footer inside the drawer */}
+      <Show when={compactMobile}>
+        <div class="flex flex-col gap-1.5 rounded-lg border border-v2-border-border-muted bg-v2-background-bg-base px-2.5 py-2">
+          <div class="text-[10px] font-semibold uppercase tracking-wide text-v2-text-text-faint">
+            {ext("flags.summary.label")}
+          </div>
+          {renderSummaryChips()}
         </div>
-        <div data-testid="flag-effective-summary" class="mt-0.5 text-[11px] font-medium text-v2-text-text-base">
-          {summaryLine()}
-        </div>
-      </div>
+      </Show>
     </div>
   )
 
@@ -350,7 +442,7 @@ export function SessionFlagsControl(props: {
       <span class="text-[11px] text-v2-text-text-muted">{rootToolsShort(eff().rootTools)}</span>
       <Show when={eff().foremanEnabled}>
         <span
-          class="rounded bg-v2-state-bg-info/20 px-1 py-px text-[10px] font-semibold leading-none text-v2-state-fg-info"
+          class="rounded bg-v2-state-fg-info/15 px-1 py-px text-[10px] font-semibold leading-none text-v2-state-fg-info"
           aria-hidden="true"
         >
           {ext("flags.foreman.short")}
@@ -368,9 +460,63 @@ export function SessionFlagsControl(props: {
     </>
   )
 
-  createEffect(() => {
-    mobile()
-    setOpen(false)
+  const openDesktopDialog = () => {
+    if (open()) {
+      dialog.close(dialogID)
+      return
+    }
+    setOpen(true)
+    dialog.show(
+      () => (
+        <Dialog fit containerClass="session-flags-dialog" class="session-flags-dialog-content">
+          <DialogHeader>
+            <div class="flex min-w-0 flex-1 items-center gap-3">
+              <div class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-v2-border-border-muted bg-v2-background-bg-base text-v2-icon-icon-base">
+                <Icon name="outline-sliders" size="small" />
+              </div>
+              <div class="min-w-0 flex-1">
+                <DialogTitleGroup title={ext("flags.title")} description={ext("flags.subtitle")} />
+              </div>
+              <span
+                class="hidden shrink-0 rounded-full border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-0.5 text-[10px] font-medium sm:inline-flex"
+                classList={{
+                  "text-v2-state-fg-info border-v2-state-fg-info/40": busy(),
+                  "text-v2-text-text-faint": !busy(),
+                }}
+              >
+                {busy() ? ext("flags.saving") : ext("flags.autoSaved")}
+              </span>
+            </div>
+          </DialogHeader>
+          <DialogBody class="session-flags-body">{panelBody(false)}</DialogBody>
+          <DialogFooter>
+            <div class="min-w-0 flex-1">{renderSummaryChips()}</div>
+            <Button variant="neutral" size="normal" onClick={() => dialog.close(dialogID)}>
+              {language.t("common.close")}
+            </Button>
+          </DialogFooter>
+        </Dialog>
+      ),
+      () => setOpen(false),
+      dialogID,
+    )
+  }
+
+  createEffect(
+    on(
+      mobile,
+      () => {
+        if (open()) {
+          dialog.close(dialogID)
+          setOpen(false)
+        }
+      },
+      { defer: true },
+    ),
+  )
+
+  onCleanup(() => {
+    if (open()) dialog.close(dialogID)
   })
 
   return (
@@ -400,7 +546,7 @@ export function SessionFlagsControl(props: {
                 onOpenChange={setOpen}
                 returnFocus={() => triggerRef}
               >
-                <div class="pb-4 pt-1">{panelBody()}</div>
+                <div class="pb-4 pt-1">{panelBody(true)}</div>
               </MobilePanelDrawer>
             </Suspense>
           </Show>
@@ -408,29 +554,19 @@ export function SessionFlagsControl(props: {
       }
     >
       <div data-component="session-flags-control" class="pointer-events-auto inline-flex shrink-0">
-        <Popover
-          open={open()}
-          onOpenChange={setOpen}
-          placement="top-start"
-          gutter={8}
-          portal
-          title={ext("flags.title")}
-          class="w-[380px] max-w-[calc(100vw-24px)]"
-          triggerAs="button"
-          trigger={triggerContent()}
-          triggerProps={
-            {
-              type: "button",
-              disabled: busy(),
-              "data-testid": "session-flags-trigger",
-              "aria-label": `${ext("flags.title")}: ${summaryLine()}`,
-              class:
-                "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01/95 px-2.5 py-1 text-[12px] font-medium leading-none text-v2-text-text-base shadow-sm transition-colors duration-150 hover:bg-v2-overlay-simple-overlay-hover",
-            } as ComponentProps<"button"> & { "data-testid": string }
-          }
+        <button
+          ref={triggerRef}
+          type="button"
+          disabled={busy()}
+          data-testid="session-flags-trigger"
+          aria-haspopup="dialog"
+          aria-expanded={open()}
+          aria-label={`${ext("flags.title")}: ${summaryLine()}`}
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01/95 px-2.5 py-1 text-[12px] font-medium leading-none text-v2-text-text-base shadow-sm transition-colors duration-150 hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-50"
+          onClick={openDesktopDialog}
         >
-          <div class="pt-1">{panelBody()}</div>
-        </Popover>
+          {triggerContent()}
+        </button>
       </div>
     </Show>
   )

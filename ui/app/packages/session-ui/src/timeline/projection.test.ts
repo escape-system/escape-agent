@@ -5,8 +5,10 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageInfo,
 } from "@escape/client/promise"
+import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import {
+  createReactiveTimelineProjection,
   createTimelineProjection,
   reasoningHeading,
   reuseTimelineRows,
@@ -730,6 +732,43 @@ describe("createTimelineProjection", () => {
       ["UserMessage", undefined],
       ["SubagentSession", "ses_fail"],
     ])
+  })
+
+  test("falls back to live text check when a content part misses textVisible map", () => {
+    let reads = 0
+    const user: SessionMessageInfo = { id: "user-1", type: "user", text: "hi", time: { created: 10 } }
+    const assistantFirst: SessionMessageAssistant = {
+      id: "assistant-1",
+      type: "assistant",
+      agent: "engineer",
+      model: { id: "m", providerID: "p" },
+      content: [{ type: "text", text: "first" }],
+      time: { created: 20, completed: 30 },
+    }
+    const assistantSecond: SessionMessageAssistant = {
+      ...assistantFirst,
+      content: [{ type: "text", text: "second" }],
+    }
+
+    // Simulates a skewed read (e.g. transition/unstable part identity) where textParts()
+    // and constructSessionMessageRows() see different content object references.
+    createRoot((dispose) => {
+      try {
+        const result = createReactiveTimelineProjection({
+          sessionMessages: () => {
+            reads += 1
+            return reads % 2 === 0 ? [user, assistantSecond] : [user, assistantFirst]
+          },
+          status: () => ({ type: "idle" }),
+          reasoningMode: () => "compact",
+          timelineDetail: () => timelinePresets[0]!.value,
+        })
+
+        expect(result.rows().map((row) => row._tag)).toEqual(["UserMessage", "AssistantPart"])
+      } finally {
+        dispose()
+      }
+    })
   })
 })
 

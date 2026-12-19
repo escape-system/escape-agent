@@ -281,7 +281,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
                 if (sParent) {
                   const resolved = resolvedSession()
-                  const parentID = resolved?.info.id === s?.id ? resolved.rootID : sParent
+                  const parentID = resolved && s && resolved.info.id === s.id ? resolved.rootID : sParent
 
                   const parent = tabsStore.find(
                     (item) => item.type === "session" && item.server === route.server && item.sessionId === parentID,

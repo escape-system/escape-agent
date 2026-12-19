@@ -134,6 +134,8 @@ const toolInput = Schema.decodeUnknownSync(
     newString: optional(Schema.String),
     content: optional(Schema.String),
     id: optional(Schema.String),
+    sessionID: optional(Schema.String),
+    session_id: optional(Schema.String),
     name: optional(Schema.String),
     questions: optional(Schema.Array(Schema.Unknown)),
   }).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))),

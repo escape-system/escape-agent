@@ -82,7 +82,9 @@ test.each([
           },
         },
       },
-      data: { session: { get: () => session, family: () => [session.id], status: () => "idle" } },
+      data: {
+        session: { get: () => session, family: () => [session.id], treeIDs: () => [session.id], status: () => "idle" },
+      },
       coordinator: { system: async (_id: string, fn: () => Promise<void>) => fn() },
     })
 

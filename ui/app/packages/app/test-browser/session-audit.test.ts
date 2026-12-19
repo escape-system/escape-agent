@@ -281,7 +281,7 @@ describe("Session Audit dialog", () => {
       {
         url: "http://server.test/api/session/ses_root/audit?scope=tree",
         method: "GET",
-        authorization: `Basic ${btoa("opencode:secret")}`,
+        authorization: `Basic ${btoa("escape:secret")}`,
         accept: "application/json",
       },
     ])

@@ -425,7 +425,11 @@ describe("server waits as background truth", () => {
           created: 30,
         }),
       ]
-      const [store, setStore] = createStore<{ waits: WaitInfo[] }>({ waits: initial })
+      const [store, setStore] = createStore<{ waits: WaitInfo[]; childStatus: "running" | "idle"; shells: ShellInfo[] }>({
+        waits: initial,
+        childStatus: "running",
+        shells: [shell("job_bg", "long build"), shell("job_registered", "registered")],
+      })
       const background = createSessionBackground({
         sessionID: () => "root",
         messages: () => [
@@ -459,9 +463,9 @@ describe("server waits as background truth", () => {
             ),
           ]),
         ],
-        sessions: () => [],
-        status: () => "idle",
-        shells: () => [],
+        sessions: () => [session("child_bg", "root")],
+        status: (id) => (id === "child_bg" ? store.childStatus : "idle"),
+        shells: () => store.shells,
         waits: () => store.waits,
       })
 
@@ -480,6 +484,8 @@ describe("server waits as background truth", () => {
       ])
 
       // Once the registry knows those calls (even as terminal entries), stale metadata never resurrects them.
+      setStore("childStatus", "idle")
+      setStore("shells", [shell("job_registered", "registered")])
       setStore("waits", [
         ...initial,
         wait({
@@ -503,7 +509,9 @@ describe("server waits as background truth", () => {
       ])
       expect(background.tasks()).toEqual([{ id: "job_registered", type: "shell", label: "registered", started: 30 }])
 
-      // A restart with an empty registry uses the same durable fallback.
+      // A restart with an empty registry uses the same durable fallback for live work only.
+      setStore("childStatus", "running")
+      setStore("shells", [shell("job_bg", "long build"), shell("job_registered", "registered")])
       setStore("waits", [])
       expect(background.tasks().map((task) => task.id)).toEqual(["child_bg", "job_bg", "job_registered"])
       dispose()

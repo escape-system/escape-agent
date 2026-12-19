@@ -163,22 +163,22 @@ export function createReactiveTimelineProjection(input: {
   /** Coordinator-attached child sessions surfaced inline as native subagent rows. */
   subagentSessions?: Accessor<readonly SessionSummary[]>
 }) {
+  const sessionMessages = createMemo(() => input.sessionMessages())
+
   const sessionMessageByID = createMemo(
-    () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
+    () => new Map(sessionMessages().map((message) => [message.id, message] as const)),
   )
 
-  const userContextByID = createMemo(() => indexUserContext(input.sessionMessages()))
-  const assistantMessagesByParent = createMemo(() => indexAssistantMessages(input.sessionMessages()))
+  const userContextByID = createMemo(() => indexUserContext(sessionMessages()))
+  const assistantMessagesByParent = createMemo(() => indexAssistantMessages(sessionMessages()))
 
   // Row structure depends on the empty/non-empty boundary, not each text delta.
   // Keep the original content objects so row renderers still read live text.
   const textParts = mapArray(
     () =>
-      input
-        .sessionMessages()
-        .flatMap((message) =>
-          message.type === "assistant" ? message.content.filter((content) => content.type !== "tool") : [],
-        ),
+      sessionMessages().flatMap((message) =>
+        message.type === "assistant" ? message.content.filter((content) => content.type !== "tool") : [],
+      ),
     (content) => [content, createMemo(() => !!content.text.trim())] as const,
   )
 
@@ -186,17 +186,20 @@ export function createReactiveTimelineProjection(input: {
 
   const projection = createMemo(() =>
     Timeline.constructSessionMessageRows(
-      input.sessionMessages(),
+      sessionMessages(),
       input.reasoningMode() !== "hidden",
       input.status(),
       input.pendingInputIDs?.(),
       input.shellToolDefaultOpen?.() ?? false,
       input.editToolDefaultOpen?.() ?? false,
-      (content, showReasoning, detail) =>
-        content.type === "tool"
-          ? renderable(content, showReasoning, detail)
-          : (content.type === "text" || (detail ? detail.thinking.placement !== "hidden" : showReasoning)) &&
-            textVisible().get(content)!(),
+      (content, showReasoning, detail) => {
+        if (content.type === "tool") return renderable(content, showReasoning, detail)
+        if (!(content.type === "text" || (detail ? detail.thinking.placement !== "hidden" : showReasoning))) {
+          return false
+        }
+        const visible = textVisible().get(content)
+        return visible ? visible() : !!content.text.trim()
+      },
       input.timelineDetail?.(),
       input.queuedCompactionIDs?.(),
       input.turnDiffs?.(),

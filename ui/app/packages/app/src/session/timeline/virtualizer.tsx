@@ -784,10 +784,13 @@ export function createTimelineVirtualizer(input: Input) {
   }
 
   const virtualItemByKey = createMemo(
-    () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
+    () => new Map(virtualizer.getVirtualItems().map((item) => [String(item.key), item] as const)),
   )
 
-  const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => String(item.key)))
+  const virtualRowKeys = createMemo(() => {
+    const knownRows = rowByKey()
+    return [...virtualItemByKey().keys()].filter((key) => knownRows.has(key))
+  })
 
   createEffect(() => {
     if (!active()) return
@@ -1217,8 +1220,9 @@ export function createTimelineVirtualizer(input: Input) {
   function View(props: ViewProps) {
     function VirtualRow(rowProps: { rowKey: string }) {
       let element: HTMLDivElement
-      const initialItem = virtualItemByKey().get(rowProps.rowKey)!
-      const initialRow = rowByKey().get(rowProps.rowKey)!
+      const initialItem = virtualItemByKey().get(rowProps.rowKey)
+      const initialRow = rowByKey().get(rowProps.rowKey)
+      if (!initialItem || !initialRow) return null
       const item = createMemo(() => virtualItemByKey().get(rowProps.rowKey) ?? initialItem)
       const row = createMemo(() => rowByKey().get(rowProps.rowKey) ?? rows()[item().index] ?? initialRow)
       const [ready, setReady] = createSignal(initialItem.size <= fallbackItemSize || !props.deferred(initialRow))

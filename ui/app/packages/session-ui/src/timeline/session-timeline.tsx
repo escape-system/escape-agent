@@ -58,7 +58,8 @@ export function SessionTimeline(props: SessionTimelineProps) {
   const rowKeys = createMemo(() => projection.rows().map(TimelineRow.key))
 
   function Row(props: { rowKey: string }) {
-    const initial = projection.rowByKey().get(props.rowKey)!
+    const initial = projection.rowByKey().get(props.rowKey)
+    if (!initial) return null
     const row = createMemo(() => projection.rowByKey().get(props.rowKey) ?? initial)
 
     return <renderer.Row row={row} />
