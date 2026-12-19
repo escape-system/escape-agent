@@ -163,7 +163,10 @@ async fn peer_reply_to_round_trips_and_is_omitted_when_absent() {
     assert_eq!(answer["payload"]["metadata"]["replyTo"], asked.as_str());
     assert_eq!(answer["payload"]["kind"], "answer");
 
-    // An unknown kind is rejected before anything is written.
+    // An unknown kind is rejected before anything is written. Capture the
+    // pending inbox immediately before the call because the woken target actor
+    // may drain/promote earlier peer rows at any time.
+    let inbox_before = harness.store.list_inbox(&b).await.expect("inbox").len();
     let error = subagent_tool(&harness, "session_write")
         .execute(
             &tool_context(&harness, &harness.session),
@@ -174,8 +177,33 @@ async fn peer_reply_to_round_trips_and_is_omitted_when_absent() {
     assert!(error.message.contains("kind must be"), "{}", error.message);
     assert_eq!(
         harness.store.list_inbox(&b).await.expect("inbox").len(),
-        2,
+        inbox_before,
         "the rejected write created no row"
+    );
+    assert_no_transcript_text(&harness, &b, "nope").await;
+}
+
+async fn assert_no_transcript_text(harness: &Harness, session: &str, text: &str) {
+    let transcript = harness
+        .store
+        .list_messages(escape_store::MessageQuery {
+            session_id: session.to_owned(),
+            limit: 200,
+            order: escape_store::Order::Asc,
+            cursor: None,
+            kind: None,
+        })
+        .await
+        .expect("messages");
+    assert!(
+        transcript.items.iter().all(|row| {
+            row.get("payload")
+                .unwrap_or(row)
+                .get("text")
+                .and_then(|value| value.as_str())
+                != Some(text)
+        }),
+        "the rejected write must not materialize a transcript row with {text:?}"
     );
 }
 

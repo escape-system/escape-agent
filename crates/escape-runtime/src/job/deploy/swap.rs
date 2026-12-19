@@ -1,6 +1,7 @@
 //! Atomic same-filesystem swap, backup/rollback and filesystem sync helpers.
 
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -173,11 +174,27 @@ pub(super) fn sync_path(path: &Path) -> Result<(), String> {
         return fsync_dir(path);
     }
     if metadata.file_type().is_file() {
-        File::open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| format!("fsync `{}` failed: {error}", path.display()))?;
+        fsync_file(path)?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn fsync_file(path: &Path) -> Result<(), String> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("fsync `{}` failed: {error}", path.display()))
+}
+
+// Windows `FlushFileBuffers` (called by `sync_all`) requires a writable handle,
+// so the staged file must be opened with write access instead of read-only.
+#[cfg(not(unix))]
+fn fsync_file(path: &Path) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("fsync `{}` failed: {error}", path.display()))
 }
 
 fn fsync_parent(path: &Path) -> Result<(), String> {

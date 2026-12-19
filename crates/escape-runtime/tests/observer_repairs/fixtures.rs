@@ -210,17 +210,25 @@ pub(crate) async fn rows_of_kind(
     kind: &str,
 ) -> Vec<Value> {
     let mut rows = store.list_inbox(session).await.expect("inbox");
-    let page = store
-        .list_messages(MessageQuery {
-            session_id: session.to_owned(),
-            limit: 200,
-            order: Order::Asc,
-            cursor: None,
-            kind: Some(kind.to_owned()),
-        })
-        .await
-        .expect("messages");
-    rows.extend(page.items);
+    // Promoted `observer`/`peer` inbox rows materialize as wire kind
+    // `"synthetic"`, so their transcript lookup must include that kind too.
+    let mut kinds = vec![kind.to_owned()];
+    if matches!(kind, "observer" | "peer") {
+        kinds.push("synthetic".to_owned());
+    }
+    for transcript_kind in kinds {
+        let page = store
+            .list_messages(MessageQuery {
+                session_id: session.to_owned(),
+                limit: 200,
+                order: Order::Asc,
+                cursor: None,
+                kind: Some(transcript_kind),
+            })
+            .await
+            .expect("messages");
+        rows.extend(page.items);
+    }
     rows
 }
 
