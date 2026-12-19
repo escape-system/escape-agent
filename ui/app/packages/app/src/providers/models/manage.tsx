@@ -32,6 +32,9 @@ export const DialogManageModels: Component = () => {
 
   const providerList = (providerID: string) => local.model.list().filter((x) => x.provider.id === providerID)
 
+  const providerVisibleCount = (providerID: string) =>
+    providerList(providerID).filter((x) => local.model.visible({ modelID: x.id, providerID: x.provider.id })).length
+
   const providerVisible = (providerID: string) =>
     providerList(providerID).every((x) => local.model.visible({ modelID: x.id, providerID: x.provider.id }))
 
@@ -161,14 +164,18 @@ export const DialogManageModels: Component = () => {
                   onExpandedChange={(key, value) => setStore("collapsed", key, !value)}
                   onSetVisibility={setProviderVisibility}
                   action={(group) => (
-                    <Switch
-                      class="me-6"
-                      checked={providerVisible(group.category)}
-                      onChange={(checked) => setProviderVisibility(group.category, checked)}
-                      hideLabel
-                    >
-                      {group.items[0].provider.name}
-                    </Switch>
+                    <div class="me-6 flex items-center gap-2.5">
+                      <span class="text-11-regular tabular-nums text-v2-text-text-faint">
+                        {`${providerVisibleCount(group.category)}/${providerList(group.category).length}`}
+                      </span>
+                      <Switch
+                        checked={providerVisible(group.category)}
+                        onChange={(checked) => setProviderVisibility(group.category, checked)}
+                        hideLabel
+                      >
+                        {group.items[0].provider.name}
+                      </Switch>
+                    </div>
                   )}
                   rows={(items) => <ModelRows items={items} />}
                 />

@@ -2,11 +2,11 @@ import { Button } from "@escape/ui/button"
 import { Icon } from "@escape/ui/icon"
 import { Keybind } from "@escape/ui/keybind"
 import { Slash } from "@escape/ui/slash"
-import { SessionProgressIndicatorV2 } from "@escape/session-ui/v2/session-progress-indicator-v2"
 import { useSecondNow } from "@escape/session-ui/relative-time"
 import { For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { formatKeybind } from "@/shell/commands/command"
+import { AgentAvatar } from "./agent-avatar"
 import { formatElapsed } from "./activity-chips"
 
 export type SubagentStatus = "running" | "succeeded" | "failed" | "interrupted"
@@ -41,23 +41,15 @@ export function SubagentBar(props: {
       data-component="subagent-bar"
       class="relative flex h-8 w-full min-w-0 items-center gap-2 bg-v2-background-bg-base ps-3 pe-1.5 text-[12px] font-[440] leading-4 tracking-[-0.04px] whitespace-nowrap tabular-nums text-v2-text-text-faint before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-[linear-gradient(to_top,var(--v2-background-bg-base),transparent)]"
     >
-      <Show when={props.status}>
-        <span class="flex size-4 shrink-0 items-center justify-center text-v2-icon-icon-faint">
-          <Switch>
-            <Match when={props.status === "running"}>
-              <SessionProgressIndicatorV2 />
-            </Match>
-            <Match when={props.status === "succeeded"}>
-              <Icon name="check" size="small" />
-            </Match>
-            <Match when={props.status === "failed"}>
-              <Icon name="circle-xmark" size="small" />
-            </Match>
-            <Match when={props.status === "interrupted"}>
-              <Icon name="outline-xmark" size="small" />
-            </Match>
-          </Switch>
-        </span>
+      <Show when={props.status || props.agent || props.model}>
+        <AgentAvatar
+          size="sm"
+          agent={props.agent}
+          provider={props.model?.provider}
+          model={props.model?.name}
+          status={props.status}
+          class="shrink-0"
+        />
       </Show>
       <div class="flex min-w-0 flex-1 items-center gap-1.5">
         <For each={parts()}>

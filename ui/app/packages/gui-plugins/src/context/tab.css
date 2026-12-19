@@ -1,0 +1,114 @@
+.ctx-panel {
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-bar-track {
+  position: relative;
+  display: flex;
+  height: 4px;
+  width: 100%;
+  overflow: visible;
+  border-radius: 999px;
+  background: var(--v2-background-bg-layer-03, rgba(255, 255, 255, 0.08));
+}
+
+.ctx-bar-seg {
+  height: 100%;
+  transition: width 180ms ease;
+}
+
+.ctx-bar-seg:first-child {
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+}
+
+.ctx-bar-seg:last-of-type {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+}
+
+.ctx-bar-tick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--v2-border-border-strong, rgba(255, 255, 255, 0.4));
+  pointer-events: none;
+}
+
+.ctx-treemap {
+  position: relative;
+  width: 100%;
+  height: 156px;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.ctx-tile {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 2px;
+}
+
+.ctx-tile-inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  padding: 8px 10px;
+  transition: filter 140ms ease, transform 140ms ease;
+}
+
+.ctx-tile-inner:hover {
+  filter: brightness(1.12);
+}
+
+.ctx-tile-compact {
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+}
+
+.ctx-chart-surface {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 76px;
+  width: 100%;
+  padding: 8px 6px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.08));
+  background:
+    radial-gradient(circle, rgba(255, 255, 255, 0.05) 1px, transparent 1px) 0 0 / 8px 8px,
+    var(--v2-background-bg-layer-02, rgba(255, 255, 255, 0.02));
+}
+
+.ctx-chart-bar {
+  flex: 1 1 0%;
+  min-width: 2px;
+  border-radius: 2px 2px 1px 1px;
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+
+.ctx-chart-bar:hover {
+  filter: brightness(1.22);
+}
+
+.ctx-row-track {
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--v2-background-bg-layer-03, rgba(255, 255, 255, 0.08));
+}
+
+.ctx-row-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 180ms ease;
+}

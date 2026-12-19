@@ -67,6 +67,8 @@ export function SessionContextUsage(props: {
     const limit = ref ? catalogModel(props.session, ref)?.model?.limit.context : undefined
 
     const total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
+    const cacheDenom = tokens.input + tokens.cache.read + tokens.cache.write
+    const cacheHitPct = cacheDenom > 0 ? (tokens.cache.read / cacheDenom) * 100 : null
     // Reserve room for the next output/protocol overhead, not the compaction buffer:
     // `ceiling = window - max(15% of window, 16000)` matches `tokens::ceiling`. The
     // buffer that lowers the compaction trigger is separate: `max(8_000, window/10)`
@@ -76,6 +78,7 @@ export function SessionContextUsage(props: {
     return {
       total,
       limit,
+      cacheHitPct,
       usage: ceiling ? Math.min(100, Math.round((total / ceiling) * 100)) : null,
     }
   })
@@ -138,12 +141,15 @@ export function SessionContextUsage(props: {
   })
 
   const tooltipValue = () => (
-    <div class="flex w-[120px] flex-col gap-2">
+    <div class="flex w-[168px] flex-col gap-2">
       <Show when={showCost()}>
         <ContextTooltipRow name={ctx.t("usage.cost")} value={cost()} />
       </Show>
       <ContextTooltipRow name={ctx.t("usage.usage")} value={usageLabel()} />
       <ContextTooltipRow name={ctx.t("usage.tokens")} value={context()?.total.toLocaleString(i18n.locale()) ?? "0"} />
+      <Show when={context()?.cacheHitPct !== null && context()?.cacheHitPct !== undefined}>
+        <ContextTooltipRow name={ctx.t("usage.cacheHit")} value={`${context()!.cacheHitPct!.toFixed(1)}%`} />
+      </Show>
     </div>
   )
 

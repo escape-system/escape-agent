@@ -562,7 +562,7 @@ subagent (denies `question`; spawning is governed by `subagents.*`, not by a
 permission rule), `explore` subagent (deny-all then allows
 shell/grep/glob/webfetch/websearch/read/code_intel/box:read (env ask) +
 `external_directory`, denies `subagent`, and allows piped output-shaping filters without file args after permitted commands while blocking standalone `rg`/`grep`/`find`/`cat`/`head`/`tail`/`ls`; config alias `code_map` normalizes to `code_intel`), `ui` subagent (denies
-`edit`/`write`/`patch` outside `ui/**`/`web/**`), `docs` subagent (denies
+`edit`/`write`/`patch` outside `ui/**`/`web/**`/`frontend/**`), `docs` subagent (denies
 `edit`/`write`/`patch` outside `docs/**`, `README.md`, `AGENTS.md`); hidden
 `compaction`, `title`, `summary` deny all. Legacy ids are aliases normalized at
 config load and wherever a stored id is read: `build` → `engineer`, `plan` →

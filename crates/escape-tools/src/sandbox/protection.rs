@@ -85,6 +85,19 @@ fn unescape_backslashes(text: &str) -> String {
     out
 }
 
+/// Strips one matching pair of outer single or double quotes when present.
+fn strip_surrounding_quotes(trimmed: &str) -> &str {
+    if trimmed.len() >= 2 {
+        let bytes = trimmed.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'\'' && last == b'\'') || (first == b'"' && last == b'"') {
+            return &trimmed[1..trimmed.len() - 1];
+        }
+    }
+    trimmed
+}
+
 /// Unquotes a single shell-like operand (surrounding quotes and `\X` escapes).
 fn unquote_shell_operand(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -93,10 +106,10 @@ fn unquote_shell_operand(raw: &str) -> String {
         let first = bytes[0];
         let last = bytes[bytes.len() - 1];
         if first == b'\'' && last == b'\'' {
-            return trimmed[1..trimmed.len() - 1].to_owned();
+            return strip_surrounding_quotes(trimmed).to_owned();
         }
         if first == b'"' && last == b'"' {
-            return unescape_backslashes(&trimmed[1..trimmed.len() - 1]);
+            return unescape_backslashes(strip_surrounding_quotes(trimmed));
         }
     }
     unescape_backslashes(trimmed)
@@ -107,14 +120,7 @@ fn unquote_shell_operand(raw: &str) -> String {
 fn operand_variants(raw: &str) -> Vec<String> {
     let unquoted = unquote_shell_operand(raw);
     let mut variants = vec![unquoted];
-    let trimmed = raw.trim();
-    let stripped_quotes = if (trimmed.starts_with('"') && trimmed.ends_with('"'))
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
-    {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
+    let stripped_quotes = strip_surrounding_quotes(raw.trim());
     if stripped_quotes.contains('\\') {
         let separated = stripped_quotes.replace('\\', "/");
         if !variants.contains(&separated) {
@@ -400,15 +406,7 @@ pub(crate) fn protected_path_operand(operand: &str) -> Option<&'static str> {
 /// `find -name`, ...). Workspace globs that cannot denote a protected artifact
 /// return `None`.
 pub(crate) fn protected_glob_operand(pattern: &str) -> Option<&'static str> {
-    let trimmed = pattern.trim();
-    let cleaned = if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
+    let cleaned = strip_surrounding_quotes(pattern.trim());
     if cleaned.is_empty() {
         return None;
     }
@@ -635,6 +633,16 @@ mod tests {
                 matched_protected_marker(operand).is_none(),
                 "must allow workspace Windows operand: {operand}"
             );
+        }
+    }
+
+    #[test]
+    fn single_quote_operands_never_panic() {
+        for operand in ["\"", "'", " \" ", " ' ", "\"\"", "''"] {
+            let variants = operand_variants(operand);
+            assert!(!variants.is_empty(), "variants for {operand:?}");
+            assert!(matched_protected_marker(operand).is_none());
+            assert!(protected_glob_operand(operand).is_none());
         }
     }
 

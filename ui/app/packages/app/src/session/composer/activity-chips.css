@@ -47,11 +47,11 @@
   grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-content: start;
   column-gap: 8px;
+  row-gap: 2px;
   padding: 4px;
   scroll-padding-block: 4px;
-  /* The capsule's hairline, so both insets round to the same device pixels. */
-  border: 0.5px solid transparent;
-  border-radius: 10px;
+  border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.08));
+  border-radius: 12px;
   background: var(--v2-background-bg-layer-01);
   text-align: start;
 
@@ -74,8 +74,44 @@
   }
 
   [data-component="menu-v2-item"] {
-    padding-inline: 6px;
-    border-radius: 4px;
+    min-height: 32px;
+    padding-inline: 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  [data-component="menu-v2-item"]:is(:hover, [data-highlighted]) {
+    background: var(--v2-overlay-simple-overlay-hover, rgba(255, 255, 255, 0.06));
+    border-color: var(--v2-border-border-weak, rgba(255, 255, 255, 0.08));
+  }
+
+  /* Inside the activity popover list, render the provider/role glyph cleanly aligned with the console icon. */
+  [data-component="menu-v2-item"][data-kind="subagent"] {
+    min-height: 32px;
+
+    [data-component="agent-avatar"] {
+      width: 18px;
+      height: 18px;
+    }
+
+    [data-slot="agent-avatar-surface"] {
+      border-color: transparent;
+      background: transparent;
+    }
+
+    [data-slot="agent-avatar-badge"] {
+      display: none;
+    }
+  }
+
+  [data-slot="menu-v2-item-content"] > [data-slot="session-activity-subagent-label"],
+  [data-slot="menu-v2-item-content"] > [data-slot="session-activity-shell-row-cmd"] {
+    grid-column: 2 / 4;
+    overflow: hidden;
+    text-overflow: clip;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   }
 
   /* A shell's command spans the agent and description columns. */
@@ -90,8 +126,8 @@
   }
 
   /*
-   * The run time and the stop button stack in one end-aligned cell of the last column, which is as wide as the
-   * longest run time, so swapping them on hover moves nothing.
+   * The run time and the stop pill stack in one end-aligned cell of the last column, which is as wide as the
+   * longest run time or pill button, so swapping them on hover moves nothing.
    */
   [data-slot="session-activity-end"] {
     grid-column: 4;
@@ -107,9 +143,34 @@
 
   [data-slot="session-activity-stop"] {
     visibility: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    padding-inline: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.1));
+    background: var(--v2-background-bg-layer-03, rgba(255, 255, 255, 0.08));
+    color: var(--v2-text-text-strong);
+    font-size: 11.5px;
+    font-weight: 560;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+
+    &:hover {
+      background: var(--v2-background-bg-layer-04, rgba(255, 255, 255, 0.14));
+      border-color: var(--v2-border-border-base, rgba(255, 255, 255, 0.18));
+    }
   }
 
   [data-component="menu-v2-item"][data-stoppable]:is(:hover, [data-highlighted]) {
+    [data-slot="session-activity-subagent-label"],
+    [data-slot="session-activity-shell-row-cmd"] {
+      color: var(--v2-text-text-muted);
+    }
+
     [data-slot="session-activity-stop"] {
       visibility: visible;
     }
@@ -142,21 +203,25 @@
     }
   }
 
-  /* One shell: a wider panel with its header row over the tail of its output. Switching views changes size at once. */
+  /* One shell: a wider card matching OpenCode's shell overlay: boxed back + title/elapsed/stop, dedicated command row, bordered output well. */
   &[data-view="shell"] {
     display: flex;
     flex-direction: column;
+    gap: 8px;
     width: min(560px, calc(100vw - 56px));
     max-width: none;
     max-height: min(320px, var(--kb-popper-content-available-height, 320px));
     overflow: hidden;
+    padding: 8px;
+    border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.08));
+    border-radius: 12px;
   }
 
   [data-slot="session-activity-shell-header"] {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     min-height: 28px;
     padding-inline-end: 2px;
 
@@ -170,10 +235,14 @@
       padding-inline: 6px;
     }
 
-    /* Matches the list's glyph column, so the arrow sits where the row icons were. */
+    /* Subtle boxed back button chip. */
     [data-slot="session-activity-back"] {
       width: 28px;
+      height: 28px;
       justify-content: center;
+      border-radius: 6px;
+      border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.06));
+      background: var(--v2-background-bg-layer-02, rgba(255, 255, 255, 0.04));
       --menu-v2-fg: var(--v2-icon-icon-muted);
 
       [data-slot="menu-v2-item-content"] {
@@ -185,19 +254,38 @@
       }
     }
 
+    [data-slot="session-activity-shell-title"] {
+      font-size: 13px;
+      font-weight: 560;
+      line-height: var(--line-height-compact);
+      color: var(--v2-text-text-strong);
+      text-align: start;
+    }
+
+    [data-slot="session-activity-shell-stop"] {
+      font-weight: 580;
+      --menu-v2-fg: var(--v2-text-text-strong);
+    }
+
     [data-slot="session-activity-shell-stop"][aria-disabled="true"] {
       --menu-v2-fg: var(--v2-text-text-muted);
     }
   }
 
   [data-slot="session-activity-shell-command"] {
+    flex: none;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-inline: 6px;
     font-family: var(--v2-font-family-code);
     font-size: 13px;
-    font-weight: 440;
+    font-weight: 480;
     line-height: var(--line-height-compact);
     letter-spacing: -0.04px;
-    color: var(--v2-text-text-base);
+    color: var(--v2-text-text-strong);
     text-align: left;
+    white-space: nowrap;
   }
 
   [data-slot="session-activity-shell-status"] {
@@ -218,9 +306,10 @@
     flex: 1 1 auto;
     overflow-x: hidden;
     overflow-y: auto;
-    margin-top: 4px;
-    padding: 8px 10px;
-    border-radius: 6px;
+    margin-top: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.07));
+    border-radius: 8px;
     background: var(--v2-background-bg-base);
 
     pre {

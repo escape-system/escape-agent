@@ -170,10 +170,11 @@ fn builtin_agents_have_contract_modes_permissions_and_prompts() {
         );
     }
 
-    // ui: ui/** and web/** only.
+    // ui: ui/**, web/**, and frontend/** only.
     for (resource, expected) in [
         ("ui/app/packages/app/src/app.tsx", Effect::Allow),
         ("web/dist/index.html", Effect::Allow),
+        ("frontend/src/api/normalizers.js", Effect::Allow),
         ("crates/escape-server/src/lib.rs", Effect::Deny),
     ] {
         assert_eq!(

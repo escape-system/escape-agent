@@ -47,16 +47,30 @@ export function SessionJobPill(props: { sessionID: string }) {
         <span
           data-component="session-job-pill"
           data-state={current().state}
-          class="pointer-events-auto flex h-6 items-center gap-1.5 rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-muted"
+          class="pointer-events-auto flex h-6 max-w-[min(360px,55vw)] items-center gap-1.5 rounded-full border border-v2-border-border-weak bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-muted transition-colors hover:border-v2-border-border-base hover:bg-v2-background-bg-layer-02"
           title={current().command || current().lane}
         >
-          <Icon name="outline-worktree" size="small" class="shrink-0 text-v2-icon-icon-faint" />
-          <span class="shrink-0 font-mono">{laneName()}</span>
+          <Icon name="outline-console" size="small" class="shrink-0 text-v2-icon-icon-faint" />
+          <span class="shrink-0 font-mono text-v2-text-text-strong">{laneName()}</span>
           <span class="shrink-0">{language.t(`session.agentPanels.lane.state.${current().state}`)}</span>
           <Show when={queueDepth()}>
             {(count) => (
-              <span class="shrink-0 tabular-nums">
+              <span class="shrink-0 tabular-nums text-v2-text-text-faint">
                 · {language.t("session.agentPanels.lane.queue", { count: String(count()) })}
+              </span>
+            )}
+          </Show>
+          <Show when={current().command}>
+            {(cmd) => (
+              <span
+                dir="ltr"
+                class="hidden min-w-0 flex-1 overflow-hidden whitespace-nowrap font-mono text-[10.5px] text-v2-text-text-faint sm:inline-block"
+                style={{
+                  "-webkit-mask-image": "linear-gradient(to right, #000 calc(100% - 20px), transparent)",
+                  "mask-image": "linear-gradient(to right, #000 calc(100% - 20px), transparent)",
+                }}
+              >
+                {cmd()}
               </span>
             )}
           </Show>

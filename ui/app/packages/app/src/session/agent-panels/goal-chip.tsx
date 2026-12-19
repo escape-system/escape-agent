@@ -38,13 +38,20 @@ export function SessionGoalChip(props: { sessionID: string }) {
           type="button"
           data-component="session-goal-chip"
           data-status={current().status}
-          class="pointer-events-auto flex h-6 max-w-[min(320px,50vw)] items-center gap-1.5 rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-muted hover:bg-v2-background-bg-layer-02"
+          class="pointer-events-auto flex h-6 max-w-[min(320px,50vw)] items-center gap-1.5 rounded-full border border-v2-border-border-weak bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-muted transition-colors hover:border-v2-border-border-base hover:bg-v2-background-bg-layer-02"
           title={current().objective}
           aria-label={language.t("session.goal.open", { objective: current().objective })}
           onClick={() => surface.replace({ type: "root", tab: "goals", server: server.key })}
         >
           <Icon name="status-active" size="small" class="shrink-0 text-v2-icon-icon-faint" />
-          <span class="min-w-0 truncate" dir="auto">
+          <span
+            class="min-w-0 overflow-hidden whitespace-nowrap"
+            style={{
+              "-webkit-mask-image": "linear-gradient(to right, #000 calc(100% - 20px), transparent)",
+              "mask-image": "linear-gradient(to right, #000 calc(100% - 20px), transparent)",
+            }}
+            dir="auto"
+          >
             {current().objective}
           </span>
           <Show when={current().criteria.length > 0}>

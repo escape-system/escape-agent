@@ -13,6 +13,7 @@ use crate::Runtime;
 
 const MAX_TURN_AUTO_RETRIES: u32 = 4;
 const AUTO_RETRY_BACKOFF_MS: [u64; 4] = [10_000, 25_000, 60_000, 120_000];
+const MAX_AUTO_RETRY_AFTER_MS: i64 = 10 * 60_000;
 const AUTO_RETRY_LABEL: &str = "runtime:auto_retry";
 const AUTO_RETRY_JOB_LANE: &str = "prompt";
 
@@ -800,15 +801,6 @@ async fn live_retry_jobs(jobs: &escape_jobs::JobService, session_id: &str) -> Ve
 }
 
 fn is_recoverable_transient_error(error: &StructuredError) -> bool {
-    if matches!(error.status, Some(408 | 425 | 429 | 500 | 502 | 503 | 504)) {
-        return true;
-    }
-    if error
-        .status
-        .is_some_and(|s| matches!(s, 400..=404 | 413 | 422))
-    {
-        return false;
-    }
     let kind = error.kind.to_ascii_lowercase();
     if matches!(
         kind.as_str(),
@@ -828,9 +820,26 @@ fn is_recoverable_transient_error(error: &StructuredError) -> bool {
     let msg = error.message.to_ascii_lowercase();
     if msg.contains("quota")
         || msg.contains("insufficient_quota")
+        || msg.contains("gousagelimiterror")
+        || msg.contains("usage limit reached")
         || msg.contains("invalid api key")
         || msg.contains("unauthorized")
         || msg.contains("context length")
+    {
+        return false;
+    }
+    if error
+        .retry_after_ms
+        .is_some_and(|ms| ms > MAX_AUTO_RETRY_AFTER_MS)
+    {
+        return false;
+    }
+    if matches!(error.status, Some(408 | 425 | 429 | 500 | 502 | 503 | 504)) {
+        return true;
+    }
+    if error
+        .status
+        .is_some_and(|s| matches!(s, 400..=404 | 413 | 422))
     {
         return false;
     }
@@ -851,4 +860,58 @@ fn is_recoverable_transient_error(error: &StructuredError) -> bool {
         || msg.contains("connection reset")
         || msg.contains("timed out")
         || msg.contains("empty response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_recoverable_transient_error;
+    use escape_types::StructuredError;
+
+    #[test]
+    fn monthly_usage_limit_429_is_not_auto_retried() {
+        let err = StructuredError {
+            kind: "ProviderError".to_owned(),
+            message: r#"provider returned HTTP 429: {"error":{"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (monthly, resets in 2d 23h)."}}"#.to_owned(),
+            status: Some(429),
+            retry_after_ms: Some(257_525_000),
+            response: None,
+        };
+        assert!(!is_recoverable_transient_error(&err));
+    }
+
+    #[test]
+    fn long_retry_after_429_is_not_clamped_into_futile_retry() {
+        let err = StructuredError {
+            kind: "ProviderError".to_owned(),
+            message: "rate limited".to_owned(),
+            status: Some(429),
+            retry_after_ms: Some(3_600_000),
+            response: None,
+        };
+        assert!(!is_recoverable_transient_error(&err));
+    }
+
+    #[test]
+    fn short_rate_limit_429_remains_recoverable() {
+        let err = StructuredError {
+            kind: "ProviderError".to_owned(),
+            message: "rate limited".to_owned(),
+            status: Some(429),
+            retry_after_ms: Some(120_000),
+            response: None,
+        };
+        assert!(is_recoverable_transient_error(&err));
+    }
+
+    #[test]
+    fn quota_429_is_not_auto_retried() {
+        let err = StructuredError {
+            kind: "ProviderError".to_owned(),
+            message: "HTTP 429 insufficient_quota".to_owned(),
+            status: Some(429),
+            retry_after_ms: None,
+            response: None,
+        };
+        assert!(!is_recoverable_transient_error(&err));
+    }
 }

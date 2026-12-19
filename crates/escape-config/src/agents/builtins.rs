@@ -74,7 +74,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
 
     let mut ui = AgentState::new("ui", "UI", "subagent");
     ui.description = Some(
-        "Frontend UI agent. Owns ui/** and web/**, keeping pickers and live views synchronized with server state."
+        "Frontend UI agent. Owns ui/**, web/**, and frontend/**, keeping pickers and live views synchronized with server state."
             .to_owned(),
     );
     ui.system = Some(PROMPT_UI.to_owned());
@@ -82,7 +82,7 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     ui.permissions.push(deny("edit", "*"));
     ui.permissions.push(deny("write", "*"));
     ui.permissions.push(deny("patch", "*"));
-    for resource in ["ui/**", "web/**"] {
+    for resource in ["ui/**", "web/**", "frontend/**"] {
         ui.permissions.push(allow("edit", resource));
         ui.permissions.push(allow("write", resource));
         ui.permissions.push(allow("patch", resource));

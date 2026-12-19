@@ -125,6 +125,13 @@ impl Tool for ShellJobTool {
             }),
         };
         let Some(request) = request else {
+            if command.contains("cargo ") || command.contains("scripts/build.sh") {
+                tracing::debug!(
+                    session_id = %ctx.session_id,
+                    command_preview = %command.chars().take(120).collect::<String>(),
+                    "shell command mentions cargo/build.sh but did not match a conveyor lane"
+                );
+            }
             return self.shell.execute(ctx, input).await;
         };
         let Some(jobs) = self.runtime.jobs() else {
@@ -297,7 +304,7 @@ impl ShellJobTool {
                     return Ok(detached_result(job_id, lane, &wait_id));
                 }
                 jobs.suppress_notification(&job.id).await;
-                format_terminal_job(&job)
+                format_terminal_job(&job, subscribed)
             }
             Err(JobError::Timeout { .. }) => {
                 if wait
@@ -384,15 +391,30 @@ fn spawn_job_wait_settler(jobs: escape_jobs::JobService, job_id: String, wait: W
     });
 }
 
-fn format_terminal_job(job: &Job) -> Result<ToolResult, ToolError> {
+fn format_terminal_job(job: &Job, subscribed: bool) -> Result<ToolResult, ToolError> {
     let status = status_name(&job.state);
     let mut metadata = json!({
         "lane": job.lane,
         "job": job.id,
         "ticket": job.id,
         "status": status,
+        "subscribed": subscribed,
         "truncated": false,
     });
+    if let Some(object) = metadata.as_object_mut()
+        && let Some(started_ms) = job.started_ms
+    {
+        object.insert(
+            "queueWaitMs".to_owned(),
+            json!(started_ms.saturating_sub(job.queued_ms).max(0)),
+        );
+        if let Some(finished_ms) = job.finished_ms {
+            object.insert(
+                "runDurationMs".to_owned(),
+                json!(finished_ms.saturating_sub(started_ms).max(0)),
+            );
+        }
+    }
     if let Some(exit) = status_exit(&job.state)
         && let Some(object) = metadata.as_object_mut()
     {
@@ -440,7 +462,11 @@ fn format_terminal_job(job: &Job) -> Result<ToolResult, ToolError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TimeoutAction, timeout_action};
+    use std::path::PathBuf;
+
+    use escape_jobs::{Job, JobKind, JobState};
+
+    use super::{TimeoutAction, format_terminal_job, timeout_action};
 
     #[test]
     fn a_live_shared_run_keeps_running() {
@@ -450,5 +476,42 @@ mod tests {
     #[test]
     fn the_last_interested_party_stops_the_run() {
         assert_eq!(timeout_action(false), TimeoutAction::Stopped);
+    }
+
+    #[test]
+    fn terminal_job_metadata_includes_queue_wait_run_duration_and_subscribed() {
+        let job = Job {
+            id: "job_42".to_owned(),
+            kind: JobKind::Command,
+            lane: "cargo:/repo".to_owned(),
+            command: "cargo check".to_owned(),
+            cwd: PathBuf::from("/repo"),
+            priority: 0,
+            owner_session: None,
+            notify_session_id: None,
+            notify_on_finish: false,
+            prompt: None,
+            reason: None,
+            label: None,
+            state: JobState::Succeeded { exit: 0 },
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            merged_into: None,
+            merged_from: Vec::new(),
+            schedule: None,
+            run_count: 1,
+            queued_ms: 1_000,
+            started_ms: Some(15_500),
+            finished_ms: Some(20_000),
+            output_path: None,
+            tree_rev: None,
+            subscribers: Vec::new(),
+            metadata: None,
+        };
+        let result = format_terminal_job(&job, true).expect("terminal result");
+        let meta = result.metadata.expect("metadata");
+        assert_eq!(meta["queueWaitMs"], 14_500);
+        assert_eq!(meta["runDurationMs"], 4_500);
+        assert_eq!(meta["subscribed"], true);
     }
 }

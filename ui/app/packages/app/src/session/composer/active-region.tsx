@@ -63,12 +63,17 @@ export function ActiveSessionComposerRegion(props: {
   })
 
   const subagents = createMemo<SessionActivityItem[]>(() =>
-    props.model.region.state.background.subagents().map((task) => ({
-      ...task,
-      agent: task.agent ?? (task.sessionID ? data.session.get(task.sessionID)?.agent : undefined),
-      key: task.id,
-      target: task.partID ?? task.id,
-    })),
+    props.model.region.state.background.subagents().map((task) => {
+      const child = task.sessionID ? data.session.get(task.sessionID) : undefined
+      return {
+        ...task,
+        agent: task.agent ?? child?.agent,
+        provider: child?.model?.providerID,
+        model: child?.model?.id,
+        key: task.id,
+        target: task.partID ?? task.id,
+      }
+    }),
   )
 
   const shells = createMemo<SessionActivityItem[]>(() =>

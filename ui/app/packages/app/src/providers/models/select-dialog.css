@@ -268,6 +268,118 @@
     gap: 6px;
   }
 
+  [data-slot="model-dialog-header-wrap"] {
+    display: flex;
+    min-width: 0;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  [data-slot="model-dialog-header-hide"] {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--v2-icon-icon-muted);
+    opacity: 0;
+    cursor: pointer;
+    transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+
+    &:focus-visible {
+      opacity: 1;
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 1px;
+    }
+
+    &:hover {
+      background-color: var(--v2-background-bg-layer-02);
+      color: var(--v2-text-text-strong);
+    }
+  }
+
+  [data-slot="search-list-header"]:is(:hover, :focus-within) [data-slot="model-dialog-header-hide"] {
+    opacity: 1;
+  }
+
+  [data-slot="model-dialog-row-actions"] {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+
+  [data-slot="model-dialog-row-actions"][data-visible],
+  [data-slot="search-list-row"]:is(:hover, [data-active]) [data-slot="model-dialog-row-actions"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-slot="model-dialog-action-btn"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--v2-icon-icon-muted);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+
+    &:hover {
+      background: var(--v2-background-bg-layer-03, rgba(255, 255, 255, 0.1));
+      color: var(--v2-text-text-strong);
+    }
+
+    &[data-fav] {
+      color: #d2a94d;
+    }
+  }
+
+  [data-slot="model-dialog-footer"] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 30px;
+    padding: 4px 12px;
+    border-top: 0.5px solid var(--v2-border-border-muted);
+    background: var(--v2-background-bg-base);
+  }
+
+  [data-slot="model-dialog-hidden-manage"] {
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border: 1px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.1));
+    border-radius: 5px;
+    background: var(--v2-background-bg-layer-02, rgba(255, 255, 255, 0.05));
+    color: var(--v2-text-text-base);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+
+    &:hover {
+      background: var(--v2-background-bg-layer-03, rgba(255, 255, 255, 0.1));
+      border-color: var(--v2-border-border-base);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 1px;
+    }
+  }
+
   [data-slot="model-dialog-variant"] {
     display: flex;
     min-width: 0;

@@ -73,6 +73,25 @@ const favoriteKeybind = parseKeybind("mod+f")
 
 const modelKey = (model: ModelItem) => `${model.provider.id}:${model.id}`
 
+function StarIcon(props: { filled?: boolean; class?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill={props.filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class={props.class}
+      aria-hidden="true"
+    >
+      <path d="M8 2.2l1.72 3.49 3.85.56-2.79 2.71.66 3.84L8 10.99 4.56 12.8l.66-3.84L2.43 6.25l3.85-.56L8 2.2z" />
+    </svg>
+  )
+}
+
 const sortModelGroups = (a: { category: string; items: ModelItem[] }, b: { category: string; items: ModelItem[] }) => {
   const aIndex = popularProviders.indexOf(a.category)
   const bIndex = popularProviders.indexOf(b.category)
@@ -564,6 +583,19 @@ function createModelSelectorController(input: {
         .recent()
         .flatMap((item) => (item && (!input.provider() || item.provider.id === input.provider()) ? [item] : [])),
     toggleFavorite: (item: ModelItem) => model.favorite.toggle({ providerID: item.provider.id, modelID: item.id }),
+    hideModel: (item: ModelItem) => model.setVisibility({ modelID: item.id, providerID: item.provider.id }, false),
+    hideProvider: (providerID: string) => {
+      for (const entry of model.list()) {
+        if (entry.provider.id === providerID) {
+          model.setVisibility({ modelID: entry.id, providerID: entry.provider.id }, false)
+        }
+      }
+    },
+    hiddenCount: () =>
+      model
+        .list()
+        .filter((item) => allowed(item))
+        .filter((item) => !model.visible({ modelID: item.id, providerID: item.provider.id })).length,
   }
 }
 
@@ -688,9 +720,18 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     keyboard: true,
     navigated: false,
     warm: false,
+    modHeld: false,
     position: { left: 0, top: 0 },
     collapsed: {} as Record<string, boolean>,
   })
+
+  createEventListener(document, "keydown", (event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey) setStore("modHeld", true)
+  })
+  createEventListener(document, "keyup", (event: KeyboardEvent) => {
+    if (!event.metaKey && !event.ctrlKey) setStore("modHeld", false)
+  })
+  createEventListener(window, "blur", () => setStore("modHeld", false))
 
   const [staged, setStaged] = createStore<Record<string, string | null>>({})
 
@@ -905,7 +946,8 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     target instanceof Element && !!scroller?.contains(target.closest('[data-slot="text-input-v2-trailing"]'))
 
   const headerTrigger = (target: EventTarget | null) =>
-    target instanceof Element && !!target.closest('[data-slot="model-dialog-header-trigger"]')
+    target instanceof Element &&
+    !!target.closest('[data-slot="model-dialog-header-trigger"], [data-slot="model-dialog-header-hide"], [data-slot="model-dialog-hidden-manage"]')
 
   const inDialog = (target: EventTarget | null) =>
     target instanceof Node &&
@@ -1003,6 +1045,12 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           <span class="min-w-0 truncate">
             <SearchHighlight text={item().name} />
           </span>
+          {/* Show non-default effort calmly beside the model name even at rest. */}
+          <Show when={variant(item()) && !active()}>
+            {(v) => (
+              <span class="shrink-0 text-[11.5px] capitalize text-v2-text-text-faint">{v()}</span>
+            )}
+          </Show>
           {/* Favorites and Recent mix providers, so their rows name one, with its workspace when its header has one. */}
           <Show when={row.model.group.title}>
             <span class="min-w-0 shrink-[999] truncate text-v2-text-text-faint">{labels.name(item().provider)}</span>
@@ -1018,6 +1066,49 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           </Show>
         </span>
         <Show when={usage(item())}>{(value) => <ModelUsageTag usage={value()} />}</Show>
+        <span data-slot="model-dialog-row-actions" data-visible={active() ? "" : undefined}>
+          <Show when={active() && store.modHeld}>
+            <Keybind keys={formatKeybindParts("mod+f", language.t)} variant="neutral" class="shrink-0" />
+          </Show>
+          <Tooltip
+            placement="top"
+            gutter={4}
+            value={favorite(item()) ? language.t("dialog.model.unfavorite") : language.t("dialog.model.favorite")}
+          >
+            <span
+              role="button"
+              tabIndex={-1}
+              data-slot="model-dialog-action-btn"
+              data-fav={favorite(item()) ? "" : undefined}
+              aria-label={favorite(item()) ? language.t("dialog.model.unfavorite") : language.t("dialog.model.favorite")}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                controller.toggleFavorite(item())
+                list?.setActive(row.model.id)
+                close()
+              }}
+            >
+              <StarIcon filled={favorite(item())} />
+            </span>
+          </Tooltip>
+          <Tooltip placement="top" gutter={4} value={language.t("dialog.model.hideModel")}>
+            <span
+              role="button"
+              tabIndex={-1}
+              data-slot="model-dialog-action-btn"
+              aria-label={language.t("dialog.model.hideModel")}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                controller.hideModel(item())
+                close()
+              }}
+            >
+              <Icon name="outline-eye-slash" size="small" />
+            </span>
+          </Tooltip>
+        </span>
         <Show when={active()}>
           <span data-slot="model-dialog-variant">
             <span class="truncate capitalize">{variant(item()) ?? language.t("common.default")}</span>
@@ -1087,32 +1178,50 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             section={(row) => row.group.category}
             collapsed={(section) => !expanded(section)}
             header={(row) => (
-              <button
-                type="button"
-                data-slot="model-dialog-header-trigger"
-                aria-expanded={expanded(row.group.category)}
-                disabled={store.search.trim().length > 0}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  // `expanded` is the negation of `collapsed` (minus the search override), so the new collapsed
-                  // value is the *current* expanded value; negating it again would write the state back unchanged.
-                  setStore("collapsed", row.group.category, expanded(row.group.category))
-                }}
-              >
-                <span data-slot="model-dialog-header-chevron" aria-hidden="true">
-                  <Icon
-                    name="chevron-down"
-                    size="small"
-                    class={expanded(row.group.category) ? undefined : "collapsed"}
-                  />
-                </span>
-                <span data-slot="model-dialog-header-label" class="flex min-w-0 items-center gap-1.5">
-                  <span class="min-w-0 truncate">{row.group.title ?? labels.name(row.item.provider)}</span>
-                  <Show when={!row.group.title && labels.workspace(row.item.provider)}>
-                    {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
-                  </Show>
-                </span>
-              </button>
+              <div data-slot="model-dialog-header-wrap">
+                <button
+                  type="button"
+                  data-slot="model-dialog-header-trigger"
+                  aria-expanded={expanded(row.group.category)}
+                  disabled={store.search.trim().length > 0}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    // `expanded` is the negation of `collapsed` (minus the search override), so the new collapsed
+                    // value is the *current* expanded value; negating it again would write the state back unchanged.
+                    setStore("collapsed", row.group.category, expanded(row.group.category))
+                  }}
+                >
+                  <span data-slot="model-dialog-header-chevron" aria-hidden="true">
+                    <Icon
+                      name="chevron-down"
+                      size="small"
+                      class={expanded(row.group.category) ? undefined : "collapsed"}
+                    />
+                  </span>
+                  <span data-slot="model-dialog-header-label" class="flex min-w-0 items-center gap-1.5">
+                    <span class="min-w-0 truncate">{row.group.title ?? labels.name(row.item.provider)}</span>
+                    <Show when={!row.group.title && labels.workspace(row.item.provider)}>
+                      {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
+                    </Show>
+                  </span>
+                </button>
+                <Show when={!row.group.title}>
+                  <Tooltip placement="top" gutter={4} value={language.t("dialog.model.hideProvider")}>
+                    <button
+                      type="button"
+                      data-slot="model-dialog-header-hide"
+                      aria-label={`${language.t("dialog.model.hideProvider")}: ${labels.name(row.item.provider)}`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        controller.hideProvider(row.group.category)
+                        close()
+                      }}
+                    >
+                      <Icon name="outline-eye-slash" size="small" />
+                    </button>
+                  </Tooltip>
+                </Show>
+              </div>
             )}
             empty={language.t("dialog.model.empty")}
             onSelect={(row) => choose(row.item)}
@@ -1121,6 +1230,41 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             {(row, attrs) => <Row model={row()} attrs={attrs} />}
           </SearchList>
         </div>
+        <Show when={controller.hiddenCount() > 0 || store.modHeld}>
+          <div data-slot="model-dialog-footer">
+            <Show when={controller.hiddenCount() > 0}>
+              <div class="flex min-w-0 items-center gap-1.5 text-[11.5px] text-v2-text-text-faint">
+                <Icon name="outline-eye-slash" size="small" class="shrink-0" />
+                <span class="truncate tabular-nums">
+                  {language.plural("dialog.model.hiddenCount", controller.hiddenCount())}
+                </span>
+                <button
+                  type="button"
+                  data-slot="model-dialog-hidden-manage"
+                  onClick={manage}
+                >
+                  {language.t("dialog.model.manageHidden")}
+                </button>
+              </div>
+            </Show>
+            <Show when={store.modHeld}>
+              <div class="ms-auto flex items-center gap-2.5 text-[11px] text-v2-text-text-faint">
+                <span class="inline-flex items-center gap-1">
+                  <Keybind keys={["↑", "↓"]} variant="neutral" />
+                  <span>{language.t("dialog.model.hint.navigate")}</span>
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <Keybind keys={["←", "→"]} variant="neutral" />
+                  <span>{language.t("dialog.model.hint.variant")}</span>
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <Keybind keys={formatKeybindParts("mod+f", language.t)} variant="neutral" />
+                  <span>{language.t("dialog.model.favorite")}</span>
+                </span>
+              </div>
+            </Show>
+          </div>
+        </Show>
         <Show when={chatgptPlan()}>
           <ChatgptPlanFooter />
         </Show>
@@ -1172,6 +1316,21 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                 {favorite(item()) ? language.t("dialog.model.unfavorite") : language.t("dialog.model.favorite")}
               </span>
               <Keybind keys={formatKeybindParts("mod+f", language.t)} variant="neutral" class="shrink-0" />
+            </div>
+            <div
+              data-component="menu-v2-item"
+              role="menuitem"
+              onMouseEnter={(event) => event.currentTarget.setAttribute("data-highlighted", "")}
+              onMouseLeave={(event) => event.currentTarget.removeAttribute("data-highlighted")}
+              onClick={() => {
+                controller.hideModel(item())
+                close()
+              }}
+            >
+              <span data-slot="menu-v2-item-content" class="flex items-center gap-1.5">
+                <Icon name="outline-eye-slash" size="small" class="shrink-0 text-v2-icon-icon-muted" />
+                <span>{language.t("dialog.model.hideModel")}</span>
+              </span>
             </div>
             <div data-slot="menu-v2-separator" role="separator" />
             {/* The full name, "Workspace / Provider", where a workspace badge tells the connections apart. */}

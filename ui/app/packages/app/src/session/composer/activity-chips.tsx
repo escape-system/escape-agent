@@ -1,5 +1,4 @@
 import { Icon } from "@escape/ui/icon"
-import { IconButton } from "@escape/ui/icon-button"
 import { Menu } from "@escape/ui/menu"
 import { SessionProgressIndicatorV2 } from "@escape/session-ui/v2/session-progress-indicator-v2"
 import type { ShellOutputInput, ShellOutputOutput } from "@escape/client/promise"
@@ -9,6 +8,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { useComposerLaneAlignment } from "./composer-lane"
+import { AgentAvatar } from "./agent-avatar"
 import { createShellPanel, createShellTail, type ShellEnd } from "./shell-panel"
 import "./activity-chips.css"
 
@@ -17,6 +17,8 @@ export type SessionActivityItem = {
   type: "subagent" | "shell"
   label?: string
   agent?: string
+  provider?: string
+  model?: string
   sessionID?: string
   target: string
   // When the work started running, from the server's record of it.
@@ -188,13 +190,10 @@ export function SessionActivityChips(props: {
   const stop = (item: SessionActivityItem) => (
     <Show when={stoppable(item)}>
       {/* The row selects on press, so the stop button keeps its pointer events to itself. */}
-      <IconButton
+      <button
         type="button"
-        size="small"
-        variant="ghost-muted"
         tabIndex={-1}
         data-slot="session-activity-stop"
-        icon={<Icon name="outline-xmark" size="small" />}
         aria-label={language.t(item.type === "shell" ? "session.running.stop.shell" : "session.running.stop.subagent")}
         onPointerDown={(event) => {
           event.preventDefault()
@@ -205,7 +204,9 @@ export function SessionActivityChips(props: {
           event.stopPropagation()
           void props.onStop(item)
         }}
-      />
+      >
+        {language.t("session.activity.shell.stop")}
+      </button>
     </Show>
   )
 
@@ -262,17 +263,19 @@ export function SessionActivityChips(props: {
                   <>
                     <For each={props.subagents}>
                       {(item) => (
-                        <Menu.Item {...row(item)}>
-                          <SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />
-                          <span class="shrink-0 font-[530]">
-                            <bdi>
-                              {item.agent
-                                ? `${item.agent[0].toUpperCase()}${item.agent.slice(1)}`
-                                : language.t("ui.tool.agent.default")}
-                            </bdi>
-                          </span>
-                          <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
-                            {item.label}
+                        <Menu.Item {...row(item)} data-kind="subagent">
+                          <AgentAvatar
+                            size="sm"
+                            agent={item.agent}
+                            provider={item.provider}
+                            model={item.model}
+                            status="running"
+                            class="shrink-0"
+                          />
+                          <span dir="auto" data-slot="session-activity-subagent-label" class="min-w-0 flex-1 whitespace-nowrap font-[500] text-v2-text-text-strong">
+                            {item.label || (item.agent
+                              ? `${item.agent[0].toUpperCase()}${item.agent.slice(1)}`
+                              : language.t("ui.tool.agent.default"))}
                           </span>
                           {end(item)}
                         </Menu.Item>
@@ -284,7 +287,8 @@ export function SessionActivityChips(props: {
                           <Icon name="console" class="shrink-0 text-v2-icon-icon-muted" />
                           <span
                             dir="ltr"
-                            class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
+                            data-slot="session-activity-shell-row-cmd"
+                            class="min-w-0 flex-1 whitespace-nowrap font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
                           >
                             {item.label}
                           </span>
@@ -307,13 +311,13 @@ export function SessionActivityChips(props: {
                       >
                         <Icon name="arrow-left" size="small" />
                       </Menu.Item>
-                      <span dir="ltr" data-slot="session-activity-shell-command" class="min-w-0 flex-1 truncate">
-                        {shell().label}
+                      <span data-slot="session-activity-shell-title" class="min-w-0 flex-1 truncate">
+                        {language.t("session.activity.shell.title")}
                       </span>
                       <span
                         data-slot="session-activity-elapsed"
                         dir="auto"
-                        class="text-[11px] tabular-nums whitespace-nowrap text-v2-text-text-muted"
+                        class="text-[12px] tabular-nums whitespace-nowrap text-v2-text-text-muted"
                       >
                         {formatElapsed((panel.state.end?.completed ?? now()) - shell().started, language.t)}
                       </span>
@@ -344,6 +348,9 @@ export function SessionActivityChips(props: {
                           </span>
                         )}
                       </Show>
+                    </div>
+                    <div dir="ltr" data-slot="session-activity-shell-command">
+                      {shell().label}
                     </div>
                     <ShellTail
                       id={shell().target}

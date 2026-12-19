@@ -2,6 +2,7 @@ import { Icon } from "@escape/ui/icon"
 import { Show } from "solid-js"
 import { useExtText } from "@/runtime/i18n/extensions"
 import { useLanguage } from "@/runtime/i18n/language"
+import { AgentAvatar } from "@/session/composer/agent-avatar"
 import type { SubagentNode } from "./agent-wire"
 
 export type TreeRelation = "current" | "parent" | "ancestor" | "sibling" | "child" | "descendant"
@@ -36,7 +37,7 @@ export function SubagentTreeRow(props: {
       aria-expanded={props.isExpandableBranch ? props.branchOpen : undefined}
       data-session-id={props.item.id}
       data-relation={props.relation}
-      class="flex h-7 w-full items-center gap-1.5 pe-4 text-left text-12-regular transition-colors hover:bg-v2-overlay-simple-overlay-hover"
+      class="flex h-8 w-full items-center gap-1.5 pe-4 text-left text-12-regular transition-colors hover:bg-v2-overlay-simple-overlay-hover"
       classList={{
         "font-[530] text-v2-text-text-base bg-v2-overlay-simple-overlay-active/50": current(),
         "text-v2-text-text-muted": !current(),
@@ -82,18 +83,12 @@ export function SubagentTreeRow(props: {
           if (!current()) props.onOpen()
         }}
       >
-        <span
-          class="size-1.5 shrink-0 rounded-full"
-          classList={{
-            "bg-v2-state-fg-success animate-pulse": props.item.state === "busy",
-            "bg-v2-state-fg-danger": props.item.state === "failed" || props.item.state === "interrupted",
-            "bg-v2-state-fg-warning": props.item.state === "suspended",
-            "bg-v2-text-text-faint/40":
-              props.item.state !== "busy" &&
-              props.item.state !== "failed" &&
-              props.item.state !== "interrupted" &&
-              props.item.state !== "suspended",
-          }}
+        <AgentAvatar
+          size="sm"
+          agent={props.item.agent}
+          model={props.item.model}
+          status={props.item.state}
+          class="shrink-0"
         />
         <span
           class="w-16 shrink-0 truncate text-11-regular capitalize"
