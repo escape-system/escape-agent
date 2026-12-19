@@ -77,7 +77,14 @@ async fn copy_file_deploy_swaps_backup_and_emits_phases() {
     assert_eq!(row.artifact_digest.len(), 64, "sha256 hex digest");
     assert_eq!(
         row.previous_target_path.as_deref(),
-        Some(fixture.work.join("live/app").to_string_lossy().as_ref())
+        Some(
+            fixture
+                .work
+                .join("live")
+                .join("app")
+                .to_string_lossy()
+                .as_ref()
+        )
     );
     let backup = std::path::PathBuf::from(row.rollback_path.clone().expect("backup retained"));
     assert!(backup.exists(), "backup retained on success");
