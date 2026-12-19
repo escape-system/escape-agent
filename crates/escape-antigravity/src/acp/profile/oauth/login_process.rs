@@ -15,6 +15,9 @@ use crate::acp::session::AUTH_STDOUT_PREFIX;
 use super::authorization::{LoginRedirectKind, PendingOAuthAuthorization, parse_authorization_url};
 use super::callback::validate_login_code_response;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Running `agy acp --login` headless/remote sign-in handle.
 #[derive(Debug)]
 pub struct CodeLoginProcess {
@@ -75,6 +78,10 @@ impl CodeLoginProcess {
         }
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        {
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
 
         let mut child = command.spawn().map_err(|e| AcpError::Spawn {
             program: runtime.program.display().to_string(),

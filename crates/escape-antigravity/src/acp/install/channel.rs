@@ -60,6 +60,29 @@ pub fn cli_target(os: &str, arch: &str, musl: bool) -> Option<String> {
     Some(format!("{norm_os}_{norm_arch}{suffix}"))
 }
 
+/// Target key used by the ACP Registry `distribution.binary` map.
+///
+/// Unlike Google's manifest target ([`cli_target`]) the registry uses
+/// `windows-x86_64`, `windows-aarch64`, `linux-x86_64`, `linux-aarch64`,
+/// `darwin-x86_64`, and `darwin-aarch64`. Linux musl builds still resolve to the
+/// registry's `linux-x86_64` / `linux-aarch64` entries.
+#[must_use]
+pub fn registry_target(os: &str, arch: &str, musl: bool) -> Option<String> {
+    let _ = musl;
+    let norm_os = match os {
+        "linux" => "linux",
+        "macos" | "darwin" => "darwin",
+        "windows" | "win32" => "windows",
+        _ => return None,
+    };
+    let norm_arch = match arch {
+        "x86_64" | "x64" | "amd64" => "x86_64",
+        "aarch64" | "arm64" => "aarch64",
+        _ => return None,
+    };
+    Some(format!("{norm_os}-{norm_arch}"))
+}
+
 /// Detects whether this Linux process links against musl libc cleanly via `ldd --version`
 /// and glibc loader presence checks before falling back to `/lib/ld-musl-*`.
 #[must_use]
@@ -192,18 +215,38 @@ fn expected_storage_suffix(os: &str, arch: &str, musl: bool) -> String {
     format!("{os_folder}-{folder_cpu}{folder_suffix}/cli_{os_label}_{cpu}{suffix}.{ext}")
 }
 
-/// Parses an ACP Registry `registry.json` document to locate an `antigravity` binary entry.
+/// Registry archive URLs must use HTTPS; loopback HTTP is permitted for local
+/// mirrors and offline tests (SHA-256/SHA-512 verification stays mandatory).
+fn valid_registry_archive_url(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    url::Url::parse(url).is_ok_and(|parsed| {
+        parsed.scheme() == "http"
+            && parsed.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+            })
+    })
+}
+
+/// Parses an ACP Registry `registry.json` document to locate an Antigravity binary entry.
+///
+/// Accepts both the current registry id `antigravity-acp` (preferred) and the
+/// legacy `antigravity` id used by older fixtures/registries.
 #[must_use]
 pub fn parse_acp_registry_asset(value: &serde_json::Value, target: &str) -> Option<ReleaseAsset> {
     let agents = value.get("agents")?.as_array()?;
-    let agent = agents
-        .iter()
-        .find(|a| a.get("id").and_then(serde_json::Value::as_str) == Some("antigravity"))?;
+    let find_agent = |id: &str| {
+        agents
+            .iter()
+            .find(|a| a.get("id").and_then(serde_json::Value::as_str) == Some(id))
+    };
+    let agent = find_agent("antigravity-acp").or_else(|| find_agent("antigravity"))?;
     let version = agent.get("version")?.as_str()?.trim();
     RuntimeVersion::parse(version)?;
     let bin_entry = agent.get("distribution")?.get("binary")?.get(target)?;
     let url = bin_entry.get("archive")?.as_str()?.trim();
-    if !url.starts_with("https://") {
+    if !valid_registry_archive_url(url) {
         return None;
     }
     let cmd_raw = bin_entry
@@ -287,14 +330,19 @@ pub(super) fn parse_test_manifest(value: &serde_json::Value) -> Option<ReleaseAs
     })
 }
 
-/// Queries POSIX `df -Pk` to determine available bytes on the filesystem containing `dir`.
+/// Determines available bytes on the filesystem containing `dir`.
+///
+/// Unix uses POSIX `df -Pk`; Windows queries the drive's free space through a
+/// hidden, bounded PowerShell/`DriveInfo` probe (`CREATE_NO_WINDOW`). Returns
+/// `None` when the probe fails so the caller can skip the disk precheck instead
+/// of blocking installation.
 pub async fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    let mut probe = dir.to_path_buf();
+    while !probe.exists() {
+        probe = probe.parent()?.to_path_buf();
+    }
     #[cfg(unix)]
     {
-        let mut probe = dir.to_path_buf();
-        while !probe.exists() {
-            probe = probe.parent()?.to_path_buf();
-        }
         let out = tokio::process::Command::new("df")
             .arg("-Pk")
             .arg(&probe)
@@ -307,13 +355,61 @@ pub async fn available_disk_bytes(dir: &Path) -> Option<u64> {
         let stdout = String::from_utf8_lossy(&out.stdout);
         parse_df_pk_available_bytes(&stdout)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = dir;
+        let mut command = tokio::process::Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p = $env:ESCAPE_DISK_PROBE_PATH; \
+                 if ([string]::IsNullOrEmpty($p)) { exit 2 }; \
+                 $root = [System.IO.Path]::GetPathRoot($p); \
+                 if ([string]::IsNullOrEmpty($root)) { exit 2 }; \
+                 $drive = New-Object System.IO.DriveInfo($root); \
+                 [string]$drive.AvailableFreeSpace",
+            ])
+            .env("ESCAPE_DISK_PROBE_PATH", &probe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command.creation_flags(super::CREATE_NO_WINDOW);
+        let out = tokio::time::timeout(super::DISK_PROBE_TIMEOUT, command.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_powershell_available_bytes(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = probe;
         None
     }
 }
 
+/// Tolerant parser for the PowerShell free-space probe output.
+///
+/// Scans output lines for the first line that is a plain decimal byte count,
+/// ignoring leading warnings or blank lines.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn parse_powershell_available_bytes(stdout: &str) -> Option<u64> {
+    stdout.lines().find_map(|line| {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+            trimmed.parse::<u64>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// Parser for POSIX `df -Pk` output (used by the Unix disk probe; compiled on all
+/// hosts so its table-driven tests also run on Windows builds).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) fn parse_df_pk_available_bytes(stdout: &str) -> Option<u64> {
     let data_line = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?;
     let tokens: Vec<&str> = data_line.split_whitespace().collect();

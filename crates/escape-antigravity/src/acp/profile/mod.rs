@@ -38,6 +38,49 @@ pub use oauth::{
     validate_login_code_response,
 };
 
+/// Parent-process environment variables forwarded into `agy usage --json`.
+///
+/// Covers POSIX shell/temp variables plus the Windows system variables required
+/// by the runtime's bundled Electron/Node process (`WINDIR`, `HOMEDRIVE`,
+/// `HOMEPATH`, `PROGRAMDATA`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `USERNAME`,
+/// `PROCESSOR_ARCHITECTURE`, `NUMBER_OF_PROCESSORS`, `OS`).
+const USAGE_ENV_PASSTHROUGH_KEYS: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "COMSPEC",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "USERNAME",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "XDG_RUNTIME_DIR",
+];
+
+fn collect_passthrough_env<F>(keys: &[&str], mut lookup: F) -> Vec<(String, String)>
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
+    let mut vars = Vec::new();
+    for key in keys {
+        if let Some(val) = lookup(key).filter(|value| !value.is_empty()) {
+            vars.push(((*key).to_owned(), val.to_string_lossy().into_owned()));
+        }
+    }
+    vars
+}
+
 /// Isolated Antigravity ACP profile on disk.
 #[derive(Debug, Clone)]
 pub struct AntigravityProfile {
@@ -134,6 +177,10 @@ impl AntigravityProfile {
             vars.push(("SSL_CERT_FILE".to_owned(), ca.display().to_string()));
         }
         if suppress_browser {
+            // POSIX headless suppression uses `/bin/true` as a successful no-op browser.
+            // Windows has no equivalent built-in no-op executable and `ShellExecute`-based
+            // launchers ignore `BROWSER`; ambient `BROWSER` is already stripped via
+            // REMOVED_ENVIRONMENT_KEYS, so no invalid Windows path is injected.
             #[cfg(unix)]
             vars.push(("BROWSER".to_owned(), "/bin/true".to_owned()));
         }
@@ -156,23 +203,9 @@ impl AntigravityProfile {
         if let Some(ca) = &self.ca_bundle_path {
             vars.push(("SSL_CERT_FILE".to_owned(), ca.display().to_string()));
         }
-        for key in [
-            "PATH",
-            "PATHEXT",
-            "COMSPEC",
-            "SYSTEMROOT",
-            "SYSTEMDRIVE",
-            "LOCALAPPDATA",
-            "APPDATA",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-            "XDG_RUNTIME_DIR",
-        ] {
-            if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
-                vars.push((key.to_owned(), val.to_string_lossy().into_owned()));
-            }
-        }
+        vars.extend(collect_passthrough_env(USAGE_ENV_PASSTHROUGH_KEYS, |key| {
+            std::env::var_os(key)
+        }));
         vars
     }
 
@@ -225,10 +258,22 @@ impl AntigravityProfile {
 
 fn default_user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+        .or_else(|| {
+            let drive = std::env::var_os("HOMEDRIVE").filter(|value| !value.is_empty())?;
+            let path = std::env::var_os("HOMEPATH").filter(|value| !value.is_empty())?;
+            let mut home = PathBuf::from(drive);
+            home.push(PathBuf::from(path));
+            Some(home.into_os_string())
+        })
         .map(PathBuf::from)
 }
 
+/// Restricts profile directories to the current user on Unix (`0o700`).
+///
+/// Windows profile directories inherit the user's `%LOCALAPPDATA%`/state-dir ACLs,
+/// so this is an intentional no-op there.
 #[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
 fn set_private_dir_perms(dir: &Path) -> Result<()> {
     #[cfg(unix)]

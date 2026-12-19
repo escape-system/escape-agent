@@ -17,6 +17,8 @@ use super::profile::{AntigravityAuthMethod, AntigravityProfile};
 
 /// Minimum `agy` CLI version implementing `agy usage --json`.
 pub const ANTIGRAVITY_USAGE_MIN_VERSION: RuntimeVersion = RuntimeVersion::new(1, 5, 22);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Window bucket kind matching `GET /api/quotas` window model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,19 +251,20 @@ pub async fn probe_usage(
 
     let mut env = profile.usage_env();
     env.extend(extra_env.iter().cloned());
-    let output = tokio::time::timeout(
-        Duration::from_secs(30),
-        Command::new(&runtime.program)
-            .args(["usage", "--json"])
-            .current_dir(&profile.usage_home)
-            .env_clear()
-            .envs(env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await;
+    let mut command = Command::new(&runtime.program);
+    command
+        .args(["usage", "--json"])
+        .current_dir(&profile.usage_home)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output()).await;
 
     let Ok(output) = output else {
         return unavailable(

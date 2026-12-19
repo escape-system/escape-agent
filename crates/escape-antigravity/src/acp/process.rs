@@ -193,10 +193,13 @@ pub(crate) fn signal_tree(original_pid: Option<u32>, current_pid: Option<u32>, t
     }
     #[cfg(windows)]
     if let Some(pid) = pid {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
 }

@@ -22,6 +22,8 @@ pub const MIN_RUNTIME: RuntimeVersion = RuntimeVersion::new(1, 5, 1);
 pub const RECOMMENDED_RUNTIME: RuntimeVersion = RuntimeVersion::new(1, 5, 22);
 /// Timeout for a `--version` probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Local addresses that must never be proxied.
 const LOCAL_NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
@@ -202,23 +204,25 @@ impl RuntimeDiscovery {
 }
 
 async fn probe_version(program: &Path) -> Result<RuntimeVersion> {
-    let output = tokio::time::timeout(
-        PROBE_TIMEOUT,
-        tokio::process::Command::new(program)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| AcpError::VersionProbe {
-        program: program.display().to_string(),
-        message: "version probe timed out".to_owned(),
-    })?
-    .map_err(|error| AcpError::VersionProbe {
-        program: program.display().to_string(),
-        message: error.to_string(),
-    })?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
+        .await
+        .map_err(|_| AcpError::VersionProbe {
+            program: program.display().to_string(),
+            message: "version probe timed out".to_owned(),
+        })?
+        .map_err(|error| AcpError::VersionProbe {
+            program: program.display().to_string(),
+            message: error.to_string(),
+        })?;
     if !output.status.success() {
         return Err(AcpError::VersionProbe {
             program: program.display().to_string(),
@@ -236,15 +240,7 @@ async fn probe_version(program: &Path) -> Result<RuntimeVersion> {
 #[must_use]
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let extensions: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned())
-            .split(';')
-            .map(str::to_owned)
-            .collect()
-    } else {
-        vec![String::new()]
-    };
+    let extensions = executable_extensions(std::env::var("PATHEXT").ok().as_deref(), cfg!(windows));
     for directory in std::env::split_paths(&path) {
         for extension in &extensions {
             let candidate = directory.join(format!("{name}{extension}"));
@@ -254,6 +250,36 @@ pub fn which(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Candidate filename extensions tried by [`which`].
+///
+/// On Windows the exact name is tried first, then every normalized `PATHEXT`
+/// entry (defaulting to `.EXE;.CMD;.BAT;.COM`). Non-Windows only probes the bare name.
+fn executable_extensions(pathext: Option<&str>, windows: bool) -> Vec<String> {
+    if !windows {
+        return vec![String::new()];
+    }
+    let mut extensions = vec![String::new()];
+    let raw = pathext.unwrap_or(".EXE;.CMD;.BAT;.COM");
+    for ext in raw.split(';') {
+        let ext = ext.trim();
+        if ext.is_empty() {
+            continue;
+        }
+        let normalized = if ext.starts_with('.') {
+            ext.to_owned()
+        } else {
+            format!(".{ext}")
+        };
+        if !extensions
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&normalized))
+        {
+            extensions.push(normalized);
+        }
+    }
+    extensions
 }
 
 /// Environment applied to every managed ACP child.
@@ -380,5 +406,33 @@ mod tests {
         if cfg!(unix) {
             assert!(which("sh").is_some());
         }
+    }
+
+    #[test]
+    fn which_extensions_normalize_pathext() {
+        assert_eq!(
+            executable_extensions(Some(".EXE"), false),
+            vec![String::new()]
+        );
+        assert_eq!(
+            executable_extensions(None, true),
+            vec![
+                String::new(),
+                ".EXE".to_owned(),
+                ".CMD".to_owned(),
+                ".BAT".to_owned(),
+                ".COM".to_owned()
+            ]
+        );
+        assert_eq!(
+            executable_extensions(Some("EXE;.cmd;;.exe;.BAT"), true),
+            vec![
+                String::new(),
+                ".EXE".to_owned(),
+                ".cmd".to_owned(),
+                ".BAT".to_owned()
+            ]
+        );
+        assert_eq!(executable_extensions(Some(";;"), true), vec![String::new()]);
     }
 }

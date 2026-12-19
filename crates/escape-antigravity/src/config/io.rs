@@ -102,28 +102,41 @@ impl AntigravityConfig {
 }
 
 /// Resolve the base `escape-agent` configuration directory used for Antigravity state files.
+///
+/// Resolution order (Windows-compatible, Linux behavior unchanged):
+/// `ESCAPE_CONFIG_DIR` → `ESCAPE_ANTIGRAVITY_CONFIG_DIR` (legacy crate override) →
+/// `XDG_CONFIG_HOME/escape-agent` → (Windows only) `APPDATA/escape-agent` →
+/// `HOME/.config/escape-agent` → `USERPROFILE/.config/escape-agent` → `.escape-agent`.
 #[must_use]
 pub fn resolve_config_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("ESCAPE_ANTIGRAVITY_CONFIG_DIR")
-        && !override_dir.trim().is_empty()
-    {
-        return PathBuf::from(override_dir);
+    resolve_config_dir_with(|key| std::env::var(key).ok(), cfg!(windows))
+}
+
+pub(super) fn resolve_config_dir_with<F>(mut env: F, windows: bool) -> PathBuf
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    fn non_empty<F: FnMut(&str) -> Option<String>>(env: &mut F, key: &str) -> Option<String> {
+        env(key)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
     }
-    if cfg!(windows)
-        && let Ok(appdata) = std::env::var("APPDATA")
-        && !appdata.trim().is_empty()
-    {
-        return PathBuf::from(appdata).join("escape-agent");
+    for key in ["ESCAPE_CONFIG_DIR", "ESCAPE_ANTIGRAVITY_CONFIG_DIR"] {
+        if let Some(dir) = non_empty(&mut env, key) {
+            return PathBuf::from(dir);
+        }
     }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
+    if let Some(xdg) = non_empty(&mut env, "XDG_CONFIG_HOME") {
         return PathBuf::from(xdg).join("escape-agent");
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
+    if windows && let Some(appdata) = non_empty(&mut env, "APPDATA") {
+        return PathBuf::from(appdata).join("escape-agent");
+    }
+    if let Some(home) = non_empty(&mut env, "HOME") {
         return PathBuf::from(home).join(".config").join("escape-agent");
+    }
+    if let Some(profile) = non_empty(&mut env, "USERPROFILE") {
+        return PathBuf::from(profile).join(".config").join("escape-agent");
     }
     PathBuf::from(".escape-agent")
 }

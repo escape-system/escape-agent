@@ -209,6 +209,140 @@ async fn installer_downloads_validates_official_agent_name_and_uninstalls() {
     srv.abort();
 }
 
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn installer_falls_back_to_acp_registry_after_manifest_asset_failure() {
+    use escape_antigravity::acp::install::{cli_target, host_is_musl, registry_target};
+    use escape_antigravity::acp::{
+        AntigravityInstaller, InstallPhase, InstallerConfig, OFFICIAL_AGENT_NAME, sha256_hex,
+    };
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let fake_bytes = std::fs::read(env!("CARGO_BIN_EXE_fake_acp_agent")).expect("fake bin");
+    let mut tar = Vec::new();
+    let mut hdr = [0_u8; 512];
+    let entry_name = b"bin/antigravity";
+    hdr[..entry_name.len()].copy_from_slice(entry_name);
+    hdr[100..108].copy_from_slice(b"0000755\0");
+    hdr[124..136].copy_from_slice(format!("{:011o}\0", fake_bytes.len()).as_bytes());
+    hdr[156] = b'0';
+    hdr[257..263].copy_from_slice(b"ustar\0");
+    hdr[263..265].copy_from_slice(b"00");
+    hdr[148..156].fill(b' ');
+    let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+    hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    tar.extend_from_slice(&hdr);
+    tar.extend_from_slice(&fake_bytes);
+    let rem = fake_bytes.len() % 512;
+    if rem != 0 {
+        tar.resize(tar.len() + (512 - rem), 0);
+    }
+    tar.resize(tar.len() + 1024, 0);
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(&tar).expect("gz");
+    let archive = gz.finish().expect("finish");
+    let digest = sha256_hex(&archive);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let base = format!("http://{addr}");
+    let manifest_target = cli_target(std::env::consts::OS, std::env::consts::ARCH, host_is_musl())
+        .expect("manifest target");
+    let registry_key =
+        registry_target(std::env::consts::OS, std::env::consts::ARCH, host_is_musl())
+            .expect("registry target");
+    let manifest_path = format!("/manifests/{manifest_target}.json");
+    let manifest = serde_json::json!({
+        "version": "1.5.22",
+        "url": format!("{base}/missing-manifest-asset.bin"),
+        "sha512": "a".repeat(128),
+        "executable_name": "antigravity",
+        "format": "tar.gz"
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest json");
+    let registry = serde_json::json!({
+        "version": "1.0.0",
+        "agents": [{
+            "id": "antigravity-acp",
+            "version": "1.5.22",
+            "distribution": {
+                "binary": {
+                    (registry_key): {
+                        "archive": format!("{base}/release.tar.gz"),
+                        "cmd": "./antigravity",
+                        "sha256": digest
+                    }
+                }
+            }
+        }]
+    });
+    let registry_bytes = serde_json::to_vec(&registry).expect("registry json");
+    let archive_serve = archive.clone();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let manifest_bytes = manifest_bytes.clone();
+            let manifest_path = manifest_path.clone();
+            let registry_bytes = registry_bytes.clone();
+            let archive_serve = archive_serve.clone();
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, content_type, body): (&str, &str, Vec<u8>) = if path == manifest_path {
+                    ("200 OK", "application/json", manifest_bytes)
+                } else if path == "/registry.json" {
+                    ("200 OK", "application/json", registry_bytes)
+                } else if path == "/release.tar.gz" {
+                    ("200 OK", "application/octet-stream", archive_serve)
+                } else {
+                    ("404 Not Found", "text/plain", b"not found".to_vec())
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(header.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = InstallerConfig::new(tmp.path().to_path_buf());
+    cfg.manifest_base_url = format!("{base}/manifests");
+    cfg.registry_url = format!("{base}/registry.json");
+    cfg.min_free_bytes = 1024;
+    cfg.skip_official_url_check = true;
+    cfg.extra_env
+        .insert("FAKE_AGENT_NAME".to_owned(), OFFICIAL_AGENT_NAME.to_owned());
+    cfg.extra_env
+        .insert("FAKE_VERSION".to_owned(), "1.5.22".to_owned());
+    let installer = AntigravityInstaller::new(cfg);
+
+    let state = installer
+        .install_from_manifest()
+        .await
+        .expect("registry fallback installs");
+    assert_eq!(state.phase, InstallPhase::Installed);
+    assert_eq!(state.active_version.as_deref(), Some("1.5.22"));
+    assert!(state.active_path.as_ref().expect("active path").exists());
+    let removed = installer.uninstall().await.expect("uninstall");
+    assert_eq!(removed.phase, InstallPhase::Idle);
+    srv.abort();
+}
+
 #[tokio::test]
 async fn multi_profile_pool_switches_and_rotates_cleanly() {
     use escape_antigravity::acp::{

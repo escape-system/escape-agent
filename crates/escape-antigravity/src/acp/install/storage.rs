@@ -169,11 +169,22 @@ pub(super) fn cleanup_old_releases(releases_dir: &Path, keep_id: &str) {
         if name.to_string_lossy() != keep_id {
             let path = entry.path();
             unlock_tree_if_exists(&path);
-            let _ = fs::remove_dir_all(path);
+            if let Err(error) = fs::remove_dir_all(&path) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "could not remove old Antigravity release directory"
+                );
+            }
         }
     }
 }
 
+/// Marks a managed release tree read-only on Unix (`0o555` dirs / `0o444` files).
+///
+/// Windows has no POSIX read-only directory bit; this is a documented no-op there
+/// (a running `agy.exe` locks itself and is reported through uninstall/upgrade
+/// errors instead).
 #[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
 pub(super) fn lock_tree_readonly(root: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -196,6 +207,9 @@ pub(super) fn lock_tree_readonly(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Restores writable permissions on a managed release tree on Unix.
+///
+/// No-op on Windows for the same reason as [`lock_tree_readonly`].
 #[cfg_attr(not(unix), allow(unused_variables))]
 pub(super) fn unlock_tree_if_exists(root: &Path) {
     #[cfg(unix)]

@@ -118,3 +118,101 @@ fn project_config_cannot_override_security_or_background_network_flags() {
     // Safe non-privileged preferences from project config still apply.
     assert!(cfg.cli_first);
 }
+
+fn resolve_dir_with(vars: &[(&str, &str)], windows: bool) -> std::path::PathBuf {
+    use super::io::resolve_config_dir_with;
+    resolve_config_dir_with(
+        |key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_owned())
+        },
+        windows,
+    )
+}
+
+#[test]
+fn resolve_config_dir_follows_frozen_precedence() {
+    use std::path::PathBuf;
+
+    // Linux: ESCAPE_CONFIG_DIR > legacy crate override > XDG > HOME > .escape-agent.
+    assert_eq!(
+        resolve_dir_with(&[("ESCAPE_CONFIG_DIR", "/cfg")], false),
+        PathBuf::from("/cfg")
+    );
+    assert_eq!(
+        resolve_dir_with(
+            &[
+                ("ESCAPE_CONFIG_DIR", "/cfg"),
+                ("ESCAPE_ANTIGRAVITY_CONFIG_DIR", "/legacy"),
+            ],
+            false
+        ),
+        PathBuf::from("/cfg")
+    );
+    assert_eq!(
+        resolve_dir_with(&[("ESCAPE_ANTIGRAVITY_CONFIG_DIR", "/legacy")], false),
+        PathBuf::from("/legacy")
+    );
+    assert_eq!(
+        resolve_dir_with(
+            &[
+                ("XDG_CONFIG_HOME", "/xdg"),
+                ("APPDATA", "/appdata"),
+                ("HOME", "/home/u"),
+                ("USERPROFILE", "/profile"),
+            ],
+            false
+        ),
+        PathBuf::from("/xdg/escape-agent")
+    );
+    // Windows-only APPDATA is ignored on Linux.
+    assert_eq!(
+        resolve_dir_with(&[("APPDATA", "/appdata"), ("HOME", "/home/u")], false),
+        PathBuf::from("/home/u/.config/escape-agent")
+    );
+    assert_eq!(
+        resolve_dir_with(&[("HOME", "/home/u")], false),
+        PathBuf::from("/home/u/.config/escape-agent")
+    );
+    assert_eq!(resolve_dir_with(&[], false), PathBuf::from(".escape-agent"));
+
+    // Windows: XDG > APPDATA > HOME > USERPROFILE > .escape-agent.
+    assert_eq!(
+        resolve_dir_with(
+            &[
+                ("XDG_CONFIG_HOME", "C:/xdg"),
+                ("APPDATA", "C:/appdata"),
+                ("HOME", "C:/home"),
+            ],
+            true
+        ),
+        PathBuf::from("C:/xdg/escape-agent")
+    );
+    assert_eq!(
+        resolve_dir_with(
+            &[
+                ("APPDATA", "C:/appdata"),
+                ("HOME", "C:/home"),
+                ("USERPROFILE", "C:/profile"),
+            ],
+            true
+        ),
+        PathBuf::from("C:/appdata/escape-agent")
+    );
+    assert_eq!(
+        resolve_dir_with(&[("HOME", "C:/home"), ("USERPROFILE", "C:/profile")], true),
+        PathBuf::from("C:/home/.config/escape-agent")
+    );
+    assert_eq!(
+        resolve_dir_with(&[("USERPROFILE", "C:/profile")], true),
+        PathBuf::from("C:/profile/.config/escape-agent")
+    );
+    assert_eq!(resolve_dir_with(&[], true), PathBuf::from(".escape-agent"));
+
+    // Blank values are ignored.
+    assert_eq!(
+        resolve_dir_with(&[("ESCAPE_CONFIG_DIR", "  "), ("HOME", "/h")], true),
+        PathBuf::from("/h/.config/escape-agent")
+    );
+}

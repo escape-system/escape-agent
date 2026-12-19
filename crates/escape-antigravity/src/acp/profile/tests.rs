@@ -103,3 +103,69 @@ fn profile_prepare_writes_settings_without_secrets_and_reads_mcp_names() {
     auth.api_key = Zeroizing::new(String::new());
     assert!(auth.config_issue().is_some());
 }
+
+#[test]
+fn usage_env_passthrough_covers_windows_system_variables() {
+    for key in [
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "SYSTEMROOT",
+        "WINDIR",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "USERNAME",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+    ] {
+        assert!(
+            USAGE_ENV_PASSTHROUGH_KEYS.contains(&key),
+            "missing passthrough key {key}"
+        );
+    }
+
+    let vars = collect_passthrough_env(USAGE_ENV_PASSTHROUGH_KEYS, |key| match key {
+        "WINDIR" => Some(std::ffi::OsString::from("C:\\Windows")),
+        "PATH" => Some(std::ffi::OsString::from("C:\\Windows\\System32")),
+        "NUMBER_OF_PROCESSORS" => Some(std::ffi::OsString::from("8")),
+        "TEMP" => Some(std::ffi::OsString::new()),
+        _ => None,
+    });
+    assert_eq!(
+        vars,
+        vec![
+            ("PATH".to_owned(), "C:\\Windows\\System32".to_owned()),
+            ("WINDIR".to_owned(), "C:\\Windows".to_owned()),
+            ("NUMBER_OF_PROCESSORS".to_owned(), "8".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn child_env_suppresses_browser_without_posix_path_leak() {
+    use tempfile::tempdir;
+    let state = tempdir().expect("state");
+    let profile = AntigravityProfile::for_instance(state.path(), "browser-test");
+    let auth = AntigravityAuthConfig::default();
+    let vars = profile.child_env(&auth, true);
+    #[cfg(unix)]
+    assert!(
+        vars.iter()
+            .any(|(key, value)| key == "BROWSER" && value == "/bin/true")
+    );
+    #[cfg(not(unix))]
+    assert!(
+        !vars
+            .iter()
+            .any(|(key, value)| key == "BROWSER" && value == "/bin/true")
+    );
+    assert!(
+        vars.iter()
+            .any(|(key, value)| key == "AGY_ACP_FORCE_FILE_STORAGE" && value == "1")
+    );
+    assert!(vars.iter().any(|(key, _)| key == "SSH_CONNECTION"));
+}
