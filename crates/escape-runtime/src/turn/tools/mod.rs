@@ -42,6 +42,7 @@ struct ToolProgressSender {
 
 tokio::task_local! {
     static TOOL_PROGRESS: ToolProgressSender;
+    static TOOL_CALL_ID: String;
 }
 
 /// Emit intermediate metadata for the currently executing tool call in this task.
@@ -56,10 +57,23 @@ pub(crate) fn report_tool_progress(metadata: Map<String, Value>) {
     });
 }
 
+/// Scope a tool-call id for execution paths outside the native turn loop
+/// (such as the ACP/MCP tool bridge) so wait registration records it.
+pub(crate) async fn scope_tool_call_id<F: std::future::Future>(
+    call_id: String,
+    fut: F,
+) -> F::Output {
+    TOOL_CALL_ID.scope(call_id, fut).await
+}
+
 /// Provider tool-call id of the currently executing tool call, when running
-/// inside the turn loop. Direct tool invocations outside a turn have none.
+/// inside the turn loop or scoped via [`scope_tool_call_id`]. Direct tool
+/// invocations outside both have none.
 pub(crate) fn current_tool_call_id() -> Option<String> {
-    TOOL_PROGRESS.try_with(|sender| sender.call_id.clone()).ok()
+    TOOL_PROGRESS
+        .try_with(|sender| sender.call_id.clone())
+        .or_else(|_| TOOL_CALL_ID.try_with(Clone::clone))
+        .ok()
 }
 
 enum ToolStepWait {

@@ -734,6 +734,74 @@ async fn full_root_tools_override_and_disabled_foreman_prompt_behavior() {
     );
 }
 
+#[tokio::test]
+async fn mcp_bridge_background_subagent_records_tool_call_id_and_settles() {
+    let harness = Harness::new(
+        vec![text_script("child finished")],
+        Arc::new(AllowAll),
+        json!({"subagents": {"background_default": true}}),
+        None,
+    )
+    .await;
+
+    let res = harness
+        .runtime
+        .mcp_bridge_call_tool(
+            &harness.session,
+            false,
+            "subagent",
+            json!({
+                "agent": "general",
+                "description": "bridge wait check",
+                "prompt": "say done",
+                "background": true
+            }),
+        )
+        .await
+        .expect("bridge call")
+        .expect("subagent ok");
+    let meta = res.metadata.expect("subagent metadata");
+    let wait_id = meta["waitID"].as_str().expect("waitID");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if harness.runtime.waits_snapshot(&harness.session).is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "background subagent wait stayed active after child finished: {:?}",
+            harness.runtime.waits_snapshot(&harness.session)
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let events = harness.sink.data("session.wait.updated");
+    let matching: Vec<_> = events
+        .iter()
+        .filter(|data| data["wait"]["id"].as_str() == Some(wait_id))
+        .collect();
+    assert!(
+        !matching.is_empty(),
+        "expected session.wait.updated events for {wait_id}"
+    );
+    for data in &matching {
+        let tool_call_id = data["wait"]["toolCallID"]
+            .as_str()
+            .expect("toolCallID string");
+        assert!(
+            tool_call_id.starts_with("mcp_"),
+            "expected scoped mcp_ toolCallID on wait event, got {tool_call_id:?}"
+        );
+    }
+    assert!(
+        matching
+            .iter()
+            .any(|data| data["wait"]["status"].as_str() == Some("completed")),
+        "expected wait {wait_id} to settle completed: {matching:?}"
+    );
+}
+
 async fn recorded_tool_names(harness: &Harness) -> Vec<String> {
     let msgs = super::session_messages(&harness.store, &harness.session).await;
     msgs.iter()

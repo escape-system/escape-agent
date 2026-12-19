@@ -239,13 +239,16 @@ impl Runtime {
             () = tool_token.cancelled() => Err(ToolError::new(format!(
                 "Tool call {call_id:?} ({tool_name}) was cancelled."
             ))),
-            result = escape_tools::shell::with_shell_config(
-                shell_cfg,
-                escape_tools::code_map::with_semantic_oracle(
-                    semantic_oracle,
-                    escape_tools::key_health::with_key_health_source(
-                        Some(key_health),
-                        prepared.tool.execute(&ctx, prepared.sanitized_input),
+            result = crate::turn::scope_tool_call_id(
+                call_id.clone(),
+                escape_tools::shell::with_shell_config(
+                    shell_cfg,
+                    escape_tools::code_map::with_semantic_oracle(
+                        semantic_oracle,
+                        escape_tools::key_health::with_key_health_source(
+                            Some(key_health),
+                            prepared.tool.execute(&ctx, prepared.sanitized_input),
+                        ),
                     ),
                 ),
             ) => result,

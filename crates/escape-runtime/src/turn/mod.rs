@@ -40,7 +40,7 @@ pub use session::{
     is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,
     is_orchestrator_blocked_tool,
 };
-pub(crate) use tools::{current_tool_call_id, report_tool_progress};
+pub(crate) use tools::{current_tool_call_id, report_tool_progress, scope_tool_call_id};
 pub(crate) use types::{PendingToolCall, ToolOutcome};
 
 use stats::TurnStats;

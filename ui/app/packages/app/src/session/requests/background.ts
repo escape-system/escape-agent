@@ -361,15 +361,18 @@ export function createSessionBackground(input: {
     }
 
     // Durable tool-part metadata fallback: only when the wait registry has no entry for that tool call (legacy
-    // pre-upgrade rows or a restart with an empty registry).
+    // pre-upgrade rows, reconnects after a missed ephemeral wait event, or a restart with an empty registry).
+    // Background `subagent` tool parts retain `metadata.status = "running"` permanently, so verify the child session
+    // still exists and is actually running before resurfacing it.
     for (const part of scan.parts.values()) {
       if (part.name !== "subagent" || knownToolCalls.has(part.id)) continue
       const metadata = partMetadata(part)
       if (!metadata || text(metadata.status) !== "running") continue
       const childID = text(metadata.sessionID)
       if (!childID || foregroundChildIDs.has(childID)) continue
-      const call = scan.calls.get(childID)
       const info = sessionByID.get(childID)
+      if (!info || input.status(childID) !== "running") continue
+      const call = scan.calls.get(childID)
       const inputValue = partInput(part)
       addBackground(
         {
@@ -377,7 +380,7 @@ export function createSessionBackground(input: {
           type: "subagent",
           sessionID: childID,
           partID: undefined,
-          label: text(inputValue?.description) ?? call?.label ?? info?.title ?? childID,
+          label: text(inputValue?.description) ?? call?.label ?? info.title ?? childID,
           agent: text(inputValue?.agent) ?? call?.agent,
           started: part.time.ran ?? part.time.created,
         },
@@ -387,6 +390,7 @@ export function createSessionBackground(input: {
 
     const shellTasks: { id: string; type: "shell"; label: string; started: number }[] = []
     const seenShells = new Set<string>()
+    const shellByID = new Map(input.shells().map((shell) => [shell.id, shell]))
 
     for (const wait of waitsForSession) {
       if (wait.kind !== "shell" || wait.status !== "detached") continue
@@ -408,6 +412,8 @@ export function createSessionBackground(input: {
       if (!metadata || text(metadata.status) !== "running") continue
       const job = text(metadata.job) ?? text(metadata.shellID)
       if (!job || seenShells.has(job)) continue
+      const shell = shellByID.get(job)
+      if (!shell || shell.status !== "running") continue
       seenShells.add(job)
       shellTasks.push({
         id: job,

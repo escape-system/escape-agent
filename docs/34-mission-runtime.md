@@ -551,7 +551,13 @@ Server waits become the source of truth. The client fetches
   foreground wait + durable tool-part metadata fallback only when the wait
   registry has no entry for that tool call (legacy pre-upgrade rows or after a
   restart with an empty registry): `{job, status:"running"}` for shell,
-  `{sessionID, status:"running"}` for subagent.
+  `{sessionID, status:"running"}` for subagent. Because background tool parts
+  persist `metadata.status: "running"` permanently in SQLite and `WaitManager`
+  drops settled waits from active snapshots, the fallback resurfaces a
+  `subagent` entry only while its session exists with `status === "running"`,
+  and a `shell` entry only while a matching shell reports `status === "running"`
+  — preventing settled `organizer`/subagent/shell work from reappearing after
+  reload, restart, or a missed ephemeral `session.wait.updated` event.
 - Removed message-history scanning for blocking decisions (`background.ts`
   `history` walk) and removed the `primary()` no-op gate (`model.ts`) so the
   command/button works for root **and** child/worker sessions, scoped to that
