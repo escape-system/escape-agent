@@ -2,6 +2,7 @@ import type { PresentationFileContent } from "../file-presentation"
 import { createEffect, createMemo, Match, on, onCleanup, Show, Switch, untrack, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useI18n } from "@escape/ui/context/i18n"
+import { getFilename } from "@escape/util/path"
 import {
   dataUrlFromMediaValue,
   hasMediaValue,
@@ -328,7 +329,7 @@ export function FileMedia(props: { media?: FileMediaOptions; fallback: () => JSX
       <Match when={isBinary()}>
         <div class="flex min-h-56 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
           <div class="text-14-semibold text-v2-text-text-base">
-            {cfg()?.path?.split("/").pop() ?? i18n.t("ui.fileMedia.binary.title")}
+            {getFilename(cfg()?.path) || i18n.t("ui.fileMedia.binary.title")}
           </div>
           <div class="text-14-regular text-v2-text-text-faint">
             {(() => {

@@ -136,6 +136,7 @@ fn copy_symlink(
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // mirrors the Unix signature; symlinks are skipped on other platforms
 fn copy_symlink(
     _source: &Path,
     _destination: &Path,

@@ -25,7 +25,7 @@ if (-not (Test-Path (Join-Path $upstream "bun.lock"))) {
 Write-Host "building web app from $upstream"
 Push-Location $upstream
 try {
-    bun install --frozen-lockfile
+    bun install --frozen-lockfile --ignore-scripts
     if ($LASTEXITCODE -ne 0) { throw "bun install failed (exit $LASTEXITCODE)" }
     bun run --filter "@escape/app" build
     if ($LASTEXITCODE -ne 0) { throw "vite build failed (exit $LASTEXITCODE)" }
@@ -45,7 +45,21 @@ if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 Copy-Item -Path (Join-Path $appDist "*") -Destination $dist -Recurse -Force
 
+# ghostty-web's terminal renderer loads `ghostty-vt.wasm` at runtime from the
+# document root (`/ghostty-vt.wasm`); the app build does not copy it into dist.
+$wasm = Get-ChildItem -Path (Join-Path $upstream "node_modules") -Recurse -Filter "ghostty-vt.wasm" -File -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if (-not $wasm) {
+    Write-Error "ghostty-vt.wasm not found under $upstream/node_modules; terminal will not work"
+    exit 1
+}
+Copy-Item -Path $wasm.FullName -Destination (Join-Path $dist "ghostty-vt.wasm") -Force
+Write-Host "shipped terminal WASM: ghostty-vt.wasm ($((Get-Item (Join-Path $dist 'ghostty-vt.wasm')).Length) bytes)"
+
 bun (Join-Path $root "ui/verify-dist.mjs")
 if ($LASTEXITCODE -ne 0) { throw "dist verification failed (exit $LASTEXITCODE)" }
+
+node (Join-Path $root "ui/perf/check-dist-budget.mjs") --dist $dist
+if ($LASTEXITCODE -ne 0) { throw "bundle budget check failed (exit $LASTEXITCODE)" }
 
 Write-Host "web app written to $dist"

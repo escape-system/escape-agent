@@ -23,6 +23,7 @@
 //! variants `FakeProvider::Script::{RetryAfterOnce, Error}` produces), fake
 //! command runners and shell health hooks, no network or API keys.
 
+#![cfg_attr(windows, allow(dead_code))]
 #![allow(
     clippy::too_many_lines,
     clippy::uninlined_format_args,

@@ -18,3 +18,16 @@ test("resolves Ctrl+Shift+W to close the window and leaves Ctrl+W to tabs", () =
 test.each(["v", "c", "x", "a", "A", "z", "y"])("leaves Ctrl+%s to the focused editor", (key) => {
   expect(windowsMenuAccelerator(new KeyboardEvent("keydown", { key, ctrlKey: true }))).toBeUndefined()
 })
+
+test("resolves zoom in for the plus key and Ctrl+=", () => {
+  expect(windowsMenuAccelerator(new KeyboardEvent("keydown", { key: "+", code: "NumpadAdd", ctrlKey: true }))).toBe(
+    "view.zoomIn",
+  )
+  expect(
+    windowsMenuAccelerator(new KeyboardEvent("keydown", { key: "+", code: "Equal", ctrlKey: true, shiftKey: true })),
+  ).toBe("view.zoomIn")
+  expect(windowsMenuAccelerator(new KeyboardEvent("keydown", { key: "=", code: "Equal", ctrlKey: true }))).toBe(
+    "view.zoomIn",
+  )
+  expect(windowsMenuAccelerator(new KeyboardEvent("keydown", { key: "=", code: "Equal" }))).toBeUndefined()
+})

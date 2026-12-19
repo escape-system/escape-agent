@@ -4,7 +4,7 @@ import { Menu } from "@escape/ui/menu"
 import { Icon } from "@escape/ui/icon"
 import { IconButton } from "@escape/ui/icon-button"
 
-import { matchKeybind, parseKeybind, useCommand } from "@/shell/commands/command"
+import { formatKeybind, matchKeybind, parseKeybind, useCommand } from "@/shell/commands/command"
 import {
   DESKTOP_MENU,
   desktopMenuKey,
@@ -149,7 +149,11 @@ export function WindowsAppMenu(props: {
                       const label = () => (entry.labelKey ? language.t(entry.labelKey) : "")
 
                       const keybind = () =>
-                        entry.command ? props.command.keybind(entry.command) : entry.accelerator?.windows
+                        entry.command
+                          ? props.command.keybind(entry.command)
+                          : entry.accelerator?.windows
+                            ? formatKeybind(entry.accelerator.windows, language.t)
+                            : undefined
 
                       const disabled = () => (entry.command ? commandDisabled(entry.command) : false)
 

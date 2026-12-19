@@ -145,10 +145,28 @@ pub fn expand_placeholders<S: std::hash::BuildHasher>(
     Ok(expanded)
 }
 
+pub(super) fn environment_value<'a, S: std::hash::BuildHasher>(
+    environment: &'a HashMap<String, String, S>,
+    name: &str,
+    case_insensitive: bool,
+) -> Option<&'a str> {
+    if let Some(value) = environment.get(name) {
+        return Some(value.as_str());
+    }
+    if case_insensitive {
+        return environment
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str());
+    }
+    None
+}
+
 fn expand_value<S: std::hash::BuildHasher>(
     value: &str,
     environment: &HashMap<String, String, S>,
 ) -> McpResult<String> {
+    let case_insensitive = cfg!(windows);
     let mut output = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(start) = rest.find('{') {
@@ -160,7 +178,7 @@ fn expand_value<S: std::hash::BuildHasher>(
         };
         let token = &after[..end];
         if let Some(name) = token.strip_prefix("env:") {
-            let Some(found) = environment.get(name) else {
+            let Some(found) = environment_value(environment, name, case_insensitive) else {
                 return Err(McpError::Config(format!(
                     "environment variable {name} is not set"
                 )));

@@ -103,6 +103,165 @@ fn discovery_order_and_no_hardcoded_home() {
 }
 
 #[test]
+fn windows_env_allowlist_keeps_system_vars_and_blocks_secrets() {
+    for name in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "COMSPEC",
+        "PATHEXT",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "USERNAME",
+        "PUBLIC",
+        "ALLUSERSPROFILE",
+    ] {
+        assert!(
+            is_allowed_ripwire_env_for(name, true),
+            "Windows system env {name} must pass through"
+        );
+    }
+    for name in ["PATH", "HOME", "RIPWIRE_PATH", "RIPWIRE_TRACE"] {
+        assert!(is_allowed_ripwire_env_for(name, false), "{name}");
+        assert!(is_allowed_ripwire_env_for(name, true), "{name}");
+    }
+    assert!(
+        is_allowed_ripwire_env_for("ripwire_debug", true),
+        "Windows env names are case-insensitive"
+    );
+    assert!(
+        !is_allowed_ripwire_env_for("ripwire_debug", false),
+        "non-Windows env names are case-sensitive"
+    );
+    for secret in [
+        "AWS_SECRET_ACCESS_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ESCAPE_SERVER_PASSWORD",
+        "TOKEN",
+    ] {
+        assert!(!is_allowed_ripwire_env_for(secret, false), "{secret}");
+        assert!(!is_allowed_ripwire_env_for(secret, true), "{secret}");
+    }
+}
+
+#[test]
+fn windows_search_candidates_follow_pathext_and_home_order() {
+    let root = tempfile::TempDir::new().unwrap();
+    let home = root.path().join("home");
+    let path_dir = root.path().join("bin");
+    fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+    fs::create_dir_all(&path_dir).unwrap();
+
+    let candidates = ripwire_candidates(
+        None,
+        Some(home.as_os_str()),
+        Some(path_dir.as_os_str()),
+        Some(".EXE;.CMD"),
+        true,
+    );
+    let home_dir = home.join(".local").join("bin");
+    let home_exe = home_dir.join("ripwire.EXE");
+    let home_cmd = home_dir.join("ripwire.CMD");
+    let path_exe = path_dir.join("ripwire.EXE");
+    let path_cmd = path_dir.join("ripwire.CMD");
+    let position = |target: &PathBuf| {
+        candidates
+            .iter()
+            .position(|candidate| candidate == target)
+            .unwrap_or_else(|| panic!("missing candidate {}", target.display()))
+    };
+    assert!(position(&home_exe) < position(&home_cmd));
+    assert!(position(&home_cmd) < position(&path_exe));
+    assert!(position(&path_exe) < position(&path_cmd));
+    assert!(
+        candidates.contains(&home_dir.join("ripwire")),
+        "bare name is kept as the final per-directory fallback"
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| !candidate.ends_with("ripwire.exe")
+                || candidate == &path_exe
+                || candidate == &home_exe),
+        "PATHEXT casing is honored"
+    );
+
+    let defaults = ripwire_candidates(None, None, Some(path_dir.as_os_str()), None, true);
+    let names: Vec<String> = defaults
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "ripwire.COM",
+            "ripwire.EXE",
+            "ripwire.BAT",
+            "ripwire.CMD",
+            "ripwire"
+        ]
+    );
+
+    let posix = ripwire_candidates(None, None, Some(path_dir.as_os_str()), Some(".EXE"), false);
+    assert_eq!(posix, vec![path_dir.join("ripwire")]);
+}
+
+#[test]
+fn windows_pathext_resolution_prefers_first_extension() {
+    let root = tempfile::TempDir::new().unwrap();
+    let path_dir = root.path().join("bin");
+    fs::create_dir_all(&path_dir).unwrap();
+    for name in ["ripwire.EXE", "ripwire.CMD"] {
+        let path = path_dir.join(name);
+        fs::write(&path, "stub").unwrap();
+        #[cfg(unix)]
+        {
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&path, perms).unwrap();
+        }
+    }
+    let resolved = resolve_ripwire_binary_for(
+        None,
+        None,
+        Some(path_dir.as_os_str()),
+        Some(".EXE;.CMD"),
+        true,
+    );
+    assert_eq!(resolved, Some(path_dir.join("ripwire.EXE")));
+}
+
+#[test]
+fn windows_home_falls_back_to_userprofile() {
+    assert_eq!(
+        select_home(
+            Some(OsStr::new("C:\\home")),
+            Some(OsStr::new("C:\\Users\\u")),
+            true
+        ),
+        Some(OsStr::new("C:\\home"))
+    );
+    assert_eq!(
+        select_home(Some(OsStr::new("")), Some(OsStr::new("C:\\Users\\u")), true),
+        Some(OsStr::new("C:\\Users\\u"))
+    );
+    assert_eq!(
+        select_home(None, Some(OsStr::new("C:\\Users\\u")), false),
+        None
+    );
+}
+
+#[test]
 fn invocation_flags_follow_the_measured_mode_contract() {
     let target = Path::new("/tmp/project");
 

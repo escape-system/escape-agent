@@ -1,23 +1,60 @@
 //! Executable lookup and project root marker resolution.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+use crate::command::split_pathext;
 
 /// Resolve `program` to an executable file, searching the project's
 /// `node_modules/.bin` first and then `PATH`.
 #[must_use]
 pub fn resolve_executable(program: &str, root: &Path) -> Option<PathBuf> {
+    resolve_executable_with(
+        program,
+        root,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var("PATHEXT").ok().as_deref(),
+        cfg!(windows),
+    )
+}
+
+/// Platform-parameterized [`resolve_executable`] shared with tests.
+pub(super) fn resolve_executable_with(
+    program: &str,
+    root: &Path,
+    path: Option<&OsStr>,
+    pathext: Option<&str>,
+    windows: bool,
+) -> Option<PathBuf> {
     if program.is_empty() {
         return None;
     }
-    let looks_like_path = program.contains('/') || program.contains('\\');
+    let looks_like_path =
+        program.contains('/') || program.contains('\\') || has_drive_prefix(program);
     if looks_like_path {
         let candidate = Path::new(program);
-        let candidate = if candidate.is_absolute() {
+        let candidate = if candidate.is_absolute()
+            || has_drive_prefix(program)
+            || starts_with_separator(program)
+        {
             candidate.to_path_buf()
         } else {
             root.join(candidate)
         };
-        return candidate.is_file().then_some(candidate);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if windows && candidate.extension().is_none() {
+            for extension in split_pathext(pathext) {
+                let mut with_extension = candidate.as_os_str().to_os_string();
+                with_extension.push(&extension);
+                let with_extension = PathBuf::from(with_extension);
+                if with_extension.is_file() {
+                    return Some(with_extension);
+                }
+            }
+        }
+        return None;
     }
 
     let mut directories = Vec::new();
@@ -26,11 +63,11 @@ pub fn resolve_executable(program: &str, root: &Path) -> Option<PathBuf> {
         directories.push(directory.join("node_modules").join(".bin"));
         cursor = directory.parent();
     }
-    if let Some(path) = std::env::var_os("PATH") {
-        directories.extend(std::env::split_paths(&path));
+    if let Some(path) = path {
+        directories.extend(std::env::split_paths(path));
     }
 
-    let candidates = executable_names(program);
+    let candidates = executable_names(program, pathext, windows);
     for directory in directories {
         for name in &candidates {
             let candidate = directory.join(name);
@@ -42,19 +79,25 @@ pub fn resolve_executable(program: &str, root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn executable_names(program: &str) -> Vec<String> {
-    let mut names = vec![program.to_owned()];
-    if cfg!(windows) {
-        let already_has_extension = Path::new(program).extension().is_some();
-        if !already_has_extension {
-            let path_ext =
-                std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-            for extension in path_ext.split(';').filter(|part| !part.is_empty()) {
-                names.push(format!("{program}{}", extension.to_ascii_lowercase()));
-            }
-        }
+fn has_drive_prefix(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    bytes.get(1) == Some(&b':') && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+}
+
+fn starts_with_separator(program: &str) -> bool {
+    program.starts_with('/') || program.starts_with('\\')
+}
+
+fn executable_names(program: &str, pathext: Option<&str>, windows: bool) -> Vec<String> {
+    if !windows || Path::new(program).extension().is_some() {
+        return vec![program.to_owned()];
     }
-    names
+    // On Windows npm shims exist both as a POSIX script without extension and
+    // as `.cmd`; only real PATHEXT executables can be spawned directly.
+    split_pathext(pathext)
+        .into_iter()
+        .map(|extension| format!("{program}{extension}"))
+        .collect()
 }
 
 /// Nearest project root for a language server, found by walking up from the

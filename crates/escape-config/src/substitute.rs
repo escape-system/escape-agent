@@ -86,9 +86,11 @@ fn replace_files(text: &str, dir: &Path, home: &Path) -> (String, Vec<MissingFil
         }
 
         let reference = &after[..end];
-        let expanded = reference
+        let relative_home = reference
             .strip_prefix("~/")
-            .map_or_else(|| PathBuf::from(reference), |relative| home.join(relative));
+            .or_else(|| reference.strip_prefix("~\\"));
+        let expanded =
+            relative_home.map_or_else(|| PathBuf::from(reference), |home_rel| home.join(home_rel));
         let path = if expanded.is_absolute() {
             expanded
         } else {
@@ -157,5 +159,21 @@ mod tests {
         assert_eq!(value["other"], "");
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].reference, "nope.txt");
+    }
+
+    #[test]
+    fn windows_home_prefix_is_expanded_for_file_references() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let home = tempfile::tempdir().expect("home dir");
+        std::fs::write(home.path().join("prompt.txt"), "from home").expect("write");
+        let (text, missing) = substitute(
+            r#"{"system": "{file:~\prompt.txt}"}"#,
+            directory.path(),
+            home.path(),
+            &|_| None,
+        );
+        assert!(missing.is_empty(), "{missing:?}");
+        let value = crate::parse_jsonc(&text).expect("valid json");
+        assert_eq!(value["system"], "from home");
     }
 }

@@ -10,6 +10,7 @@
 //! explicitly.
 
 pub mod client;
+mod command;
 pub mod config;
 pub mod diagnostics;
 pub mod error;

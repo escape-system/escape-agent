@@ -117,6 +117,115 @@ fn cache_round_trips_and_missing_is_none() {
 }
 
 #[test]
+fn cache_overwrite_replaces_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CACHE_FILE);
+    write_cache(&path, "first body").unwrap();
+    write_cache(&path, "second body").unwrap();
+    assert_eq!(read_cache(&path).unwrap().unwrap(), "second body");
+}
+
+#[tokio::test]
+async fn async_cache_overwrite_replaces_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CACHE_FILE);
+    write_cache_async(&path, "first body").await.unwrap();
+    write_cache_async(&path, "second body").await.unwrap();
+    assert_eq!(read_cache(&path).unwrap().unwrap(), "second body");
+}
+
+fn resolve_data_dir(pairs: &[(&str, &str)], windows: bool) -> std::path::PathBuf {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    let map: HashMap<String, OsString> = pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), OsString::from(value)))
+        .collect();
+    resolve_data_dir_with(
+        |key| map.get(key).cloned(),
+        std::path::Path::new("fallback-temp"),
+        windows,
+    )
+}
+
+#[test]
+fn data_dir_unix_order_keeps_linux_behavior() {
+    use std::path::Path;
+    use std::path::PathBuf;
+    assert_eq!(
+        resolve_data_dir(
+            &[
+                ("ESCAPE_DATA_DIR", "/explicit"),
+                ("XDG_DATA_HOME", "/xdg"),
+                ("HOME", "/home/u"),
+            ],
+            false
+        ),
+        PathBuf::from("/explicit")
+    );
+    assert_eq!(
+        resolve_data_dir(&[("XDG_DATA_HOME", "/xdg"), ("HOME", "/home/u")], false),
+        PathBuf::from("/xdg").join("escape-agent")
+    );
+    assert_eq!(
+        resolve_data_dir(&[("HOME", "/home/u")], false),
+        PathBuf::from("/home/u")
+            .join(".local")
+            .join("share")
+            .join("escape-agent")
+    );
+    assert_eq!(
+        resolve_data_dir(
+            &[
+                ("ESCAPE_DATA_DIR", ""),
+                ("LOCALAPPDATA", "/local"),
+                ("USERPROFILE", "/profile"),
+            ],
+            false
+        ),
+        Path::new("fallback-temp").join("escape-agent")
+    );
+}
+
+#[test]
+fn data_dir_windows_order_puts_localappdata_before_userprofile() {
+    use std::path::Path;
+    use std::path::PathBuf;
+    assert_eq!(
+        resolve_data_dir(
+            &[
+                ("HOME", "/home"),
+                ("LOCALAPPDATA", "/local"),
+                ("USERPROFILE", "/profile"),
+            ],
+            true
+        ),
+        PathBuf::from("/home")
+            .join(".local")
+            .join("share")
+            .join("escape-agent")
+    );
+    assert_eq!(
+        resolve_data_dir(
+            &[("LOCALAPPDATA", "/local"), ("USERPROFILE", "/profile")],
+            true
+        ),
+        PathBuf::from("/local").join("escape-agent")
+    );
+    assert_eq!(
+        resolve_data_dir(&[("USERPROFILE", "/profile")], true),
+        PathBuf::from("/profile")
+            .join(".local")
+            .join("share")
+            .join("escape-agent")
+    );
+    assert_eq!(
+        resolve_data_dir(&[], true),
+        Path::new("fallback-temp").join("escape-agent")
+    );
+}
+
+#[test]
 fn provider_model_list_keeps_route_cost_and_variants() {
     let body = r#"{
       "object": "list",

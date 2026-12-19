@@ -131,7 +131,10 @@ pub(super) fn collect_skill_roots(
                 continue;
             }
             let path = PathBuf::from(skill);
-            extra_roots.push(if let Some(relative) = skill.strip_prefix("~/") {
+            let relative_home = skill
+                .strip_prefix("~/")
+                .or_else(|| skill.strip_prefix("~\\"));
+            extra_roots.push(if let Some(relative) = relative_home {
                 home.join(relative)
             } else if path.is_absolute() {
                 path

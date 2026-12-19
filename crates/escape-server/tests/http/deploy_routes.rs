@@ -399,7 +399,7 @@ async fn deploy_route_dry_run_and_fault_scenarios() {
     let bad_recipe = r#"{
       "version": 1,
       "repos": [{ "id": "escape", "root": ".", "verification": [
-        { "id": "bad-build", "command": "echo boom >&2; exit 7", "scope": "root" }
+        { "id": "bad-build", "command": "exit 7", "scope": "root" }
       ] }],
       "livePaths": ["live/**"],
       "services": [{ "id": "api", "repoID": "escape", "livePath": "live", "artifactPath": "target/release/app" }]

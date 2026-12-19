@@ -235,7 +235,7 @@ async fn profile_scoped_write_and_patch_gating_on_paths_and_network() {
     call_shell(
         &harness.runtime,
         &harness.session,
-        "rm -f crates/escape-tools/ok.txt",
+        "mkdir crates/escape-tools/delegated",
     )
     .await
     .expect("in-scope shell write");

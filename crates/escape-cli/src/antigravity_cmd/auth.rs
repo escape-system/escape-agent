@@ -238,6 +238,30 @@ pub(super) async fn prompt_line(prompt: &str) -> anyhow::Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// Quote a URL as a single token for `cmd.exe /C start "" <url>`.
+///
+/// Inside double quotes `cmd.exe` treats `&`, `|`, `<`, `>`, `^` literally, but
+/// it still expands `%VAR%`, cannot escape `"`, and treats CR/LF as command
+/// separators. URLs containing those characters return `None` so the caller
+/// relies on the shell-free `rundll32` path instead.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn windows_start_quoted_url(url: &str) -> Option<String> {
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|ch| matches!(ch, '"' | '%' | '\r' | '\n' | '\0'))
+    {
+        return None;
+    }
+    Some(format!("\"{url}\""))
+}
+
+/// Raw `cmd.exe` command-line tail for opening `url` via `start`.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn windows_cmd_start_raw_args(url: &str) -> Option<String> {
+    windows_start_quoted_url(url).map(|quoted| format!("/C start \"\" {quoted}"))
+}
+
 pub(super) fn open_browser_best_effort(url: &str) {
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open")
@@ -254,10 +278,65 @@ pub(super) fn open_browser_best_effort(url: &str) {
         .stderr(std::process::Stdio::null())
         .spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let spawn_hidden = |command: &mut std::process::Command| {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+        };
+        // `rundll32` receives the URL as one argv entry with no shell parsing,
+        // so `&` and `%` in OAuth query strings are passed through untouched.
+        let mut command = std::process::Command::new("rundll32.exe");
+        command.arg("url.dll,FileProtocolHandler").arg(url);
+        if spawn_hidden(&mut command).is_err()
+            && let Some(raw) = windows_cmd_start_raw_args(url)
+        {
+            let mut command = std::process::Command::new("cmd.exe");
+            command.raw_arg(raw);
+            let _ = spawn_hidden(&mut command);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{windows_cmd_start_raw_args, windows_start_quoted_url};
+
+    #[test]
+    fn windows_start_quotes_urls_so_ampersands_do_not_break_cmd() {
+        let plain =
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&scope=email&state=s1";
+        assert_eq!(
+            windows_start_quoted_url(plain).as_deref(),
+            Some(
+                "\"https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&scope=email&state=s1\""
+            )
+        );
+        assert_eq!(
+            windows_cmd_start_raw_args(plain).as_deref(),
+            Some(
+                "/C start \"\" \"https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&scope=email&state=s1\""
+            )
+        );
+
+        // Percent-encoded OAuth parameters would be expanded by cmd.exe, so
+        // the cmd fallback rejects them and relies on rundll32.
+        let encoded = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A51121%2Fcallback";
+        assert_eq!(windows_start_quoted_url(encoded), None);
+        assert_eq!(windows_cmd_start_raw_args(encoded), None);
+    }
+
+    #[test]
+    fn windows_start_rejects_quotes_and_line_breaks() {
+        assert_eq!(windows_start_quoted_url(""), None);
+        assert_eq!(windows_start_quoted_url("https://x/?a=\"b\""), None);
+        assert_eq!(windows_start_quoted_url("https://x/?a=1\ncalc"), None);
+        assert_eq!(windows_start_quoted_url("https://x/?a=1\r\ncalc"), None);
+        assert_eq!(windows_start_quoted_url("https://x/?a=1\0"), None);
+    }
 }

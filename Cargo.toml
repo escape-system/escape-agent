@@ -71,7 +71,7 @@ mime_guess = "2"
 parking_lot = "0.12"
 percent-encoding = "2"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "http2", "json", "stream", "gzip", "brotli"] }
 ring = "0.17"
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -91,6 +91,7 @@ tower-http = { version = "0.6", features = ["compression-br", "compression-gzip"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2"
+winreg = "0.10"
 zeroize = "1.9"
 
 [workspace.lints.rust]

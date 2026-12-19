@@ -158,27 +158,64 @@ pub(super) fn git_path(path: &Path) -> PathBuf {
 }
 
 pub(super) fn data_directory() -> PathBuf {
-    if let Some(directory) = std::env::var_os("ESCAPE_DATA_DIR") {
-        return PathBuf::from(directory);
+    data_directory_from(cfg!(windows), |key| std::env::var_os(key))
+        .unwrap_or_else(|| std::env::temp_dir().join("escape-agent"))
+}
+
+/// Resolves the data directory.
+///
+/// Order: `ESCAPE_DATA_DIR` → `XDG_DATA_HOME/escape-agent` →
+/// `HOME/.local/share/escape-agent` → (Windows) `LOCALAPPDATA/escape-agent` →
+/// (Windows) `USERPROFILE/.local/share/escape-agent` → temp.
+pub(super) fn data_directory_from<F>(windows: bool, var: F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    if let Some(directory) = var("ESCAPE_DATA_DIR") {
+        return Some(PathBuf::from(directory));
     }
-    if let Some(directory) = std::env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(directory).join("escape-agent");
+    if let Some(directory) = var("XDG_DATA_HOME") {
+        return Some(PathBuf::from(directory).join("escape-agent"));
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local/share/escape-agent");
+    if let Some(home) = var("HOME") {
+        return Some(PathBuf::from(home).join(".local/share/escape-agent"));
     }
-    std::env::temp_dir().join("escape-agent")
+    if windows && let Some(directory) = var("LOCALAPPDATA") {
+        return Some(PathBuf::from(directory).join("escape-agent"));
+    }
+    if windows && let Some(home) = var("USERPROFILE") {
+        return Some(PathBuf::from(home).join(".local/share/escape-agent"));
+    }
+    None
 }
 
 fn expand_home(raw: &str) -> PathBuf {
-    let Some(home) = std::env::var_os("HOME") else {
+    expand_home_with(
+        raw,
+        cfg!(windows),
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+    )
+}
+
+fn expand_home_with(
+    raw: &str,
+    windows: bool,
+    home: Option<OsString>,
+    userprofile: Option<OsString>,
+) -> PathBuf {
+    let Some(home) = home.or(userprofile) else {
         return PathBuf::from(raw);
     };
+    let home = PathBuf::from(home);
     if raw == "~" {
-        return PathBuf::from(home);
+        return home;
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        return PathBuf::from(home).join(rest);
+        return home.join(rest);
+    }
+    if windows && let Some(rest) = raw.strip_prefix(r"~\") {
+        return home.join(rest);
     }
     PathBuf::from(raw)
 }
@@ -251,5 +288,111 @@ mod tests {
                 verbatim.display()
             );
         }
+    }
+
+    fn env_map<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find_map(|(name, value)| (*name == key).then(|| (*value).into()))
+        }
+    }
+
+    #[test]
+    fn data_directory_resolution_order_is_platform_aware() {
+        assert_eq!(
+            data_directory_from(
+                true,
+                env_map(&[
+                    ("ESCAPE_DATA_DIR", "/override/data"),
+                    ("XDG_DATA_HOME", "/xdg"),
+                    ("HOME", "/home/u"),
+                    ("LOCALAPPDATA", "C:/Users/u/AppData/Local"),
+                    ("USERPROFILE", "C:/Users/u"),
+                ])
+            ),
+            Some(PathBuf::from("/override/data"))
+        );
+        assert_eq!(
+            data_directory_from(
+                false,
+                env_map(&[("XDG_DATA_HOME", "/xdg"), ("HOME", "/home/u")])
+            ),
+            Some(PathBuf::from("/xdg").join("escape-agent"))
+        );
+        // HOME wins over LOCALAPPDATA on Windows (keeps tempdir isolation).
+        assert_eq!(
+            data_directory_from(
+                true,
+                env_map(&[
+                    ("HOME", "/home/u"),
+                    ("LOCALAPPDATA", "C:/Users/u/AppData/Local"),
+                    ("USERPROFILE", "C:/Users/u"),
+                ])
+            ),
+            Some(PathBuf::from("/home/u").join(".local/share/escape-agent"))
+        );
+        // Windows: LOCALAPPDATA before USERPROFILE.
+        assert_eq!(
+            data_directory_from(
+                true,
+                env_map(&[
+                    ("LOCALAPPDATA", "C:/Users/u/AppData/Local"),
+                    ("USERPROFILE", "C:/Users/u"),
+                ])
+            ),
+            Some(PathBuf::from("C:/Users/u/AppData/Local").join("escape-agent"))
+        );
+        assert_eq!(
+            data_directory_from(true, env_map(&[("USERPROFILE", "C:/Users/u")])),
+            Some(PathBuf::from("C:/Users/u").join(".local/share/escape-agent"))
+        );
+        // Linux ignores Windows variables and falls back to temp (None here).
+        assert_eq!(
+            data_directory_from(
+                false,
+                env_map(&[
+                    ("LOCALAPPDATA", "C:/Users/u/AppData/Local"),
+                    ("USERPROFILE", "C:/Users/u"),
+                ])
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn expand_home_supports_home_userprofile_and_windows_separator() {
+        let home: OsString = "/home/u".into();
+        let profile: OsString = "C:/Users/u".into();
+        assert_eq!(
+            expand_home_with("~", false, Some(home.clone()), None),
+            PathBuf::from("/home/u")
+        );
+        assert_eq!(
+            expand_home_with("~/proj", false, Some(home.clone()), None),
+            PathBuf::from("/home/u").join("proj")
+        );
+        // USERPROFILE is used when HOME is absent.
+        assert_eq!(
+            expand_home_with("~", false, None, Some(profile.clone())),
+            PathBuf::from("C:/Users/u")
+        );
+        assert_eq!(
+            expand_home_with("~/proj", false, None, Some(profile.clone())),
+            PathBuf::from("C:/Users/u").join("proj")
+        );
+        // `~\` is a Windows-only home prefix.
+        assert_eq!(
+            expand_home_with(r"~\proj", true, Some(home.clone()), None),
+            PathBuf::from("/home/u").join("proj")
+        );
+        assert_eq!(
+            expand_home_with(r"~\proj", false, Some(home.clone()), None),
+            PathBuf::from(r"~\proj")
+        );
+        assert_eq!(
+            expand_home_with("relative/path", false, None, None),
+            PathBuf::from("relative/path")
+        );
     }
 }

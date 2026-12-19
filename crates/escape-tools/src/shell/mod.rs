@@ -19,7 +19,7 @@ use crate::util;
 use crate::{Tool, ToolContext, ToolError, ToolResult};
 #[cfg(unix)]
 use process::{ProcessGroupGuard, signal_name};
-use process::{ShellKind, capture_tail, kill_tree, select_shell};
+use process::{capture_tail, kill_tree, select_shell};
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 2 * 60 * 1_000;
 pub const MAX_LINES: usize = 2_000;
@@ -164,25 +164,12 @@ impl Tool for ShellTool {
         .await
         .map_err(|e| ToolError::new(format!("Unable to open spill file: {e}")))??;
 
-        let shell_args: &[&str] = match kind {
-            #[cfg(windows)]
-            ShellKind::Cmd => &["/c"],
-            #[cfg(windows)]
-            ShellKind::PowerShell => &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
-            ShellKind::Posix => {
-                // Without pipefail a pipeline reports the *last* segment's
-                // status, so `cargo clippy … | tail` looks like a success even
-                // when clippy failed. pipefail makes the pipeline report the
-                // last non-zero status, which is the status a reader expects.
-                if util::shell_supports_pipefail(&shell) {
-                    &["-o", "pipefail", "-c"]
-                } else {
-                    // A POSIX sh without pipefail support keeps the historical
-                    // last-segment behaviour rather than refusing to run.
-                    &["-c"]
-                }
-            }
-        };
+        // Without pipefail a pipeline reports the *last* segment's status, so
+        // `cargo clippy … | tail` looks like a success even when clippy failed.
+        // pipefail makes the pipeline report the last non-zero status, which is
+        // the status a reader expects; a POSIX sh without pipefail support keeps
+        // the historical last-segment behaviour rather than refusing to run.
+        let shell_args = process::shell_args_for(kind, &shell);
         let run_cfg = current_shell_config();
         let (mut process, sandboxed) = build_sandboxed_shell_command(
             &shell,
@@ -214,6 +201,8 @@ impl Tool for ShellTool {
         }
         #[cfg(unix)]
         process.process_group(0);
+        #[cfg(windows)]
+        util::hide_console_tokio(&mut process);
 
         let mut child = match process.spawn() {
             Ok(child) => child,

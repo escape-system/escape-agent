@@ -1,6 +1,6 @@
 //! ACP MCP bridge descriptor persistence for the running server.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use escape_server::AppState;
 
@@ -85,9 +85,35 @@ fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
+    if let Err(err) = replace_file(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
     Ok(())
+}
+
+/// Move `tmp` over `dst`; Windows `rename` fails when `dst` already exists.
+fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if dst.exists() {
+        let _ = std::fs::remove_file(dst);
+    }
+    std::fs::rename(tmp, dst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_private_file;
+
+    #[test]
+    fn write_private_file_replaces_existing_bridge_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("acp-mcp-bridge.json");
+        write_private_file(&path, b"{\"token\":\"old\"}").expect("first write");
+        write_private_file(&path, b"{\"token\":\"new\"}").expect("overwrite");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "{\"token\":\"new\"}"
+        );
+    }
 }

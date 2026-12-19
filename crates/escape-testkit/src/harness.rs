@@ -19,6 +19,10 @@ use tokio::task::JoinHandle;
 use crate::config::TestConfig;
 
 const STDERR_TAIL_LINES: usize = 200;
+/// Windows process-creation flag: the headless test server must not allocate a
+/// console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Liveness nets for spawning the real `escape-agent` binary.
 ///
 /// These bound a process spawn plus one HTTP probe, not a computation, so they
@@ -227,6 +231,8 @@ impl ServerHarness {
             .env_clear();
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
 
         for key in [
             "PATH",
@@ -365,16 +371,24 @@ async fn read_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<VecDeq
 
 #[cfg(windows)]
 fn kill_tree(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
     let taskkill = std::env::var_os("SystemRoot").map_or_else(
         || PathBuf::from("taskkill"),
         |root| PathBuf::from(root).join("System32").join("taskkill.exe"),
     );
-    let _ = std::process::Command::new(taskkill)
+    let mut command = std::process::Command::new(taskkill);
+    command
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = command.status();
 }
 
 #[cfg(not(windows))]
@@ -399,6 +413,28 @@ mod tests {
     fn kill_tree_ignores_invalid_or_init_pids() {
         kill_tree(0);
         kill_tree(1);
+    }
+
+    #[test]
+    fn prepare_builds_isolated_cross_platform_layout() {
+        let harness = ServerHarness::prepare("escape-agent", TestConfig::new())
+            .expect("prepare harness without spawning");
+        for entry in ["work", "tmp", "home", "xdg", "programdata"] {
+            let path = harness.root().join(entry);
+            assert!(path.is_dir(), "{} must exist", path.display());
+        }
+        assert_eq!(harness.directory(), harness.root().join("work"));
+        assert!(harness.db_path().starts_with(harness.root()));
+        let config_path = harness.root().join("escape.json");
+        let document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).expect("read config"))
+                .expect("config is JSON");
+        assert_eq!(
+            document
+                .get("default_agent")
+                .and_then(serde_json::Value::as_str),
+            Some("engineer")
+        );
     }
 
     #[cfg(unix)]

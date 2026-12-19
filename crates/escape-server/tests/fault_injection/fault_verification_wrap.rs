@@ -2,6 +2,8 @@
 //! `bash -lc`, `sh -c`, `xargs`) recognized and recorded passed for the repo
 //! snapshot.
 
+#![cfg(unix)]
+
 use escape_store::NewPlanNode;
 use serde_json::json;
 

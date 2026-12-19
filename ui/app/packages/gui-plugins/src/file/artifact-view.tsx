@@ -646,7 +646,7 @@ function ArtifactMarkdown(props: { session: MountedSession; path: string; text: 
   // getDirectory yields "/" for a root-level file, which would make relative links absolute.
   const dir = createMemo(() => (props.path.includes("/") || props.path.includes("\\") ? getDirectory(props.path) : ""))
   // Absolute references bypass the file's directory; relative ones resolve against it.
-  const resolve = (href: string) => (/^([a-z]:)?\//i.test(href) ? href : (resolveArtifactPath(dir(), href) ?? href))
+  const resolve = (href: string) => (/^([a-z]:)?[\\/]/i.test(href) ? href : (resolveArtifactPath(dir(), href) ?? href))
 
   return (
     <MarkdownProvider

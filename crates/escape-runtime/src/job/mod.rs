@@ -9,6 +9,7 @@ use serde_json::Value;
 
 pub mod deploy;
 pub mod output;
+mod process_tree;
 mod runner;
 mod shell_tool;
 mod tool;
@@ -46,6 +47,7 @@ pub(crate) async fn tree_rev(cwd: &str) -> Option<String> {
 async fn git_probe(cwd: &str, args: &[&str]) -> Option<String> {
     let mut command = tokio::process::Command::new("git");
     command.arg("-C").arg(cwd).args(args).kill_on_drop(true);
+    process_tree::no_window(&mut command);
     let output = tokio::time::timeout(TREE_REV_GIT_BUDGET, command.output())
         .await
         .ok()?

@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use crate::support::TestSink;
 
 pub(crate) struct Fixture {
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) root: TempDir,
     pub(crate) work: PathBuf,
     pub(crate) live: PathBuf,

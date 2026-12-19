@@ -389,8 +389,12 @@ async fn run_cli_auto_approves_by_default_and_rejects_non_tty_with_ask_permissio
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
         let home = dir.path().join("home");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
+        let local_app_data = dir.path().join("localappdata");
+        let app_data = dir.path().join("appdata");
+        let temp_dir = dir.path().join("temp");
+        for directory in [&work, &home, &local_app_data, &app_data, &temp_dir] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
         std::fs::write(work.join("secret.txt"), "topsecret").unwrap();
 
         let fake = FakeProvider::start(Script::ToolThenText {
@@ -423,10 +427,30 @@ async fn run_cli_auto_approves_by_default_and_rejects_non_tty_with_ask_permissio
             .stderr(std::process::Stdio::piped())
             .env_clear()
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("LOCALAPPDATA", &local_app_data)
+            .env("APPDATA", &app_data)
+            .env("TEMP", &temp_dir)
+            .env("TMP", &temp_dir)
             .env("ESCAPE_CONFIG", &cfg_path)
             .env("ESCAPE_CONFIG_CONTENT", " ")
             .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        #[cfg(windows)]
+        {
+            for key in [
+                "SystemRoot",
+                "SYSTEMROOT",
+                "WINDIR",
+                "COMSPEC",
+                "PATHEXT",
+                "PROGRAMDATA",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+        }
 
         // Liveness net, not an assertion: `run` performs two model turns plus
         // the awaited auto-title request, so on a contended CI runner a cold

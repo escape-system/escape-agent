@@ -18,8 +18,10 @@ pub use bubblewrap::{
     DEFAULT_SECRET_SCRUB_ENV, ShellSandboxMode, build_sandboxed_shell_command, bwrap_available,
 };
 pub use guard::{pre_tool_use_secret_guard, pre_tool_use_secret_guard_denial};
-pub(crate) use protection::strip_quotes_and_escapes;
+#[cfg(test)]
+pub(crate) use protection::expand_home_with;
 pub use protection::{
     PROTECTED_ARTIFACT_MARKERS, is_protected_secret_path, matched_protected_marker,
 };
+pub(crate) use protection::{expand_home, strip_quotes_and_escapes};
 pub use redact::redact_sensitive_output;

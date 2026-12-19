@@ -113,3 +113,30 @@ fn expands_env_and_leaves_unknown_tokens() {
         .is_err()
     );
 }
+
+#[test]
+fn env_placeholder_lookup_supports_windows_casing() {
+    let environment = HashMap::from([("Path".to_owned(), "C:\\bin".to_owned())]);
+    assert_eq!(
+        super::parse::environment_value(&environment, "Path", false),
+        Some("C:\\bin")
+    );
+    assert_eq!(
+        super::parse::environment_value(&environment, "PATH", false),
+        None
+    );
+    assert_eq!(
+        super::parse::environment_value(&environment, "PATH", true),
+        Some("C:\\bin")
+    );
+
+    // Exact matches win even when case-insensitive lookup is enabled.
+    let both = HashMap::from([
+        ("Path".to_owned(), "mixed".to_owned()),
+        ("PATH".to_owned(), "upper".to_owned()),
+    ]);
+    assert_eq!(
+        super::parse::environment_value(&both, "PATH", true),
+        Some("upper")
+    );
+}

@@ -17,12 +17,34 @@ use tokio::process::Command;
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) enum ShellKind {
     Posix,
-    #[cfg(windows)]
     PowerShell,
-    #[cfg(windows)]
     Cmd,
+}
+
+/// Pure argument mapping per shell kind. Posix uses `-o pipefail` when the
+/// selected shell accepts it; Cmd/PowerShell carry their headless flags.
+pub(super) fn shell_args_pure(kind: ShellKind, pipefail: bool) -> &'static [&'static str] {
+    match kind {
+        ShellKind::Cmd => &["/c"],
+        ShellKind::PowerShell => &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+        ShellKind::Posix => {
+            if pipefail {
+                &["-o", "pipefail", "-c"]
+            } else {
+                &["-c"]
+            }
+        }
+    }
+}
+
+pub(super) fn shell_args_for(kind: ShellKind, shell: &Path) -> &'static [&'static str] {
+    match kind {
+        ShellKind::Posix => shell_args_pure(kind, crate::util::shell_supports_pipefail(shell)),
+        ShellKind::PowerShell | ShellKind::Cmd => shell_args_pure(kind, false),
+    }
 }
 
 pub(super) fn capture_tail(
@@ -131,14 +153,18 @@ pub(super) async fn kill_tree(child: &mut Child, pid: u32) -> io::Result<ExitSta
     }
     #[cfg(windows)]
     {
+        let taskkill = std::env::var_os("SystemRoot").map_or_else(
+            || PathBuf::from("taskkill"),
+            |root| PathBuf::from(root).join("System32").join("taskkill.exe"),
+        );
         let pid = pid.to_string();
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid])
+        let mut cmd = Command::new(taskkill);
+        cmd.args(["/F", "/T", "/PID", &pid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        crate::util::hide_console_tokio(&mut cmd);
+        let _ = cmd.status().await;
         let _ = child.kill().await;
     }
     child.wait().await
@@ -281,22 +307,107 @@ fn shell_kind(_path: &Path) -> ShellKind {
 #[cfg(windows)]
 fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    let pathext = std::env::var_os("PATHEXT").map_or_else(
+        || ".COM;.EXE;.BAT;.CMD".to_owned(),
+        |value| value.to_string_lossy().into_owned(),
+    );
     for directory in std::env::split_paths(&path) {
-        let candidate = directory.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            if Path::new(name).extension().is_none() {
-                for extension in ["exe", "cmd", "bat", "com"] {
-                    let candidate = directory.join(format!("{name}.{extension}"));
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
+        for candidate in shell_lookup_candidates(&directory, name, &pathext) {
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
     None
+}
+
+/// Candidate paths for a bare program name in one `PATH` directory, honoring
+/// `PATHEXT` order on Windows. Pure so the ordering is testable on any host.
+#[cfg(any(windows, test))]
+fn shell_lookup_candidates(directory: &Path, name: &str, pathext: &str) -> Vec<PathBuf> {
+    if Path::new(name).extension().is_some() {
+        return vec![directory.join(name)];
+    }
+    let mut extensions: Vec<String> = pathext
+        .split(';')
+        .map(str::trim)
+        .filter(|extension| !extension.is_empty())
+        .map(|extension| {
+            if extension.starts_with('.') {
+                extension.to_owned()
+            } else {
+                format!(".{extension}")
+            }
+        })
+        .collect();
+    if extensions.is_empty() {
+        for extension in [".COM", ".EXE", ".BAT", ".CMD"] {
+            extensions.push(extension.to_owned());
+        }
+    }
+    let mut candidates = Vec::with_capacity(extensions.len() + 1);
+    candidates.push(directory.join(name));
+    for extension in extensions {
+        candidates.push(directory.join(format!("{name}{extension}")));
+    }
+    candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_args_pure_covers_posix_and_windows_kinds() {
+        assert_eq!(
+            shell_args_pure(ShellKind::Posix, true),
+            &["-o", "pipefail", "-c"]
+        );
+        assert_eq!(shell_args_pure(ShellKind::Posix, false), &["-c"]);
+        assert_eq!(shell_args_pure(ShellKind::Cmd, false), &["/c"]);
+        assert_eq!(
+            shell_args_pure(ShellKind::PowerShell, false),
+            &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
+        );
+    }
+
+    #[test]
+    fn shell_lookup_candidates_follow_pathext_order() {
+        let dir = Path::new(r"C:\tools");
+        let candidates = shell_lookup_candidates(dir, "pwsh", ".EXE;.CMD;.BAT");
+        assert_eq!(
+            candidates,
+            vec![
+                dir.join("pwsh"),
+                dir.join("pwsh.EXE"),
+                dir.join("pwsh.CMD"),
+                dir.join("pwsh.BAT"),
+            ]
+        );
+    }
+
+    #[test]
+    fn shell_lookup_candidates_keep_explicit_extension_and_defaults() {
+        let dir = Path::new("/opt/bin");
+        assert_eq!(
+            shell_lookup_candidates(dir, "git.exe", ".EXE"),
+            vec![dir.join("git.exe")]
+        );
+        let defaults = shell_lookup_candidates(dir, "node", "");
+        assert_eq!(
+            defaults,
+            vec![
+                dir.join("node"),
+                dir.join("node.COM"),
+                dir.join("node.EXE"),
+                dir.join("node.BAT"),
+                dir.join("node.CMD"),
+            ]
+        );
+        let no_dots = shell_lookup_candidates(dir, "pwsh", "exe;cmd");
+        assert_eq!(
+            no_dots,
+            vec![dir.join("pwsh"), dir.join("pwsh.exe"), dir.join("pwsh.cmd")]
+        );
+    }
 }

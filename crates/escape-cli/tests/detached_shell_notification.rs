@@ -3,6 +3,10 @@
 //! the session as one durable `<job-completed>` inbox message through the real
 //! `BusJobEvents` bridge (`docs/34-mission-runtime.md` §4.2).
 
+// The shell snippets in this test use POSIX `while [ ! -f ... ]; do sleep ...; done`
+// syntax and redirections that do not run under Windows shells.
+#![cfg(unix)]
+
 use std::time::{Duration, Instant};
 
 use escape_testkit::{

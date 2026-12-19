@@ -29,7 +29,7 @@ async fn verify_on_stop_nudges_when_code_file_changed_without_test() {
                 "shell",
                 "call_run_test",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "expectation": expectation(),
                 }),
             ),
@@ -127,7 +127,7 @@ async fn verify_on_stop_failed_shell_test_does_not_mark_verified() {
                 "shell",
                 "call_fail_test",
                 json!({
-                    "command": "cargo test --help >/dev/null && false",
+                    "command": "cargo test --bogus-flag",
                     "expectation": expectation(),
                 }),
             ),
@@ -138,7 +138,7 @@ async fn verify_on_stop_failed_shell_test_does_not_mark_verified() {
                 "shell",
                 "call_pass_test",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "expectation": expectation(),
                 }),
             ),
@@ -202,7 +202,7 @@ async fn verify_on_stop_enabled_by_default_rejects_echo_spoof_and_can_be_disable
                 "shell",
                 "call_real_test",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "expectation": expectation(),
                 }),
             ),

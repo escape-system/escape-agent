@@ -2,6 +2,8 @@
 //! -> Wait Manager shell detach -> wrapped verification -> observer ladder ->
 //! mission completion/checkpoint.
 
+#![cfg(unix)]
+
 use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};

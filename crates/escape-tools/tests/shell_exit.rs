@@ -5,6 +5,11 @@
 //! a success to the model and to any metadata-only auditor. The tool now runs
 //! the command with `-o pipefail` where the shell supports it, so a failed
 //! earlier segment makes the reported exit non-zero.
+//!
+//! POSIX-only: POSIX pipelines and `printf`/`$VAR` shell syntax are exercised
+//! against `sh`; Windows shell selection uses PowerShell/cmd and does not share
+//! `pipefail` semantics, so this suite is gated to unix.
+#![cfg(unix)]
 
 use std::fs;
 use std::path::Path;

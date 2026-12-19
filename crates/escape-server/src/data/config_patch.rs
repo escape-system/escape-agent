@@ -425,13 +425,31 @@ pub(crate) fn target_file(dir: &std::path::Path) -> PathBuf {
 }
 
 pub(crate) fn global_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ESCAPE_CONFIG_DIR") {
+    global_dir_from(cfg!(windows), |key| std::env::var_os(key))
+}
+
+/// Resolves the global config directory.
+///
+/// Order: `ESCAPE_CONFIG_DIR` → `XDG_CONFIG_HOME/escape-agent` → (Windows)
+/// `APPDATA/escape-agent` → `HOME/.config/escape-agent` →
+/// `USERPROFILE/.config/escape-agent` → `.escape-agent`.
+pub(crate) fn global_dir_from<F>(windows: bool, var: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<std::ffi::OsString>,
+{
+    if let Some(dir) = var("ESCAPE_CONFIG_DIR") {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+    if let Some(dir) = var("XDG_CONFIG_HOME") {
         return PathBuf::from(dir).join("escape-agent");
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if windows && let Some(dir) = var("APPDATA") {
+        return PathBuf::from(dir).join("escape-agent");
+    }
+    if let Some(home) = var("HOME") {
+        return PathBuf::from(home).join(".config/escape-agent");
+    }
+    if windows && let Some(home) = var("USERPROFILE") {
         return PathBuf::from(home).join(".config/escape-agent");
     }
     PathBuf::from(".escape-agent")
@@ -548,6 +566,87 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("escape.jsonc")).unwrap(),
             "{ broken"
+        );
+    }
+
+    fn env_map<'a>(
+        pairs: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find_map(|(name, value)| (*name == key).then(|| (*value).into()))
+        }
+    }
+
+    #[test]
+    fn global_dir_resolution_order_is_platform_aware() {
+        // Every source set: env override wins on both platforms.
+        assert_eq!(
+            global_dir_from(
+                true,
+                env_map(&[
+                    ("ESCAPE_CONFIG_DIR", "/custom/cfg"),
+                    ("XDG_CONFIG_HOME", "/xdg"),
+                    ("APPDATA", "C:/Users/u/AppData/Roaming"),
+                    ("HOME", "/home/u"),
+                    ("USERPROFILE", "C:/Users/u"),
+                ])
+            ),
+            PathBuf::from("/custom/cfg")
+        );
+        // XDG beats APPDATA on both platforms.
+        assert_eq!(
+            global_dir_from(
+                false,
+                env_map(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/home/u")])
+            ),
+            PathBuf::from("/xdg").join("escape-agent")
+        );
+        // Windows: APPDATA is consulted before HOME.
+        assert_eq!(
+            global_dir_from(
+                true,
+                env_map(&[
+                    ("APPDATA", "C:/Users/u/AppData/Roaming"),
+                    ("HOME", "/home/u"),
+                ])
+            ),
+            PathBuf::from("C:/Users/u/AppData/Roaming").join("escape-agent")
+        );
+        // Linux ignores APPDATA and falls through to HOME.
+        assert_eq!(
+            global_dir_from(
+                false,
+                env_map(&[
+                    ("APPDATA", "C:/Users/u/AppData/Roaming"),
+                    ("HOME", "/home/u"),
+                ])
+            ),
+            PathBuf::from("/home/u").join(".config/escape-agent")
+        );
+        // Windows: HOME wins over USERPROFILE when both exist.
+        assert_eq!(
+            global_dir_from(
+                true,
+                env_map(&[("HOME", "/home/u"), ("USERPROFILE", "C:/Users/u")])
+            ),
+            PathBuf::from("/home/u").join(".config/escape-agent")
+        );
+        // Windows: USERPROFILE is the last env fallback.
+        assert_eq!(
+            global_dir_from(true, env_map(&[("USERPROFILE", "C:/Users/u")])),
+            PathBuf::from("C:/Users/u").join(".config/escape-agent")
+        );
+        // Linux ignores USERPROFILE (behavior unchanged).
+        assert_eq!(
+            global_dir_from(false, env_map(&[("USERPROFILE", "C:/Users/u")])),
+            PathBuf::from(".escape-agent")
+        );
+        // Nothing set falls back to the repo-local config dir.
+        assert_eq!(
+            global_dir_from(true, env_map(&[])),
+            PathBuf::from(".escape-agent")
         );
     }
 }

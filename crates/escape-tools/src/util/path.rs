@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -10,12 +11,36 @@ pub fn resolve(ctx: &ToolContext, input: &str) -> PathBuf {
 }
 
 pub fn resolve_from(base: &Path, input: &str) -> PathBuf {
-    let path = Path::new(input);
-    if path.is_absolute() {
-        path.to_path_buf()
+    resolve_from_for(base, input, cfg!(windows))
+}
+
+/// Resolve `input` against `base` using an explicit path flavor.
+///
+/// Pure classifier so Windows drive-letter (`C:\`, `C:/`) and UNC
+/// (`\\server\share`, `//server/share`) absolute inputs are testable on any
+/// host; non-Windows behavior matches `Path::is_absolute`.
+pub(crate) fn resolve_from_for(base: &Path, input: &str, windows: bool) -> PathBuf {
+    if is_absolute_for(input, windows) {
+        PathBuf::from(input)
     } else {
-        base.join(path)
+        base.join(input)
     }
+}
+
+/// Whether `input` is absolute for the given path flavor: POSIX (`/x`) or
+/// Windows (`C:\x`, `C:/x`, UNC `\\server\share`, `//server/share`).
+/// Root-relative Windows paths like `\x` and drive-relative `C:x` are not
+/// absolute.
+pub(crate) fn is_absolute_for(input: &str, windows: bool) -> bool {
+    if !windows {
+        return input.starts_with('/');
+    }
+    let bytes = input.as_bytes();
+    let sep = |byte: u8| byte == b'\\' || byte == b'/';
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && sep(bytes[2]) {
+        return true;
+    }
+    bytes.len() >= 2 && sep(bytes[0]) && sep(bytes[1])
 }
 
 /// Replace path separators with `/` for wire output.
@@ -78,6 +103,17 @@ pub(super) fn lexical_absolute(path: &Path) -> PathBuf {
     out
 }
 
+/// Normalize Windows path separators in a glob pattern or candidate path.
+/// Backslashes stay glob-escape characters on non-Windows so existing POSIX
+/// patterns are unchanged.
+fn normalize_glob_separators(text: &str, windows: bool) -> Cow<'_, str> {
+    if windows && text.contains('\\') {
+        Cow::Owned(text.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// Glob matcher with ripgrep's basename semantics: patterns without a `/`
 /// match the file name at any depth, patterns with one match the whole
 /// root-relative path.
@@ -85,27 +121,40 @@ pub(super) fn lexical_absolute(path: &Path) -> PathBuf {
 pub struct PathGlob {
     matcher: GlobMatcher,
     basename: bool,
+    windows: bool,
 }
 
 impl PathGlob {
     pub fn new(pattern: &str) -> Result<Self, String> {
-        let basename = !pattern.contains('/');
-        let matcher = GlobBuilder::new(pattern)
+        Self::new_for_platform(pattern, cfg!(windows))
+    }
+
+    /// Build a matcher for an explicit path flavor, so backslash patterns and
+    /// candidates are unit-testable on any host.
+    pub(crate) fn new_for_platform(pattern: &str, windows: bool) -> Result<Self, String> {
+        let normalized = normalize_glob_separators(pattern, windows);
+        let basename = !normalized.contains('/');
+        let matcher = GlobBuilder::new(&normalized)
             .literal_separator(!basename)
             .build()
             .map_err(|error| error.to_string())?
             .compile_matcher();
-        Ok(Self { matcher, basename })
+        Ok(Self {
+            matcher,
+            basename,
+            windows,
+        })
     }
 
     pub fn is_match(&self, relative: &str) -> bool {
+        let normalized = normalize_glob_separators(relative, self.windows);
         if self.basename {
-            Path::new(relative)
+            Path::new(normalized.as_ref())
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| self.matcher.is_match(name))
         } else {
-            self.matcher.is_match(relative)
+            self.matcher.is_match(normalized.as_ref())
         }
     }
 }

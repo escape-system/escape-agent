@@ -6,6 +6,14 @@ use serde_json::json;
 
 use crate::support::*;
 
+fn cd_verify_command() -> &'static str {
+    if cfg!(windows) {
+        "cd escape-agent; cargo test --help"
+    } else {
+        "cd escape-agent && cargo test --help"
+    }
+}
+
 #[tokio::test]
 async fn root_cwd_verification_resolves_cd_repo_not_bare_root_home() {
     let home = tempfile::tempdir().expect("temp home");
@@ -21,7 +29,7 @@ async fn root_cwd_verification_resolves_cd_repo_not_bare_root_home() {
                 "shell",
                 "call_cd_verify",
                 json!({
-                    "command": "cd escape-agent && cargo test --help >/dev/null",
+                    "command": cd_verify_command(),
                     "workdir": home_str,
                     "expectation": expectation(),
                 }),

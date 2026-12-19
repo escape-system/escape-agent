@@ -19,7 +19,7 @@ async fn staging_and_health_failures_leave_live_and_db_sidecars_untouched() {
           "version": 1,
           "repos": [{
             "id": "escape", "root": ".",
-            "verification": [{ "id": "bad-build", "command": "echo boom >&2; exit 7", "scope": "root" }]
+            "verification": [{ "id": "bad-build", "command": "exit 7", "scope": "root" }]
           }],
           "livePaths": ["live/**"],
           "services": [{

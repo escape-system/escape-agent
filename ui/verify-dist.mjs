@@ -62,7 +62,12 @@ for (const ref of refs) {
   checkFile(file, `asset referenced by index.html (${ref})`)
 }
 
-for (const required of ["sw.js", "site.webmanifest", "icons/dev/favicon.ico", "ghostty-vt.wasm"]) {
+for (const required of [
+  "sw.js",
+  "site.webmanifest",
+  `icons/${process.env.OPENCODE_CHANNEL === "latest" ? "prod" : process.env.OPENCODE_CHANNEL === "beta" || process.env.OPENCODE_CHANNEL === "prod" ? process.env.OPENCODE_CHANNEL : "dev"}/favicon.ico`,
+  "ghostty-vt.wasm",
+]) {
   checkFile(join(dist, required), required)
 }
 

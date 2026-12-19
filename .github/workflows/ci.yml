@@ -36,16 +36,12 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            experimental: false
-          # Several modules use unix-only APIs (escape-cli service registration,
-          # escape-mcp stdio transport, escape-pty shell, escape-runtime lanes, escape-server
-          # shell manager), so Windows does not build yet. Keep the leg visible
-          # but non-blocking until those paths are cfg-gated.
+          # Windows is a blocking leg: unix-only APIs are cfg-gated and the
+          # Windows behavior has dedicated coverage (see
+          # docs/35-windows-compatibility.md). Windows failures fail the CI run.
           - os: windows-latest
-            experimental: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    continue-on-error: ${{ matrix.experimental }}
     env:
       RUSTFLAGS: -D warnings
     steps:

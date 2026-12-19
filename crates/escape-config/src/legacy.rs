@@ -165,7 +165,7 @@ pub fn migrate_legacy<S: std::hash::BuildHasher>(
             let tmp = target_cfg.with_extension("jsonc.migrate.tmp");
             std::fs::write(&tmp, bytes)
                 .map_err(|e| format!("failed writing {}: {e}", tmp.display()))?;
-            std::fs::rename(&tmp, &target_cfg)
+            install_file(&tmp, &target_cfg)
                 .map_err(|e| format!("failed installing {}: {e}", target_cfg.display()))?;
             migrated_config = Some(target_cfg.to_string_lossy().into_owned());
         }
@@ -191,6 +191,76 @@ fn copy_preserving_mode(src: &Path, dst: &Path) -> std::io::Result<()> {
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
         }
     }
-    std::fs::rename(&tmp, dst)?;
+    install_file(&tmp, dst)?;
     Ok(())
+}
+
+/// Move `tmp` over `dst`; Windows `rename` refuses to replace an existing file.
+fn install_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if dst.exists() {
+        let _ = std::fs::remove_file(dst);
+    }
+    std::fs::rename(tmp, dst)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use super::{inspect_legacy, migrate_legacy};
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, HashMap<String, String>) {
+        let root = tempfile::tempdir().expect("temp dir");
+        let xdg = root.path().join("xdg");
+        let legacy = xdg.join("opencode");
+        std::fs::create_dir_all(&legacy).expect("legacy dir");
+        std::fs::write(
+            legacy.join("opencode.json"),
+            r#"{"model": "openai/gpt-5", "theme": "dark"}"#,
+        )
+        .expect("legacy config");
+        let mut env = HashMap::new();
+        env.insert(
+            "XDG_CONFIG_HOME".to_owned(),
+            xdg.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "HOME".to_owned(),
+            root.path().join("home").to_string_lossy().into_owned(),
+        );
+        let target = root.path().join("target");
+        (root, target, env)
+    }
+
+    #[test]
+    fn inspect_and_migrate_legacy_config() {
+        let (_root, target, env) = fixture();
+        let status = inspect_legacy(&env);
+        assert!(status.available, "{status:?}");
+        let report = migrate_legacy(&env, &target, false).expect("migrate");
+        let migrated = target.join("escape.jsonc");
+        assert!(migrated.is_file());
+        assert_eq!(
+            report.migrated_config.as_deref().map(PathBuf::from),
+            Some(migrated.clone())
+        );
+        let text = std::fs::read_to_string(&migrated).expect("read migrated");
+        assert!(text.contains("\"providerID\": \"openai\""), "{text}");
+        assert!(text.contains("\"model\": \"gpt-5\""), "{text}");
+        assert!(text.contains("\"theme\": \"dark\""), "{text}");
+    }
+
+    #[test]
+    fn overwrite_migration_replaces_existing_config() {
+        let (_root, target, env) = fixture();
+        std::fs::create_dir_all(&target).expect("target");
+        std::fs::write(target.join("escape.jsonc"), "{\"stale\": true}").expect("stale");
+        let report = migrate_legacy(&env, &target, true).expect("overwrite migrate");
+        assert!(report.skipped_files.is_empty(), "{report:?}");
+        let text = std::fs::read_to_string(target.join("escape.jsonc")).expect("read");
+        assert!(text.contains("\"providerID\": \"openai\""), "{text}");
+        assert!(!text.contains("stale"), "{text}");
+    }
 }

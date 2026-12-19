@@ -54,16 +54,29 @@ impl KillChild {
 
     pub(crate) fn sigkill(&mut self) -> std::process::ExitStatus {
         let pid = self.child.id();
-        let alive = Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .expect("kill -0");
-        assert!(alive.success(), "child {pid} exited before SIGKILL");
-        let status = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status()
-            .expect("kill -9");
-        assert!(status.success(), "kill -9 failed");
+        #[cfg(unix)]
+        {
+            let alive = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .expect("kill -0");
+            assert!(alive.success(), "child {pid} exited before SIGKILL");
+            let status = Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status()
+                .expect("kill -9");
+            assert!(status.success(), "kill -9 failed");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let status = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(0x0800_0000)
+                .status()
+                .expect("taskkill /F");
+            assert!(status.success(), "taskkill /F failed");
+        }
         let status = self.child.wait().expect("reap child");
         self.reaped = true;
         status

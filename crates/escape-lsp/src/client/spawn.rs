@@ -1,6 +1,7 @@
 //! Process spawn: child fork, pipes, reader loops and the initialize handshake.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
 use std::time::Instant;
@@ -33,31 +34,7 @@ impl LspClient {
             request_timeout,
             diagnostics_wait,
         } = request;
-        let Some(program) = argv.first() else {
-            return Err(LspError::Unavailable {
-                server: server.id,
-                reason: "no command configured".into(),
-            });
-        };
-
-        let mut command = Command::new(program);
-        command
-            .args(argv.iter().skip(1))
-            .current_dir(&root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            // Tokio kills the direct child on drop; unsafe Job Object code is
-            // forbidden by the workspace lints.
-            .kill_on_drop(true);
-        if !server.env.is_empty() {
-            command.envs(server.env.clone());
-        }
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        let mut command = build_command(&server, &argv, &root)?;
 
         let mut child = command.spawn().map_err(|error| LspError::Spawn {
             server: server.id.clone(),
@@ -117,4 +94,78 @@ impl LspClient {
             }
         }
     }
+}
+
+/// Build the configured child command for a language server.
+///
+/// Bare program names are resolved on `PATH` honoring `PATHEXT`; `.cmd`/`.bat`
+/// shims are wrapped in `cmd.exe /D /S /C` on Windows.
+fn build_command(
+    server: &crate::config::LspServerConfig,
+    argv: &[String],
+    root: &std::path::Path,
+) -> Result<Command, LspError> {
+    let Some(program) = argv.first() else {
+        return Err(LspError::Unavailable {
+            server: server.id.clone(),
+            reason: "no command configured".into(),
+        });
+    };
+    let path = explicit_env(&server.env, "PATH").or_else(|| std::env::var_os("PATH"));
+    let pathext = explicit_env(&server.env, "PATHEXT")
+        .map(|value| value.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("PATHEXT").ok());
+    let comspec = std::env::var("COMSPEC").ok();
+    let plan = crate::command::plan_launch(
+        program,
+        &argv[1..],
+        path.as_deref(),
+        pathext.as_deref(),
+        comspec.as_deref(),
+        cfg!(windows),
+    )
+    .map_err(|message| LspError::Spawn {
+        server: server.id.clone(),
+        message,
+        missing: false,
+    })?;
+    let mut command = Command::new(&plan.program);
+    if let Some(raw) = &plan.raw_cmd_line {
+        #[cfg(windows)]
+        command.raw_arg(raw);
+        #[cfg(not(windows))]
+        let _ = raw;
+    } else {
+        command.args(&plan.args);
+    }
+    command
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        // Tokio kills the direct child on drop; unsafe Job Object code is
+        // forbidden by the workspace lints.
+        .kill_on_drop(true);
+    if !server.env.is_empty() {
+        command.envs(server.env.clone());
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(command)
+}
+
+/// Reads an environment override from the server environment map. Windows
+/// variable names are ASCII case-insensitive.
+fn explicit_env(environment: &BTreeMap<String, String>, key: &str) -> Option<OsString> {
+    crate::command::find_env(
+        environment
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+        key,
+        cfg!(windows),
+    )
+    .map(OsString::from)
 }

@@ -141,9 +141,13 @@ async fn root_child_worker_profiles_delegation_and_restart_persistence() {
     assert!(nd.layers.is_empty());
     nd.layers.clear();
     assert!(
-        call_shell(&harness.runtime, &child, "rm -f crates/escape-tools/ok.txt")
-            .await
-            .is_ok()
+        call_shell(
+            &harness.runtime,
+            &child,
+            "mkdir crates/escape-tools/delegated"
+        )
+        .await
+        .is_ok()
     );
     let out_of_scope = call_shell(&harness.runtime, &child, "rm -f crates/other/ok.txt")
         .await

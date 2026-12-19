@@ -106,7 +106,7 @@ async fn spawn_capabilities_are_recorded_scoped_and_denied_when_parent_lacks_act
             &child,
             true,
             "shell",
-            json!({"command": "rm -f crates/escape-tools/ok.txt"}),
+            json!({"command": "mkdir crates/escape-tools/delegated"}),
         )
         .await
         .expect("bridge");

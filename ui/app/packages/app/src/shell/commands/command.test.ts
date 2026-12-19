@@ -102,12 +102,22 @@ describe("command keybinds", () => {
     expect(Boolean(keybinds[1]?.ctrl || keybinds[1]?.meta)).toBe(true)
     expect(parseKeybind("none")).toEqual([])
     expect(parseKeybind("")).toEqual([])
+    expect(parseKeybind("Ctrl++")).toEqual([{ key: "plus", ctrl: true, meta: false, shift: false, alt: false }])
+    expect(parseKeybind("Ctrl+Shift++")[0]).toEqual({
+      key: "plus",
+      ctrl: true,
+      meta: false,
+      shift: true,
+      alt: false,
+    })
   })
 
   // happy-dom never reports a Mac platform, so mod is Ctrl here.
   test.each([
     { config: "ctrl+comma", event: { key: ",", ctrlKey: true }, match: true },
     { config: "shift+plus", event: { key: "+", shiftKey: true }, match: true },
+    { config: "ctrl++", event: { key: "+", ctrlKey: true }, match: true },
+    { config: "ctrl+shift++", event: { key: "+", ctrlKey: true, shiftKey: true }, match: true },
     { config: "meta+space", event: { key: " ", metaKey: true }, match: true },
     { config: "ctrl+comma", event: { key: ",", ctrlKey: true, altKey: true }, match: false },
     { config: "mod+alt+[", event: { key: "[", ctrlKey: true, altKey: true }, match: true },

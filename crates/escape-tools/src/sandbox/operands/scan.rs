@@ -53,8 +53,14 @@ fn is_assignment(word: &str) -> bool {
 }
 
 fn command_basename(word: &str) -> String {
-    let trimmed = word.rsplit('/').next().unwrap_or(word);
-    trimmed.trim_end_matches(".exe").to_ascii_lowercase()
+    let trimmed = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let lower = trimmed.to_ascii_lowercase();
+    lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .unwrap_or(&lower)
+        .to_owned()
 }
 
 fn file_url_path(word: &str) -> Option<String> {
@@ -372,5 +378,44 @@ pub(super) fn scan_words(words: &[String]) -> Hit {
             scan_interpreter_args(args)
         }
         _ => generic_scan_args(args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_basename_handles_windows_paths_and_extensions() {
+        assert_eq!(command_basename(r"C:\Windows\System32\cmd.exe"), "cmd");
+        assert_eq!(
+            command_basename(r"C:\Program Files\Git\bin\BASH.EXE"),
+            "bash"
+        );
+        assert_eq!(command_basename("grep.cmd"), "grep");
+        assert_eq!(command_basename("rm.bat"), "rm");
+        assert_eq!(command_basename("/usr/bin/rm"), "rm");
+    }
+
+    #[test]
+    fn windows_qualified_command_paths_are_recognized_as_wrappers() {
+        let hit = scan_words(&[
+            r"C:\Program Files\Git\bin\bash.exe".to_owned(),
+            "-c".to_owned(),
+            "cat ~/.ssh/id_rsa".to_owned(),
+        ]);
+        assert!(
+            hit.is_some(),
+            "a Windows-qualified bash.exe -c wrapper must be scanned"
+        );
+        let hit = scan_words(&[
+            r"C:\Windows\System32\cmd.exe".to_owned(),
+            "/c".to_owned(),
+            r"type %USERPROFILE%\.ssh\id_rsa".to_owned(),
+        ]);
+        assert!(
+            hit.is_some(),
+            "a Windows-qualified cmd.exe operand scan must still catch the path"
+        );
     }
 }

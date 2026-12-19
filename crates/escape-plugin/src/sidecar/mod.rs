@@ -20,6 +20,7 @@
 //! The 90 MB RSS budget and crash-restart backoff from `docs/10-plugins.md` are
 //! owned by the supervisor that calls this bridge; the bridge only detects and
 
+mod command;
 mod config;
 mod dispatch;
 mod error;

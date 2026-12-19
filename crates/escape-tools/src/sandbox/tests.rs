@@ -1,9 +1,11 @@
+#[cfg(unix)]
 use std::path::Path;
 
 use serde_json::{Map, Value};
 
 use super::*;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn bwrap_sandbox_allows_workdir_writes_and_blocks_outside_writes_when_available() {
     if !bwrap_available() {
@@ -39,6 +41,7 @@ async fn bwrap_sandbox_allows_workdir_writes_and_blocks_outside_writes_when_avai
     assert!(!outside_file.exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn secret_env_vars_are_scrubbed_from_sandboxed_shell() {
     let dir = tempfile::tempdir().unwrap();
@@ -318,6 +321,39 @@ fn secret_guard_returns_structured_denials() {
             .unwrap_err();
     assert_eq!(glob_denial.action, "fs.search");
     assert_eq!(glob_denial.resource, "**/.aws/credentials");
+}
+
+#[test]
+fn secret_guard_blocks_windows_paths_in_shell_commands() {
+    for command in [
+        r"cat C:\Users\u\.ssh\id_rsa",
+        r#"cat "C:\Users\u\.ssh\id_rsa""#,
+        r"type %USERPROFILE%\.aws\credentials",
+        r"type $USERPROFILE\.aws\credentials",
+        r"dir C:\Users\u\.ssh\id_*",
+        r"cmd /c type C:\Users\u\.ssh\id_rsa",
+        r#""C:\Program Files\Git\bin\bash.exe" -c 'cat ~/.ssh/id_rsa'"#,
+        r"select-string C:\Users\u\.aws\config",
+    ] {
+        let input = map_with("command", command);
+        assert!(
+            pre_tool_use_secret_guard("shell", &input).is_err(),
+            "shell must block Windows protected path: {command}"
+        );
+    }
+
+    for command in [
+        r"cat C:\repo\crates\escape\src\lib.rs",
+        r"type C:\repo\README.md",
+        r"dir %USERPROFILE%\project\opencode*",
+        r"git status --short C:\repo\src",
+    ] {
+        let input = map_with("command", command);
+        assert!(
+            pre_tool_use_secret_guard("shell", &input).is_ok(),
+            "shell must allow workspace Windows path: {command}"
+        );
+    }
 }
 
 #[test]

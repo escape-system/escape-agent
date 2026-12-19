@@ -180,7 +180,7 @@ async fn synthetic_compact_and_unimplemented_runtimes() {
         &app,
         Method::POST,
         &format!("/api/session/{sid}/shell"),
-        Some(json!({"command": "ls"})),
+        Some(json!({"command": "echo ok"})),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);

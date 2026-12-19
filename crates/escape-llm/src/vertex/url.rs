@@ -89,23 +89,50 @@ where
 }
 
 pub(super) fn discover_adc_path() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
-        && !path.trim().is_empty()
-    {
-        return Some(PathBuf::from(path.trim()));
+    discover_adc_path_with(|key| std::env::var(key).ok(), cfg!(windows))
+}
+
+/// Resolve the gcloud ADC file from an injectable environment lookup.
+///
+/// `GOOGLE_APPLICATION_CREDENTIALS` always wins; otherwise `HOME/.config/gcloud/...`
+/// is checked, and on Windows `USERPROFILE/.config/gcloud/...` plus gcloud's
+/// native `%APPDATA%\\gcloud\\application_default_credentials.json` location.
+pub(super) fn discover_adc_path_with<F>(env_get: F, windows: bool) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let non_empty = |key: &str| {
+        env_get(key)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(path) = non_empty("GOOGLE_APPLICATION_CREDENTIALS") {
+        return Some(PathBuf::from(path));
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        let candidate = PathBuf::from(home)
-            .join(".config")
-            .join("gcloud")
-            .join("application_default_credentials.json");
-        if candidate.is_file() {
-            return Some(candidate);
+    let mut candidates = Vec::new();
+    let home_vars: &[&str] = if windows {
+        &["HOME", "USERPROFILE"]
+    } else {
+        &["HOME"]
+    };
+    for home_var in home_vars {
+        if let Some(home) = non_empty(home_var) {
+            candidates.push(
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("gcloud")
+                    .join("application_default_credentials.json"),
+            );
         }
     }
-    None
+    if windows && let Some(appdata) = non_empty("APPDATA") {
+        candidates.push(
+            PathBuf::from(appdata)
+                .join("gcloud")
+                .join("application_default_credentials.json"),
+        );
+    }
+    candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
 pub(super) fn project_id_from_adc_file(path: &Path) -> Option<String> {

@@ -124,25 +124,76 @@ fn operand_variants(raw: &str) -> Vec<String> {
     variants
 }
 
-fn home_dir() -> String {
-    std::env::var("HOME")
-        .ok()
-        .filter(|home| !home.is_empty())
-        .unwrap_or_else(|| "/home/user".to_owned())
-}
-
-fn expand_home(path: &str) -> String {
-    let home = home_dir();
-    let trimmed = path.trim();
-    if matches!(trimmed, "~" | "$HOME" | "${HOME}" | "$home" | "${home}") {
+/// Resolve the user's home directory from explicit env inputs. Linux keeps
+/// `HOME` with the historical `/home/user` fallback; Windows falls back to
+/// `USERPROFILE` (with a Windows-shaped last resort).
+pub(crate) fn home_dir_from(
+    home: Option<&str>,
+    userprofile: Option<&str>,
+    windows: bool,
+) -> String {
+    let non_empty = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(home) = non_empty(home) {
         return home;
     }
-    for prefix in ["~/", "$HOME/", "${HOME}/", "$home/", "${home}/"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return format!("{}/{}", home.trim_end_matches('/'), rest);
+    if windows {
+        if let Some(userprofile) = non_empty(userprofile) {
+            return userprofile;
+        }
+        return "C:\\Users\\user".to_owned();
+    }
+    "/home/user".to_owned()
+}
+
+pub(crate) fn home_dir() -> String {
+    let home = std::env::var("HOME").ok();
+    #[cfg(windows)]
+    let userprofile = std::env::var("USERPROFILE").ok();
+    #[cfg(not(windows))]
+    let userprofile: Option<String> = None;
+    home_dir_from(home.as_deref(), userprofile.as_deref(), cfg!(windows))
+}
+
+const HOME_TOKENS: &[&str] = &[
+    "~",
+    "$HOME",
+    "${HOME}",
+    "$home",
+    "${home}",
+    "$USERPROFILE",
+    "${USERPROFILE}",
+    "$userprofile",
+    "${userprofile}",
+    "%USERPROFILE%",
+    "%userprofile%",
+];
+
+/// Expand a leading home token (`~`, `$HOME`, `${HOME}`, `$USERPROFILE`,
+/// `%USERPROFILE%`) against an explicit home directory. Accepts both `/` and
+/// `\` as the separator after the token.
+pub(crate) fn expand_home_with(path: &str, home: &str) -> String {
+    let trimmed = path.trim();
+    let home_trimmed = home.trim_end_matches(['/', '\\']);
+    for token in HOME_TOKENS {
+        if trimmed == *token {
+            return home_trimmed.to_owned();
+        }
+        if let Some(rest) = trimmed.strip_prefix(token)
+            && let Some(rest) = rest.strip_prefix(['/', '\\'])
+        {
+            return format!("{home_trimmed}/{rest}");
         }
     }
     trimmed.to_owned()
+}
+
+pub(crate) fn expand_home(path: &str) -> String {
+    expand_home_with(path, &home_dir())
 }
 
 /// Lexically normalizes a path into lowercase components (`//`, `.`, `..`).
@@ -468,6 +519,121 @@ mod tests {
             assert!(
                 matched_protected_marker(pattern).is_none(),
                 "must allow workspace glob: {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn home_dir_uses_userprofile_on_windows_only() {
+        assert_eq!(
+            home_dir_from(Some("/home/alice"), Some("C:\\Users\\Alice"), true),
+            "/home/alice",
+            "HOME stays preferred when set"
+        );
+        assert_eq!(
+            home_dir_from(Some("  "), Some("C:\\Users\\Alice"), true),
+            "C:\\Users\\Alice",
+            "Windows falls back to USERPROFILE"
+        );
+        assert_eq!(
+            home_dir_from(None, None, true),
+            "C:\\Users\\user",
+            "Windows fallback is Windows-shaped"
+        );
+        assert_eq!(
+            home_dir_from(None, Some("C:\\Users\\Alice"), false),
+            "/home/user",
+            "non-Windows keeps the historical fallback and ignores USERPROFILE"
+        );
+        assert_eq!(
+            home_dir_from(Some("/home/alice"), None, false),
+            "/home/alice"
+        );
+    }
+
+    #[test]
+    fn expand_home_supports_windows_tokens_and_separators() {
+        assert_eq!(
+            expand_home_with("~", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice"
+        );
+        assert_eq!(
+            expand_home_with("~/docs/a.txt", "/home/alice"),
+            "/home/alice/docs/a.txt"
+        );
+        assert_eq!(
+            expand_home_with("$HOME/.ssh/id_rsa", "/home/alice"),
+            "/home/alice/.ssh/id_rsa"
+        );
+        assert_eq!(
+            expand_home_with("${HOME}\\docs\\a.txt", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice/docs\\a.txt"
+        );
+        assert_eq!(
+            expand_home_with("$USERPROFILE\\.ssh\\id_rsa", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice/.ssh\\id_rsa"
+        );
+        assert_eq!(
+            expand_home_with("${userprofile}/docs", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice/docs"
+        );
+        assert_eq!(
+            expand_home_with("%USERPROFILE%\\.aws\\credentials", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice/.aws\\credentials"
+        );
+        assert_eq!(
+            expand_home_with("%userprofile%", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice"
+        );
+        assert_eq!(
+            expand_home_with("~user/docs", "/home/alice"),
+            "~user/docs",
+            "only a standalone ~ or ~/<separator> expands"
+        );
+        assert_eq!(
+            expand_home_with("$HOMEFOO/x", "/home/alice"),
+            "$HOMEFOO/x",
+            "longer variable names are not treated as $HOME"
+        );
+    }
+
+    #[test]
+    fn windows_paths_and_profile_tokens_match_protected_markers() {
+        for operand in [
+            "C:\\Users\\u\\.ssh\\id_rsa",
+            "c:/Users/u/.ssh/id_ed25519",
+            "\\\\server\\share\\.aws\\credentials",
+            "$USERPROFILE/.aws/config",
+            "${USERPROFILE}\\.ssh\\id_rsa",
+            "%USERPROFILE%\\.ssh\\id_rsa",
+            "%userprofile%\\.aws\\credentials",
+            "C:\\Users\\u\\AppData\\Roaming\\escape-agent\\antigravity-accounts.json",
+        ] {
+            assert!(
+                matched_protected_marker(operand).is_some(),
+                "must match protected Windows operand: {operand}"
+            );
+        }
+        for pattern in [
+            "C:\\Users\\u\\.ssh\\id_*",
+            "%USERPROFILE%\\.aws\\*",
+            "**\\.ssh\\id_rsa",
+            "\\\\server\\share\\**\\.aws\\credentials",
+        ] {
+            assert!(
+                matched_protected_marker(pattern).is_some(),
+                "must block protected Windows glob: {pattern}"
+            );
+        }
+        for operand in [
+            "C:\\repo\\crates\\escape*",
+            "C:\\Users\\u\\project\\escape.txt",
+            "\\\\server\\share\\repo\\src\\main.rs",
+            "%USERPROFILE%\\project\\opencode*",
+        ] {
+            assert!(
+                matched_protected_marker(operand).is_none(),
+                "must allow workspace Windows operand: {operand}"
             );
         }
     }

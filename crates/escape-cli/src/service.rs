@@ -1,5 +1,6 @@
 //! Managed-service discovery file: write, read, heartbeat and cleanup.
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -19,20 +20,53 @@ pub struct ServiceRegistration {
     pub password: Option<String>,
 }
 
-/// State root: `$ESCAPE_STATE_DIR`, `$XDG_STATE_HOME/escape-agent`, or
-/// `$HOME/.local/state/escape-agent`.
+/// Resolve the state root from an injectable environment lookup.
+///
+/// Order (frozen contract, `docs/35-windows-compatibility.md`):
+/// `ESCAPE_STATE_DIR` → `XDG_STATE_HOME/escape-agent` →
+/// `HOME/.local/state/escape-agent` → (Windows)
+/// `LOCALAPPDATA/escape-agent/state` → `USERPROFILE/.local/state/escape-agent`
+/// → `<temp>/escape-state`.
 #[must_use]
-pub fn state_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ESCAPE_STATE_DIR") {
+pub fn state_dir_with<F>(get: F, temp: &Path, windows: bool) -> PathBuf
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    let value = |key: &str| get(key).filter(|value| !value.is_empty());
+    if let Some(dir) = value("ESCAPE_STATE_DIR") {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME") {
+    if let Some(dir) = value("XDG_STATE_HOME") {
         return PathBuf::from(dir).join("escape-agent");
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local/state/escape-agent");
+    if let Some(home) = value("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("escape-agent");
     }
-    std::env::temp_dir().join("escape-state")
+    if windows && let Some(dir) = value("LOCALAPPDATA") {
+        return PathBuf::from(dir).join("escape-agent").join("state");
+    }
+    if windows && let Some(profile) = value("USERPROFILE") {
+        return PathBuf::from(profile)
+            .join(".local")
+            .join("state")
+            .join("escape-agent");
+    }
+    temp.join("escape-state")
+}
+
+/// State root: `$ESCAPE_STATE_DIR`, `$XDG_STATE_HOME/escape-agent`,
+/// `$HOME/.local/state/escape-agent`, or the Windows fallbacks from
+/// [`state_dir_with`].
+#[must_use]
+pub fn state_dir() -> PathBuf {
+    state_dir_with(
+        |key| std::env::var_os(key),
+        &std::env::temp_dir(),
+        cfg!(windows),
+    )
 }
 
 /// `service.json` for the `latest` channel, otherwise `service-<channel>.json`.
@@ -164,5 +198,112 @@ mod tests {
     fn channel_naming() {
         assert!(registration_path("latest").ends_with("service.json"));
         assert!(registration_path("dev").ends_with("service-dev.json"));
+    }
+
+    fn resolve_state(pairs: &[(&str, &str)], windows: bool) -> PathBuf {
+        let map: std::collections::HashMap<String, std::ffi::OsString> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), std::ffi::OsString::from(value)))
+            .collect();
+        state_dir_with(
+            |key| map.get(key).cloned(),
+            std::path::Path::new("fallback-temp"),
+            windows,
+        )
+    }
+
+    #[test]
+    fn state_dir_unix_order_keeps_linux_behavior() {
+        assert_eq!(
+            resolve_state(
+                &[
+                    ("ESCAPE_STATE_DIR", "/explicit"),
+                    ("XDG_STATE_HOME", "/xdg-state"),
+                    ("HOME", "/home/u"),
+                ],
+                false
+            ),
+            PathBuf::from("/explicit")
+        );
+        assert_eq!(
+            resolve_state(
+                &[("XDG_STATE_HOME", "/xdg-state"), ("HOME", "/home/u")],
+                false
+            ),
+            PathBuf::from("/xdg-state").join("escape-agent")
+        );
+        assert_eq!(
+            resolve_state(&[("HOME", "/home/u")], false),
+            PathBuf::from("/home/u")
+                .join(".local")
+                .join("state")
+                .join("escape-agent")
+        );
+        assert_eq!(
+            resolve_state(
+                &[
+                    ("LOCALAPPDATA", "/local"),
+                    ("USERPROFILE", "/profile"),
+                    ("ESCAPE_STATE_DIR", ""),
+                ],
+                false
+            ),
+            std::path::Path::new("fallback-temp").join("escape-state")
+        );
+    }
+
+    #[test]
+    fn state_dir_windows_order_matches_frozen_contract() {
+        // ESCAPE_STATE_DIR → XDG_STATE_HOME → HOME → LOCALAPPDATA/escape-agent/state
+        // → USERPROFILE/.local/state/escape-agent → temp
+        assert_eq!(
+            resolve_state(
+                &[
+                    ("ESCAPE_STATE_DIR", "/explicit"),
+                    ("XDG_STATE_HOME", "/xdg-state"),
+                    ("HOME", "/home"),
+                    ("LOCALAPPDATA", "/local"),
+                    ("USERPROFILE", "/profile"),
+                ],
+                true
+            ),
+            PathBuf::from("/explicit")
+        );
+        assert_eq!(
+            resolve_state(&[("XDG_STATE_HOME", "/xdg-state"), ("HOME", "/home")], true),
+            PathBuf::from("/xdg-state").join("escape-agent")
+        );
+        assert_eq!(
+            resolve_state(
+                &[
+                    ("HOME", "/home"),
+                    ("LOCALAPPDATA", "/local"),
+                    ("USERPROFILE", "/profile"),
+                ],
+                true
+            ),
+            PathBuf::from("/home")
+                .join(".local")
+                .join("state")
+                .join("escape-agent")
+        );
+        assert_eq!(
+            resolve_state(
+                &[("LOCALAPPDATA", "/local"), ("USERPROFILE", "/profile")],
+                true
+            ),
+            PathBuf::from("/local").join("escape-agent").join("state")
+        );
+        assert_eq!(
+            resolve_state(&[("USERPROFILE", "/profile")], true),
+            PathBuf::from("/profile")
+                .join(".local")
+                .join("state")
+                .join("escape-agent")
+        );
+        assert_eq!(
+            resolve_state(&[], true),
+            std::path::Path::new("fallback-temp").join("escape-state")
+        );
     }
 }

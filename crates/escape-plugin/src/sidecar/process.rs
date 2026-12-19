@@ -1,7 +1,7 @@
 //! Sidecar process transport: spawn, stdio loops, frame reading, and lifecycle transitions.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -13,6 +13,7 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use super::command;
 use super::register::handle_incoming;
 use super::{
     HostServices, Inner, MAX_LOGS, MAX_PROTOCOL_ERRORS, Sidecar, SidecarConfig, SidecarError,
@@ -106,7 +107,7 @@ impl Inner {
     async fn kill_child(&self) {
         let mut guard = self.child.lock().await;
         if let Some(mut child) = guard.take() {
-            let _ = child.start_kill();
+            command::kill_tree(&mut child);
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
         }
@@ -122,7 +123,7 @@ impl Inner {
         let grace = self.config.shutdown_grace;
         let mut guard = self.child.lock().await;
         if let Some(mut child) = guard.take() {
-            let _ = child.start_kill();
+            command::kill_tree(&mut child);
             if tokio::time::timeout(grace, child.wait()).await.is_err() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
             }
@@ -156,44 +157,29 @@ impl Sidecar {
         targets: Vec<String>,
         host: Option<Arc<dyn HostServices>>,
     ) -> Result<Self, SidecarError> {
-        let command = match config.command.as_deref() {
-            Some(command) if !command.trim().is_empty() => PathBuf::from(command),
-            _ => detect_runtime().ok_or(SidecarError::RuntimeUnavailable)?,
-        };
-        let mut builder = Command::new(&command);
-        builder
-            .args(&config.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(cwd) = &config.cwd {
-            builder.current_dir(cwd);
-        }
-        for (key, value) in &config.env {
-            builder.env(key, value);
-        }
+        let command_name = runtime_command(&config)?;
+        let mut builder = build_command(&config, &command_name)?;
         let mut child = builder.spawn().map_err(|error| SidecarError::Spawn {
-            command: command.display().to_string(),
+            command: command_name.clone(),
             message: error.to_string(),
         })?;
         let stdin = child.stdin.take().ok_or_else(|| SidecarError::Spawn {
-            command: command.display().to_string(),
+            command: command_name.clone(),
             message: "stdin pipe unavailable".to_string(),
         })?;
         let stdout = child.stdout.take().ok_or_else(|| SidecarError::Spawn {
-            command: command.display().to_string(),
+            command: command_name.clone(),
             message: "stdout pipe unavailable".to_string(),
         })?;
         let stderr = child.stderr.take().ok_or_else(|| SidecarError::Spawn {
-            command: command.display().to_string(),
+            command: command_name.clone(),
             message: "stderr pipe unavailable".to_string(),
         })?;
 
         let (outbound, outbound_rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             config,
-            command: command.display().to_string(),
+            command: command_name,
             status: Mutex::new(SidecarStatus::Starting),
             next_id: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
@@ -226,6 +212,77 @@ impl Sidecar {
             }
         }
     }
+}
+
+/// Resolve the configured runtime command or discover `bun`/`node`.
+fn runtime_command(config: &SidecarConfig) -> Result<String, SidecarError> {
+    match config.command.as_deref() {
+        Some(command) if !command.trim().is_empty() => Ok(command.to_owned()),
+        _ => detect_runtime()
+            .map(|path| path.to_string_lossy().into_owned())
+            .ok_or(SidecarError::RuntimeUnavailable),
+    }
+}
+
+/// Build the configured sidecar command, wrapping `.cmd`/`.bat` shims on
+/// Windows through `cmd.exe /D /S /C`.
+fn build_command(config: &SidecarConfig, command_name: &str) -> Result<Command, SidecarError> {
+    let path = explicit_env(&config.env, "PATH").or_else(|| std::env::var_os("PATH"));
+    let pathext = explicit_env(&config.env, "PATHEXT")
+        .map(|value| value.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("PATHEXT").ok());
+    let comspec = std::env::var("COMSPEC").ok();
+    let plan = command::plan_launch(
+        command_name,
+        &config.args,
+        path.as_deref(),
+        pathext.as_deref(),
+        comspec.as_deref(),
+        cfg!(windows),
+    )
+    .map_err(|message| SidecarError::Spawn {
+        command: command_name.to_owned(),
+        message,
+    })?;
+    let mut builder = Command::new(&plan.program);
+    if let Some(raw) = &plan.raw_cmd_line {
+        #[cfg(windows)]
+        builder.raw_arg(raw);
+        #[cfg(not(windows))]
+        let _ = raw;
+    } else {
+        builder.args(&plan.args);
+    }
+    builder
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(cwd) = &config.cwd {
+        builder.current_dir(cwd);
+    }
+    for (key, value) in &config.env {
+        builder.env(key, value);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        builder.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(builder)
+}
+
+/// Reads an environment override from the sidecar environment list. Windows
+/// variable names are ASCII case-insensitive.
+fn explicit_env(environment: &[(String, String)], key: &str) -> Option<OsString> {
+    command::find_env(
+        environment
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+        key,
+        cfg!(windows),
+    )
+    .map(OsString::from)
 }
 
 async fn write_loop(

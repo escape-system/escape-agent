@@ -114,7 +114,57 @@ pub(in crate::code_map) const ALLOWED_RIPWIRE_ENV_VARS: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "NO_COLOR",
+    // Windows system variables required for CreateProcess, DLL lookup and
+    // user-profile/AppData discovery; `env_clear` strips them unless passed.
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "COMSPEC",
+    "PATHEXT",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "PUBLIC",
+    "ALLUSERSPROFILE",
 ];
+
+/// Pure env passlist check for `ripwire` children. `RIPWIRE_*` overrides are
+/// always forwarded; Windows env names are case-insensitive.
+fn is_allowed_ripwire_env_for(name: &str, windows: bool) -> bool {
+    if ALLOWED_RIPWIRE_ENV_VARS.iter().any(|allowed| {
+        if windows {
+            allowed.eq_ignore_ascii_case(name)
+        } else {
+            *allowed == name
+        }
+    }) {
+        return true;
+    }
+    if windows {
+        name.get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("RIPWIRE_"))
+    } else {
+        name.starts_with("RIPWIRE_")
+    }
+}
+
+pub(in crate::code_map) fn is_allowed_ripwire_env(name: &str) -> bool {
+    is_allowed_ripwire_env_for(name, cfg!(windows))
+}
 
 /// Run ripwire with a hard deadline and optional cancellation token.
 /// Run ripwire with a hard deadline and optional cancellation token.
@@ -204,19 +254,16 @@ async fn spawn_ripwire_child<S: AsRef<OsStr>>(
             .stderr(Stdio::piped())
             .env_clear()
             .kill_on_drop(true);
-        for key in ALLOWED_RIPWIRE_ENV_VARS {
-            if let Some(val) = std::env::var_os(key) {
-                cmd.env(key, val);
-            }
-        }
         for (key, val) in std::env::vars_os() {
             if key
                 .to_str()
-                .is_some_and(|name| name.starts_with("RIPWIRE_"))
+                .is_some_and(|name| is_allowed_ripwire_env_for(name, cfg!(windows)))
             {
                 cmd.env(key, val);
             }
         }
+        #[cfg(windows)]
+        crate::util::hide_console_tokio(&mut cmd);
         match cmd.spawn() {
             Ok(child) => return Ok(child),
             Err(error)
@@ -344,19 +391,88 @@ async fn join_reader(task: tokio::task::JoinHandle<Vec<u8>>) -> Vec<u8> {
 /// Resolve candidates for [`find_ripwire_binary`] from explicit env values so
 /// discovery is unit-testable without mutating the process environment.
 ///
-/// Order: explicit `RIPWIRE_PATH`, `$HOME/.local/bin/ripwire`, then every
-/// `PATH` entry. There is no hardcoded home directory: a fixed `/root/...`
-/// candidate wrong on every non-root install and on root installs with a
-/// different `$HOME`.
-fn ripwire_candidates(ripwire_path: Option<&OsStr>, home: Option<&OsStr>) -> Vec<PathBuf> {
+/// Order: explicit `RIPWIRE_PATH`, `$HOME/.local/bin/ripwire` (plus `PATHEXT`
+/// names on Windows), then every `PATH` entry in order. There is no hardcoded
+/// home directory: a fixed `/root/...` candidate is wrong on every non-root
+/// install and on root installs with a different `$HOME`.
+fn ripwire_candidates(
+    ripwire_path: Option<&OsStr>,
+    home: Option<&OsStr>,
+    path_var: Option<&OsStr>,
+    pathext: Option<&str>,
+    windows: bool,
+) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(custom) = ripwire_path {
+    if let Some(custom) = ripwire_path.filter(|path| !path.is_empty()) {
         candidates.push(PathBuf::from(custom));
     }
-    if let Some(home) = home {
-        candidates.push(PathBuf::from(home).join(".local/bin/ripwire"));
+    if let Some(home) = home.filter(|home| !home.is_empty()) {
+        append_ripwire_names(
+            &PathBuf::from(home).join(".local").join("bin"),
+            pathext,
+            windows,
+            &mut candidates,
+        );
+    }
+    if let Some(path_var) = path_var {
+        for directory in std::env::split_paths(path_var) {
+            if directory.as_os_str().is_empty() {
+                continue;
+            }
+            append_ripwire_names(&directory, pathext, windows, &mut candidates);
+        }
     }
     candidates
+}
+
+/// Append the candidate file names for one directory: `ripwire` on non-Windows,
+/// `ripwire<PATHEXT>` in PATHEXT order (then bare `ripwire`) on Windows.
+fn append_ripwire_names(
+    directory: &Path,
+    pathext: Option<&str>,
+    windows: bool,
+    candidates: &mut Vec<PathBuf>,
+) {
+    if !windows {
+        candidates.push(directory.join("ripwire"));
+        return;
+    }
+    let mut extensions: Vec<String> = pathext
+        .unwrap_or("")
+        .split(';')
+        .map(str::trim)
+        .filter(|extension| !extension.is_empty())
+        .map(|extension| {
+            if extension.starts_with('.') {
+                extension.to_owned()
+            } else {
+                format!(".{extension}")
+            }
+        })
+        .collect();
+    if extensions.is_empty() {
+        for extension in [".COM", ".EXE", ".BAT", ".CMD"] {
+            extensions.push(extension.to_owned());
+        }
+    }
+    for extension in extensions {
+        candidates.push(directory.join(format!("ripwire{extension}")));
+    }
+    candidates.push(directory.join("ripwire"));
+}
+
+fn select_home<'a>(
+    home: Option<&'a OsStr>,
+    userprofile: Option<&'a OsStr>,
+    windows: bool,
+) -> Option<&'a OsStr> {
+    if let Some(home) = home.filter(|value| !value.is_empty()) {
+        return Some(home);
+    }
+    if windows {
+        return userprofile.filter(|value| !value.is_empty());
+    }
+    None
 }
 
 /// Whether `path` names a regular file the current user may execute.
@@ -394,32 +510,58 @@ fn has_execute_permission(metadata: &fs::Metadata) -> bool {
 /// Pure discovery core: every environment input is a parameter so the search
 /// order and the executability rule are testable without touching the process
 /// environment (which edition 2024 only allows through `unsafe`).
+fn resolve_ripwire_binary_for(
+    ripwire_path: Option<&OsStr>,
+    home: Option<&OsStr>,
+    path_var: Option<&OsStr>,
+    pathext: Option<&str>,
+    windows: bool,
+) -> Option<PathBuf> {
+    ripwire_candidates(ripwire_path, home, path_var, pathext, windows)
+        .into_iter()
+        .find(|candidate| is_executable_file(candidate))
+}
+
+#[cfg(all(test, unix))]
 fn resolve_ripwire_binary(
     ripwire_path: Option<&OsStr>,
     home: Option<&OsStr>,
     path_var: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    for candidate in ripwire_candidates(ripwire_path, home) {
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
+    let pathext = pathext_from_env();
+    resolve_ripwire_binary_for(
+        ripwire_path,
+        home,
+        path_var,
+        pathext.as_deref(),
+        cfg!(windows),
+    )
+}
+
+fn pathext_from_env() -> Option<String> {
+    if cfg!(windows) {
+        std::env::var_os("PATHEXT").map(|value| value.to_string_lossy().into_owned())
+    } else {
+        None
     }
-    for dir in std::env::split_paths(path_var?) {
-        let candidate = dir.join("ripwire");
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 pub(crate) fn find_ripwire_binary() -> Option<PathBuf> {
     let ripwire_path = std::env::var_os("RIPWIRE_PATH");
     let home = std::env::var_os("HOME");
+    let userprofile = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+    } else {
+        None
+    };
+    let home = select_home(home.as_deref(), userprofile.as_deref(), cfg!(windows));
     let path_var = std::env::var_os("PATH");
-    resolve_ripwire_binary(
+    let pathext = pathext_from_env();
+    resolve_ripwire_binary_for(
         ripwire_path.as_deref(),
-        home.as_deref(),
+        home,
         path_var.as_deref(),
+        pathext.as_deref(),
+        cfg!(windows),
     )
 }

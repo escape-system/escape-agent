@@ -189,11 +189,15 @@ pub(super) fn kill_tree(child: &mut Child) {
     }
     #[cfg(windows)]
     if let Some(pid) = pid {
-        let _ = std::process::Command::new("taskkill")
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut taskkill = std::process::Command::new("taskkill");
+        taskkill
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = taskkill.status();
     }
     let _ = child.start_kill();
 }

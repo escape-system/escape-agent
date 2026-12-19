@@ -54,7 +54,7 @@ pub(super) async fn read_loop(inner: Arc<Inner>, mut reader: FrameReader<BufRead
             .await
             .is_err()
     {
-        let _ = child.start_kill();
+        crate::command::kill_tree(child);
         let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
     }
     guard.take();

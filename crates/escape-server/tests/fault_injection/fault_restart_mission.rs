@@ -14,6 +14,7 @@ use escape_runtime::{ModelClient, Runtime, RuntimeConfig};
 use escape_store::{MessageQuery, Order, Store};
 use escape_tools::ToolRegistry;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 
 use crate::fault_restart_child::{CHECKPOINT, CHILD_SESSION, KillChild, MISSION, SESSION};
@@ -84,10 +85,16 @@ async fn sigkill_preserves_mission_ledger_and_recovers_once() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let status = child.sigkill();
+    #[cfg(unix)]
     assert_eq!(
         status.signal(),
         Some(9),
         "child must die from SIGKILL: {status:?}"
+    );
+    #[cfg(not(unix))]
+    assert!(
+        !status.success(),
+        "child must die from forced termination: {status:?}"
     );
 
     // Reopen the killed process's SQLite file (stale lock takeover).

@@ -145,3 +145,74 @@ fn root_falls_back_to_workspace_root() {
     std::fs::write(&file, "").unwrap();
     assert_eq!(resolve_root("unknown", &file, &root), root);
 }
+
+#[test]
+fn windows_resolution_prefers_pathext_executables() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let node_bin = root.join("node_modules").join(".bin");
+    std::fs::create_dir_all(&node_bin).unwrap();
+    // Both npm shim styles exist: a POSIX script without extension and the
+    // `.cmd` wrapper that Windows can actually spawn.
+    std::fs::write(node_bin.join("tsls"), "#!/bin/sh\n").unwrap();
+    let cmd = node_bin.join("tsls.cmd");
+    std::fs::write(&cmd, "@echo off\n").unwrap();
+    let resolved = super::root::resolve_executable_with("tsls", root, None, None, true);
+    assert_eq!(resolved, Some(cmd));
+
+    std::fs::write(node_bin.join("linux-ls"), "#!/bin/sh\n").unwrap();
+    let resolved = super::root::resolve_executable_with("linux-ls", root, None, None, false);
+    assert_eq!(resolved, Some(node_bin.join("linux-ls")));
+}
+
+#[test]
+fn windows_path_resolution_honors_pathext_order_and_path_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let first_bat = first.join("server.bat");
+    let first_cmd = first.join("server.cmd");
+    std::fs::write(&first_bat, "").unwrap();
+    std::fs::write(&first_cmd, "").unwrap();
+    std::fs::write(second.join("server.exe"), "").unwrap();
+    let path = std::env::join_paths([&first, &second]).unwrap();
+
+    // An earlier PATH directory wins even when a later one has an .exe.
+    let resolved =
+        super::root::resolve_executable_with("server", &root, Some(path.as_os_str()), None, true);
+    assert_eq!(resolved, Some(first_bat));
+
+    // Default PATHEXT puts .EXE ahead of .BAT/.CMD within one directory.
+    std::fs::write(first.join("server.exe"), "").unwrap();
+    let resolved =
+        super::root::resolve_executable_with("server", &root, Some(path.as_os_str()), None, true);
+    assert_eq!(resolved, Some(first.join("server.exe")));
+
+    // Custom PATHEXT overrides the order.
+    let resolved = super::root::resolve_executable_with(
+        "server",
+        &root,
+        Some(path.as_os_str()),
+        Some(".CMD;.EXE"),
+        true,
+    );
+    assert_eq!(resolved, Some(first_cmd));
+}
+
+#[test]
+fn windows_qualified_path_resolves_pathext_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("tool.cmd");
+    std::fs::write(&script, "").unwrap();
+    let program = bin.join("tool");
+    let resolved =
+        super::root::resolve_executable_with(&program.to_string_lossy(), root, None, None, true);
+    assert_eq!(resolved, Some(script));
+}

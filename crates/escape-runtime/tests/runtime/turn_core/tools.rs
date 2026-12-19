@@ -242,6 +242,8 @@ async fn explore_denies_compound_shell_search_commands_while_allowing_git() {
     );
 }
 
+// POSIX pipelines (`head`) and `;` chains evaluated by the real shell.
+#[cfg(unix)]
 #[tokio::test]
 async fn explore_allows_piped_stream_shapers_after_git_while_blocking_file_args() {
     let harness = Harness::new(
@@ -292,6 +294,8 @@ async fn explore_allows_piped_stream_shapers_after_git_while_blocking_file_args(
     assert_eq!(failures[0]["error"]["type"], "PermissionDeniedError");
 }
 
+// POSIX heredoc/printf/grep corpus evaluated by the real shell.
+#[cfg(unix)]
 #[tokio::test]
 async fn heavy_allows_heredoc_file_writes_and_grep_filters_but_not_file_reads() {
     let harness = Harness::new(
@@ -444,6 +448,8 @@ async fn malformed_tool_arguments_become_a_tool_error_and_turn_recovers() {
     assert!(!harness.sink.has("session.execution.failed"));
 }
 
+// POSIX pipelines (`tail`/`head`) evaluated by the real shell.
+#[cfg(unix)]
 #[tokio::test]
 async fn explore_builtin_shell_search_denial_is_structured_and_pipelines_allowed() {
     let harness = Harness::new(

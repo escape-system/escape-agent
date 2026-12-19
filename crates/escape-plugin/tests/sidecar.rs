@@ -412,12 +412,13 @@ fn runtime_detection_is_path_based() {
 
 #[test]
 fn config_reads_plugin_host_command() {
+    let cwd = std::env::temp_dir().join("host");
     let config = SidecarConfig::from_config(&json!({
-        "plugin_host": {"command": ["bun", "--smol"], "cwd": "/tmp/host"}
+        "plugin_host": {"command": ["bun", "--smol"], "cwd": cwd.to_string_lossy()}
     }));
     assert_eq!(config.command.as_deref(), Some("bun"));
     assert_eq!(config.args, vec!["--smol".to_string()]);
-    assert_eq!(config.cwd.unwrap().to_string_lossy(), "/tmp/host");
+    assert_eq!(config.cwd.as_deref(), Some(cwd.as_path()));
     assert_eq!(config.startup_timeout, Duration::from_secs(5));
     assert_eq!(config.request_timeout, Duration::from_secs(5));
 
@@ -429,4 +430,22 @@ fn config_reads_plugin_host_command() {
 
     let absent = SidecarConfig::from_config(&json!({}));
     assert!(absent.command.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn runtime_detection_finds_cmd_shims() {
+    let root = std::env::temp_dir().join(format!(
+        "escape-plugin-runtime-cmd-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let shim = root.join("bun.cmd");
+    std::fs::write(&shim, b"@echo off\r\n").unwrap();
+    assert_eq!(detect_runtime_in(root.as_os_str()), Some(shim));
+    std::fs::remove_dir_all(&root).unwrap();
 }

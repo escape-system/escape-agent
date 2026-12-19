@@ -267,6 +267,8 @@ impl ShellManager {
         }
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
 
         let child = command.spawn().map_err(|error| {
             let _ = std::fs::remove_file(&file);

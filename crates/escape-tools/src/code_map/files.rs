@@ -38,6 +38,8 @@ pub(in crate::code_map) fn harden_git_std_command(cmd: &mut std::process::Comman
         "-c",
         "core.sshCommand=false",
     ]);
+    #[cfg(windows)]
+    crate::util::hide_console_std(cmd);
 }
 
 /// Apply standard read-only hardening flags to async `tokio::process::Command` `git`.
@@ -50,6 +52,8 @@ pub(in crate::code_map) fn harden_git_tokio_command(cmd: &mut tokio::process::Co
         "-c",
         "core.sshCommand=false",
     ]);
+    #[cfg(windows)]
+    crate::util::hide_console_tokio(cmd);
 }
 
 /// Collect source files using live `tools.search` defaults (gitignored excluded
@@ -110,11 +114,12 @@ pub(super) fn is_code_extension(path: &Path) -> bool {
 }
 
 pub(crate) fn relative_to(root: &Path, target: &Path) -> String {
-    if let Ok(rel) = target.strip_prefix(root) {
+    let raw = if let Ok(rel) = target.strip_prefix(root) {
         rel.to_string_lossy().into_owned()
     } else {
         target.to_string_lossy().into_owned()
-    }
+    };
+    raw.replace('\\', "/")
 }
 
 /// Escapes XML attribute metacharacters so user queries and file names stay
@@ -163,5 +168,25 @@ impl TempScratchFile {
 impl Drop for TempScratchFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_to_normalizes_windows_separators_to_forward_slashes() {
+        assert_eq!(
+            relative_to(Path::new("/repo"), Path::new("/repo/src/lib.rs")),
+            "src/lib.rs"
+        );
+        assert_eq!(
+            relative_to(Path::new("/repo"), Path::new("/repo/src\\lib.rs")),
+            "src/lib.rs"
+        );
+        assert!(
+            !relative_to(Path::new("C:\\repo"), Path::new("C:\\repo\\src\\lib.rs")).contains('\\')
+        );
     }
 }

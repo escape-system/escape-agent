@@ -21,7 +21,7 @@ function canonicalPath(input: string) {
     .replaceAll("\\", "/")
     .replace(/^\/([A-Za-z]:\/)/, "$1")
 
-  return process.platform === "win32" ? value.toLowerCase() : value
+  return typeof process !== "undefined" && process.platform === "win32" ? value.toLowerCase() : value
 }
 
 /**

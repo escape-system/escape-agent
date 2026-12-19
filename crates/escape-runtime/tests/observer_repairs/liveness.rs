@@ -124,12 +124,16 @@ async fn job_output_writes_refresh_the_owner_session_progress() {
     ));
     runner.bind(jobs.as_ref());
     let _runtime = harness.runtime.clone().with_jobs(Arc::clone(&jobs));
+    #[cfg(windows)]
+    let command = "Write-Output start; Start-Sleep -Milliseconds 700; Write-Output done".to_owned();
+    #[cfg(not(windows))]
+    let command = "echo start; sleep 0.7; echo done".to_owned();
     let job_id = jobs
         .enqueue(
             "default".to_owned(),
             NewJob {
                 kind: JobKind::Command,
-                command: "echo start; sleep 0.7; echo done".to_owned(),
+                command,
                 cwd: harness.work.clone(),
                 priority: 0,
                 owner_session: Some(ROOT.to_owned()),

@@ -288,7 +288,9 @@ fn extract_backticked_tokens(line: &str) -> Vec<String> {
 }
 
 fn looks_like_repo_path(tok: &str) -> bool {
-    (tok.contains('/') && !tok.starts_with("http") && !tok.starts_with('/') && !tok.contains('*'))
+    let looks_absolute =
+        tok.starts_with('/') || tok.starts_with('\\') || crate::util::is_absolute_for(tok, true);
+    (tok.contains(['/', '\\']) && !tok.starts_with("http") && !looks_absolute && !tok.contains('*'))
         && matches!(
             Path::new(tok).extension().and_then(|e| e.to_str()),
             Some("rs" | "ts" | "tsx" | "js" | "py" | "go" | "md" | "toml" | "json")
@@ -340,4 +342,21 @@ pub(in crate::code_map) fn native_flags(
         }
         Ok((out, total))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_path_detection_handles_windows_separators_and_absolute_paths() {
+        assert!(looks_like_repo_path("src\\lib.rs"));
+        assert!(looks_like_repo_path("src/lib.rs"));
+        assert!(looks_like_repo_path("crates\\escape-tools\\src\\lib.rs"));
+        assert!(!looks_like_repo_path("C:\\repo\\src\\lib.rs"));
+        assert!(!looks_like_repo_path("\\\\server\\share\\src\\lib.rs"));
+        assert!(!looks_like_repo_path("/abs/src/lib.rs"));
+        assert!(!looks_like_repo_path("https://example.com/lib.rs"));
+        assert!(!looks_like_repo_path("src\\lib.txt"));
+    }
 }

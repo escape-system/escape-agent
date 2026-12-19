@@ -237,7 +237,10 @@ export function parseKeybind(config: string): Keybind[] {
   if (!config || config === "none") return []
 
   return config.split(",").map((combo) => {
-    const parts = combo.trim().toLowerCase().split("+")
+    const raw = combo.trim().toLowerCase()
+    // The plus key is written `+` (`Ctrl++`), so a trailing modifier separator must not swallow the key token.
+    const normalized = raw === "+" ? "plus" : raw.endsWith("++") ? `${raw.slice(0, -1)}plus` : raw
+    const parts = normalized.split("+")
 
     const keybind: Keybind = {
       key: "",

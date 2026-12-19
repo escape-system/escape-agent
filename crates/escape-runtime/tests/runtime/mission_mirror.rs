@@ -28,7 +28,7 @@ async fn mutation_and_verification_carry_mission_and_tool_call_ids() {
                 "shell",
                 "call_verify_mission",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "expectation": expectation(),
                 }),
             ),

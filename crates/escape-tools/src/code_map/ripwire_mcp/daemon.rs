@@ -12,7 +12,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::super::ripwire::ALLOWED_RIPWIRE_ENV_VARS;
+use super::super::ripwire::is_allowed_ripwire_env;
 use super::client::{drain_stderr_pipe, spawn_retrying_busy_executable};
 use super::wire::{extract_mcp_text, truncate_snippet};
 use super::{McpCallError, McpToolOutput};
@@ -55,19 +55,13 @@ impl McpDaemon {
             .stderr(Stdio::piped())
             .env_clear()
             .kill_on_drop(true);
-        for key in ALLOWED_RIPWIRE_ENV_VARS {
-            if let Some(val) = std::env::var_os(key) {
-                cmd.env(key, val);
-            }
-        }
         for (key, val) in std::env::vars_os() {
-            if key
-                .to_str()
-                .is_some_and(|name| name.starts_with("RIPWIRE_"))
-            {
+            if key.to_str().is_some_and(is_allowed_ripwire_env) {
                 cmd.env(key, val);
             }
         }
+        #[cfg(windows)]
+        crate::util::hide_console_tokio(&mut cmd);
 
         let mut child = spawn_retrying_busy_executable(&mut cmd, binary, cancel).await?;
 

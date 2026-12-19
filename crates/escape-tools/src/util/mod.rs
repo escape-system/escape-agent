@@ -9,11 +9,33 @@ pub use fs::{
     atomic_write, canonicalize_with_ancestor, count_lines, io_message, lock_file, lock_files,
     output_file, read_file, read_file_in, tool_output_dir,
 };
+pub(crate) use path::is_absolute_for;
+#[cfg(test)]
+pub(crate) use path::resolve_from_for;
 pub use path::{PathGlob, missing_path_message, relative_display, resolve, resolve_from, slash};
 pub use text::{
     BOM, decode_bytes, has_bom, join_bom, line_ending, normalize_char, normalize_text, split_bom,
     with_region_endings,
 };
+
+/// Windows process-creation flag that suppresses a console window for
+/// headless child processes (git, ripwire, taskkill, shell probes).
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Apply `CREATE_NO_WINDOW` to a Tokio child command on Windows. No-op
+/// elsewhere, so call sites can carry a single `#[cfg(windows)]` line.
+#[cfg(windows)]
+pub(crate) fn hide_console_tokio(cmd: &mut tokio::process::Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Apply `CREATE_NO_WINDOW` to a std child command on Windows.
+#[cfg(windows)]
+pub(crate) fn hide_console_std(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt as _;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -75,7 +97,10 @@ pub fn shell_supports_pipefail(shell: &Path) -> bool {
 }
 
 fn probe_pipefail(shell: &Path) -> bool {
-    let output = std::process::Command::new(shell)
+    let mut cmd = std::process::Command::new(shell);
+    #[cfg(windows)]
+    hide_console_std(&mut cmd);
+    let output = cmd
         .args(["-o", "pipefail", "-c", "printf ok"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -150,5 +175,82 @@ mod tests {
         let matcher = PathGlob::new("src/*.ts").unwrap();
         assert!(matcher.is_match("src/app.ts"));
         assert!(!matcher.is_match("src/deep/app.ts"));
+    }
+
+    #[test]
+    fn windows_path_classification_handles_drives_and_unc() {
+        for absolute in [
+            "C:\\repo\\src\\lib.rs",
+            "C:/repo/src/lib.rs",
+            "c:\\repo",
+            "\\\\server\\share\\repo\\file.rs",
+            "//server/share/repo/file.rs",
+        ] {
+            assert!(
+                is_absolute_for(absolute, true),
+                "{absolute} must be absolute"
+            );
+        }
+        for relative in [
+            "src\\lib.rs",
+            "\\root-relative\\lib.rs",
+            "C:drive-relative\\lib.rs",
+            "C:",
+            "",
+        ] {
+            assert!(
+                !is_absolute_for(relative, true),
+                "{relative} must not be absolute"
+            );
+        }
+        assert!(is_absolute_for("/repo/lib.rs", false));
+        assert!(!is_absolute_for("C:\\repo\\lib.rs", false));
+        assert!(!is_absolute_for("src/lib.rs", false));
+    }
+
+    #[test]
+    fn resolve_from_for_keeps_windows_absolute_inputs() {
+        let base = Path::new("/base");
+        assert_eq!(
+            resolve_from_for(base, "C:\\repo\\src\\lib.rs", true),
+            PathBuf::from("C:\\repo\\src\\lib.rs")
+        );
+        assert_eq!(
+            resolve_from_for(base, "C:/repo/src/lib.rs", true),
+            PathBuf::from("C:/repo/src/lib.rs")
+        );
+        assert_eq!(
+            resolve_from_for(base, "\\\\server\\share\\lib.rs", true),
+            PathBuf::from("\\\\server\\share\\lib.rs")
+        );
+        assert_eq!(
+            resolve_from_for(base, "src\\lib.rs", true),
+            base.join("src\\lib.rs")
+        );
+        assert_eq!(
+            resolve_from_for(base, "/abs/lib.rs", false),
+            PathBuf::from("/abs/lib.rs")
+        );
+        assert_eq!(
+            resolve_from_for(base, "src/lib.rs", false),
+            base.join("src/lib.rs")
+        );
+    }
+
+    #[test]
+    fn path_glob_windows_separators_are_normalized_for_windows_only() {
+        let windows = PathGlob::new_for_platform("src\\**\\*.rs", true).unwrap();
+        assert!(windows.is_match("src\\app\\main.rs"));
+        assert!(windows.is_match("src/app/main.rs"));
+        assert!(!windows.is_match("other/main.rs"));
+
+        let basename = PathGlob::new_for_platform("*.rs", true).unwrap();
+        assert!(basename.is_match("src\\app\\main.rs"));
+
+        let posix = PathGlob::new_for_platform("src\\*.rs", false).unwrap();
+        assert!(
+            !posix.is_match("src/app.rs"),
+            "non-windows patterns keep backslash escape semantics"
+        );
     }
 }

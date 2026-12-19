@@ -2,6 +2,7 @@
 //! with hooks and verification, dry run, digest/ledger/SSE phases and live DB
 //! protection.
 
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::time::SystemTime;
 
@@ -156,6 +157,7 @@ async fn copy_directory_deploy_replaces_tree_with_backup() {
     );
 }
 
+#[cfg(unix)]
 const RECIPE_MANIFEST: &str = r#"{
   "version": 1,
   "repos": [{
@@ -182,6 +184,10 @@ const RECIPE_MANIFEST: &str = r#"{
   }]
 }"#;
 
+// POSIX shell recipe syntax; Windows deploy commands run under PowerShell/cmd
+// (platform selection and tree teardown are covered by unit tests in
+// `job::deploy::process`).
+#[cfg(unix)]
 #[tokio::test]
 async fn recipe_deploy_copies_excludes_runs_hooks_and_verifies() {
     let fixture = fixture(RECIPE_MANIFEST).await;
@@ -236,6 +242,9 @@ async fn recipe_deploy_copies_excludes_runs_hooks_and_verifies() {
     );
 }
 
+// POSIX `>>` recipe semantics; skipped on Windows where the deploy shell is
+// PowerShell/cmd (see `job::deploy::process` unit tests).
+#[cfg(unix)]
 #[tokio::test]
 async fn dry_run_stages_verifies_without_swapping_live() {
     let fixture = fixture(

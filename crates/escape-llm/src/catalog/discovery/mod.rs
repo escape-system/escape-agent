@@ -293,7 +293,8 @@ pub fn is_plausible_discovery(fetched: usize) -> bool {
 /// kept and every other character becomes `-` (`a/b` -> `a-b`), so an id can
 /// never escape the data directory. An empty id falls back to `provider`. The
 /// directory follows the same precedence as the catalog cache
-/// (`ESCAPE_DATA_DIR`, `ESCAPE_DATA_DIR`, `XDG_DATA_HOME`, `HOME`).
+/// (`ESCAPE_DATA_DIR`, `XDG_DATA_HOME`, `HOME`, Windows `LOCALAPPDATA`,
+/// Windows `USERPROFILE`).
 pub fn discovery_cache_path(provider_id: &str) -> PathBuf {
     let slug = sanitize_provider_slug(provider_id);
     refresh::data_cache_path(None, &format!("{slug}-models-cache.json"))

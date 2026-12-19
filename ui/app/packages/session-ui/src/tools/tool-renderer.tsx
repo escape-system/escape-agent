@@ -1362,7 +1362,7 @@ function ToolFileAccordion(props: {
             <div data-slot="apply-patch-file-info">
               <FileIcon node={{ path: props.path, type: "file" }} />
               <div data-slot="apply-patch-file-name-container">
-                <Show when={props.path.includes("/")}>
+                <Show when={props.path.includes("/") || props.path.includes("\\")}>
                   <span data-slot="apply-patch-directory">{`\u202A${displayDirectory(props.path)}\u202C`}</span>
                 </Show>
                 <FileNameLink path={props.path} />
@@ -2679,7 +2679,7 @@ ToolRegistry.register({
                         <div data-slot="apply-patch-file-info">
                           <FileIcon node={{ path: file().path, type: "file" }} />
                           <div data-slot="apply-patch-file-name-container">
-                            <Show when={file().path.includes("/")}>
+                            <Show when={file().path.includes("/") || file().path.includes("\\")}>
                               <span data-slot="apply-patch-directory">{`\u202A${displayDirectory(file().path)}\u202C`}</span>
                             </Show>
                             <FileNameLink path={file().path} />

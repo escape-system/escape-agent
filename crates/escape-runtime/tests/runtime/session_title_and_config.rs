@@ -402,17 +402,24 @@ async fn agent_request_overrides_and_snapshots_false_work() {
 
 #[tokio::test]
 async fn session_environment_and_tool_output_limits_reach_tools() {
+    #[cfg(windows)]
+    let long_cmd = "cargo test --help".to_owned();
+    #[cfg(not(windows))]
     let long_cmd = format!(
         "echo $CUSTOM_SESSION_ENV; echo line1; echo line2; printf '%s' '{}'",
         "y".repeat(420)
     );
+    #[cfg(windows)]
+    let env_cmd = "Write-Output \"env=$env:CUSTOM_SESSION_ENV\"";
+    #[cfg(not(windows))]
+    let env_cmd = "printf 'env=%s\\n' \"$CUSTOM_SESSION_ENV\"";
     let harness = Harness::new(
         vec![
             named_tool_script(
                 "shell",
                 "call_shell_env",
                 json!({
-                    "command": "printf 'env=%s\\n' \"$CUSTOM_SESSION_ENV\"",
+                    "command": env_cmd,
                     "expectation": expectation(),
                 }),
             ),

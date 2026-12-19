@@ -302,15 +302,23 @@ impl JobService {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let path = crate::budget::probe_path(budgets);
-        crate::budget::check_budgets(
-            budgets,
-            probe.as_ref(),
-            &path,
-            lane,
-            kind,
-            active_heavy,
-            active_cargo,
-        )
+        let budgets = budgets.clone();
+        let lane = lane.to_owned();
+        // Resource probes may spawn a bounded subprocess (`df` on unix,
+        // hidden-window PowerShell on Windows), so keep them off async workers.
+        tokio::task::spawn_blocking(move || {
+            crate::budget::check_budgets(
+                &budgets,
+                probe.as_ref(),
+                &path,
+                &lane,
+                kind,
+                active_heavy,
+                active_cargo,
+            )
+        })
+        .await
+        .unwrap_or(Err(JobError::Shutdown))
     }
 }
 

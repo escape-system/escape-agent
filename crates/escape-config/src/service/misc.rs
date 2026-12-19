@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::ConfigService;
 use crate::diagnostic::Diagnostic;
+use crate::discovery;
 use crate::legacy::{self, LegacyStatus, MigrationReport};
 use crate::schema;
 use crate::tools_config::ToolsConfig;
@@ -115,19 +116,13 @@ impl ConfigService {
     }
 
     fn models_dir(&self) -> PathBuf {
-        if let Some(dir) = std::env::var_os("ESCAPE_CONFIG_DIR") {
-            return PathBuf::from(dir);
-        }
         if let Some(dir) = self.global_config_dir() {
             return dir;
         }
-        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-            return PathBuf::from(dir).join("escape-agent");
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".config/escape-agent");
-        }
-        PathBuf::from(".escape-agent")
+        discovery::config_dir_with(
+            |key| std::env::var(key).ok().filter(|value| !value.is_empty()),
+            cfg!(windows),
+        )
     }
 
     /// Selected default primary agent.
@@ -400,5 +395,55 @@ mod tests {
             service.models_section()["chain"],
             json!(["from-jsonc/model"]),
         );
+    }
+
+    #[test]
+    fn models_dir_prefers_escape_config_dir_from_load_env() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let home = root.path().join("home");
+        let xdg = root.path().join("xdg");
+        let custom = root.path().join("custom-config");
+        let project = root.path().join("project");
+        for directory in [&home, &xdg, &custom, &project] {
+            std::fs::create_dir_all(directory).expect("mkdir");
+        }
+        std::fs::write(
+            custom.join("escape.json"),
+            r#"{"models": {"chain": ["custom/model"]}}"#,
+        )
+        .expect("write custom config");
+        let mut env = HashMap::new();
+        for (key, value) in [
+            ("HOME", &home),
+            ("XDG_CONFIG_HOME", &xdg),
+            ("ESCAPE_CONFIG_DIR", &custom),
+        ] {
+            env.insert(key.to_owned(), value.to_string_lossy().into_owned());
+        }
+        env.insert(
+            "ProgramData".to_owned(),
+            root.path()
+                .join("programdata")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        env.insert(
+            "ESCAPE_CONFIG".to_owned(),
+            root.path()
+                .join("missing.json")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        env.insert("ESCAPE_CONFIG_CONTENT".to_owned(), " ".to_owned());
+        let service = ConfigService::load(LoadOptions {
+            directory: project,
+            env,
+        })
+        .expect("load");
+        assert_eq!(service.global_config_dir(), Some(custom));
+        service
+            .refresh_models_from_disk()
+            .expect("refresh from ESCAPE_CONFIG_DIR");
+        assert_eq!(service.models_section()["chain"], json!(["custom/model"]));
     }
 }

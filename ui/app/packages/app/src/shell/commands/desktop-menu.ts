@@ -219,7 +219,7 @@ export const DESKTOP_MENU: DesktopMenu[] = [
         type: "item",
         labelKey: "desktop.menu.zoomIn",
         action: "view.zoomIn",
-        accelerator: { macos: "Cmd+=", windows: "Ctrl++" },
+        accelerator: { macos: "Cmd+=", windows: "Ctrl++,Ctrl+Shift++,Ctrl+=" },
       },
       {
         type: "item",

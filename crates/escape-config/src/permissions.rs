@@ -113,11 +113,14 @@ fn expand_resource(resource: &str, home: &str) -> String {
     if resource == "~" || resource == "$HOME" {
         return home.to_owned();
     }
-    let relative = resource.strip_prefix("~/").or_else(|| {
-        resource
-            .strip_prefix("$HOME/")
-            .or_else(|| resource.strip_prefix("$HOME\\"))
-    });
+    let relative = resource
+        .strip_prefix("~/")
+        .or_else(|| resource.strip_prefix("~\\"))
+        .or_else(|| {
+            resource
+                .strip_prefix("$HOME/")
+                .or_else(|| resource.strip_prefix("$HOME\\"))
+        });
     match relative {
         Some(relative) => {
             let mut joined = std::path::PathBuf::from(home);
@@ -227,7 +230,30 @@ fn char_matches(pattern: char, value: char, case_insensitive: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Effect, PermissionRule, evaluate_rules, wildcard_match};
+    use std::path::Path;
+
+    use super::{Effect, PermissionRule, evaluate_rules, expand_home, wildcard_match};
+
+    #[test]
+    fn expand_home_accepts_unix_and_windows_prefixes() {
+        let home = Path::new("/home/u");
+        let mut rules = vec![
+            PermissionRule::new("read", "~/secret", Effect::Deny),
+            PermissionRule::new("read", "~\\win-secret", Effect::Deny),
+            PermissionRule::new("edit", "$HOME/project", Effect::Allow),
+            PermissionRule::new("shell", "~/not-a-path-action", Effect::Deny),
+        ];
+        expand_home(&mut rules, home);
+        let expected = |relative: &str| {
+            let mut joined = std::path::PathBuf::from(home);
+            joined.push(relative);
+            joined.to_string_lossy().into_owned()
+        };
+        assert_eq!(rules[0].resource, expected("secret"));
+        assert_eq!(rules[1].resource, expected("win-secret"));
+        assert_eq!(rules[2].resource, expected("project"));
+        assert_eq!(rules[3].resource, "~/not-a-path-action");
+    }
 
     #[test]
     fn wildcards_and_last_match_wins() {

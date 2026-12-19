@@ -36,6 +36,8 @@ async fn pipeline_failure_reports_non_zero_exit() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+// `printf` pipeline is POSIX shell syntax; Windows shells use different pipelines.
+#[cfg(unix)]
 #[tokio::test]
 async fn pipeline_success_reports_zero_exit() {
     let harness = harness().await;

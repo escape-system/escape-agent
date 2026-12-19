@@ -9,9 +9,10 @@ use escape_tools::sandbox::build_sandboxed_shell_command;
 use escape_tools::util;
 
 use crate::job::JOB_DIR;
+use crate::job::process_tree::{kill_tree, no_window};
 
 use super::ProcessJobRunner;
-use super::process::{exit_code, kill_tree};
+use super::process::exit_code;
 use super::shell::select_shell;
 
 /// Aborts the job-output progress monitor when the job finishes.
@@ -139,6 +140,7 @@ impl JobRunner for ProcessJobRunner {
                     job.owner_session.clone().unwrap_or_default(),
                 )
                 .kill_on_drop(true);
+            no_window(&mut command);
             #[cfg(unix)]
             command.process_group(0);
 

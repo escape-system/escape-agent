@@ -60,7 +60,7 @@ async fn mutation_and_verification_ledger_survives_restart() {
                 "shell",
                 "call_verify_ledger",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "expectation": expectation(),
                 }),
             ),
@@ -139,7 +139,7 @@ async fn unchanged_code_is_not_nudged_after_passing_verification() {
                 "shell",
                 "call_verify_unchanged",
                 json!({
-                    "command": "cargo check --help >/dev/null",
+                    "command": "cargo check --help",
                     "expectation": expectation(),
                 }),
             ),
@@ -188,7 +188,7 @@ async fn repository_scoping_isolates_repo_a_and_repo_b() {
                 "shell",
                 "call_verify_a",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "workdir": "repo_a",
                     "expectation": expectation(),
                 }),
@@ -334,7 +334,7 @@ async fn subtree_evidence_from_child_satisfies_root_without_root_shell() {
                 "shell",
                 "call_child_verify",
                 json!({
-                    "command": "cargo test --help >/dev/null",
+                    "command": "cargo test --help",
                     "expectation": expectation(),
                 }),
             ),

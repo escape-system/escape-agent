@@ -1,20 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-fn expand_home(raw: &str) -> String {
-    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
-    let Some(home) = home else {
-        return raw.to_owned();
-    };
-    if raw == "~" || raw == "$HOME" || raw == "${HOME}" {
-        return home;
-    }
-    for prefix in ["~/", "$HOME/", "${HOME}/"] {
-        if let Some(rest) = raw.strip_prefix(prefix) {
-            return format!("{}/{}", home.trim_end_matches('/'), rest);
-        }
-    }
-    raw.to_owned()
-}
+use crate::util::is_absolute_for;
 
 fn lexical_normalize(path: &Path) -> String {
     let mut out = PathBuf::new();
@@ -30,12 +16,19 @@ fn lexical_normalize(path: &Path) -> String {
     out.to_string_lossy().into_owned()
 }
 
-/// Lexically normalizes `raw` against `directory` (`~`/`$HOME` expanded).
+/// Lexically normalizes `raw` against `directory` (`~`/`$HOME`/
+/// `$USERPROFILE`/`%USERPROFILE%` expanded).
 #[must_use]
 pub fn normalize_path(directory: &str, raw: &str) -> String {
-    let expanded = expand_home(raw.trim());
+    normalize_path_for(directory, raw, cfg!(windows))
+}
+
+/// Path-flavor-parameterized normalization used by tests to exercise Windows
+/// drive-letter and UNC handling on any host.
+pub(crate) fn normalize_path_for(directory: &str, raw: &str, windows: bool) -> String {
+    let expanded = crate::sandbox::expand_home(raw.trim());
     let path = Path::new(&expanded);
-    let joined = if path.is_absolute() {
+    let joined = if is_absolute_for(&expanded, windows) {
         path.to_path_buf()
     } else {
         Path::new(directory).join(path)
@@ -106,14 +99,24 @@ fn glob_parts_rec(pattern: &[&str], text: &[&str]) -> bool {
 /// or absolute; leading `**/` matches zero or more directories).
 #[must_use]
 pub fn path_matches_glob(directory: &str, path: &str, pattern: &str) -> bool {
+    path_matches_glob_for(directory, path, pattern, cfg!(windows))
+}
+
+/// Path-flavor-parameterized glob match for host-independent tests.
+pub(crate) fn path_matches_glob_for(
+    directory: &str,
+    path: &str,
+    pattern: &str,
+    windows: bool,
+) -> bool {
     let pattern = pattern.trim();
     if pattern.is_empty() {
         return false;
     }
-    let expanded = expand_home(pattern);
-    let base = normalize_path(directory, ".");
+    let expanded = crate::sandbox::expand_home(pattern);
+    let base = normalize_path_for(directory, ".", windows).replace('\\', "/");
     let candidate = path.replace('\\', "/");
-    if Path::new(&expanded).is_absolute() {
+    if is_absolute_for(&expanded, windows) {
         let normalized = lexical_normalize(Path::new(&expanded)).replace('\\', "/");
         return glob_parts(&normalized, &candidate);
     }
@@ -124,7 +127,7 @@ pub fn path_matches_glob(directory: &str, path: &str, pattern: &str) -> bool {
         if glob_parts(&expanded, relative) {
             return true;
         }
-        if !expanded.contains('/') {
+        if !expanded.contains(['/', '\\']) {
             let basename = Path::new(&candidate)
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -147,4 +150,100 @@ pub fn path_matches_any(directory: &str, raw: &str, patterns: &[String]) -> bool
         path_matches_glob(directory, &normalized, pattern)
             || path_matches_glob(directory, &canonical, pattern)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_drive_and_unc_paths_match_glob_patterns() {
+        assert_eq!(
+            normalize_path_for("/repo", "C:\\repo\\src\\lib.rs", true),
+            "C:\\repo\\src\\lib.rs"
+        );
+        assert!(path_matches_glob_for(
+            "C:\\repo",
+            "C:\\repo\\src\\lib.rs",
+            "C:\\repo\\**\\*.rs",
+            true
+        ));
+        assert!(path_matches_glob_for(
+            "C:\\repo",
+            "C:/repo/src/lib.rs",
+            "C:/repo/**/*.rs",
+            true
+        ));
+        assert!(path_matches_glob_for(
+            "C:\\repo",
+            "C:\\repo\\src\\lib.rs",
+            "src\\**\\*.rs",
+            true
+        ));
+        assert!(path_matches_glob_for(
+            "\\\\server\\share\\repo",
+            "\\\\server\\share\\repo\\src\\lib.rs",
+            "src\\**\\*.rs",
+            true
+        ));
+        assert!(!path_matches_glob_for(
+            "C:\\repo",
+            "C:\\repo\\src\\lib.rs",
+            "C:\\repo\\docs\\**",
+            true
+        ));
+    }
+
+    #[test]
+    fn posix_relative_and_absolute_behavior_is_preserved() {
+        assert_eq!(
+            normalize_path_for("/repo", "src/lib.rs", false),
+            "/repo/src/lib.rs"
+        );
+        assert_eq!(
+            normalize_path_for("/repo", "/abs/lib.rs", false),
+            "/abs/lib.rs"
+        );
+        assert_eq!(
+            normalize_path_for("/repo", "../sibling/lib.rs", false),
+            "/sibling/lib.rs"
+        );
+        assert!(path_matches_glob_for(
+            "/repo",
+            "/repo/a/b.rs",
+            "**/b.rs",
+            false
+        ));
+        assert!(path_matches_glob_for(
+            "/repo",
+            "src\\lib\\a.rs",
+            "src\\**\\*.rs",
+            false
+        ));
+        assert!(!path_matches_glob_for(
+            "/repo",
+            "/repo/docs/a.rs",
+            "src\\**\\*.rs",
+            false
+        ));
+    }
+
+    #[test]
+    fn home_expansion_supports_windows_profile_forms() {
+        assert_eq!(
+            crate::sandbox::expand_home_with("~/.ssh/id_rsa", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice/.ssh/id_rsa"
+        );
+        assert_eq!(
+            crate::sandbox::expand_home_with("%USERPROFILE%/.aws/config", "C:\\Users\\Alice"),
+            "C:\\Users\\Alice/.aws/config"
+        );
+        assert_eq!(
+            crate::sandbox::expand_home_with(
+                "${USERPROFILE}\\.ssh\\id_ed25519",
+                "C:\\Users\\Alice"
+            ),
+            "C:\\Users\\Alice/.ssh\\id_ed25519"
+        );
+    }
 }

@@ -4,9 +4,7 @@ use std::time::Instant;
 use escape_tools::read::MAX_FILE_BYTES;
 use escape_tools::util::with_region_endings;
 use escape_tools::webfetch::html_to_text;
-use escape_tools::{
-    CodeMapTool, EditTool, GrepTool, PatchTool, ReadTool, SymbolEditTool, Tool, WriteTool,
-};
+use escape_tools::{CodeMapTool, EditTool, GrepTool, PatchTool, SymbolEditTool, Tool};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -24,13 +22,13 @@ async fn symlink_to_protected_secret_is_blocked_across_file_tools() {
     std::os::unix::fs::symlink(&secret, &link).expect("symlink");
 
     assert!(
-        ReadTool
+        escape_tools::ReadTool
             .execute(&ctx(dir.path()), json!({"path": "harmless.txt"}))
             .await
             .is_err()
     );
     assert!(
-        WriteTool
+        escape_tools::WriteTool
             .execute(
                 &ctx(dir.path()),
                 json!({"path": "harmless.txt", "content": "x"})

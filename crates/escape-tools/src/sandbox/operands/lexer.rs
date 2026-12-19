@@ -284,6 +284,37 @@ fn take_fd_prefix(tokens: &mut Vec<Token>, current: &mut String, has_word: &mut 
     }
 }
 
+/// Characters a POSIX backslash removes outside quotes. Any other character
+/// after `\` keeps the backslash so Windows paths (`C:\Users\u\.ssh\...`)
+/// survive tokenization and remain visible to the secret guard.
+fn is_shell_escapable(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\t'
+            | '\r'
+            | '\n'
+            | '\''
+            | '"'
+            | '\\'
+            | '$'
+            | '`'
+            | '&'
+            | '|'
+            | ';'
+            | '>'
+            | '<'
+            | '('
+            | ')'
+            | '*'
+            | '?'
+            | '['
+            | ']'
+            | '#'
+            | '!'
+            | '~'
+    )
+}
+
 pub(super) fn tokenize_clause(clause: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -306,23 +337,31 @@ pub(super) fn tokenize_clause(clause: &str) -> Vec<Token> {
                 while let Some(inner) = chars.next() {
                     match inner {
                         '"' => break,
-                        '\\' => {
-                            if let Some(escaped) = chars.next()
-                                && escaped != '\n'
-                            {
-                                current.push(escaped);
+                        '\\' => match chars.peek().copied() {
+                            Some('\n') => {
+                                chars.next();
                             }
-                        }
+                            Some(next) if matches!(next, '$' | '`' | '"' | '\\') => {
+                                chars.next();
+                                current.push(next);
+                            }
+                            _ => current.push('\\'),
+                        },
                         _ => current.push(inner),
                     }
                 }
             }
             '\\' => {
                 has_word = true;
-                if let Some(escaped) = chars.next()
-                    && escaped != '\n'
-                {
-                    current.push(escaped);
+                match chars.peek().copied() {
+                    Some('\n') => {
+                        chars.next();
+                    }
+                    Some(next) if is_shell_escapable(next) => {
+                        chars.next();
+                        current.push(next);
+                    }
+                    _ => current.push('\\'),
                 }
             }
             '#' if !has_word && current.is_empty() => break,

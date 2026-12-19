@@ -4,9 +4,11 @@
 //! the whole tree; on Windows `taskkill /T` does the same. stderr is drained
 //! continuously and the last 1 KiB is kept for exit diagnostics.
 
+mod command;
 mod io;
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -73,6 +75,19 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Reads an environment override from the explicit server environment map.
+/// Windows variable names are ASCII case-insensitive.
+fn explicit_env(environment: &BTreeMap<String, String>, key: &str) -> Option<OsString> {
+    command::find_env(
+        environment
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+        key,
+        cfg!(windows),
+    )
+    .map(OsString::from)
+}
+
 impl Shared {
     pub(super) fn handler(&self) -> Option<Arc<dyn TransportEventHandler>> {
         self.handler
@@ -126,9 +141,30 @@ impl StdioTransport {
         let Some(program) = options.command.first() else {
             return Err(McpError::Config("empty command".to_owned()));
         };
-        let mut command = Command::new(program);
+        let path = explicit_env(&options.environment, "PATH").or_else(|| std::env::var_os("PATH"));
+        let pathext = explicit_env(&options.environment, "PATHEXT")
+            .map(|value| value.to_string_lossy().into_owned())
+            .or_else(|| std::env::var("PATHEXT").ok());
+        let comspec = std::env::var("COMSPEC").ok();
+        let plan = command::plan_launch(
+            program,
+            &options.command[1..],
+            path.as_deref(),
+            pathext.as_deref(),
+            comspec.as_deref(),
+            cfg!(windows),
+        )
+        .map_err(|message| McpError::Transport(format!("failed to launch {program}: {message}")))?;
+        let mut command = Command::new(&plan.program);
+        if let Some(raw) = &plan.raw_cmd_line {
+            #[cfg(windows)]
+            command.raw_arg(raw);
+            #[cfg(not(windows))]
+            let _ = raw;
+        } else {
+            command.args(&plan.args);
+        }
         command
-            .args(&options.command[1..])
             .current_dir(&options.cwd)
             .envs(&options.environment)
             .stdin(Stdio::piped())
@@ -142,6 +178,11 @@ impl StdioTransport {
         {
             // Own process group: the whole tree can be signalled on shutdown.
             command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
         }
 
         let mut child = command.spawn().map_err(|error| {

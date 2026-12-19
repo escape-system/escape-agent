@@ -17,6 +17,7 @@ mod tests;
 #[cfg(test)]
 mod tests_feeds;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -162,19 +163,47 @@ pub(super) fn data_cache_path(override_env: Option<&str>, file_name: &str) -> Pa
 }
 
 pub(super) fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ESCAPE_DATA_DIR") {
+    resolve_data_dir_with(
+        |key| std::env::var_os(key),
+        &std::env::temp_dir(),
+        cfg!(windows),
+    )
+}
+
+/// Resolve the data directory from an injectable environment lookup.
+///
+/// Order (frozen contract, `docs/35-windows-compatibility.md`):
+/// `ESCAPE_DATA_DIR` → `XDG_DATA_HOME/escape-agent` →
+/// `HOME/.local/share/escape-agent` → (Windows) `LOCALAPPDATA/escape-agent` →
+/// `USERPROFILE/.local/share/escape-agent` → `<temp>/escape-agent`.
+#[must_use]
+pub(super) fn resolve_data_dir_with<F>(get: F, temp: &Path, windows: bool) -> PathBuf
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    let value = |key: &str| get(key).filter(|value| !value.is_empty());
+    if let Some(dir) = value("ESCAPE_DATA_DIR") {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = std::env::var_os("ESCAPE_DATA_DIR") {
-        return PathBuf::from(dir);
-    }
-    if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+    if let Some(dir) = value("XDG_DATA_HOME") {
         return PathBuf::from(dir).join("escape-agent");
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local/share/escape-agent");
+    if let Some(home) = value("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("escape-agent");
     }
-    std::env::temp_dir().join("escape-agent")
+    if windows && let Some(dir) = value("LOCALAPPDATA") {
+        return PathBuf::from(dir).join("escape-agent");
+    }
+    if windows && let Some(profile) = value("USERPROFILE") {
+        return PathBuf::from(profile)
+            .join(".local")
+            .join("share")
+            .join("escape-agent");
+    }
+    temp.join("escape-agent")
 }
 
 /// Read the cached catalog body, if any.
@@ -197,11 +226,38 @@ pub fn write_cache(path: &Path, body: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp);
         return Err(format!("cannot write {}: {error}", temp.display()));
     }
-    if let Err(error) = std::fs::rename(&temp, path) {
+    if let Err(error) = install_cache_file(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(format!("cannot replace {}: {error}", path.display()));
     }
     Ok(())
+}
+
+/// Move a written cache file into place. Windows `rename` refuses to replace an
+/// existing destination (`ERROR_ALREADY_EXISTS`), so remove the old cache and
+/// retry there; unix keeps its atomic rename.
+fn install_cache_file(temp: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::rename(temp, path) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(_) if path.exists() => {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(temp, path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn install_cache_file_async(temp: &Path, path: &Path) -> std::io::Result<()> {
+    match tokio::fs::rename(temp, path).await {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(_) if tokio::fs::try_exists(path).await.unwrap_or(false) => {
+            let _ = tokio::fs::remove_file(path).await;
+            tokio::fs::rename(temp, path).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Async version of [`write_cache`] using `tokio::fs` so discovery tasks do
@@ -217,7 +273,7 @@ pub async fn write_cache_async(path: &Path, body: &str) -> Result<(), String> {
         let _ = tokio::fs::remove_file(&temp).await;
         return Err(format!("cannot write {}: {error}", temp.display()));
     }
-    if let Err(error) = tokio::fs::rename(&temp, path).await {
+    if let Err(error) = install_cache_file_async(&temp, path).await {
         let _ = tokio::fs::remove_file(&temp).await;
         return Err(format!("cannot replace {}: {error}", path.display()));
     }

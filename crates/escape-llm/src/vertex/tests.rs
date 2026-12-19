@@ -1,4 +1,4 @@
-use super::url::project_id_from_adc_file;
+use super::url::{discover_adc_path_with, project_id_from_adc_file};
 use super::*;
 use axum::{Form, Json, Router, routing::post};
 use serde_json::json;
@@ -34,6 +34,76 @@ fn vertex_url_templates_expand_global_and_regional() {
     assert_eq!(
         regional,
         "https://europe-west1-aiplatform.googleapis.com/v1/projects/proj-2/locations/europe-west1/publishers/anthropic/models"
+    );
+}
+
+#[test]
+fn adc_discovery_supports_windows_profile_and_appdata_fallbacks() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let profile = root.path().join("profile");
+    let appdata = root.path().join("appdata");
+    let home_adc = home
+        .join(".config")
+        .join("gcloud")
+        .join("application_default_credentials.json");
+    let profile_adc = profile
+        .join(".config")
+        .join("gcloud")
+        .join("application_default_credentials.json");
+    let appdata_adc = appdata
+        .join("gcloud")
+        .join("application_default_credentials.json");
+    for adc in [&home_adc, &profile_adc, &appdata_adc] {
+        std::fs::create_dir_all(adc.parent().expect("parent")).unwrap();
+        std::fs::write(adc, "{}").unwrap();
+    }
+    let explicit = root.path().join("explicit-adc.json");
+    let env = |pairs: Vec<(&'static str, String)>| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.clone())
+        }
+    };
+    let all = env(vec![
+        (
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            explicit.to_string_lossy().into_owned(),
+        ),
+        ("HOME", home.to_string_lossy().into_owned()),
+        ("USERPROFILE", profile.to_string_lossy().into_owned()),
+        ("APPDATA", appdata.to_string_lossy().into_owned()),
+    ]);
+    assert_eq!(
+        discover_adc_path_with(&all, false),
+        Some(explicit),
+        "GOOGLE_APPLICATION_CREDENTIALS always wins"
+    );
+
+    let home_env = env(vec![("HOME", home.to_string_lossy().into_owned())]);
+    assert_eq!(
+        discover_adc_path_with(&home_env, false),
+        Some(home_adc.clone())
+    );
+    assert_eq!(discover_adc_path_with(&home_env, true), Some(home_adc));
+
+    let profile_env = env(vec![(
+        "USERPROFILE",
+        profile.to_string_lossy().into_owned(),
+    )]);
+    assert_eq!(discover_adc_path_with(&profile_env, false), None);
+    assert_eq!(
+        discover_adc_path_with(&profile_env, true),
+        Some(profile_adc)
+    );
+
+    let appdata_env = env(vec![("APPDATA", appdata.to_string_lossy().into_owned())]);
+    assert_eq!(discover_adc_path_with(&appdata_env, false), None);
+    assert_eq!(
+        discover_adc_path_with(&appdata_env, true),
+        Some(appdata_adc)
     );
 }
 
