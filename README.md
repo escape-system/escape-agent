@@ -75,6 +75,7 @@ Detailed architecture and interface specifications are available in the [`docs/`
 - [23 — Release & Archive Layout](docs/23-release.md)
 - [33 — Job Conveyor, Foreman & Self-Restart](docs/33-jobs.md)
 - [34 — Mission Runtime (P0–P2: ledger, manifest, Safe deploy, audit, fault suite)](docs/34-mission-runtime.md)
+- [35 — Windows Compatibility (paths, shells, `.cmd` shims, Windows AGY installer, troubleshooting)](docs/35-windows-compatibility.md)
 
 ### Prebuilt Binaries
 
@@ -94,7 +95,7 @@ as `escape-agent-<version>-<os>-<arch>.tar.gz` plus a `.sha256` checksum sidecar
 cargo build
 
 # Start the server on default port 4096
-cargo run -p oc-cli -- serve --port 4096
+cargo run -p escape-cli --bin escape-agent -- serve --port 4096
 
 # Test server health and event stream
 curl -s http://127.0.0.1:4096/api/info
@@ -103,7 +104,7 @@ curl -N http://127.0.0.1:4096/api/event
 
 To run with authentication:
 ```sh
-cargo run -p oc-cli -- serve --password secret
+cargo run -p escape-cli --bin escape-agent -- serve --password secret
 curl -s -u opencode:secret http://127.0.0.1:4096/api/info
 ```
 
@@ -114,6 +115,15 @@ ui/build.sh          # Linux/macOS
 ```
 The compiled UI assets are written to `web/dist` and automatically served by `escape-server`.
 
+**Windows:** run the UI build from PowerShell with
+`powershell -ExecutionPolicy Bypass -File ui/build.ps1` (requires Bun and Node on
+`PATH`). It matches `ui/build.sh` (frozen lockfile, `--ignore-scripts`, copies
+`ghostty-vt.wasm`, verifies `web/dist`, checks bundle budgets); `ui/build.sh`
+itself needs a POSIX shell (Git Bash or WSL). Windows paths, `.cmd` shims,
+proxy/TLS troubleshooting and the Windows AGY installer are documented in
+[docs/35-windows-compatibility.md](docs/35-windows-compatibility.md). Release
+archives include `escape-agent-<version>-windows-x86_64.zip` and `.tar.gz`.
+
 #### Testing & Verification
 ```sh
 # Formatting, lint and workspace tests (offline; temp dirs/SQLite, no API keys)
@@ -122,7 +132,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # UI build (checks bundle budgets and writes web/dist)
-bash ui/build.sh
+bash ui/build.sh   # Windows: powershell -ExecutionPolicy Bypass -File ui/build.ps1
 # Optional UI unit/browser suites from ui/vendor/opencode/packages/app:
 #   bun run test:unit
 #   bun run test:browser
@@ -144,10 +154,10 @@ Local release build:
 
 ```sh
 bash ui/build.sh
-cargo build --release -p oc-cli
+cargo build --release -p escape-cli --bin escape-agent
 ```
 
-The binary is written to `target/release/opencode` and the UI assets to `web/dist`
+The binary is written to `target/release/escape-agent` and the UI assets to `web/dist`
 (passed to the server with `--web-dist` when not located next to the binary). The
 systemd service runs the installed copy at `/usr/local/bin/opencode`.
 
@@ -239,11 +249,12 @@ Mimarinin derinlemesine incelendiği teknik şartnameler [`docs/`](docs/README.m
 - [23 — Sürüm ve Arşiv Düzeni](docs/23-release.md)
 - [33 — İş Konveyörü, Foreman ve Kendini Yeniden Başlatma](docs/33-jobs.md)
 - [34 — Mission Runtime (P0–P2: defter, manifest, Safe deploy, audit, fault paketi)](docs/34-mission-runtime.md)
+- [35 — Windows Uyumluluğu (yollar, kabuklar, `.cmd` shimları, Windows AGY kurulumu, sorun giderme)](docs/35-windows-compatibility.md)
 
 ### Hazır Derlenmiş Paketler
 
 Hazır derlenmiş sürümler [GitHub Releases](https://github.com/escape-system/escape-agent/releases)
-sayfasında `opencode-<sürüm>-<işletim sistemi>-<mimari>.tar.gz` ve `.sha256` sağlama toplamı
+sayfasında `escape-agent-<sürüm>-<işletim sistemi>-<mimari>.tar.gz` (Windows için ayrıca `.zip`) ve `.sha256` sağlama toplamı
 dosyasıyla yayınlanır; arşiv düzeni için [docs/23-release.md](docs/23-release.md).
 
 ### Başlarken
@@ -258,7 +269,7 @@ dosyasıyla yayınlanır; arşiv düzeni için [docs/23-release.md](docs/23-rele
 cargo build
 
 # Sunucuyu 4096 portunda başlatın
-cargo run -p oc-cli -- serve --port 4096
+cargo run -p escape-cli --bin escape-agent -- serve --port 4096
 
 # Bilgi ve SSE olay akışını test edin
 curl -s http://127.0.0.1:4096/api/info
@@ -267,7 +278,7 @@ curl -N http://127.0.0.1:4096/api/event
 
 Parola korumalı çalıştırma:
 ```sh
-cargo run -p oc-cli -- serve --password secret
+cargo run -p escape-cli --bin escape-agent -- serve --password secret
 curl -s -u opencode:secret http://127.0.0.1:4096/api/info
 ```
 
@@ -278,6 +289,16 @@ ui/build.sh          # Linux/macOS
 ```
 Derlenen arayüz dosyaları `web/dist` içerisine aktarılır ve `escape-server` tarafından doğrudan sunulur.
 
+**Windows:** arayüz derlemesini PowerShell'den çalıştırın:
+`powershell -ExecutionPolicy Bypass -File ui/build.ps1` (`PATH` üzerinde Bun ve
+Node gerekir). Betik `ui/build.sh` ile eşdeğerdir (dondurulmuş lockfile,
+`--ignore-scripts`, `ghostty-vt.wasm` kopyalama, `web/dist` doğrulaması, paket
+bütçesi denetimi); `ui/build.sh` ise POSIX kabuğu (Git Bash veya WSL) gerektirir.
+Windows yolları, `.cmd` shimları, proxy/TLS sorun giderme ve Windows AGY
+kurulumu [docs/35-windows-compatibility.md](docs/35-windows-compatibility.md)
+belgesindedir. Sürüm arşivleri `escape-agent-<sürüm>-windows-x86_64.zip` ve
+`.tar.gz` dosyalarını içerir.
+
 #### Test ve Doğrulama
 ```sh
 # Biçimlendirme, statik analiz ve çalışma alanı testleri (çevrimdışı; geçici dizin/SQLite, API anahtarı yok)
@@ -286,7 +307,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # Web arayüzü derlemesi (paket bütçelerini denetler, web/dist üretir)
-bash ui/build.sh
+bash ui/build.sh   # Windows: powershell -ExecutionPolicy Bypass -File ui/build.ps1
 # İsteğe bağlı arayüz birim/tarayıcı testleri (ui/vendor/opencode/packages/app):
 #   bun run test:unit
 #   bun run test:browser
@@ -310,10 +331,10 @@ Yerel sürüm derlemesi:
 
 ```sh
 bash ui/build.sh
-cargo build --release -p oc-cli
+cargo build --release -p escape-cli --bin escape-agent
 ```
 
-İkili dosya `target/release/opencode`, arayüz varlıkları ise `web/dist` altında
+İkili dosya `target/release/escape-agent`, arayüz varlıkları ise `web/dist` altında
 üretilir (ikili dosyanın yanında olmadığında sunucuya `--web-dist` ile verilir).
 systemd servisi kurulu kopyayı, yani `/usr/local/bin/opencode` dosyasını çalıştırır.
 

@@ -48,6 +48,7 @@ scope; the TUI must keep working against our server.
 | 32 | [modular provider registry & rotation](32-modular-provider-registry.md) | Modular `escape-llm::registry` plugins, discovery variants, unified pipeline, organizer/ACP rotation |
 | 33 | [job conveyor, foreman & self-restart](33-jobs.md) | `escape-jobs` conveyor belt, timers/deps, merge/split/hold, `foreman` coordinator, safe self-restart |
 | 34 | [mission runtime](34-mission-runtime.md) | P0+P1+P2 shipped: secret guard, Wait Manager/background detach, verification ledger/async recipes, progress-aware repair, structured denials, durable mission ledger/checkpoints/recovery, capability broker/PDP, mission-aware step/compaction/retry continuity, workspace manifest + live-protected path protections, Safe deploy (`JobKind::Deploy`), Session Audit API/UI, fault-injection/replay suite |
+| 35 | [Windows compatibility](35-windows-compatibility.md) | Path/dir contract, shells & process trees, `.cmd`/PATHEXT resolution, Windows AGY installer (proxy/TLS/retries/registry fallback/links/disk probe), CI status, end-user issues & troubleshooting |
 
 ## Rules that apply to every doc
 

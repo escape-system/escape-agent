@@ -9,6 +9,51 @@
 > - **Gitignored & hidden access defaults**: `tools.search.include_gitignored` and `tools.search.include_hidden` default to `true` across `glob`, `grep`, and `/api/fs/find` (`.git/` and protected credential-store files stay excluded; callers may explicitly pass `no_ignore: false` / `hidden: false`). `tools.search.code_intel_include_gitignored` defaults to `false` to prevent indexing `node_modules/`/`target/` into RAM unless opted in.
 > - **Zero-restart live hot reload**: `ConfigService` stores `RwLock<Arc<ConfigSnapshot>>` with monotonic `revision`, deep-merge validated `PATCH /api/config`, raw JSONC `GET`/`PUT /api/config/raw`, schema metadata `GET /api/config/schema`, state introspection `GET /api/config/state` (effective values + source layer + diagnostics + legacy availability), reset `POST /api/config/reset`, rolling history & rollback `GET /api/config/history` + `POST /api/config/rollback`, manual reload `POST /api/config/reload`, and a background polling file watcher (1.5s, atomic-rename safe). Every reload emits ephemeral SSE `config.updated` (`{ revision, changedKeys, source, at }`) and `x-escape-config-reloaded` header, live-updating tools search defaults, observer/goal configs, job lane concurrency, MCP servers, models/providers, permissions, agents, and flags with **no restart**.
 
+## Windows path resolution and permissions (v2 contract)
+
+Directory precedence (empty/whitespace `ESCAPE_*` values fall through in
+`escape-config`, `escape-cli`, `escape-llm` and `escape-antigravity`;
+Linux/macOS ignore the Windows-only stages; full detail in
+[35](35-windows-compatibility.md)):
+
+| Directory | Precedence |
+|---|---|
+| Global config | `ESCAPE_CONFIG_DIR` → `XDG_CONFIG_HOME/escape-agent` → (Windows) `APPDATA/escape-agent` → `HOME/.config/escape-agent` → (Windows) `USERPROFILE/.config/escape-agent` → `.escape-agent` |
+| Data | `ESCAPE_DATA_DIR` → `XDG_DATA_HOME/escape-agent` → `HOME/.local/share/escape-agent` → (Windows) `LOCALAPPDATA/escape-agent` → (Windows) `USERPROFILE/.local/share/escape-agent` → `<temp>/escape-agent` |
+| State | `ESCAPE_STATE_DIR` → `XDG_STATE_HOME/escape-agent` → `HOME/.local/state/escape-agent` → (Windows) `LOCALAPPDATA/escape-agent/state` → (Windows) `USERPROFILE/.local/state/escape-agent` → `<temp>/escape-state` |
+| System/managed | Linux `/etc/escape-agent`; macOS `/Library/Application Support/escape-agent`; Windows `%ProgramData%\escape-agent` (`ProgramData`/`PROGRAMDATA`, fallback `C:\ProgramData`) |
+
+- `HOME` stays ahead of `LOCALAPPDATA`/`USERPROFILE` on Windows so existing
+  tempdir isolation keeps working; a normal Windows host without `HOME` uses
+  `APPDATA` for config and `LOCALAPPDATA` for data/state first.
+- Antigravity CLI config (`antigravity.json`/`antigravity.jsonc`) uses
+  `ESCAPE_CONFIG_DIR` → legacy `ESCAPE_ANTIGRAVITY_CONFIG_DIR` →
+  `XDG_CONFIG_HOME/escape-agent` → (Windows) `APPDATA/escape-agent` →
+  `HOME/.config/escape-agent` → (Windows) `USERPROFILE/.config/escape-agent` →
+  `.escape-agent`.
+- The default database is `<data>/escape.db`; managed AGY installs and ACP
+  profiles live under `<data>/antigravity-runtime` and
+  `<data>/providers/antigravity/<sha256(profile)>`.
+- `~\`/`~/` home prefixes expand in permission rules for `read`/`edit`/
+  `external_directory` (alongside `~`, `$HOME`, `$HOME/`, `$HOME\`), in
+  `{file:...}` references, in skill roots and in worktree `directory` expansion;
+  the tools sandbox secret guard also expands `$USERPROFILE`, `${USERPROFILE}`
+  and `%USERPROFILE%`.
+- `{env:VAR}` config substitution uses the load env over the process env;
+  `escape-mcp` `{env:NAME}` server config placeholders match exactly first and
+  ASCII case-insensitively on Windows.
+- **Windows permissions/locking notes**: permission globs match
+  case-insensitively on Windows only; `0600`/`0o700` file and directory modes
+  are Unix-only (`escape-store` DB, service registration, ACP profiles) and rely
+  on inherited `%LOCALAPPDATA%`/profile ACLs on Windows. The SQLite single-writer
+  lock `<db>.lock` uses `share_mode(0)` on Windows (OS error 32 maps to the
+  "database ... already in use by another escape-agent server" conflict;
+  released on process exit) and creates the lock exclusively with a PID
+  liveness check (`kill -0`) on Unix. Config/cache/service-registration/migration
+  writes remove an existing destination before rename on Windows (Unix keeps
+  atomic rename). Managed AGY release read-only locking (`lock_tree_readonly`,
+  `0o555`/`0o444`) is a documented no-op on Windows.
+
 ---
 
 ## Historical v1 reference (superseded where noted above)
@@ -569,13 +614,13 @@ evaluated earliest-wins (managed policy strongest). `integration.use` matches
   `Debug` redacts it (`crates/escape-llm/src/key_pool.rs:53-60`).
 - MCP OAuth tokens use integration ids `mcp_<sha1(name+"\0"+url)[0:16]>`.
 - Legacy `auth.json` is imported once.
-- Server auth: password from `--password`, `OPENCODE_PASSWORD`, or
-  `OPENCODE_SERVER_PASSWORD`; `serve --service` reuses `service.json:password`
-  or generates a random base64url one, retrievable with `opencode service get
-  password` (never printed in logs). An explicit empty password disables auth.
-  Basic username is fixed `opencode`; the web app shows its connect/login
-  screen when `/api/info` answers 401. Static assets and `/auth/connect` remain
-  public so that screen can load.
+- Server auth: password from `--password` (`ESCAPE_PASSWORD` env), or the
+  `ESCAPE_SERVER_PASSWORD` alias; `serve --service` reuses
+  `service.json:password` or generates a random base64url one, retrievable with
+  `escape-agent service get password` (never printed in logs). An explicit
+  empty password disables auth. Basic username is fixed `opencode`; the web app
+  shows its connect/login screen when `/api/info` answers 401. Static assets
+  and `/auth/connect` remain public so that screen can load.
 - `credential.list` returns secret values: treat the route as privileged and
   never log bodies.
 

@@ -3,14 +3,14 @@
 A release is a `vX.Y.Z` git tag plus a GitHub Release carrying multi-platform archives:
 `escape-agent-<version>-linux-x86_64.tar.gz`, `escape-agent-<version>-windows-x86_64.tar.gz`,
 `escape-agent-<version>-windows-x86_64.zip`, their `.sha256` sidecars, and `SHA256SUMS`.
-Each archive contains the `escape-cli` server binary (`opencode` or `opencode.exe`),
+Each archive contains the `escape-cli` server binary (`escape-agent` or `escape-agent.exe`),
 the built web UI at `web/dist`, `README.md`, and `LICENSE`.
 
 Layout inside the archive:
 
 ```
-opencode-0.3.8-linux-x86_64/   (or opencode-0.3.8-windows-x86_64/)
-  opencode                     (or opencode.exe)
+escape-agent-0.3.8-linux-x86_64/   (or escape-agent-0.3.8-windows-x86_64/)
+  escape-agent                     (or escape-agent.exe)
   README.md
   LICENSE
   web/dist/…
@@ -18,9 +18,9 @@ opencode-0.3.8-linux-x86_64/   (or opencode-0.3.8-windows-x86_64/)
 ```
 
 `web/dist` sits next to the binary on purpose: the server discovers the UI
-exe-relatively (`crates/escape-cli/src/paths.rs:34-58`, `web/dist/index.html`), so an
+exe-relatively (`crates/escape-cli/src/paths.rs:59-80`, `web/dist/index.html`), so an
 extracted archive serves the app without `--web-dist`. The flag and
-`OC_WEB_DIST` (`crates/escape-cli/src/cli.rs:77-78`) still override it.
+`ESCAPE_WEB_DIST` (`crates/escape-cli/src/cli.rs:83-84`) still override it.
 
 `web/dist` is git-ignored (`.gitignore:2:/web/dist`); it is built in CI, never
 committed.
@@ -50,10 +50,11 @@ Both paths run the same code: `verify` executes `cargo fmt --all --check`,
 `cargo clippy --locked --workspace --all-targets -- -D warnings` and
 `cargo test --locked --workspace`; `build` then builds the UI (`bash ui/build.sh`,
 bun `1.4.4`, `bun install --frozen-lockfile --ignore-scripts`), builds
-`cargo build --locked --release -p oc-cli --bin opencode` for Linux
-(`x86_64-unknown-linux-gnu`) and Windows (`x86_64-pc-windows-gnu`), checks the
-Linux binary reports the tag version and has no unconditional AVX-512, packages,
-and publishes.
+`cargo build --locked --release -p escape-cli --bin escape-agent` for Linux
+(`x86_64-unknown-linux-gnu`) and Windows (`x86_64-pc-windows-gnu`, mingw-w64
+linker), checks the Linux binary reports the tag version and has no
+unconditional AVX-512, packages, and publishes. Windows users build the same UI
+locally with `ui/build.ps1` (parity with `ui/build.sh`).
 
 The workflow declares read-only default permissions (`permissions: contents: read`);
 only the `build and publish` job is granted `contents: write`, because only that
@@ -110,15 +111,16 @@ gh workflow run release.yml -f tag=v0.3.8
 ## Running a released build
 
 ```sh
-tar xzf opencode-0.3.8-linux-x86_64.tar.gz
-cd opencode-0.3.8-linux-x86_64
-sha256sum -c ../opencode-0.3.8-linux-x86_64.tar.gz.sha256   # if the sidecar is alongside
+tar xzf escape-agent-0.3.8-linux-x86_64.tar.gz
+cd escape-agent-0.3.8-linux-x86_64
+sha256sum -c ../escape-agent-0.3.8-linux-x86_64.tar.gz.sha256   # if the sidecar is alongside
 ./escape-agent serve --hostname 0.0.0.0 --port 8788
 ```
 
 The server finds `web/dist` next to the binary. Auth on the HTTP surface is
-HTTP Basic with user `opencode` and `OPENCODE_SERVER_PASSWORD` from the
-environment (`/etc/escape-agent.env` for the systemd deployment).
+HTTP Basic with user `opencode` and the `--password`/`ESCAPE_PASSWORD` value
+(or the `ESCAPE_SERVER_PASSWORD` alias) from the environment
+(`/etc/escape-agent.env` for the systemd deployment).
 
 ## Local systemd deployment
 
@@ -218,20 +220,23 @@ unrelated to the change under test:
 | `bun run test:unit` | 929 pass / 1 fail | One stale assertion in `src/settings/search-results.test.ts`. |
 
 CI (`ci.yml`, push to `main` / `pull_request`) gates exactly the commands that are green:
-`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, the `oc-bench idle-rss` performance gate (Linux only), and
-the UI build (`bash ui/build.sh` → `ui/verify-dist.mjs` and
-`ui/perf/check-dist-budget.mjs`). The release workflow's `verify` job runs the
-fmt/clippy/test gates (with `--locked`), and its `build` job runs `bash ui/build.sh`;
-release runs do not execute `oc-bench`.
+`cargo fmt --all --check`, the `rust` matrix (`ubuntu-latest` and blocking
+`windows-latest`, each running `cargo clippy --workspace --all-targets -- -D warnings`
+and `cargo test --workspace` with `--locked`), the `oc-bench idle-rss`
+performance gate (Linux only), and the UI build (`bash ui/build.sh` →
+`ui/verify-dist.mjs` and `ui/perf/check-dist-budget.mjs`). The release workflow's
+`verify` job runs the fmt/clippy/test gates (with `--locked`), and its `build`
+job runs `bash ui/build.sh`; release runs do not execute `oc-bench`.
 
 ## Operational notes
 
-- The Windows `rust` leg is visible but non-blocking (`continue-on-error`):
-  several modules use unix-only APIs (`oc-cli/src/service.rs`,
-  `escape-mcp/src/transport/stdio.rs`, `escape-pty/src/shell.rs`,
-  `escape-runtime/src/lane/runner.rs`, `escape-server/src/data/shells/*`). Flip
-  `experimental: false` in `.github/workflows/ci.yml` once those are cfg-gated.
+- The Windows `rust` leg (`windows-latest`) is **blocking**: unix-only APIs are
+  cfg-gated and Windows-specific behavior (paths, `.cmd`/`PATHEXT` shims,
+  headless spawns, installer network/profile handling) has dedicated coverage.
+  The development workspace can only cross-check `x86_64-pc-windows-gnu`
+  (`cargo check`/`clippy --target x86_64-pc-windows-gnu --workspace --all-targets`)
+  on Linux; Windows-host runtime tests run in CI. See
+  `docs/35-windows-compatibility.md`.
 - Toolchain is `nightly` (`rust-toolchain.toml` and `dtolnay/rust-toolchain` with
   `toolchain: nightly` in `.github/workflows/{ci,release}.yml`); the workspace
   declares `rust-version = "1.90"` and `resolver = "3"`.

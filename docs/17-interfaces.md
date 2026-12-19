@@ -540,8 +540,15 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     `AGY_ACP_FORCE_FILE_STORAGE=1`, `SSH_CONNECTION` loopback pin, `BROWSER`
     suppression, `~/.gemini` config linking, `GetMcpServerStates` polling,
     `agy acp --login` & OAuth URL validation), `archive` & `install` (explicit
-    Google manifest SHA-512 / ACP Registry SHA-256 installer, ≥ 1.25 GiB check,
-    zip-slip/symlink safe extract, read-only locking), `normalize` &
+    Google manifest SHA-512 installer with real ACP Registry fallback
+    (`ACP_REGISTRY_URL`, agent id `antigravity-acp` + legacy `antigravity`,
+    `registry_target()` mapping, mandatory SHA-256/SHA-512 digest), 1,250 MiB
+    disk check (Unix `df`, Windows PowerShell `DriveInfo` probe), WinINET+env
+    proxy plan, native+webpki TLS roots + `SSL_CERT_FILE`, 3-attempt retries,
+    full error chain + Windows hint, `ESCAPE_ANTIGRAVITY_CLI_MANIFEST_BASE` /
+    `ESCAPE_ANTIGRAVITY_CLI_STORAGE_BASE` mirror overrides, zip-slip/symlink
+    safe extract, Unix-only read-only locking, Windows profile junction/copy
+    links), `normalize` &
     `edit_location` (`ReadRepair`, `update_steps` → plan, non-zero `run_command`
     → `failed`, `interaction_*`/`ask_question`, pre-edit hunk placement),
     `outcome` & `usage` (read-only `conversations/<id>.db` error classification,
@@ -549,6 +556,11 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     persisted `session/load`/`session/resume` continuity with replay suppression,
     `acpPolicySignature` matching, broadcast lag recovery, permission/question
     round-trips, `escape-agent mcp` bridge).
+  - Installer public API additions (Windows compatibility): `InstallerConfig.registry_url`
+    (default `ACP_REGISTRY_URL`), re-exported `registry_target`, and exported
+    `ANTIGRAVITY_CLI_MANIFEST_BASE_ENV` / `ANTIGRAVITY_CLI_STORAGE_BASE_ENV`
+    for mirror overrides; Windows path/process contracts are in
+    [35](35-windows-compatibility.md).
 
 ### `escape-server` route modules
 Every route group is a module under `crates/escape-server/src/data/` exposing
@@ -2435,7 +2447,7 @@ across sibling modules are `pub(super)`.
 | `escape-lsp` | `client` → `types, spawn, accessors, handshake, request, sync, diagnostics, lifecycle, dispatch, io, json` |
 | `escape-observer` | `registry` → `strip, caps, store` |
 | `escape-cli` | `cli, serve, schedule, lane, paths, auth, net, scribe, service, run`; `bootstrap` → `catalog, tests`; `antigravity_cmd` → `acp, auth, pool, quota, format, chat`; `run` → `host, stream, permission, status` |
-| `escape-antigravity` | `accounts, auth, config, constants, error, fingerprint, gateway, oauth, oauth_server, project, quota, rotation, schema, search, service, signature_cache, storage, stream, thinking, token, version`; `acp/archive` → `tar, zip, tests`; `acp/edit_location` → `diff, tests`; `acp/install` → `channel, storage, tests`; `acp/manager` → `types, handler, auth_ops, session_ops, attachments`; `acp/normalize` → `payload, interaction, tests`; `acp/outcome` → `parse, tests`; `acp/profile` → `mcp_links, oauth, tests`; `acp/protocol` → `rpc, capabilities, session_types, updates, tests`; `acp/session` → `connection`; `models` → `builtin, discovery, overlay`; `service` → `accounts, oauth, quotas, rotation, sync, token, types`; `gateway` → `pool, single, stream, validation`; `transform` → `request, gemini, claude, cross_model, model_resolver` |
+| `escape-antigravity` | `accounts, auth, config, constants, error, fingerprint, gateway, oauth, oauth_server, project, quota, rotation, schema, search, service, signature_cache, storage, stream, thinking, token, version`; `acp/archive` → `tar, zip, tests`; `acp/edit_location` → `diff, tests`; `acp/install` → `channel, proxy, storage, tests`; `acp/manager` → `types, handler, auth_ops, session_ops, attachments`; `acp/normalize` → `payload, interaction, tests`; `acp/outcome` → `parse, tests`; `acp/profile` → `mcp_links, oauth, tests`; `acp/protocol` → `rpc, capabilities, session_types, updates, tests`; `acp/session` → `connection`; `models` → `builtin, discovery, overlay`; `service` → `accounts, oauth, quotas, rotation, sync, token, types`; `gateway` → `pool, single, stream, validation`; `transform` → `request, gemini, claude, cross_model, model_resolver` |
 | `escape-tools` | `code_map` → `files, graph_ops, map, native_index, outline, parsers, precision, radar, ripwire, ripwire_mcp`; `code_map/native_index` → `index, parse, ops_map, ops_symbol, ops_graph, ops_affected, ops_deep, pack, quality`; `code_map/graph_ops` → `mcp, exec_query, exec_deep, exec_batch`; `code_map/ripwire_mcp` → `pool, daemon, wire`; `symbol_edit` → `file, resolve, native, ripwire` |
 
 Rules for future splits: move item bodies byte-identically; keep serde shapes,
