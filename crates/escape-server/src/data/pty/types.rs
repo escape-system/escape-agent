@@ -34,6 +34,7 @@ pub struct UpdatePayload {
 pub struct ConnectParams {
     pub(super) ticket: Option<String>,
     pub(super) cursor: Option<String>,
+    pub(super) protocol: Option<u8>,
     #[serde(rename = "location[directory]")]
     pub(super) directory: Option<String>,
 }

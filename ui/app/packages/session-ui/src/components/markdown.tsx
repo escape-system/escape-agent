@@ -32,7 +32,9 @@ import {
   type MarkdownCacheEntry,
 } from "./markdown-cache"
 import { inlineCodeKind } from "./markdown-inline-code-kind"
-import { renderMermaidSvg } from "./markdown-mermaid"
+import { detectMermaidType, renderMermaidSvg } from "./markdown-mermaid"
+import { downloadTextFile, openDiagramLightbox, serializeDiagramSvg } from "./markdown-diagram-preview"
+import { enhanceCallouts, enhanceTables, setupTableInteractions } from "./markdown-enhance"
 import { createMarkdownRenderer } from "./markdown-solid"
 import {
   useMarkdown,
@@ -226,8 +228,46 @@ function applyCodeMetadata(wrapper: HTMLElement, language: string | undefined) {
   else delete wrapper.dataset.codeKind
 }
 
+function createDiagramAction(action: string, label: string, title: string) {
+  const btn = document.createElement("button")
+  btn.type = "button"
+  btn.dataset.mermaidAction = action
+  btn.textContent = label
+  btn.title = title
+  btn.setAttribute("aria-label", title)
+  return btn
+}
+
+function createDiagramToolbar() {
+  const bar = document.createElement("div")
+  bar.dataset.slot = "mermaid-toolbar"
+  bar.append(
+    createDiagramAction("source", "</>", "Toggle diagram source"),
+    createDiagramAction("copy-svg", "Copy SVG", "Copy SVG markup"),
+    createDiagramAction("download-svg", "SVG ↓", "Download SVG file"),
+    createDiagramAction("expand", "⤢", "Expand diagram (zoom & pan)"),
+  )
+  return bar
+}
+
+function setMermaidError(wrapper: HTMLElement, show: boolean) {
+  const existing = wrapper.querySelector('[data-slot="mermaid-error-badge"]')
+  if (!show) {
+    delete wrapper.dataset.mermaidError
+    existing?.remove()
+    return
+  }
+  wrapper.dataset.mermaidError = "true"
+  if (!existing) {
+    const badge = document.createElement("div")
+    badge.dataset.slot = "mermaid-error-badge"
+    badge.textContent = "Diagram syntax error — showing source"
+    wrapper.appendChild(badge)
+  }
+}
+
 function decorateMermaid(wrapper: HTMLElement, code: HTMLElement, complete: boolean) {
-  if (!code.classList.contains("language-mermaid")) {
+  if (!code.classList.contains("language-mermaid") && !code.classList.contains("language-pele")) {
     clearMermaid(wrapper)
 
     return
@@ -236,10 +276,25 @@ function decorateMermaid(wrapper: HTMLElement, code: HTMLElement, complete: bool
   const source = code.textContent ?? ""
 
   if (!source) return
-  const diagram = wrapper.querySelector('[data-component="markdown-mermaid"]') ?? document.createElement("div")
-  diagram.setAttribute("data-component", "markdown-mermaid")
+  let diagram = wrapper.querySelector<HTMLElement>('[data-component="markdown-mermaid"]')
+  if (!diagram) {
+    diagram = document.createElement("div")
+    diagram.setAttribute("data-component", "markdown-mermaid")
+    wrapper.appendChild(diagram)
+  }
+  let svgHost = diagram.querySelector<HTMLElement>('[data-slot="mermaid-svg"]')
+  if (!svgHost) {
+    svgHost = document.createElement("div")
+    svgHost.dataset.slot = "mermaid-svg"
+    svgHost.setAttribute("role", "button")
+    svgHost.setAttribute("tabindex", "0")
+    svgHost.setAttribute("title", "Click to zoom & pan diagram")
+    diagram.appendChild(svgHost)
+  }
+  if (!diagram.querySelector('[data-slot="mermaid-toolbar"]')) {
+    diagram.insertBefore(createDiagramToolbar(), svgHost)
+  }
 
-  if (!diagram.parentElement) wrapper.appendChild(diagram)
   wrapper.dataset.mermaidPending = "true"
   const input = complete ? source : source.slice(0, source.lastIndexOf("\n") + 1)
 
@@ -250,6 +305,7 @@ function decorateMermaid(wrapper: HTMLElement, code: HTMLElement, complete: bool
   wrapper.dataset.mermaidAttempt = attempt
   void renderMermaidSvg(input)
     .then((svg) => {
+      if (!wrapper.isConnected) return
       if (!svg) {
         if (complete && code.textContent === source) clearMermaid(wrapper)
 
@@ -257,13 +313,17 @@ function decorateMermaid(wrapper: HTMLElement, code: HTMLElement, complete: bool
       }
 
       if (!(code.textContent ?? "").startsWith(input)) return
-      diagram.innerHTML = svg
+      svgHost.innerHTML = svg
       delete wrapper.dataset.mermaidPending
+      setMermaidError(wrapper, false)
       wrapper.dataset.mermaidReady = "true"
     })
-    .catch(() => {
+    .catch(async () => {
+      if (!wrapper.isConnected) return
       if (!complete || code.textContent !== source) return
+      const recognized = await detectMermaidType(source).catch(() => undefined)
       clearMermaid(wrapper)
+      if (recognized && wrapper.isConnected) setMermaidError(wrapper, true)
     })
 }
 
@@ -271,7 +331,62 @@ function clearMermaid(wrapper: HTMLElement) {
   delete wrapper.dataset.mermaidAttempt
   delete wrapper.dataset.mermaidPending
   delete wrapper.dataset.mermaidReady
+  delete wrapper.dataset.showSource
+  wrapper.querySelector('[data-slot="mermaid-error-badge"]')?.remove()
   wrapper.querySelector('[data-component="markdown-mermaid"]')?.remove()
+}
+
+function setupDiagramInteractions(root: HTMLDivElement): () => void {
+  const onClick = (event: MouseEvent) => {
+    const target = event.target as Element | null
+    if (!target) return
+
+    const actionBtn = target.closest<HTMLButtonElement>("[data-mermaid-action]")
+    if (actionBtn && root.contains(actionBtn)) {
+      const wrapper = actionBtn.closest<HTMLElement>('[data-component="markdown-code"]')
+      const svg = wrapper?.querySelector<SVGSVGElement>('[data-slot="mermaid-svg"] svg')
+      const action = actionBtn.dataset.mermaidAction
+      if (action === "source" && wrapper) {
+        if (wrapper.dataset.showSource === "true") delete wrapper.dataset.showSource
+        else wrapper.dataset.showSource = "true"
+      } else if (action === "expand" && svg) {
+        openDiagramLightbox(svg)
+      } else if (action === "copy-svg" && svg) {
+        void navigator.clipboard?.writeText(serializeDiagramSvg(svg)).then(() => {
+          actionBtn.textContent = "Copied"
+          setTimeout(() => {
+            actionBtn.textContent = "Copy SVG"
+          }, 1500)
+        })
+      } else if (action === "download-svg" && svg) {
+        downloadTextFile("diagram.svg", serializeDiagramSvg(svg), "image/svg+xml;charset=utf-8")
+      }
+      return
+    }
+
+    const host = target.closest<HTMLElement>('[data-slot="mermaid-svg"]')
+    if (host && root.contains(host)) {
+      if (target.closest("a")) return
+      const svg = host.querySelector<SVGSVGElement>("svg")
+      if (svg) openDiagramLightbox(svg)
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" && event.key !== " ") return
+    const host = (event.target as Element | null)?.closest<HTMLElement>('[data-slot="mermaid-svg"]')
+    if (!host || !root.contains(host)) return
+    event.preventDefault()
+    const svg = host.querySelector<SVGSVGElement>("svg")
+    if (svg) openDiagramLightbox(svg)
+  }
+
+  root.addEventListener("click", onClick)
+  root.addEventListener("keydown", onKeyDown)
+  return () => {
+    root.removeEventListener("click", onClick)
+    root.removeEventListener("keydown", onKeyDown)
+  }
 }
 
 function markCodeLinks(root: HTMLDivElement) {
@@ -307,14 +422,10 @@ function markCodeLinks(root: HTMLDivElement) {
   }
 }
 
-// Tables scroll inside a rounded frame.
+// Tables scroll inside a rounded frame with study toolbar, sorting & readability formatting.
 function wrapTables(root: HTMLDivElement) {
-  root.querySelectorAll("table").forEach((table) => {
-    const wrapper = document.createElement("div")
-    wrapper.dataset.component = "markdown-table"
-    table.replaceWith(wrapper)
-    wrapper.appendChild(table)
-  })
+  enhanceCallouts(root)
+  enhanceTables(root)
 }
 
 // The icon is drawn by `.markdown-link-favicon::before` from bundled masks, so
@@ -747,6 +858,8 @@ export function Markdown(
   let linkCleanup: (() => void) | undefined
   let sessionLinkCleanup: (() => void) | undefined
   let fragmentLinkCleanup: (() => void) | undefined
+  let tableCleanup: (() => void) | undefined
+  let diagramCleanup: (() => void) | undefined
   let readImage: ReadMarkdownImage | undefined
   let images: ReturnType<typeof createMarkdownImages> | undefined
 
@@ -839,6 +952,10 @@ export function Markdown(
 
     if (!fragmentLinkCleanup) fragmentLinkCleanup = setupFragmentLinks(container)
 
+    if (!tableCleanup) tableCleanup = setupTableInteractions(container)
+
+    if (!diagramCleanup) diagramCleanup = setupDiagramInteractions(container)
+
     container.toggleAttribute("data-local-links", !!markdown?.openLocalFile)
 
     if (!result?.ready || result.text !== local.text) return
@@ -868,6 +985,10 @@ export function Markdown(
     if (sessionLinkCleanup) sessionLinkCleanup()
 
     if (fragmentLinkCleanup) fragmentLinkCleanup()
+
+    if (tableCleanup) tableCleanup()
+
+    if (diagramCleanup) diagramCleanup()
 
     const container = root()
 

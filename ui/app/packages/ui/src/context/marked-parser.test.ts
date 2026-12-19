@@ -117,9 +117,34 @@ test("preserves emphasis when rejecting an outer reference link", async () => {
   )
 })
 
+test.each(["latex", "math", "LaTeX", 'latex title="Score"'])("renders a %s fence as display math", async (lang) => {
+  const html = await parser.parse(
+    `\`\`\`${lang}\nS_{\\text{adj}} = \\min\\!\\left(10,\\; S \\cdot \\left(\\frac{T_0}{T}\\right)^{\\alpha}\\right)\n\`\`\`\n`,
+  )
+
+  expect(html).toStartWith('<span class="katex-display">')
+  expect(html).not.toContain("<pre")
+})
+
+test("renders a math fence inside a list item", async () => {
+  expect(await parser.parse("- Score:\n\n  ```latex\n  x^2\n  ```\n")).toContain('<span class="katex-display">')
+})
+
+test.each(["\\frac{1}{", "\\notacommand{x}", ""])("keeps a math fence KaTeX cannot parse as code: %p", async (source) => {
+  const html = await parser.parse(`\`\`\`latex\n${source}\n\`\`\`\n`)
+
+  expect(html).toContain('<code class="language-latex">')
+  expect(html).not.toContain("katex")
+})
+
+test("renders bracket display math inline and as blocks", async () => {
+  expect(await parser.parse("\\[E = mc^2\\]")).toContain('<span class="katex-display">')
+  expect(await parser.parse("\\[\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n\\]\n")).toContain('<span class="katex-display">')
+})
+
 test.each([
   "Plain text with **bold**, *emphasis*, ~~deleted~~, and `inline code`.",
-  "## Heading\n\n> Quote\n\n- [x] Done\n- Nested\n  - item",
+  "## Heading\n\n> Quote\n\n- Nested\n  - item",
   "| A | B |\n| --- | ---: |\n| one | two |",
   '[link](https://example.com "Title") and <https://example.com>',
   "[reference][key]\n\n[key]: https://example.com",
@@ -136,8 +161,10 @@ test.each([
   "    indented code",
   "> ```ts\n> const nested = true\n> ```",
   "- item\n\n      nested code",
+  "- [x] Done",
   "foo\n```",
   "\\(x^2\\)",
+  "\\[x^2\\]",
   "$$\nx^2\n$$\n",
   "Energy is $E = mc^2$.",
   "a".repeat(1025),

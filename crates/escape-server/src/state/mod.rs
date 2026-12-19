@@ -34,6 +34,9 @@ const BUS_CAPACITY: usize = 4096;
 pub struct AppState {
     info: ServerInfo,
     password: Option<Arc<str>>,
+    session_key: Option<[u8; 32]>,
+    session_cookie_name: Option<Arc<str>>,
+    env_username: Option<Arc<str>>,
     mcp_bridge_token: Arc<str>,
     pairing: Arc<PairingStore>,
     bus: broadcast::Sender<Arc<EventEnvelope>>,
@@ -91,12 +94,22 @@ impl AppState {
             escape_types::EventId::new().as_str(),
             escape_types::MessageId::new().as_str()
         ));
+        let password: Option<Arc<str>> = password
+            .filter(|password| !password.is_empty())
+            .map(Arc::from);
+        let session_key = password.as_deref().map(crate::session_token::derive_key);
+        let env_username = std::env::var("ESCAPE_SERVER_USERNAME")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(Arc::from);
         Self {
             info,
             // Empty means "no authentication", matching upstream `required()`.
-            password: password
-                .filter(|password| !password.is_empty())
-                .map(Arc::from),
+            password,
+            session_key,
+            session_cookie_name: None,
+            env_username,
             mcp_bridge_token,
             pairing: Arc::new(PairingStore::new()),
             bus,
@@ -143,7 +156,23 @@ impl AppState {
     #[must_use]
     pub fn with_port(mut self, port: u16) -> Self {
         self.port = port;
+        self.session_cookie_name = (port != 0).then(|| Arc::from(format!("escape_session_{port}")));
         self
+    }
+
+    #[must_use]
+    pub fn session_key(&self) -> Option<&[u8; 32]> {
+        self.session_key.as_ref()
+    }
+
+    #[must_use]
+    pub fn session_cookie_name(&self) -> Option<&str> {
+        self.session_cookie_name.as_deref()
+    }
+
+    #[must_use]
+    pub fn env_username(&self) -> Option<&str> {
+        self.env_username.as_deref()
     }
 
     #[must_use]

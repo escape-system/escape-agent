@@ -21,7 +21,13 @@ let smallParser: Marked | undefined
 export function parseSmallMarkdown(text: string) {
   // Any possible KaTeX delimiter stays on the worker, including escaped ones.
   // Dollar math needs a pair, so a lone price such as `$5` can stay on this path.
-  if (text.length > 1024 || text.includes("\\(") || text.indexOf("$") !== text.lastIndexOf("$")) return
+  if (
+    text.length > 1024 ||
+    text.includes("\\(") ||
+    text.includes("\\[") ||
+    text.indexOf("$") !== text.lastIndexOf("$")
+  )
+    return
 
   // Ordinary prose does not need the block/inline lexer's cold regular expressions.
   // Keep every possible Markdown construct, autolink, and hard break on that lexer.
@@ -56,12 +62,12 @@ export function parseSmallMarkdown(text: string) {
   }
 
   const tokens = parser.lexer(text)
-  let code = false
+  let worker = false
   parser.walkTokens(tokens, (token) => {
-    if (token.type === "code") code = true
+    if (token.type === "code" || token.type === "checkbox") worker = true
   })
 
-  if (code) return
+  if (worker) return
 
   return parser.parser(tokens)
 }

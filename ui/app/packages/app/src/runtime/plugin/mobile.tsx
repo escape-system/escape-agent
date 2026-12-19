@@ -86,11 +86,11 @@ export function MobileViewTabs(props: {
       data-slot="session-mobile-view-navigation"
     >
       <Tabs value={tab()} variant="line" class="!h-auto min-w-0 flex-1" data-slot="session-mobile-view-tabs">
-        <Tabs.List aria-label={language.t("session.view.select")} class="!h-9 !gap-0 !px-0 before:!hidden">
+        <Tabs.List aria-label={language.t("session.view.select")} class="!min-h-11 !h-auto !gap-0 !px-0 before:!hidden">
           <Tabs.Trigger
             value="session"
-            class="min-w-0 flex-1"
-            classes={{ button: "w-full justify-center" }}
+            class="min-w-0 flex-1 min-h-11"
+            classes={{ button: "w-full min-h-11 justify-center" }}
             onClick={() => props.onSelect("session")}
           >
             {language.t("session.tab.session")}
@@ -99,8 +99,8 @@ export function MobileViewTabs(props: {
             {(entry) => (
               <Tabs.Trigger
                 value={entry.key}
-                class="min-w-0 flex-1"
-                classes={{ button: "w-full justify-center" }}
+                class="min-w-0 flex-1 min-h-11"
+                classes={{ button: "w-full min-h-11 justify-center" }}
                 onClick={() => props.onSelect(entry.key)}
               >
                 {entry.mobile.title}
@@ -113,8 +113,8 @@ export function MobileViewTabs(props: {
               ref={(element: HTMLButtonElement) => {
                 trigger = element
               }}
-              class="min-w-0 flex-1"
-              classes={{ button: "w-full justify-center" }}
+              class="min-w-0 flex-1 min-h-11"
+              classes={{ button: "w-full min-h-11 justify-center" }}
               aria-haspopup="dialog"
               aria-expanded={store.open}
               onClick={() => setStore({ open: true, loaded: true, drawer: undefined })}

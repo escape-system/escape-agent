@@ -80,6 +80,13 @@ export function SettingsNavigation(props: {
                         <Show when={index() > 0}>
                           <Menu.Separator />
                         </Show>
+                        <Show when={group.label}>
+                          {(label) => (
+                            <div class="px-2.5 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-v2-text-text-faint">
+                              {label()}
+                            </div>
+                          )}
+                        </Show>
                         <For each={group.items}>
                           {(item) => (
                             <Menu.RadioItem

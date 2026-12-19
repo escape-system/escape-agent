@@ -7,15 +7,24 @@ use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, MasterPty, PtySize};
+use tokio::sync::watch;
 
 use crate::buffer::RingBuffer;
 use crate::manager::Shared;
 use crate::{PtyError, PtyEvent, PtyInfo, PtyOutput, TERMINATE_GRACE};
+
+const WRITER_QUEUE_CAPACITY: usize = 512;
+
+enum WriterCmd {
+    Write(Vec<u8>),
+    NudgeRedraw,
+}
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -43,8 +52,9 @@ pub(crate) struct Terminal {
     status: Mutex<Status>,
     status_changed: Condvar,
     buffer: Mutex<RingBuffer>,
+    output_watch: watch::Sender<(u64, bool)>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    writer_tx: Mutex<Option<SyncSender<WriterCmd>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     terminating: AtomicBool,
@@ -79,6 +89,7 @@ impl Terminal {
         shared: Weak<Shared>,
     ) -> Self {
         let title_locked = title.is_some();
+        let (output_watch, _) = watch::channel((0_u64, true));
         Self {
             id,
             created_ms,
@@ -96,8 +107,9 @@ impl Terminal {
             }),
             status_changed: Condvar::new(),
             buffer: Mutex::new(RingBuffer::new(buffer_bytes)),
+            output_watch,
             master: Mutex::new(None),
-            writer: Mutex::new(None),
+            writer_tx: Mutex::new(None),
             killer: Mutex::new(None),
             threads: Mutex::new(Vec::new()),
             terminating: AtomicBool::new(false),
@@ -106,14 +118,53 @@ impl Terminal {
     }
 
     pub(crate) fn attach_io(
-        &self,
+        self: &Arc<Self>,
         master: Box<dyn MasterPty + Send>,
-        writer: Box<dyn Write + Send>,
+        mut writer: Box<dyn Write + Send>,
         killer: Box<dyn ChildKiller + Send + Sync>,
     ) {
         *lock(&self.master) = Some(master);
-        *lock(&self.writer) = Some(writer);
         *lock(&self.killer) = Some(killer);
+        let (tx, rx) = mpsc::sync_channel::<WriterCmd>(WRITER_QUEUE_CAPACITY);
+        *lock(&self.writer_tx) = Some(tx);
+        let terminal = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name(format!("escape-pty-write-{}", self.id))
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        WriterCmd::Write(data) => {
+                            if writer.write_all(&data).is_err() || writer.flush().is_err() {
+                                break;
+                            }
+                        }
+                        WriterCmd::NudgeRedraw => {
+                            let (cols, rows) = *lock(&terminal.size);
+                            if cols > 1 && terminal.is_running() {
+                                let guard = lock(&terminal.master);
+                                if let Some(master) = guard.as_ref() {
+                                    let _ = master.resize(PtySize {
+                                        rows,
+                                        cols: cols - 1,
+                                        pixel_width: 0,
+                                        pixel_height: 0,
+                                    });
+                                    let _ = master.resize(PtySize {
+                                        rows,
+                                        cols,
+                                        pixel_width: 0,
+                                        pixel_height: 0,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                drop(writer);
+            });
+        if let Ok(handle) = spawned {
+            lock(&self.threads).push(handle);
+        }
     }
 
     pub(crate) fn info(&self) -> PtyInfo {
@@ -170,22 +221,32 @@ impl Terminal {
                 id: self.id.clone(),
             });
         }
-        let mut guard = lock(&self.writer);
-        let Some(writer) = guard.as_mut() else {
+        let guard = lock(&self.writer_tx);
+        let Some(tx) = guard.as_ref() else {
             return Err(PtyError::Exited {
                 id: self.id.clone(),
             });
         };
-        writer
-            .write_all(data)
-            .map_err(|error| PtyError::Operation {
+        match tx.try_send(WriterCmd::Write(data.to_vec())) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(PtyError::Operation {
                 operation: "write",
-                message: error.to_string(),
-            })?;
-        writer.flush().map_err(|error| PtyError::Operation {
-            operation: "flush",
-            message: error.to_string(),
-        })
+                message: "writer queue full".to_string(),
+            }),
+            Err(TrySendError::Disconnected(_)) => Err(PtyError::Exited {
+                id: self.id.clone(),
+            }),
+        }
+    }
+
+    pub(crate) fn nudge_redraw(&self) {
+        if !self.is_running() {
+            return;
+        }
+        let guard = lock(&self.writer_tx);
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.try_send(WriterCmd::NudgeRedraw);
+        }
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
@@ -235,8 +296,26 @@ impl Terminal {
     }
 
     pub(crate) fn replay(&self, cursor: Option<u64>) -> PtyOutput {
-        let (bytes, cursor) = lock(&self.buffer).replay(cursor);
-        PtyOutput { bytes, cursor }
+        let (bytes, cursor, truncated) = lock(&self.buffer).replay(cursor);
+        PtyOutput {
+            bytes,
+            cursor,
+            truncated,
+        }
+    }
+
+    pub(crate) fn watch_output(&self) -> watch::Receiver<(u64, bool)> {
+        self.output_watch.subscribe()
+    }
+
+    pub(super) fn notify_output(&self, end_byte: u64) {
+        self.output_watch.send_modify(|state| state.0 = end_byte);
+    }
+
+    pub(super) fn has_event_subscribers(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.events.receiver_count() > 0)
     }
 
     pub(super) fn emit(&self, event: PtyEvent) {
@@ -277,6 +356,7 @@ impl Terminal {
             status.exit = exit;
         }
         self.status_changed.notify_all();
+        self.output_watch.send_modify(|state| state.1 = false);
         if let Some(shared) = self.shared.upgrade() {
             shared.retire(&self.id);
         }
@@ -343,8 +423,8 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.kill_now();
-        if let Ok(writer) = self.writer.get_mut() {
-            writer.take();
+        if let Ok(writer_tx) = self.writer_tx.get_mut() {
+            writer_tx.take();
         }
         if let Ok(master) = self.master.get_mut() {
             master.take();

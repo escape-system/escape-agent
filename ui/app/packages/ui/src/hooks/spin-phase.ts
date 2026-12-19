@@ -33,10 +33,12 @@ export function syncSpinPhase(el: Element) {
   resize?.observe(el)
   visibility?.observe(el)
   // Turning reduced motion back off restarts the animation without resizing anything.
-  el.addEventListener("animationstart", () => pinVisible(el))
+  const onAnimationStart = () => pinVisible(el)
+  el.addEventListener("animationstart", onAnimationStart)
   onCleanup(() => {
     resize?.unobserve(el)
     visibility?.unobserve(el)
+    el.removeEventListener("animationstart", onAnimationStart)
   })
 }
 

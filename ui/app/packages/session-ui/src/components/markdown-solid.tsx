@@ -72,9 +72,9 @@ export function parseMarkdownNodes(html: string, words: boolean, animate = false
 
 function parseNode(node: Node, key: string, words: boolean, animate: boolean, inlineCode = false): MarkdownNode[] {
   if (node instanceof Text) {
-    if (!words) return [{ key, type: "text", text: node.data }]
+    if (!words || inlineCode) return [{ key, type: "text", text: node.data }]
 
-    return (inlineCode ? Array.from(node.data) : node.data.split(/(\s+)/)).flatMap((text, index): MarkdownNode[] => {
+    return node.data.split(/(\s+)/).flatMap((text, index): MarkdownNode[] => {
       if (!text) return []
 
       if (/^\s+$/.test(text)) return [{ key: `${key}:${index}`, type: "text", text }]

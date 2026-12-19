@@ -144,17 +144,18 @@ export function useSubagentTreeQuery(sessionID: () => string | undefined) {
       refetchDebounce.schedule()
       return
     }
-    if (!related(raw, current)) return
     if (
-      raw.type === "session.created" ||
-      raw.type === "session.deleted" ||
-      raw.type === "session.updated" ||
-      raw.type === "session.renamed" ||
-      raw.type === "session.status" ||
-      raw.type.startsWith("session.execution.")
+      raw.type !== "session.created" &&
+      raw.type !== "session.deleted" &&
+      raw.type !== "session.updated" &&
+      raw.type !== "session.renamed" &&
+      raw.type !== "session.status" &&
+      !raw.type.startsWith("session.execution.")
     ) {
-      refetchDebounce.schedule()
+      return
     }
+    if (!related(raw, current)) return
+    refetchDebounce.schedule()
   })
   onCleanup(() => {
     refetchDebounce.cancel()

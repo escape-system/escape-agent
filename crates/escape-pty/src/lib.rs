@@ -154,6 +154,19 @@ pub struct PtyOutput {
     /// Absolute output cursor after `bytes`; pass this back as `cursor` after
     /// the client applies the backlog.
     pub cursor: u64,
+    /// `true` when the requested cursor fell behind the retained ring window
+    /// and bytes were evicted before the start of `bytes`.
+    pub truncated: bool,
+}
+
+/// Find the largest prefix length `<= max_len` that does not split a UTF-8
+/// multi-byte sequence (box drawing, braille, nerd icons, emoji).
+///
+/// If the trailing bytes are not valid UTF-8 continuation bytes, falls back to
+/// `max_len.min(bytes.len())` so binary streams still make forward progress.
+#[must_use]
+pub fn utf8_chunk_end(bytes: &[u8], max_len: usize) -> usize {
+    buffer::utf8_chunk_end(bytes, max_len)
 }
 
 /// Errors returned by [`PtyManager`].

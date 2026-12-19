@@ -13,6 +13,7 @@ mod run;
 mod schedule;
 mod scribe;
 mod serve;
+mod serve_restart;
 mod service;
 
 use clap::Parser;

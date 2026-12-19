@@ -75,7 +75,7 @@ pub(crate) async fn call(
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 16 << 20).await.unwrap();
     let value = if bytes.is_empty() {
         None
     } else {

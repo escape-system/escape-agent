@@ -4,53 +4,74 @@ import { classifyPtyFrame } from "./frames"
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const encode = (text: string) => {
   const bytes = new TextEncoder().encode(text)
-
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
 }
+const asText = (frame: ReturnType<typeof classifyPtyFrame>) =>
+  frame.type === "output" ? decode(frame.data) : frame.type === "output-text" ? frame.text : undefined
 
 describe("classifyPtyFrame", () => {
-  // Regression: every binary frame used to be read as a control frame, so a frame starting with ESC (shell output) was
-  // dropped and the terminal stayed black while the shell ran.
-  test("shell output arriving as a binary frame is output, not a control frame", () => {
+  test("binary frame starting with ESC is raw output bytes", () => {
     const frame = classifyPtyFrame(encode("\u001b]0;root@host: ~/project\u0007root@host:~# "), decode)
-
     expect(frame.type).toBe("output")
-    expect(frame).toEqual({ type: "output", text: "\u001b]0;root@host: ~/project\u0007root@host:~# ", bytes: 38 })
+    expect(asText(frame)).toBe("\u001b]0;root@host: ~/project\u0007root@host:~# ")
+    if (frame.type === "output") expect(frame.bytes).toBe(38)
   })
 
-  test("output beginning with a carriage return is output", () => {
-    const frame = classifyPtyFrame(encode("\r\u001b[K\r$ "), decode)
-
+  test("protocol v2 treats NUL-prefixed binary frames as raw PTY output", () => {
+    const raw = new Uint8Array([0, 0xe2, 0xa0, 0xbf, 65])
+    const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
+    const frame = classifyPtyFrame(buf, decode, { protocolV2: true })
     expect(frame.type).toBe("output")
-    expect(frame).toMatchObject({ text: "\r\u001b[K\r$ " })
+    if (frame.type === "output") {
+      expect(frame.bytes).toBe(5)
+      expect(Array.from(frame.data)).toEqual([0, 0xe2, 0xa0, 0xbf, 65])
+    }
   })
 
-  test("a NUL-prefixed frame is the cursor control frame", () => {
+  test("protocol v2 parses Text JSON control frames including truncated flag", () => {
+    expect(classifyPtyFrame('{"cursor":1024,"truncated":true}', decode, { protocolV2: true })).toEqual({
+      type: "cursor",
+      cursor: 1024,
+      truncated: true,
+    })
+    expect(classifyPtyFrame('{"cursor":512}', decode, { protocolV2: true })).toEqual({
+      type: "cursor",
+      cursor: 512,
+    })
+    expect(classifyPtyFrame("not-json", decode, { protocolV2: true })).toEqual({ type: "ignore" })
+  })
+
+  test("legacy NUL-prefixed frame is the cursor control frame", () => {
     expect(classifyPtyFrame(encode('\u0000{"cursor":391}'), decode)).toEqual({ type: "cursor", cursor: 391 })
-  })
-
-  test("an unreadable control frame is ignored rather than treated as output", () => {
+    expect(classifyPtyFrame(encode('\u0000{"cursor":900,"truncated":true}'), decode)).toEqual({
+      type: "cursor",
+      cursor: 900,
+      truncated: true,
+    })
     expect(classifyPtyFrame(encode("\u0000not json"), decode)).toEqual({ type: "ignore" })
-  })
-
-  test("a cursor that is not a non-negative safe integer is not applied", () => {
     expect(classifyPtyFrame(encode('\u0000{"cursor":-1}'), decode)).toEqual({ type: "cursor", cursor: undefined })
     expect(classifyPtyFrame(encode('\u0000{"other":1}'), decode)).toEqual({ type: "cursor", cursor: undefined })
   })
 
-  test("an empty frame is ignored", () => {
+  test("empty frame is ignored", () => {
     expect(classifyPtyFrame(new ArrayBuffer(0), decode)).toEqual({ type: "ignore" })
+    expect(classifyPtyFrame("", decode, { protocolV2: true })).toEqual({ type: "ignore" })
   })
 
-  test("text frames are output, and text frames carrying the control payload are cursor frames", () => {
-    expect(classifyPtyFrame("hello", decode)).toEqual({ type: "output", text: "hello", bytes: 5 })
-    expect(classifyPtyFrame('\u0000{"cursor":12}', decode)).toEqual({ type: "cursor", cursor: 12 })
+  test("legacy text frames report UTF-8 byte length (not UTF-16 code units)", () => {
+    const sample = "⣿─" // 2 UTF-16 code units, 6 UTF-8 bytes
+    const frame = classifyPtyFrame(sample, decode)
+    expect(frame).toEqual({ type: "output-text", text: sample, bytes: 6 })
   })
 
-  test("a typed-array frame is classified like its buffer", () => {
+  test("typed-array frame is classified without copying", () => {
     const bytes = new TextEncoder().encode("view-frame")
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-
-    expect(classifyPtyFrame(view, decode)).toEqual({ type: "output", text: "view-frame", bytes: 10 })
+    const frame = classifyPtyFrame(view, decode, { protocolV2: true })
+    expect(frame.type).toBe("output")
+    if (frame.type === "output") {
+      expect(frame.bytes).toBe(10)
+      expect(decode(frame.data)).toBe("view-frame")
+    }
   })
 })

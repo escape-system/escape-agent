@@ -41,6 +41,18 @@ function scrollRoot(container: HTMLElement) {
 function target(container: HTMLElement): Target | undefined {
   if (typeof document === "undefined") return
 
+  const reviewV2 = container.closest("[data-component='session-review-v2']")
+
+  if (reviewV2 instanceof HTMLElement) {
+    const scroll = reviewV2.querySelector("[data-slot='session-review-v2-diff-scroll']")
+    const root = scroll instanceof HTMLElement ? scroll : (scrollRoot(container) ?? reviewV2)
+    return {
+      key: reviewV2,
+      root,
+      content: scroll instanceof HTMLElement ? scroll : undefined,
+    }
+  }
+
   const review = container.closest("[data-component='session-review']")
 
   if (review instanceof HTMLElement) {

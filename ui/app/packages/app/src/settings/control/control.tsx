@@ -23,6 +23,7 @@ export const SettingsConfigCenter: Component = () => {
   const cfg = useLiveConfig()
   const [search, setSearch] = createSignal("")
   const [activeSection, setActiveSection] = createSignal<string>("all")
+  const [showPaths, setShowPaths] = createSignal(false)
   const [migrationReport, setMigrationReport] = createSignal<MigrationReport>()
 
   const filteredSections = createMemo(() => {
@@ -62,46 +63,56 @@ export const SettingsConfigCenter: Component = () => {
   }
 
   return (
-    <div class="flex flex-col gap-3" data-testid="settings-config-center">
-      <div class="flex flex-col gap-1">
-        <h2 class="text-18-medium">Config Center</h2>
-        <p class="text-12-regular opacity-75">
-          Live Escape Agent configuration with zero restarts. Every edit validates against the schema, creates a backup snapshot, writes atomically, and hot-reloads immediately.
-        </p>
-      </div>
-
-      <div class="escape-ctrl-status">
-        <div class="flex flex-wrap items-center gap-3 text-12-regular">
-          <span>
-            <span class="escape-ctrl-live-dot" />
-            <strong>Live · No restart</strong>
-          </span>
-          <span class="escape-ctrl-badge">rev #{cfg.state()?.revision ?? 0}</span>
-          <span class="opacity-75">
-            Last reload: {cfg.state()?.lastReloadSource ?? "startup"} ({formatTime(cfg.state()?.lastReloadAt)})
-          </span>
-          <Show when={cfg.state()?.globalPath}>
-            {(path) => <span class="escape-ctrl-badge" title={path()}>{path()}</span>}
-          </Show>
+    <div class="flex flex-col gap-4" data-testid="settings-config-center">
+      <div class="settings-tab-header">
+        <div class="settings-tab-heading">
+          <h2 class="settings-tab-title">Config Center</h2>
+          <p class="settings-tab-description">
+            Live schema-validated configuration — every edit applies atomically with zero restart.
+          </p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="escape-ctrl-btn"
+            aria-pressed={showPaths()}
+            onClick={() => setShowPaths((prev) => !prev)}
+          >
+            {showPaths() ? "Hide keys" : "Show keys"}
+          </button>
           <button
             type="button"
             class="escape-ctrl-btn"
             disabled={cfg.saving()}
             onClick={() => void cfg.reload()}
           >
-            Reload from disk
+            Reload
           </button>
         </div>
       </div>
 
+      <div class="escape-ctrl-status">
+        <div class="flex flex-wrap items-center gap-2.5 text-12-regular">
+          <span class="inline-flex items-center font-medium">
+            <span class="escape-ctrl-live-dot" />
+            Live · rev #{cfg.state()?.revision ?? 0}
+          </span>
+          <span class="opacity-65">
+            {cfg.state()?.lastReloadSource ?? "startup"} ({formatTime(cfg.state()?.lastReloadAt)})
+          </span>
+        </div>
+        <Show when={showPaths() && cfg.state()?.globalPath}>
+          {(path) => (
+            <span class="escape-ctrl-badge max-w-full truncate" title={path()}>
+              {path()}
+            </span>
+          )}
+        </Show>
+      </div>
+
       <Show when={cfg.toast()}>
         {(msg) => (
-          <div
-            role="status"
-            class="rounded-md border border-green-500/40 bg-green-500/10 px-3 py-2 text-12-medium"
-          >
+          <div role="status" class="escape-ctrl-notice" data-tone="ok">
             {msg()}
           </div>
         )}
@@ -109,10 +120,7 @@ export const SettingsConfigCenter: Component = () => {
 
       <Show when={cfg.error() ?? cfg.queryError()}>
         {(msg) => (
-          <div
-            role="alert"
-            class="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-12-regular"
-          >
+          <div role="alert" class="escape-ctrl-notice" data-tone="error">
             {msg()}
           </div>
         )}
@@ -121,24 +129,24 @@ export const SettingsConfigCenter: Component = () => {
       <Show when={cfg.state()?.legacy?.available}>
         <div class="escape-ctrl-card" data-testid="legacy-migrate-banner">
           <div class="escape-ctrl-card-head">
-            <div>
+            <div class="min-w-0">
               <div class="text-13-medium">Legacy `~/.config/opencode` detected</div>
-              <div class="text-11-regular opacity-75">
-                Copy accounts, models cache, and config into Escape Agent safely (originals are never deleted).
+              <div class="text-12-regular opacity-70">
+                Import accounts, model cache, and config safely (originals remain untouched).
               </div>
             </div>
             <button
               type="button"
-              class="escape-ctrl-btn escape-ctrl-btn-primary"
+              class="escape-ctrl-btn escape-ctrl-btn-primary shrink-0"
               disabled={cfg.saving()}
               onClick={() => void runMigrate()}
             >
-              Import legacy config
+              Import
             </button>
           </div>
           <Show when={migrationReport()}>
             {(report) => (
-              <div class="p-3 text-12-regular opacity-85">
+              <div class="px-4 py-2.5 text-12-regular opacity-80">
                 Copied: {report().copiedFiles.join(", ") || "none"} · Config:{" "}
                 {report().migratedConfig ?? "skipped"} · Skipped: {report().skippedFiles.join(", ") || "none"}
               </div>
@@ -150,64 +158,66 @@ export const SettingsConfigCenter: Component = () => {
       <Show when={(cfg.state()?.diagnostics.length ?? 0) > 0}>
         <div class="escape-ctrl-card">
           <div class="escape-ctrl-card-head">
-            <span class="text-12-medium">Diagnostics ({cfg.state()?.diagnostics.length})</span>
+            <span class="text-13-medium">Diagnostics ({cfg.state()?.diagnostics.length})</span>
           </div>
           <For each={cfg.state()?.diagnostics ?? []}>
             {(diag) => (
-              <div class="escape-ctrl-row text-11-regular">
+              <div class="escape-ctrl-row text-12-regular">
                 <span class="escape-ctrl-badge">{diag.path}</span>
-                <span class="opacity-85">{diag.message}</span>
+                <span class="min-w-0 flex-1 opacity-85">{diag.message}</span>
               </div>
             )}
           </For>
         </div>
       </Show>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="escape-ctrl-pills min-w-0 flex-1">
+          <button
+            type="button"
+            class="escape-ctrl-pill"
+            data-active={activeSection() === "all"}
+            onClick={() => setActiveSection("all")}
+          >
+            All
+          </button>
+          <For each={(cfg.schema()?.sections ?? []).slice().sort((a, b) => a.order - b.order)}>
+            {(sec) => (
+              <button
+                type="button"
+                class="escape-ctrl-pill"
+                data-active={activeSection() === sec.id}
+                onClick={() => setActiveSection(sec.id)}
+              >
+                {sec.label}
+              </button>
+            )}
+          </For>
+        </div>
         <TextInput
           type="search"
-          class="w-72"
-          placeholder="Search settings, keys, descriptions…"
+          class="w-full sm:w-64 shrink-0"
+          placeholder="Filter config fields…"
           value={search()}
           onInput={(e) => setSearch(e.currentTarget.value)}
         />
       </div>
 
-      <div class="escape-ctrl-pills">
-        <button
-          type="button"
-          class="escape-ctrl-pill"
-          data-active={activeSection() === "all"}
-          onClick={() => setActiveSection("all")}
-        >
-          All
-        </button>
-        <For each={(cfg.schema()?.sections ?? []).slice().sort((a, b) => a.order - b.order)}>
-          {(sec) => (
-            <button
-              type="button"
-              class="escape-ctrl-pill"
-              data-active={activeSection() === sec.id}
-              onClick={() => setActiveSection(sec.id)}
-            >
-              {sec.label}
-            </button>
-          )}
-        </For>
-      </div>
-
-      <Show when={!cfg.loading()} fallback={<div class="text-12-regular opacity-70">Loading live configuration…</div>}>
+      <Show
+        when={!cfg.loading()}
+        fallback={<div class="py-6 text-13-regular opacity-70">Loading live configuration…</div>}
+      >
         <For each={filteredSections()}>
           {(group) => (
             <div class="escape-ctrl-card">
               <div class="escape-ctrl-card-head">
-                <div>
+                <div class="min-w-0">
                   <div class="text-14-medium">{group.section.label}</div>
-                  <div class="text-11-regular opacity-70">{group.section.description}</div>
+                  <div class="text-12-regular opacity-70">{group.section.description}</div>
                 </div>
                 <button
                   type="button"
-                  class="escape-ctrl-btn"
+                  class="escape-ctrl-btn shrink-0"
                   disabled={cfg.saving()}
                   onClick={() => void cfg.resetPaths([], group.section.id)}
                 >
@@ -217,17 +227,21 @@ export const SettingsConfigCenter: Component = () => {
               <For each={group.fields}>
                 {(field) => (
                   <div class="escape-ctrl-row" data-field={field.path}>
-                    <div class="flex min-w-[220px] flex-1 flex-col gap-0.5">
+                    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
                       <div class="flex flex-wrap items-center gap-2">
                         <span class="text-13-medium">{field.label}</span>
-                        <span class="escape-ctrl-badge">{field.path}</span>
-                        <span class="escape-ctrl-badge" data-source={sourceOf(field)}>
-                          {sourceOf(field)}
-                        </span>
+                        <Show when={showPaths()}>
+                          <span class="escape-ctrl-badge">{field.path}</span>
+                        </Show>
+                        <Show when={sourceOf(field) !== "default"}>
+                          <span class="escape-ctrl-badge" data-source={sourceOf(field)}>
+                            {sourceOf(field)}
+                          </span>
+                        </Show>
                       </div>
-                      <span class="text-11-regular opacity-75">{field.description}</span>
+                      <span class="text-12-regular opacity-70">{field.description}</span>
                     </div>
-                    <div class="flex items-center gap-2">
+                    <div class="flex w-full sm:w-auto flex-wrap items-center justify-end gap-2">
                       <FieldControl
                         field={field}
                         value={valueOf(field)}
@@ -263,7 +277,8 @@ const FieldControl: Component<{
   disabled: boolean
   onSave: (value: unknown) => void
 }> = (props) => {
-  const [draft, setDraft] = createSignal("")
+  const [draft, setDraft] = createSignal<string | undefined>(undefined)
+  const [jsonError, setJsonError] = createSignal<string | undefined>(undefined)
 
   const currentText = () => {
     if (props.value === null || props.value === undefined) return ""
@@ -277,21 +292,27 @@ const FieldControl: Component<{
       fallback={
         <TextInput
           type="text"
-          class="w-60"
-          value={draft() || currentText()}
+          class="w-full sm:w-60"
+          value={draft() ?? currentText()}
           placeholder={props.field.nullable ? "(default)" : ""}
           onInput={(e) => setDraft(e.currentTarget.value)}
           onBlur={() => {
-            const text = draft().trim()
-            setDraft("")
+            const raw = draft()
+            setDraft(undefined)
+            if (raw === undefined) return
+            const text = raw.trim()
             if (!text && props.field.nullable) {
               props.onSave(null)
               return
             }
-            if (text && text !== currentText()) props.onSave(text)
+            if (text !== currentText()) props.onSave(text)
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur()
+            if (e.key === "Escape") {
+              setDraft(undefined)
+              e.currentTarget.blur()
+            }
           }}
         />
       }
@@ -307,7 +328,7 @@ const FieldControl: Component<{
       </Match>
       <Match when={props.field.kind === "enum"}>
         <select
-          class="escape-ctrl-select"
+          class="escape-ctrl-select w-full sm:w-auto min-w-[140px]"
           value={String(props.value ?? props.field.default ?? "")}
           disabled={props.disabled}
           onChange={(e) => props.onSave(e.currentTarget.value)}
@@ -320,7 +341,7 @@ const FieldControl: Component<{
       <Match when={props.field.kind === "integer" || props.field.kind === "number"}>
         <TextInput
           type="number"
-          class="w-28"
+          class="w-full sm:w-28"
           numeric
           min={props.field.min !== undefined ? String(props.field.min) : undefined}
           max={props.field.max !== undefined ? String(props.field.max) : undefined}
@@ -345,7 +366,7 @@ const FieldControl: Component<{
       <Match when={props.field.kind === "string_array"}>
         <TextInput
           type="text"
-          class="w-64"
+          class="w-full sm:w-64"
           placeholder="comma, separated, values"
           value={currentText()}
           onBlur={(e) => {
@@ -363,7 +384,52 @@ const FieldControl: Component<{
         />
       </Match>
       <Match when={props.field.kind === "json"}>
-        <span class="escape-ctrl-badge">Edit in JSONC tab</span>
+        <div class="flex w-full sm:w-80 flex-col gap-1.5">
+          <textarea
+            rows={4}
+            class="escape-ctrl-textarea"
+            value={draft() ?? currentText()}
+            disabled={props.disabled}
+            onInput={(e) => {
+              setDraft(e.currentTarget.value)
+              setJsonError(undefined)
+            }}
+          />
+          <Show when={jsonError()}>
+            {(err) => <span class="text-11-regular text-red-400">{err()}</span>}
+          </Show>
+          <Show when={draft() !== undefined}>
+            <div class="flex justify-end gap-2">
+              <button
+                type="button"
+                class="escape-ctrl-btn"
+                onClick={() => {
+                  setDraft(undefined)
+                  setJsonError(undefined)
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="escape-ctrl-btn escape-ctrl-btn-primary"
+                disabled={props.disabled}
+                onClick={() => {
+                  try {
+                    const parsed = JSON.parse(draft() ?? "null")
+                    setJsonError(undefined)
+                    setDraft(undefined)
+                    props.onSave(parsed)
+                  } catch (err) {
+                    setJsonError(err instanceof Error ? err.message : "Invalid JSON")
+                  }
+                }}
+              >
+                Apply JSON
+              </button>
+            </div>
+          </Show>
+        </div>
       </Match>
     </Switch>
   )

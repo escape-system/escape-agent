@@ -221,18 +221,17 @@ body {
    Titlebar
    ═══════════════════════════════════════════════════════════════════ */
 [data-slot="titlebar-v2"] {
-  background-color: transparent;
+  background-color: rgb(10 10 10 / 0.88);
   background-image:
-    linear-gradient(180deg, rgb(14 14 14 / 0.48), rgb(6 6 6 / 0.34)),
-    radial-gradient(60% 150% at 50% 0%, rgb(var(--ea-gold-rgb) / 0.07), transparent 72%);
+    linear-gradient(180deg, rgb(14 14 14 / 0.56), rgb(6 6 6 / 0.42)),
+    radial-gradient(60% 150% at 50% 0%, rgb(var(--ea-gold-rgb) / 0.08), transparent 72%);
   border-bottom: 0;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), inset 0 -1px 0 var(--ea-hairline);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 :root[data-color-scheme="light"] [data-slot="titlebar-v2"] {
+  background-color: rgb(250 246 238 / 0.92);
   background-image:
-    linear-gradient(180deg, rgb(250 246 238 / 0.58), rgb(243 236 223 / 0.46)),
+    linear-gradient(180deg, rgb(250 246 238 / 0.65), rgb(243 236 223 / 0.54)),
     radial-gradient(60% 150% at 50% 0%, rgb(var(--ea-gold-rgb) / 0.08), transparent 72%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.75), inset 0 -1px 0 var(--ea-hairline);
 }
@@ -241,7 +240,7 @@ body {
   border-radius: 8px;
   background-image: linear-gradient(180deg, rgb(255 255 255 / 0.035), rgb(255 255 255 / 0.012));
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
-  transition: background-color 160ms var(--ea-ease), color 160ms var(--ea-ease), box-shadow 160ms var(--ea-ease);
+  transition: background-color 140ms var(--ea-ease), color 140ms var(--ea-ease), opacity 140ms var(--ea-ease);
 }
 [data-slot="titlebar-tab-item"]:hover {
   background-image: linear-gradient(180deg, rgb(255 255 255 / 0.06), rgb(255 255 255 / 0.02));
@@ -608,22 +607,20 @@ form[data-component="composer"],
 [data-component="composer"] {
   border: 0;
   border-radius: 17px;
-  background-color: rgb(6 6 6 / 0.42);
+  background-color: rgb(12 12 12 / 0.90);
   background-image:
-    linear-gradient(180deg, rgb(255 255 255 / 0.045), transparent 42%),
-    radial-gradient(70% 120% at 50% 0%, rgb(var(--ea-gold-rgb) / 0.05), transparent 70%);
+    linear-gradient(180deg, rgb(255 255 255 / 0.05), transparent 42%),
+    radial-gradient(70% 120% at 50% 0%, rgb(var(--ea-gold-rgb) / 0.06), transparent 70%);
   box-shadow:
-    0 30px 80px rgb(0 0 0 / 0.42),
+    0 24px 64px rgb(0 0 0 / 0.40),
     0 1px 0 rgb(255 255 255 / 0.02),
-    inset 0 1px 0 rgb(255 255 255 / 0.09),
-    inset 0 0 0 1px rgb(255 255 255 / 0.035);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  transition: box-shadow 220ms var(--ea-ease);
+    inset 0 1px 0 rgb(255 255 255 / 0.10),
+    inset 0 0 0 1px rgb(255 255 255 / 0.045);
+  transition: background-color 160ms var(--ea-ease), border-color 160ms var(--ea-ease);
 }
 :root[data-color-scheme="light"] form[data-component="composer"],
 :root[data-color-scheme="light"] [data-component="composer"] {
-  background-color: rgb(255 252 245 / 0.52);
+  background-color: rgb(252 248 240 / 0.94);
   box-shadow:
     0 24px 60px rgb(60 46 20 / 0.12),
     var(--ea-sheen),
@@ -1032,6 +1029,9 @@ form[data-component="composer"]:focus-within,
 @media (max-width: 767px), (hover: none), (prefers-reduced-motion: reduce) {
   .ea-header,
   .ea-sidebar,
+  .ea-home-hero,
+  [data-slot="titlebar-v2"],
+  [data-session-title] > div:first-child,
   form[data-component="composer"],
   [data-component="composer"],
   [data-component="home-session-search-panel"],
@@ -1049,11 +1049,42 @@ form[data-component="composer"]:focus-within,
   }
   form[data-component="composer"],
   [data-component="composer"] {
-    background-color: rgb(14 14 14 / 0.94);
+    background-color: rgb(14 14 14 / 0.96);
   }
   :root[data-color-scheme="light"] form[data-component="composer"],
   :root[data-color-scheme="light"] [data-component="composer"] {
-    background-color: rgb(252 248 240 / 0.96);
+    background-color: rgb(252 248 240 / 0.98);
+  }
+}
+
+/* Native-grade mobile touch feel & iOS auto-zoom prevention */
+@media (max-width: 767px), (pointer: coarse) {
+  button,
+  a,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"] {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  button:active:not(:disabled),
+  [role="button"]:active:not([aria-disabled="true"]) {
+    transform: scale(0.975);
+    transition: transform 80ms ease-out;
+  }
+  input[type="text"],
+  input[type="search"],
+  input[type="password"],
+  input[type="email"],
+  input[type="url"],
+  input[type="number"],
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+  .scroll-view__viewport {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 }
 
@@ -1061,6 +1092,10 @@ form[data-component="composer"]:focus-within,
    Mobile
    ═══════════════════════════════════════════════════════════════════ */
 @media (max-width: 767px) {
+  /* Hide session mobile view tabs while software keyboard is open without unmounting panel state or dropping focus. */
+  :root[data-keyboard-open="true"] [data-slot="session-mobile-view-navigation"] {
+    display: none;
+  }
   [data-slot="home-panel"],
   [data-slot="session-chat-panel"],
   [data-component="new-session"] {

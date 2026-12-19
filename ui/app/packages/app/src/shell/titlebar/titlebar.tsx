@@ -704,7 +704,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                       </MobileDrawerTrigger>
                       <MobileDrawerContent>
                         <MobileDrawerLabel class="sr-only">{language.t("titlebar.tabs")}</MobileDrawerLabel>
-                        <div data-slot="mobile-tabs-drawer" data-corvu-no-drag>
+                        <div data-slot="mobile-tabs-drawer" class="max-h-[75dvh] overflow-y-auto overscroll-contain" data-corvu-no-drag>
                           <div data-slot="mobile-tabs-drawer-list">
                             <TitlebarTabStrip
                               orientation="vertical"
@@ -725,7 +725,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                           <button
                             type="button"
                             data-action="mobile-tabs-new-session"
-                            class="flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-base hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
+                            class="flex min-h-11 w-full shrink-0 items-center gap-2 rounded-[8px] px-3 text-[14px] leading-5 text-v2-text-text-base hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
                             onClick={() => {
                               openNewTab()
                               setMobileTabs("open", false)
@@ -740,7 +740,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                               data-action="mobile-tabs-home"
                               data-state={layout.route().type === "home" ? "pressed" : undefined}
                               aria-current={layout.route().type === "home" ? "page" : undefined}
-                              class="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint data-[state=pressed]:text-v2-text-text-base focus-visible:outline-none"
+                              class="flex min-h-11 w-full items-center gap-2 rounded-[8px] px-3 text-[14px] leading-5 text-v2-text-text-faint data-[state=pressed]:text-v2-text-text-base focus-visible:outline-none"
                               onClick={() => {
                                 if (layout.route().type !== "home") toggleHome()
                                 setMobileTabs("open", false)
@@ -753,7 +753,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                               <button
                                 type="button"
                                 data-action="mobile-tabs-settings"
-                                class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
+                                class="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-[14px] leading-5 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
                                 onClick={() => setMobileTabs({ open: false, settings: true })}
                               >
                                 <Icon name="settings-gear" size="small" />
@@ -762,7 +762,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                               <button
                                 type="button"
                                 data-action="mobile-tabs-help"
-                                class="flex h-7 shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
+                                class="flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] px-3 text-[14px] leading-5 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
                                 onClick={() => {
                                   setMobileTabs("open", false)
                                   platform.openExternal("https://opencode.ai/desktop-feedback")

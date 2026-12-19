@@ -134,19 +134,15 @@ pub async fn events(State(state): State<AppState>, RawQuery(query): RawQuery) ->
     let live = BroadcastStream::new(receiver)
         // The queue overflowed and events were dropped: end this stream. The
         // contract is a close, never a silent gap.
-        .take_while(|item| {
-            let keep = item.is_ok();
-            async move { keep }
-        })
+        .take_while(|item| std::future::ready(item.is_ok()))
         .filter_map(move |item| {
-            let types = Arc::clone(&types);
-            async move {
-                let event = item.ok()?;
+            let out = item.ok().and_then(|event| {
                 if !types.is_empty() && !types.contains(event.kind.as_str()) {
                     return None;
                 }
                 Some(Ok::<Bytes, Infallible>(event.sse_frame().clone()))
-            }
+            });
+            std::future::ready(out)
         });
 
     sse::response(first.chain(live))

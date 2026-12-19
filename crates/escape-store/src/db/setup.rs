@@ -177,12 +177,19 @@ fn open_readers(path: &Path) -> Result<ReadPool, StoreError> {
 fn configure(connection: &Connection, memory: bool, cache_kib: i32) -> Result<(), StoreError> {
     connection.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
     let journal_mode = if memory { "MEMORY" } else { "WAL" };
+    let extras = if memory {
+        ""
+    } else {
+        // Memory-mapped reads avoid redundant page-cache copies; cap WAL growth.
+        "PRAGMA mmap_size=134217728;\nPRAGMA journal_size_limit=67108864;\n"
+    };
     connection.execute_batch(&format!(
         "PRAGMA journal_mode={journal_mode};\n\
          PRAGMA synchronous=NORMAL;\n\
          PRAGMA cache_size={cache_kib};\n\
          PRAGMA temp_store=MEMORY;\n\
-         PRAGMA foreign_keys=ON;"
+         PRAGMA foreign_keys=ON;\n\
+         {extras}"
     ))?;
     Ok(())
 }

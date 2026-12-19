@@ -161,49 +161,12 @@ export function createAgenticConfig(): AgenticConfig {
     staleTime: 30_000,
   }))
 
-  const initial = savedSections.get(sdk.scope) ?? loadSaved(sdk.scope)
-  savedSections.set(sdk.scope, initial)
-
-  const [written, setWritten] = createSignal<SavedSections>(initial)
-  const [restart, setRestart] = createSignal(Object.keys(initial).length > 0)
+  const [written, setWritten] = createSignal<SavedSections>({})
+  const [restart, setRestart] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const [saving, setSaving] = createSignal(false)
 
   const display = createMemo(() => mergeDocuments(query.data ?? []))
-
-  // A restarted server's snapshot already has these values, so they are no
-  // longer pending and the restart notice can clear.
-  createEffect(() => {
-    const data = query.data
-
-    if (!data) return
-    const document = mergeDocuments(data)
-    const current = written()
-    const remaining: SavedSections = {}
-    let settled = false
-
-    for (const key of SECTIONS) {
-      const value = current[key]
-
-      if (!value) continue
-      const base = document[key]
-
-      if (isConfigObject(base) && contains(base, value)) {
-        settled = true
-
-        continue
-      }
-
-      remaining[key] = value
-    }
-
-    if (!settled) return
-    setWritten(remaining)
-    savedSections.set(sdk.scope, remaining)
-    storeSaved(sdk.scope, remaining)
-
-    if (Object.keys(remaining).length === 0) setRestart(false)
-  })
 
   const section = (key: AgenticSection): ConfigObject => {
     const document = display()[key]
@@ -231,6 +194,11 @@ export function createAgenticConfig(): AgenticConfig {
       await response.arrayBuffer()
       setWritten({})
       savedSections.delete(sdk.scope)
+      try {
+        sessionStorage.removeItem(storageKey(sdk.scope))
+      } catch {
+        // Storage is optional.
+      }
       setRestart(false)
       void client.invalidateQueries({ queryKey: [sdk.scope, "settings-agentic-config"] })
       void client.invalidateQueries({ queryKey: [sdk.scope, "escape-config-state"] })

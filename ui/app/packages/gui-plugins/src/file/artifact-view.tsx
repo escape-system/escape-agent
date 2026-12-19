@@ -622,18 +622,35 @@ function ArtifactAudio(props: MediaProps) {
 }
 
 function ArtifactFrame(props: { path: string; content: FileContent; kind: "pdf" | "html" }) {
-  const url = createMediaUrl(() => props.content)
+  // Never render non-PDF MIME payloads (e.g. text/html or image/svg+xml served
+  // under a `.pdf` filename) inside an unsandboxed same-origin iframe.
+  const safeContent = (): FileContent => {
+    if (props.kind !== "pdf") return props.content
+    const mime = props.content.mimeType?.toLowerCase().split(";", 1)[0]?.trim()
+    if (!mime || mime === "application/pdf" || mime === "application/octet-stream") {
+      return { ...props.content, mimeType: "application/pdf" }
+    }
+    return { ...props.content, mimeType: "text/plain" }
+  }
+  const url = createMediaUrl(safeContent)
+  const isPdfAllowed = () => {
+    if (props.kind !== "pdf") return false
+    const mime = props.content.mimeType?.toLowerCase().split(";", 1)[0]?.trim()
+    return !mime || mime === "application/pdf" || mime === "application/octet-stream"
+  }
   // PDF Open Parameters: start with the thumbnail pane closed and the page fitted to the pane width.
-  const src = () => (props.kind === "pdf" ? `${url()}#navpanes=0&view=FitH` : url())
+  const src = () => (props.kind === "pdf" && isPdfAllowed() ? `${url()}#navpanes=0&view=FitH` : url())
 
   return (
     <iframe
       class="block h-full w-full flex-1 border-0 bg-white"
       title={getFilename(props.path)}
       src={src()}
-      // The PDF viewer is Chromium's own and does not run in a sandboxed frame. HTML runs as an
-      // opaque origin: no app storage, cookies, or credentialed requests reach it.
-      sandbox={props.kind === "html" ? "allow-scripts allow-popups allow-forms allow-modals" : undefined}
+      // The PDF viewer is Chromium's own and does not run in a sandboxed frame. HTML (and
+      // mismatched-MIME `.pdf` files) run as an opaque origin with no app storage/cookies/API access.
+      sandbox={
+        props.kind === "html" || !isPdfAllowed() ? "allow-scripts allow-popups allow-forms allow-modals" : undefined
+      }
       referrerPolicy="no-referrer"
     />
   )

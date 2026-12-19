@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::shell;
 use crate::terminal::Terminal;
@@ -199,9 +199,26 @@ impl PtyManager {
 
     /// Retained output starting at an absolute byte cursor (`None` = oldest
     /// retained byte). The returned cursor is the attach point for live
-    /// [`PtyEvent::Output`] frames; `Some(u64::MAX)` tails the stream.
+    /// [`PtyEvent::Output`] / [`PtyManager::watch_output`] updates;
+    /// `Some(u64::MAX)` tails the stream.
     pub fn replay(&self, id: &str, cursor: Option<u64>) -> Result<PtyOutput, PtyError> {
         Ok(self.terminal(id)?.replay(cursor))
+    }
+
+    /// Per-terminal watch receiver carrying `(end_byte, running)`.
+    ///
+    /// Unlike [`PtyManager::subscribe`], this never lags or copies output bytes
+    /// through the global broadcast channel.
+    pub fn watch_output(&self, id: &str) -> Result<watch::Receiver<(u64, bool)>, PtyError> {
+        Ok(self.terminal(id)?.watch_output())
+    }
+
+    /// Trigger a harmless 1-column `SIGWINCH` bounce (when `cols > 1`) so
+    /// full-screen alt-screen apps such as `btop` repaint cleanly after a
+    /// truncated gap.
+    pub fn nudge_redraw(&self, id: &str) -> Result<(), PtyError> {
+        self.terminal(id)?.nudge_redraw();
+        Ok(())
     }
 
     pub fn info(&self, id: &str) -> Option<PtyInfo> {
@@ -339,6 +356,9 @@ impl PtyManager {
         }
         if !req.env.contains_key("TERM") {
             command.env("TERM", "xterm-256color");
+        }
+        if !req.env.contains_key("COLORTERM") {
+            command.env("COLORTERM", "truecolor");
         }
 
         let child = pair

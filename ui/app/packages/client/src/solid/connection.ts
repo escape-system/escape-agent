@@ -62,15 +62,25 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     if (history.length > connectionHistoryLimit) history.shift()
   }
 
+  let flushRaf: number | undefined
+
+  function flushPending() {
+    flushTimer = undefined
+    flushRaf = undefined
+    const events = pending
+    pending = []
+    if (events.length === 0) return
+    batch(() => events.forEach(options.onEvent))
+  }
+
   function publish(event: OpenCodeEvent) {
     pending.push(event)
-    if (flushTimer) return
-    flushTimer = setTimeout(() => {
-      flushTimer = undefined
-      const events = pending
-      pending = []
-      batch(() => events.forEach(options.onEvent))
-    }, options.flushInterval ?? 10)
+    if (flushTimer || flushRaf !== undefined) return
+    if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
+      flushRaf = requestAnimationFrame(flushPending)
+      return
+    }
+    flushTimer = setTimeout(flushPending, options.flushInterval ?? 16)
   }
 
   async function connect(signal: AbortSignal, attempt: number) {
@@ -203,6 +213,14 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     if (!started) return
     started = false
     generation += 1
+    if (flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
+    }
+    if (flushRaf !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(flushRaf)
+      flushRaf = undefined
+    }
     stream?.abort()
     // Nothing is listening once stopped, so consumers must treat their data as stale until start() reconnects.
     setConnection({ status: "connecting", attempt: 0, error: undefined })

@@ -126,7 +126,7 @@ pub async fn require(State(state): State<AppState>, req: Request, next: Next) ->
         return next.run(req).await;
     };
 
-    if authorized(&req, expected, state.port()) {
+    if authorized(&req, &state, expected) {
         return next.run(req).await;
     }
 
@@ -148,12 +148,14 @@ pub async fn require(State(state): State<AppState>, req: Request, next: Next) ->
     response
 }
 
-fn authorized(req: &Request, expected: &str, port: u16) -> bool {
+fn authorized(req: &Request, state: &AppState, expected: &str) -> bool {
+    let key = state.session_key();
+    let env_user = state.env_username();
     if req
         .headers()
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| basic_matches(value, expected))
+        .is_some_and(|value| basic_matches_cached(value, expected, key, env_user))
     {
         return true;
     }
@@ -162,16 +164,20 @@ fn authorized(req: &Request, expected: &str, port: u16) -> bool {
         .uri()
         .query()
         .and_then(|query| query_param(query, "auth_token"))
-        .is_some_and(|token| token_matches(&token, expected))
+        .is_some_and(|token| token_matches_cached(&token, expected, key, env_user))
     {
         return true;
     }
 
-    port != 0 && same_origin(req) && cookie_matches(req, expected, port)
+    state
+        .session_cookie_name()
+        .is_some_and(|cookie_name| same_origin(req) && cookie_matches(req, cookie_name, key))
 }
 
-fn cookie_matches(req: &Request, password: &str, port: u16) -> bool {
-    let name = format!("escape_session_{port}");
+fn cookie_matches(req: &Request, name: &str, key: Option<&[u8; 32]>) -> bool {
+    let Some(key) = key else {
+        return false;
+    };
     let Some(cookies) = req
         .headers()
         .get(COOKIE)
@@ -180,9 +186,11 @@ fn cookie_matches(req: &Request, password: &str, port: u16) -> bool {
         return false;
     };
     cookies.split(';').any(|part| {
-        part.trim().split_once('=').is_some_and(|(key, value)| {
-            key == name && crate::session_token::verify(password, value)
-        })
+        part.trim()
+            .split_once('=')
+            .is_some_and(|(key_name, value)| {
+                key_name == name && crate::session_token::verify_with_key(key, value)
+            })
     })
 }
 
@@ -299,53 +307,55 @@ fn split_host(host: &str) -> (&str, Option<u16>) {
     }
 }
 
-fn user_matches(user: &str) -> bool {
-    if matches!(user, "escape" | "escape-agent") {
-        return true;
-    }
-    std::env::var("ESCAPE_SERVER_USERNAME")
-        .ok()
-        .map(|expected| expected.trim().to_owned())
-        .filter(|expected| !expected.is_empty())
-        .is_some_and(|expected| user == expected)
+fn user_matches_cached(user: &str, env_user: Option<&str>) -> bool {
+    matches!(user, "escape" | "escape-agent") || env_user.is_some_and(|expected| user == expected)
 }
 
-fn basic_matches(header: &str, expected: &str) -> bool {
+fn basic_matches_cached(
+    header: &str,
+    expected: &str,
+    key: Option<&[u8; 32]>,
+    env_user: Option<&str>,
+) -> bool {
     let Some(encoded) = header.strip_prefix("Basic ") else {
         return false;
     };
     let Ok(decoded) = BASE64.decode(encoded.trim()) else {
         return false;
     };
-    let Ok(pair) = String::from_utf8(decoded) else {
+    let Ok(pair) = std::str::from_utf8(&decoded) else {
         return false;
     };
     let Some((user, password)) = pair.split_once(':') else {
         return false;
     };
-    user_matches(user) && password_matches(password, expected)
+    user_matches_cached(user, env_user) && password_matches_cached(password, expected, key)
 }
 
-fn token_matches(token: &str, expected: &str) -> bool {
-    // Pairing links issue session tokens; older clients send the base64 pair.
-    if crate::session_token::verify(expected, token) {
+fn token_matches_cached(
+    token: &str,
+    expected: &str,
+    key: Option<&[u8; 32]>,
+    env_user: Option<&str>,
+) -> bool {
+    if key.is_some_and(|k| crate::session_token::verify_with_key(k, token)) {
         return true;
     }
     let Ok(decoded) = BASE64.decode(token) else {
         return false;
     };
-    let Ok(pair) = String::from_utf8(decoded) else {
+    let Ok(pair) = std::str::from_utf8(&decoded) else {
         return false;
     };
     let Some((user, password)) = pair.split_once(':') else {
         return false;
     };
-    user_matches(user) && password_matches(password, expected)
+    user_matches_cached(user, env_user) && password_matches_cached(password, expected, key)
 }
 
-/// Session tokens are accepted wherever the password is, like upstream.
-fn password_matches(candidate: &str, expected: &str) -> bool {
-    constant_time_eq(candidate, expected) || crate::session_token::verify(expected, candidate)
+fn password_matches_cached(candidate: &str, expected: &str, key: Option<&[u8; 32]>) -> bool {
+    constant_time_eq(candidate, expected)
+        || key.is_some_and(|k| crate::session_token::verify_with_key(k, candidate))
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
@@ -397,95 +407,5 @@ fn hex(byte: u8) -> Option<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn percent_decoding() {
-        assert_eq!(percent_decode("a%20b").as_deref(), Some("a b"));
-        assert_eq!(percent_decode("a+b").as_deref(), Some("a b"));
-        assert_eq!(
-            percent_decode("eyJhIjoxfQ%3D%3D").as_deref(),
-            Some("eyJhIjoxfQ==")
-        );
-        assert_eq!(percent_decode("%zz"), None);
-    }
-
-    #[test]
-    fn query_param_finds_value() {
-        assert_eq!(
-            query_param("a=1&auth_token=abc%3D", "auth_token").as_deref(),
-            Some("abc=")
-        );
-        assert_eq!(query_param("a=1", "auth_token"), None);
-    }
-
-    #[test]
-    fn constant_time_compare() {
-        assert!(constant_time_eq("secret", "secret"));
-        assert!(!constant_time_eq("secret", "secreT"));
-    }
-
-    #[test]
-    fn allowed_hosts_reject_rebinding_names() {
-        let hosts = AllowedHosts::from_bind_hostname(Some("127.0.0.1"));
-        for allowed in ["localhost", "localhost:4096", "127.0.0.1", "[::1]:4096"] {
-            assert!(hosts.permits(allowed), "rejected {allowed}");
-        }
-        for rejected in ["evil.example", "localhost.evil.example", "0.0.0.0"] {
-            assert!(!hosts.permits(rejected), "accepted {rejected}");
-        }
-    }
-
-    #[test]
-    fn wildcard_bind_accepts_any_host() {
-        for bind in ["0.0.0.0", "::", "[::]"] {
-            let hosts = AllowedHosts::from_bind_hostname(Some(bind));
-            assert!(hosts.permits("lane.example:4096"), "rejected for {bind}");
-            assert!(hosts.permits("127.0.0.1:4096"), "rejected for {bind}");
-        }
-    }
-
-    #[test]
-    fn configured_bind_hostname_is_accepted() {
-        let hosts = AllowedHosts::from_bind_hostname(Some("workhost.local"));
-        assert!(hosts.permits("workhost.local:4096"));
-        assert!(!hosts.permits("other.local:4096"));
-    }
-
-    #[test]
-    fn empty_password_disables_auth_at_state_construction() {
-        let info = || escape_types::ServerInfo {
-            version: "0.0.0-test".to_owned(),
-            pid: 1,
-            hostname: Some("127.0.0.1".to_owned()),
-            urls: Vec::new(),
-            paths: escape_types::ServerPaths {
-                tmp: std::env::temp_dir().to_string_lossy().into_owned(),
-            },
-            capabilities: None,
-        };
-        let empty = crate::AppState::new(info(), Some(String::new()), std::env::temp_dir());
-        assert!(
-            empty.password().is_none(),
-            "empty password must disable auth"
-        );
-        let configured =
-            crate::AppState::new(info(), Some("secret".to_owned()), std::env::temp_dir());
-        assert_eq!(configured.password(), Some("secret"));
-    }
-
-    #[test]
-    fn session_tokens_are_credentials() {
-        let token = crate::session_token::issue("secret");
-        assert!(token_matches(&token, "secret"));
-        assert!(!token_matches(&token, "other"));
-        let basic_token = format!("Basic {}", BASE64.encode(format!("escape:{token}")));
-        let basic_password = format!("Basic {}", BASE64.encode("escape:secret"));
-        assert!(basic_matches(&basic_token, "secret"));
-        assert!(basic_matches(&basic_password, "secret"));
-        assert!(!basic_matches(&basic_token, "other"));
-        let wrong_user = format!("Basic {}", BASE64.encode(format!("other:{token}")));
-        assert!(!basic_matches(&wrong_user, "secret"));
-    }
-}
+#[path = "auth_tests.rs"]
+mod tests;

@@ -1,10 +1,10 @@
-//! Preformatted SSE responses.
+//! Preformatted SSE responses with zero-churn keep-alive cadence.
 //!
 //! Events are encoded once into a complete wire frame on their
-//! [`escape_types::EventEnvelope`] and shared across subscribers as [`Bytes`]. This
-//! module wraps those frames in an axum [`Response`] with the exact headers and
-//! 15 s `: heartbeat\n\n` keep-alive cadence of the previous axum `Sse` +
-//! `KeepAlive` layer.
+//! [`escape_types::EventEnvelope`] and shared across subscribers as [`Bytes`].
+//! Unlike resetting the Tokio timer wheel on every event (hundreds of times
+//! per second while streaming), this tracks `last_activity` and only re-arms
+//! the sleep timer when it actually wakes.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -17,7 +17,7 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use serde::Serialize;
-use tokio::time::Sleep;
+use tokio::time::{Instant, Sleep};
 
 /// One complete SSE frame ready for the response body.
 pub type Frame = Result<Bytes, Infallible>;
@@ -44,11 +44,6 @@ pub fn data_frame<T: Serialize + ?Sized>(value: &T) -> Bytes {
 }
 
 /// Build an SSE response from preformatted frames.
-///
-/// The response carries `text/event-stream`, `no-cache, no-transform`,
-/// `x-accel-buffering: no` and `x-content-type-options: nosniff`, and emits a
-/// `: heartbeat\n\n` comment after 15 s without an event. The timer resets on
-/// every emitted frame.
 pub fn response<S>(stream: S) -> Response
 where
     S: Stream<Item = Frame> + Send + 'static,
@@ -84,34 +79,44 @@ where
         inner: Pin<Box<S>>,
         timer: Pin<Box<Sleep>>,
         interval: Duration,
+        last_activity: Instant,
     }
 
+    let now = Instant::now();
     let state = State {
         inner: Box::pin(stream),
-        timer: Box::pin(tokio::time::sleep(interval)),
+        timer: Box::pin(tokio::time::sleep_until(now + interval)),
         interval,
+        last_activity: now,
     };
-    futures_util::stream::unfold(state, |state| async move {
-        let State {
-            mut inner,
-            mut timer,
-            interval,
-        } = state;
-        let item = tokio::select! {
-            biased;
-            item = inner.next() => item,
-            () = timer.as_mut() => Some(Ok(Bytes::from_static(HEARTBEAT_FRAME))),
-        };
-        let frame = item?;
-        timer.as_mut().reset(tokio::time::Instant::now() + interval);
-        Some((
-            frame,
-            State {
-                inner,
-                timer,
-                interval,
-            },
-        ))
+    futures_util::stream::unfold(state, |mut state| async move {
+        loop {
+            let item = tokio::select! {
+                biased;
+                item = state.inner.next() => Some(item),
+                () = state.timer.as_mut() => None,
+            };
+            match item {
+                Some(Some(frame)) => {
+                    // Only record timestamp; do NOT reset the Tokio timer wheel
+                    // on every streaming token delta.
+                    state.last_activity = Instant::now();
+                    return Some((frame, state));
+                }
+                Some(None) => return None,
+                None => {
+                    let now = Instant::now();
+                    let next_due = state.last_activity + state.interval;
+                    if now < next_due {
+                        state.timer.as_mut().reset(next_due);
+                        continue;
+                    }
+                    state.last_activity = now;
+                    state.timer.as_mut().reset(now + state.interval);
+                    return Some((Ok(Bytes::from_static(HEARTBEAT_FRAME)), state));
+                }
+            }
+        }
     })
 }
 

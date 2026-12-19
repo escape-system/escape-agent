@@ -30,15 +30,23 @@ export function PreparingComposer(props: { pending: PendingSession }) {
         const pathname = location.pathname
         editor.restoreFocus(pending.composer.cursor())
         onCleanup(() => {
-          if (document.activeElement !== element) return
+          const wasFocused = document.activeElement === element
           const cursor = pending.composer.cursor()
-          requestAnimationFrame(() => {
-            if (location.pathname !== pathname) return
-            const next = document.querySelector<HTMLDivElement>('[data-component="composer-editor"]')
-
-            if (!next || next === element) return
-            next.focus()
+          if (!wasFocused) return
+          const transfer = () => {
+            const editors = document.querySelectorAll<HTMLDivElement>('[data-component="composer-editor"]')
+            const next = Array.from(editors).find((node) => node !== element && node.isConnected)
+            if (!next) return false
+            next.focus({ preventScroll: true })
             setCursorPosition(next, cursor ?? 0)
+            return true
+          }
+          // Try synchronously first so iOS/Android preserve the open soft keyboard
+          // across the `/new` -> `/session/:id` preparing handoff.
+          if (transfer()) return
+          queueMicrotask(() => {
+            if (transfer()) return
+            requestAnimationFrame(() => void transfer())
           })
         })
       },

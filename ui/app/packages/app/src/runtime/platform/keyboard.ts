@@ -46,22 +46,42 @@ export function KeyboardInsets(options: { target?: InsetTarget; viewport?: Visua
     const target = options.target ?? document.documentElement
     const viewport = options.viewport === undefined ? window.visualViewport : options.viewport
     const style = target.style
+    const dataset = (target as { dataset?: DOMStringMap }).dataset
     const layoutHeight = () =>
       (target as unknown as { clientHeight?: number }).clientHeight || window.innerHeight
+    let baseHeight = layoutHeight()
+    let baseWidth = window.innerWidth
+    const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches
 
     const sync = () => {
-      const inset = isEditableTarget(document.activeElement)
+      const currentWidth = window.innerWidth
+      const currentHeight = layoutHeight()
+      // Refresh resting height on orientation change or desktop resize.
+      if (Math.abs(currentWidth - baseWidth) > 80 || currentHeight > baseHeight) {
+        baseWidth = currentWidth
+        baseHeight = currentHeight
+      }
+      const editable = isEditableTarget(document.activeElement)
+      const inset = editable
         ? keyboardInset({
-            layoutHeight: layoutHeight(),
+            layoutHeight: currentHeight,
             height: viewport?.height ?? window.innerHeight,
             offsetTop: viewport?.offsetTop,
             scale: viewport?.scale,
           })
         : 0
+      // Android `interactive-widget=resizes-content` shrinks both viewports (inset === 0);
+      // detect it via resting-height delta on coarse-pointer devices.
+      const resizedForKeyboard = editable && coarse && baseHeight - currentHeight > KEYBOARD_MIN_COVERAGE
+      const open = inset > 0 || resizedForKeyboard
 
       // Always publish a value: consumers read `var(--keyboard-inset)` without a fallback;
       // `index.css` seeds 0px for the pre-mount frame.
       style.setProperty("--keyboard-inset", `${inset}px`)
+      if (dataset) {
+        if (open) dataset.keyboardOpen = "true"
+        else delete dataset.keyboardOpen
+      }
 
       // iOS retains the home-indicator inset above its keyboard.
       if (inset > 0) style.setProperty("--safe-area-inset-bottom", "0px")
@@ -82,6 +102,7 @@ export function KeyboardInsets(options: { target?: InsetTarget; viewport?: Visua
       document.removeEventListener("focusout", sync)
       style.removeProperty("--keyboard-inset")
       style.removeProperty("--safe-area-inset-bottom")
+      if (dataset) delete dataset.keyboardOpen
     })
   })
 

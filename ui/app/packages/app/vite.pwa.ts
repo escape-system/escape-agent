@@ -53,7 +53,7 @@ export function serviceWorker(directory: string) {
         "_headers",
         "_redirects",
       ],
-      maximumFileSizeToCacheInBytes: Number.MAX_SAFE_INTEGER,
+      maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       manifestTransforms: [
         async (entries) => ({
           manifest: await Promise.all(

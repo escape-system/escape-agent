@@ -1,5 +1,24 @@
 # 17 — Phase 1/2 interface contracts (agent coordination)
 
+## PTY Protocol v2, Static/SSE Streaming & Interactive Git API (additive)
+
+- **PTY WebSocket (`/api/pty/{id}/connect`)**:
+  - Supports `?protocol=2`: Text frames carry JSON control payloads (`{"cursor": n, "truncated"?: true}`) and Binary frames carry 100% pure raw PTY bytes (no `0x00` prefix collision). Legacy callers omitting `protocol` keep `0x00`-prefixed binary control frames.
+  - Per-terminal `watch::Receiver<(u64, bool)>` (`PtyManager::watch_output`) avoids global broadcast lag and unnecessary byte copies; `PtyOutput.truncated` + `utf8_chunk_end` + `PtyManager::nudge_redraw` (`SIGWINCH` bounce) prevent mid-escape corruption on ring eviction; `COLORTERM=truecolor` is set by default; dedicated bounded writer thread keeps writes off Tokio workers; 20 s WebSocket Ping keepalive and bounded outbound queue prevent slow clients from blocking `q`/`Ctrl-C`.
+- **Interactive Git / VCS routes (`/api/vcs/*`, additive)**:
+  - `GET /api/vcs/summary` (rich `--porcelain=v2 --branch -z`: `branch?`, `upstream?`, `headOid?`, `state?`, `detached`, `ahead`, `behind`, `conflicted[]`, `staged[]`, `unstaged[]`, `untracked[]`)
+  - `GET /api/vcs/diff/file?path=&mode=&base=&context=` (single-file diff, default full context)
+  - `POST /api/vcs/{stage,unstage,discard,hunk,commit,branch/checkout,fetch,pull,push,conflict/resolve,abort,stash}`
+  - `POST /api/vcs/branch`, `DELETE /api/vcs/branch`, `GET /api/vcs/commit/last`, `GET /api/vcs/commit/{oid}`, `GET /api/vcs/remote`, `GET /api/vcs/log`, `GET /api/vcs/conflicts`, `GET /api/vcs/stash`, `POST /api/vcs/stash/{index}/{apply,pop}`, `DELETE /api/vcs/stash/{index}`, `GET /api/vcs/stash/{index}/diff`, `GET /api/vcs/blame`
+  - Location-scoped `.git/` watcher emits ephemeral SSE `vcs.branch.updated` and `vcs.status.updated` without spawning `git` when unchanged.
+  - Fixes silent 16 KiB/32 KiB truncation in `status`, preserves complete chunks on >10 MiB diff caps, caps inline untracked `diff --no-index` calls to 40 per bulk diff, and passes `--no-optional-locks -c core.fsmonitor=false -c core.longpaths=true`.
+- **HTTP Streaming & Static Assets**:
+  - `TCP_NODELAY` enabled on served TCP listeners; `TraceLayer` scoped to API routes only.
+  - `static_files` uses `RwLock` LRU (2 MiB per-file, 24 MiB total), skips `metadata` syscalls on immutable `_assets/*` hits, serves zero-copy `Body::from(...)` with exact `Content-Length` and optional `.br` pre-compressed sidecars, streams >2 MiB files via 64 KiB async chunks, and runs hashing/gzip off Tokio workers.
+  - `sse` tracks `last_activity` instead of resetting the Tokio timer wheel per token; `GET /api/session/{sid}/log` streams replay batches incrementally via `stream::unfold`, closes on broadcast lag, and honors `Last-Event-ID`.
+  - `GET /api/fs/read/*` streams Range and >1 MiB reads from disk without full-file buffering.
+  - `escape-store` enables `PRAGMA mmap_size=134217728` and `journal_size_limit=67108864`, and uses `try_lock` slot selection in `ReadPool`.
+
 This file exists so parallel workstreams do not invent conflicting APIs. It is
 authoritative for names and ownership; implementations may add methods but must
 not rename these. If an implementation must deviate, it reports the deviation

@@ -1160,10 +1160,17 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
 
   const large = createMemo(() => {
     if (local.fileDiff) {
-      const before = local.fileDiff.deletionLines.join("")
-      const after = local.fileDiff.additionLines.join("")
-
-      return Math.max(before.length, after.length) > 500_000
+      let beforeLen = 0
+      for (const line of local.fileDiff.deletionLines) {
+        beforeLen += line.length
+        if (beforeLen > 500_000) return true
+      }
+      let afterLen = 0
+      for (const line of local.fileDiff.additionLines) {
+        afterLen += line.length
+        if (afterLen > 500_000) return true
+      }
+      return false
     }
 
     const before = local.before?.contents ?? ""

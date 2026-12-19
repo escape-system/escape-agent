@@ -67,8 +67,18 @@ impl ReadPool {
         &self,
         mut work: impl FnMut(&mut Connection) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let index = self.next.fetch_add(1, AtomicOrdering::Relaxed) % self.connections.len();
-        let mut guard = self.connections[index].lock();
+        let len = self.connections.len();
+        let start = self.next.fetch_add(1, AtomicOrdering::Relaxed) % len;
+        // Prefer an uncontended reader slot before blocking so one slow query
+        // does not stall unrelated reads behind it.
+        let mut acquired = None;
+        for offset in 0..len {
+            if let Some(guard) = self.connections[(start + offset) % len].try_lock() {
+                acquired = Some(guard);
+                break;
+            }
+        }
+        let mut guard = acquired.unwrap_or_else(|| self.connections[start].lock());
         let mut attempt = 0;
         loop {
             match work(&mut guard) {

@@ -52,22 +52,30 @@ const rootClientTabs = [
   { value: "shortcuts", icon: pageIcons.shortcuts, label: "settings.tab.shortcuts" },
 ] as const
 
-const serverTabs = [
-  { value: "control", icon: pageIcons.control, label: "settings.tab.control" },
-  { value: "permissions", icon: pageIcons.permissions, label: "settings.tab.permissions" },
-  { value: "config_raw", icon: pageIcons.config_raw, label: "settings.tab.config_raw" },
+const serverCoreTabs = [
   { value: "providers", icon: pageIcons.providers, label: "settings.providers.title" },
-  { value: "quotas", icon: pageIcons.quotas, label: "settings.tab.quotas" },
   { value: "models", icon: pageIcons.models, label: "settings.models.title" },
+  { value: "quotas", icon: pageIcons.quotas, label: "settings.tab.quotas" },
   { value: "extensions", icon: pageIcons.extensions, label: "settings.tab.extensions" },
+  { value: "projects", icon: pageIcons.projects, label: "settings.tab.projects" },
+  { value: "workspaces", icon: pageIcons.workspaces, label: "settings.tab.workspaces" },
+] as const
+
+const serverRuntimeTabs = [
+  { value: "permissions", icon: pageIcons.permissions, label: "settings.tab.permissions" },
   { value: "boxes", icon: pageIcons.boxes, label: "settings.tab.boxes" },
   { value: "goals", icon: pageIcons.goals, label: "settings.tab.goals" },
   { value: "observer", icon: pageIcons.observer, label: "settings.tab.observer" },
   { value: "subagents", icon: pageIcons.subagents, label: "settings.tab.subagents" },
   { value: "lanes", icon: pageIcons.lanes, label: "settings.tab.lanes" },
-  { value: "projects", icon: pageIcons.projects, label: "settings.tab.projects" },
-  { value: "workspaces", icon: pageIcons.workspaces, label: "settings.tab.workspaces" },
 ] as const
+
+const serverAdvancedTabs = [
+  { value: "control", icon: pageIcons.control, label: "settings.tab.control" },
+  { value: "config_raw", icon: pageIcons.config_raw, label: "settings.tab.config_raw" },
+] as const
+
+const serverTabs = [...serverCoreTabs, ...serverRuntimeTabs, ...serverAdvancedTabs] as const
 
 // The heading of each per-server page, which its unreachable state keeps.
 const serverPages = {
@@ -290,17 +298,17 @@ function RootSettings() {
 
   const groups = createMemo<SettingsNavGroup[]>(() => [
     {
-      items: serverTabs.map((item) => ({
-        ...item,
-        label: language.t(item.label),
-        onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
-      })),
-    },
-    {
+      label: "App",
       items: [...rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })), ...pluginTabs()],
     },
     {
+      label: "Server",
       items: [
+        ...serverCoreTabs.map((item) => ({
+          ...item,
+          label: language.t(item.label),
+          onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
+        })),
         {
           value: "servers",
           icon: pageIcons.servers,
@@ -308,9 +316,25 @@ function RootSettings() {
         },
       ],
     },
-    ...(experimentalSettingsAvailable
-      ? [{ items: experimentalTab.map((item) => ({ ...item, label: language.t(item.label) })) }]
-      : []),
+    {
+      label: "Runtime",
+      items: serverRuntimeTabs.map((item) => ({
+        ...item,
+        label: language.t(item.label),
+      })),
+    },
+    {
+      label: "Advanced",
+      items: [
+        ...serverAdvancedTabs.map((item) => ({
+          ...item,
+          label: language.t(item.label),
+        })),
+        ...(experimentalSettingsAvailable
+          ? experimentalTab.map((item) => ({ ...item, label: language.t(item.label) }))
+          : []),
+      ],
+    },
     {
       items: [...aboutTab.map((item) => ({ ...item, label: language.t(item.label) })), ...pluginTabs("about")],
     },

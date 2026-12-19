@@ -5,8 +5,8 @@ use std::path::Path;
 
 use escape_types::ApiError;
 
-use super::MAX_ENTRIES;
 use super::git::{git_failure, run_git};
+use super::{MAX_ENTRIES, MAX_STATUS_BYTES};
 
 /// One working-copy entry, root-relative like `git status --porcelain`.
 #[derive(Debug, Clone)]
@@ -49,7 +49,7 @@ pub(super) async fn status_changes(
             "--",
             ".",
         ],
-        MAX_ENTRIES * 8,
+        MAX_STATUS_BYTES,
     )
     .await?;
     if !output.ok() {
@@ -91,7 +91,7 @@ pub(super) async fn numstat(
         args.push(target);
     }
     args.extend(["--", "."]);
-    let output = run_git(directory, &args, MAX_ENTRIES * 16).await?;
+    let output = run_git(directory, &args, MAX_STATUS_BYTES).await?;
     if !output.ok() {
         return Err(git_failure("git diff --numstat", &output));
     }
@@ -139,7 +139,7 @@ pub(super) async fn diff_names(
         args.push(target);
     }
     args.extend(["--", "."]);
-    let output = run_git(directory, &args, MAX_ENTRIES * 8).await?;
+    let output = run_git(directory, &args, MAX_STATUS_BYTES).await?;
     if !output.ok() {
         return Err(git_failure("git diff --name-status", &output));
     }

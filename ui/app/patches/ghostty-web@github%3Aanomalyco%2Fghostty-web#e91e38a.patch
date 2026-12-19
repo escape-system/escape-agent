@@ -1,0 +1,446 @@
+diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
+index e5efac501b9ad1f2740c8b10a233c23d41c533ba..a791c5bb7b794623150c8ba7c28848eca133c1e4 100644
+--- a/dist/ghostty-web.js
++++ b/dist/ghostty-web.js
+@@ -194,7 +194,9 @@ const Z = class y {
+   // Lifecycle
+   // ==========================================================================
+   write(A) {
+-    const g = typeof A == "string" ? new TextEncoder().encode(A) : A, I = this.exports.ghostty_wasm_alloc_u8_array(g.length);
++    const g = typeof A == "string" ? (this._textEncoder || (this._textEncoder = new TextEncoder())).encode(A) : A;
++    if (!g.length) return;
++    const I = this.exports.ghostty_wasm_alloc_u8_array(g.length);
+     new Uint8Array(this.memory.buffer).set(g, I), this.exports.ghostty_terminal_write(this.handle, I, g.length), this.exports.ghostty_wasm_free_u8_array(I, g.length);
+   }
+   resize(A, g) {
+@@ -226,19 +228,21 @@ const Z = class y {
+    * Get cursor state from render state.
+    * Ensures render state is fresh by calling update().
+    */
+-  getCursor() {
+-    return this.update(), {
+-      x: this.exports.ghostty_render_state_get_cursor_x(this.handle),
+-      y: this.exports.ghostty_render_state_get_cursor_y(this.handle),
+-      viewportX: this.exports.ghostty_render_state_get_cursor_x(this.handle),
+-      viewportY: this.exports.ghostty_render_state_get_cursor_y(this.handle),
++  getCursorFast() {
++    const A = this.exports.ghostty_render_state_get_cursor_x(this.handle), g = this.exports.ghostty_render_state_get_cursor_y(this.handle);
++    return {
++      x: A,
++      y: g,
++      viewportX: A,
++      viewportY: g,
+       visible: this.exports.ghostty_render_state_get_cursor_visible(this.handle),
+       blinking: !1,
+-      // TODO: Add blinking support
+       style: "block"
+-      // TODO: Add style support
+     };
+   }
++  getCursor() {
++    return this.update(), this.getCursorFast();
++  }
+   /**
+    * Get default colors from render state
+    */
+@@ -294,6 +298,10 @@ const Z = class y {
+   getLine(A) {
+     if (A < 0 || A >= this._rows)
+       return null;
++    if (this._frameViewport) {
++      const I = A * this._cols;
++      return this._frameViewport.slice(I, I + this._cols);
++    }
+     this.update();
+     const g = this.getViewport(), I = A * this._cols;
+     return g.slice(I, I + this._cols).map((C) => ({ ...C }));
+@@ -935,7 +943,7 @@ const V = {
+    * Attach keyboard event listeners to container
+    */
+   attach() {
+-    typeof this.container.hasAttribute == "function" && typeof this.container.setAttribute == "function" && (this.container.hasAttribute("tabindex") || this.container.setAttribute("tabindex", "0"), this.container.style && (this.container.style.outline = "none")), this.keydownListener = this.handleKeyDown.bind(this), this.container.addEventListener("keydown", this.keydownListener), this.pasteListener = this.handlePaste.bind(this), this.container.addEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.addEventListener("paste", this.pasteListener), this.inputElement && (this.beforeInputListener = this.handleBeforeInput.bind(this), this.inputElement.addEventListener("beforeinput", this.beforeInputListener)), this.compositionStartListener = this.handleCompositionStart.bind(this), this.container.addEventListener("compositionstart", this.compositionStartListener), this.compositionUpdateListener = this.handleCompositionUpdate.bind(this), this.container.addEventListener("compositionupdate", this.compositionUpdateListener), this.compositionEndListener = this.handleCompositionEnd.bind(this), this.container.addEventListener("compositionend", this.compositionEndListener), this.mousedownListener = this.handleMouseDown.bind(this), this.container.addEventListener("mousedown", this.mousedownListener), this.mouseupListener = this.handleMouseUp.bind(this), this.container.addEventListener("mouseup", this.mouseupListener), this.mousemoveListener = this.handleMouseMove.bind(this), this.container.addEventListener("mousemove", this.mousemoveListener), this.wheelListener = this.handleWheel.bind(this), this.container.addEventListener("wheel", this.wheelListener, { passive: !1 });
++    typeof this.container.hasAttribute == "function" && typeof this.container.setAttribute == "function" && (this.container.hasAttribute("tabindex") || this.container.setAttribute("tabindex", "0"), this.container.style && (this.container.style.outline = "none")), this.keydownListener = this.handleKeyDown.bind(this), this.container.addEventListener("keydown", this.keydownListener), this.pasteListener = this.handlePaste.bind(this), this.container.addEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.addEventListener("paste", this.pasteListener), this.inputElement && (this.beforeInputListener = this.handleBeforeInput.bind(this), this.inputElement.addEventListener("beforeinput", this.beforeInputListener)), this.compositionStartListener = this.handleCompositionStart.bind(this), this.container.addEventListener("compositionstart", this.compositionStartListener), this.compositionUpdateListener = this.handleCompositionUpdate.bind(this), this.container.addEventListener("compositionupdate", this.compositionUpdateListener), this.compositionEndListener = this.handleCompositionEnd.bind(this), this.container.addEventListener("compositionend", this.compositionEndListener), this.mousedownListener = this.handleMouseDown.bind(this), this.container.addEventListener("mousedown", this.mousedownListener), this.mouseupListener = this.handleMouseUp.bind(this), document.addEventListener("mouseup", this.mouseupListener), this.windowBlurListener = () => { this.mouseButtonsPressed = 0, this.lastMouseReport = ""; }, window.addEventListener("blur", this.windowBlurListener), this.mouseMoveRaf = 0, this.pendingMouseMove = null, this.lastMouseReport = "", this.wheelAccumX = 0, this.wheelAccumY = 0, this.mousemoveListener = this.handleMouseMove.bind(this), this.container.addEventListener("mousemove", this.mousemoveListener), this.wheelListener = this.handleWheel.bind(this), this.container.addEventListener("wheel", this.wheelListener, { passive: !1 });
+   }
+   /**
+    * Map KeyboardEvent.code to USB HID Key enum value
+@@ -1256,23 +1264,32 @@ const V = {
+     if (!g)
+       return;
+     const I = A.button;
+-    this.mouseButtonsPressed |= 1 << I, this.sendMouseEvent(I, g.col, g.row, !1, A);
++    if (I > 2)
++      return;
++    this.lastMouseReport = "", this.mouseButtonsPressed |= 1 << I, this.sendMouseEvent(I, g.col, g.row, !1, A);
+   }
+   /**
+    * Handle mouseup event
+    */
+   handleMouseUp(A) {
+     var C;
++    const I = A.button;
++    if (I <= 2) {
++      const wasDown = (this.mouseButtonsPressed & (1 << I)) !== 0;
++      this.mouseButtonsPressed &= ~(1 << I);
++      if (!wasDown)
++        return;
++    } else
++      return;
+     if (this.isDisposed || !((C = this.mouseConfig) != null && C.hasMouseTracking()) || A.shiftKey)
+       return;
+     const g = this.pixelToCell(A);
+     if (!g)
+       return;
+-    const I = A.button;
+-    this.mouseButtonsPressed &= ~(1 << I), this.sendMouseEvent(I, g.col, g.row, !0, A);
++    this.lastMouseReport = "", this.sendMouseEvent(I, g.col, g.row, !0, A);
+   }
+   /**
+-   * Handle mousemove event
++   * Handle mousemove event (deduplicated per cell & coalesced to 1/rAF)
+    */
+   handleMouseMove(A) {
+     var E, D, i;
+@@ -1285,10 +1302,24 @@ const V = {
+     if (!C)
+       return;
+     let Q = 35;
+-    this.mouseButtonsPressed & 1 ? Q = 32 : this.mouseButtonsPressed & 2 ? Q = 33 : this.mouseButtonsPressed & 4 && (Q = 34), this.sendMouseEvent(Q, C.col, C.row, !1, A);
++    this.mouseButtonsPressed & 1 ? Q = 32 : this.mouseButtonsPressed & 2 ? Q = 33 : this.mouseButtonsPressed & 4 && (Q = 34);
++    const key = `${Q}:${C.col}:${C.row}`;
++    if (key === this.lastMouseReport)
++      return;
++    this.pendingMouseMove = { Q, col: C.col, row: C.row, event: A, key };
++    if (this.mouseMoveRaf)
++      return;
++    this.mouseMoveRaf = requestAnimationFrame(() => {
++      this.mouseMoveRaf = 0;
++      const m = this.pendingMouseMove;
++      this.pendingMouseMove = null;
++      if (!m || this.isDisposed || m.key === this.lastMouseReport)
++        return;
++      this.lastMouseReport = m.key, this.sendMouseEvent(m.Q, m.col, m.row, !1, m.event);
++    });
+   }
+   /**
+-   * Handle wheel event (scroll)
++   * Handle wheel event (accumulate pixel deltas so trackpads do not flood PTY)
+    */
+   handleWheel(A) {
+     var Q;
+@@ -1297,8 +1328,25 @@ const V = {
+     const g = this.pixelToCell(A);
+     if (!g || A.deltaX === 0 && A.deltaY === 0)
+       return;
++    A.preventDefault();
++    if (A.deltaMode === 0) {
++      this.wheelAccumX += A.deltaX, this.wheelAccumY += A.deltaY;
++      const step = 24;
++      if (Math.abs(this.wheelAccumX) > Math.abs(this.wheelAccumY)) {
++        if (Math.abs(this.wheelAccumX) < step) return;
++        const dir = this.wheelAccumX < 0 ? 66 : 67;
++        this.wheelAccumX %= step, this.wheelAccumY = 0;
++        this.sendMouseEvent(dir, g.col, g.row, !1, A);
++      } else {
++        if (Math.abs(this.wheelAccumY) < step) return;
++        const dir = this.wheelAccumY < 0 ? 64 : 65;
++        this.wheelAccumY %= step, this.wheelAccumX = 0;
++        this.sendMouseEvent(dir, g.col, g.row, !1, A);
++      }
++      return;
++    }
+     const C = Math.abs(A.deltaX) > Math.abs(A.deltaY) ? A.deltaX < 0 ? 66 : 67 : A.deltaY < 0 ? 64 : 65;
+-    this.sendMouseEvent(C, g.col, g.row, !1, A), A.preventDefault();
++    this.sendMouseEvent(C, g.col, g.row, !1, A);
+   }
+   /**
+    * Emit paste data with bracketed paste support
+@@ -1377,7 +1425,7 @@ const V = {
+    * Dispose the InputHandler and remove event listeners
+    */
+   dispose() {
+-    this.isDisposed || (this.keydownListener && (this.container.removeEventListener("keydown", this.keydownListener), this.keydownListener = null), this.keypressListener && (this.container.removeEventListener("keypress", this.keypressListener), this.keypressListener = null), this.pasteListener && (this.container.removeEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.removeEventListener("paste", this.pasteListener), this.pasteListener = null), this.beforeInputListener && this.inputElement && (this.inputElement.removeEventListener("beforeinput", this.beforeInputListener), this.beforeInputListener = null), this.compositionStartListener && (this.container.removeEventListener("compositionstart", this.compositionStartListener), this.compositionStartListener = null), this.compositionUpdateListener && (this.container.removeEventListener("compositionupdate", this.compositionUpdateListener), this.compositionUpdateListener = null), this.compositionEndListener && (this.container.removeEventListener("compositionend", this.compositionEndListener), this.compositionEndListener = null), this.mousedownListener && (this.container.removeEventListener("mousedown", this.mousedownListener), this.mousedownListener = null), this.mouseupListener && (this.container.removeEventListener("mouseup", this.mouseupListener), this.mouseupListener = null), this.mousemoveListener && (this.container.removeEventListener("mousemove", this.mousemoveListener), this.mousemoveListener = null), this.wheelListener && (this.container.removeEventListener("wheel", this.wheelListener), this.wheelListener = null), this.isDisposed = !0);
++    this.isDisposed || (this.keydownListener && (this.container.removeEventListener("keydown", this.keydownListener), this.keydownListener = null), this.keypressListener && (this.container.removeEventListener("keypress", this.keypressListener), this.keypressListener = null), this.pasteListener && (this.container.removeEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.removeEventListener("paste", this.pasteListener), this.pasteListener = null), this.beforeInputListener && this.inputElement && (this.inputElement.removeEventListener("beforeinput", this.beforeInputListener), this.beforeInputListener = null), this.compositionStartListener && (this.container.removeEventListener("compositionstart", this.compositionStartListener), this.compositionStartListener = null), this.compositionUpdateListener && (this.container.removeEventListener("compositionupdate", this.compositionUpdateListener), this.compositionUpdateListener = null), this.compositionEndListener && (this.container.removeEventListener("compositionend", this.compositionEndListener), this.compositionEndListener = null), this.mousedownListener && (this.container.removeEventListener("mousedown", this.mousedownListener), this.mousedownListener = null), this.mouseupListener && (document.removeEventListener("mouseup", this.mouseupListener), this.mouseupListener = null), this.windowBlurListener && (window.removeEventListener("blur", this.windowBlurListener), this.windowBlurListener = null), this.mouseMoveRaf && (cancelAnimationFrame(this.mouseMoveRaf), this.mouseMoveRaf = 0, this.pendingMouseMove = null), this.mousemoveListener && (this.container.removeEventListener("mousemove", this.mousemoveListener), this.mousemoveListener = null), this.wheelListener && (this.container.removeEventListener("wheel", this.wheelListener), this.wheelListener = null), this.isDisposed = !0);
+   }
+   /**
+    * Check if handler is disposed
+@@ -1698,8 +1746,8 @@ const p = {
+ };
+ class gA {
+   constructor(A, g = {}) {
+-    this.activeDevicePixelRatio = 0, this.canvasWidth = 0, this.canvasHeight = 0, this.spriteCache = /* @__PURE__ */ new Map(), this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.lastCursorVisible = !1, this.lastViewportY = 0, this.currentBuffer = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = A;
+-    const I = A.getContext("2d", { alpha: !0 });
++    this.activeDevicePixelRatio = 0, this.canvasWidth = 0, this.canvasHeight = 0, this.spriteCache = /* @__PURE__ */ new Map(), this.spriteTintCanvas = null, this.spriteTintCtx = null, this._lastFont = "", this._lastScrollbarOpacity = -1, this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.lastCursorVisible = !1, this.lastViewportY = 0, this.currentBuffer = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = A;
++    const I = A.getContext("2d", { alpha: !!g.allowTransparency });
+     if (!I)
+       throw new Error("Failed to get 2D rendering context");
+     this.ctx = I, this.fontSize = g.fontSize ?? 15, this.fontFamily = g.fontFamily ?? "monospace", this.cursorStyle = g.cursorStyle ?? "block", this.cursorBlink = g.cursorBlink ?? !1, this.theme = { ...p, ...g.theme }, this.devicePixelRatio = g.devicePixelRatio, this.ghostty = g.ghostty, this.palette = [
+@@ -1730,8 +1778,14 @@ class gA {
+     const C = I.measureText("M"), Q = Math.max(1, Math.round(C.width)), E = I.measureText("Mg"), D = E.fontBoundingBoxAscent || E.actualBoundingBoxAscent || C.actualBoundingBoxAscent || this.fontSize * A * 0.8, i = E.fontBoundingBoxDescent || E.actualBoundingBoxDescent || C.actualBoundingBoxDescent || this.fontSize * A * 0.2, o = D + i, s = Math.max(1, Math.round(o)), G = Math.round(D + (s - o) / 2);
+     return { width: Q, height: s, baseline: G, ascent: D };
+   }
++  clearSpriteCache() {
++    for (const entry of this.spriteCache.values()) {
++      entry.canvas.width = 0, entry.canvas.height = 0;
++    }
++    this.spriteCache.clear();
++  }
+   updateFontMetrics(A) {
+-    this.metricsDevicePixelRatio = A, this.deviceMetrics = this.measureFont(A), this.metrics = this.getCSSMetrics(), this.spriteCache.clear();
++    this.metricsDevicePixelRatio = A, this.deviceMetrics = this.measureFont(A), this.metrics = this.getCSSMetrics(), this.clearSpriteCache();
+   }
+   getCSSMetrics() {
+     return {
+@@ -1771,14 +1825,34 @@ class gA {
+    * Render the terminal buffer to canvas
+    */
+   render(A, g = !1, I = 0, C, Q = 1) {
+-    var L;
+     this.currentBuffer = A;
+-    const E = A.getCursor(), D = A.getDimensions(), i = C ? C.getScrollbackLength() : 0;
+-    (L = A.needsFullRedraw) != null && L.call(A) && (g = !0);
++    const dirtyState = A.update ? A.update() : 2;
++    dirtyState === 2 && (g = !0);
++    const E = A.getCursorFast ? A.getCursorFast() : A.getCursor(), D = A.getDimensions(), i = C ? C.getScrollbackLength() : 0;
+     const o = this.getDevicePixelRatio();
+-    (this.activeDevicePixelRatio !== o || this.canvas.width !== D.cols * this.deviceMetrics.width || this.canvas.height !== D.rows * this.deviceMetrics.height) && (this.resize(D.cols, D.rows), g = !0), I !== this.lastViewportY && (g = !0, this.lastViewportY = I);
++    const sizeChanged = this.activeDevicePixelRatio !== o || this.canvas.width !== D.cols * this.deviceMetrics.width || this.canvas.height !== D.rows * this.deviceMetrics.height;
++    sizeChanged && (this.resize(D.cols, D.rows), g = !0);
++    const vpChanged = I !== this.lastViewportY;
++    vpChanged && (g = !0, this.lastViewportY = I);
+     const G = this.isCursorVisible(E, I), k = E.x !== this.lastCursorPosition.x || E.y !== this.lastCursorPosition.y;
+-    if (k || this.cursorBlink || G !== this.lastCursorVisible) {
++    const cursorVisChanged = G !== this.lastCursorVisible;
++    const F = this.selectionManager && this.selectionManager.hasSelection();
++    const dirtySel = this.selectionManager ? this.selectionManager.getDirtySelectionRows() : null;
++    const hasDirtySel = !!(dirtySel && dirtySel.size > 0);
++    const h = this.hoveredHyperlinkId !== this.previousHoveredHyperlinkId;
++    const prevR = this.previousHoveredLinkRange, currR = this.hoveredLinkRange;
++    const K = prevR !== currR && (
++      !prevR || !currR ||
++      prevR.startX !== currR.startX || prevR.startY !== currR.startY ||
++      prevR.endX !== currR.endX || prevR.endY !== currR.endY
++    );
++    const scrollbarChanged = !!(C && Q !== this._lastScrollbarOpacity);
++    if (!g && dirtyState === 0 && !k && !cursorVisChanged && !hasDirtySel && !h && !K && !scrollbarChanged)
++      return;
++    const hadViewport = A._frameViewport;
++    if (A.getViewport) A._frameViewport = A.getViewport();
++    try {
++    if (k || cursorVisChanged) {
+       if (!g && !A.isRowDirty(E.y)) {
+         const S = A.getLine(E.y);
+         S && this.renderLine(S, E.y, D.cols);
+@@ -1788,21 +1862,18 @@ class gA {
+         S && this.renderLine(S, this.lastCursorPosition.y, D.cols);
+       }
+     }
+-    const F = this.selectionManager && this.selectionManager.hasSelection(), M = /* @__PURE__ */ new Set();
++    const M = /* @__PURE__ */ new Set();
+     if (this.currentSelectionCoords = F ? this.selectionManager.getSelectionCoords() : null, this.currentSelectionCoords) {
+       const S = this.currentSelectionCoords;
+       for (let J = S.startRow; J <= S.endRow; J++)
+         M.add(J);
+     }
+-    if (this.selectionManager) {
+-      const S = this.selectionManager.getDirtySelectionRows();
+-      if (S.size > 0) {
+-        for (const J of S)
+-          M.add(J);
+-        this.selectionManager.clearDirtySelectionRows();
+-      }
++    if (hasDirtySel) {
++      for (const J of dirtySel)
++        M.add(J);
++      this.selectionManager.clearDirtySelectionRows();
+     }
+-    const N = /* @__PURE__ */ new Set(), h = this.hoveredHyperlinkId !== this.previousHoveredHyperlinkId, K = JSON.stringify(this.hoveredLinkRange) !== JSON.stringify(this.previousHoveredLinkRange);
++    const N = /* @__PURE__ */ new Set();
+     if (h) {
+       for (let S = 0; S < D.rows; S++) {
+         let J = null;
+@@ -1854,7 +1925,10 @@ class gA {
+         J = A.getLine(S);
+       J && this.renderLine(J, S, D.cols);
+     }
+-    G && this.renderCursor(E.x, E.y), C && Q > 0 && this.renderScrollbar(I, i, D.rows, Q), this.lastCursorPosition = { x: E.x, y: E.y }, this.lastCursorVisible = G, A.clearDirty();
++    G && this.renderCursor(E.x, E.y), C && Q > 0 && this.renderScrollbar(I, i, D.rows, Q), this._lastScrollbarOpacity = Q, this.lastCursorPosition = { x: E.x, y: E.y }, this.lastCursorVisible = G, A.clearDirty();
++    } finally {
++      A._frameViewport = hadViewport;
++    }
+   }
+   /**
+    * Render a single line using two-pass approach:
+@@ -1923,7 +1997,9 @@ class gA {
+       return;
+     const D = this.isInSelection(g, I);
+     let i = "";
+-    A.flags & c.ITALIC && (i += "italic "), A.flags & c.BOLD && (i += "bold "), this.ctx.font = `${i}${this.fontSize}px ${this.fontFamily}`;
++    A.flags & c.ITALIC && (i += "italic "), A.flags & c.BOLD && (i += "bold ");
++    const fontStr = `${i}${this.fontSize}px ${this.fontFamily}`;
++    fontStr !== this._lastFont && (this._lastFont = fontStr, this.ctx.font = fontStr);
+     const o = this.getCellForeground(A, D, C);
+     this.ctx.fillStyle = o, A.flags & c.FAINT && (this.ctx.globalAlpha = 0.5);
+     const s = Q, G = E + this.metrics.baseline;
+@@ -1956,23 +2032,44 @@ class gA {
+   getSprite(A, g, I, C) {
+     if (!this.ghostty)
+       return null;
+-    const Q = this.deviceMetrics.width * g, E = this.deviceMetrics.height, D = this.getDeviceThickness(), i = `${A}:${Q}:${E}:${D}:${I}:${C}`, o = this.spriteCache.get(i);
+-    if (o)
+-      return o;
+-    const s = this.ghostty.rasterizeSprite(A, Q, E, D);
+-    if (!s)
+-      return null;
+-    const G = document.createElement("canvas");
+-    G.width = s.width, G.height = s.height;
+-    const k = G.getContext("2d");
+-    if (!k)
++    const Q = this.deviceMetrics.width * g, E = this.deviceMetrics.height, D = this.getDeviceThickness(), i = `${A}:${Q}:${E}:${D}`;
++    let o = this.spriteCache.get(i);
++    if (!o) {
++      const s = this.ghostty.rasterizeSprite(A, Q, E, D);
++      if (!s)
++        return null;
++      const G = document.createElement("canvas");
++      G.width = s.width, G.height = s.height;
++      const k = G.getContext("2d");
++      if (!k)
++        return null;
++      const F = k.createImageData(s.width, s.height);
++      for (let N = 0, h = 3; N < s.pixels.length; N++, h += 4)
++        F.data[h] = s.pixels[N];
++      k.putImageData(F, 0, 0);
++      o = { canvas: G, width: s.width, height: s.height, offsetX: s.offsetX, offsetY: s.offsetY };
++      if (this.spriteCache.size >= 2048) {
++        const oldestKey = this.spriteCache.keys().next().value;
++        const oldest = this.spriteCache.get(oldestKey);
++        if (oldest) oldest.canvas.width = 0, oldest.canvas.height = 0;
++        this.spriteCache.delete(oldestKey);
++      }
++      this.spriteCache.set(i, o);
++    }
++    if (!this.spriteTintCanvas) {
++      this.spriteTintCanvas = document.createElement("canvas");
++      this.spriteTintCtx = this.spriteTintCanvas.getContext("2d");
++    }
++    const tc = this.spriteTintCanvas, tx = this.spriteTintCtx;
++    if (!tc || !tx)
+       return null;
+-    const F = k.createImageData(s.width, s.height);
+-    for (let N = 0, h = 3; N < s.pixels.length; N++, h += 4)
+-      F.data[h] = s.pixels[N];
+-    k.putImageData(F, 0, 0), k.globalCompositeOperation = "source-in", k.globalAlpha = C, k.fillStyle = I, k.fillRect(0, 0, s.width, s.height);
+-    const M = { canvas: G, offsetX: s.offsetX, offsetY: s.offsetY };
+-    return this.spriteCache.set(i, M), M;
++    if (tc.width !== o.width || tc.height !== o.height)
++      tc.width = o.width, tc.height = o.height;
++    tx.globalCompositeOperation = "source-over", tx.globalAlpha = 1, tx.clearRect(0, 0, o.width, o.height);
++    tx.drawImage(o.canvas, 0, 0);
++    tx.globalCompositeOperation = "source-in", tx.globalAlpha = C, tx.fillStyle = I, tx.fillRect(0, 0, o.width, o.height);
++    tx.globalCompositeOperation = "source-over", tx.globalAlpha = 1;
++    return { canvas: tc, offsetX: o.offsetX, offsetY: o.offsetY };
+   }
+   getDeviceThickness() {
+     return Math.max(1, Math.ceil(this.deviceMetrics.ascent * 0.75 * 0.75 * 0.15));
+@@ -2036,7 +2133,7 @@ class gA {
+    * Update theme colors
+    */
+   setTheme(A) {
+-    this.theme = { ...p, ...A }, this.spriteCache.clear(), this.palette = [
++    this.theme = { ...p, ...A }, this.clearSpriteCache(), this.palette = [
+       this.theme.black,
+       this.theme.red,
+       this.theme.green,
+@@ -2160,7 +2257,8 @@ class gA {
+    * Cleanup resources
+    */
+   dispose() {
+-    this.stopCursorBlink();
++    this.stopCursorBlink(), this.clearSpriteCache();
++    this.spriteTintCanvas && (this.spriteTintCanvas.width = 0, this.spriteTintCanvas.height = 0, this.spriteTintCanvas = null, this.spriteTintCtx = null);
+   }
+ }
+ const f = class O {
+@@ -2907,6 +3005,7 @@ class wA {
+         fontFamily: this.options.fontFamily,
+         cursorStyle: this.options.cursorStyle,
+         cursorBlink: !1,
++        allowTransparency: this.options.allowTransparency,
+         theme: this.options.theme,
+         ghostty: this.ghostty
+       }), this.renderer.setCursorBlink(this.isFocused && this.options.cursorBlink), this.renderer.resize(this.cols, this.rows), this.scheduleFontRemeasure();
+@@ -3233,6 +3332,7 @@ class wA {
+    */
+   cancelRenderLoop() {
+     this.animationFrameId && (cancelAnimationFrame(this.animationFrameId), this.animationFrameId = void 0);
++    this._hiddenRenderTimer && (clearTimeout(this._hiddenRenderTimer), this._hiddenRenderTimer = void 0);
+   }
+   /**
+    * Flush any writes that were queued during resize
+@@ -3247,14 +3347,34 @@ class wA {
+    * Start the render loop
+    */
+   startRenderLoop() {
+-    if (this.animationFrameId)
++    if (this.animationFrameId || this._hiddenRenderTimer)
+       return;
+     const A = () => {
+-      if (!this.isDisposed && this.isOpen) {
+-        this.renderer.render(this.wasmTerm, !1, this.viewportY, this, this.scrollbarOpacity);
+-        const g = this.wasmTerm.getCursor();
+-        g.y !== this.lastCursorY && (this.lastCursorY = g.y, this.cursorMoveEmitter.fire()), this.animationFrameId = requestAnimationFrame(A);
++      this.animationFrameId = void 0;
++      if (this.isDisposed || !this.isOpen)
++        return;
++      const hidden = (typeof document < "u" && document.hidden) || !this.element || this.element.offsetParent === null;
++      if (hidden) {
++        this._hiddenRenderTimer = window.setTimeout(() => {
++          this._hiddenRenderTimer = void 0;
++          if (!this.isDisposed && this.isOpen) this.animationFrameId = requestAnimationFrame(A);
++        }, 200);
++        return;
++      }
++      const syncActive = this.wasmTerm.getMode(2026, !1);
++      if (syncActive) {
++        const now = performance.now();
++        if (!this._syncHoldStart) this._syncHoldStart = now;
++        if (now - this._syncHoldStart < 1000) {
++          this.animationFrameId = requestAnimationFrame(A);
++          return;
++        }
++      } else {
++        this._syncHoldStart = 0;
+       }
++      this.renderer.render(this.wasmTerm, !1, this.viewportY, this, this.scrollbarOpacity);
++      const g = this.wasmTerm.getCursorFast ? this.wasmTerm.getCursorFast() : this.wasmTerm.getCursor();
++      g.y !== this.lastCursorY && (this.lastCursorY = g.y, this.cursorMoveEmitter.fire()), this.animationFrameId = requestAnimationFrame(A);
+     };
+     A();
+   }
+@@ -3418,16 +3538,24 @@ class wA {
+       }
+   }
+   processColorQueries(A) {
+-    const g = this.colorQueryBuffer + (typeof A == "string" ? A : new TextDecoder().decode(A)), I = /(?:\x1b\]|\x9d)(10|11);\?(?:\x07|\x1b\\|\x9c)/g;
++    if (!this.colorQueryBuffer) {
++      if (typeof A == "string") {
++        if (A.indexOf("\x1B") === -1 && A.indexOf("\x9D") === -1) return;
++      } else if (A instanceof Uint8Array) {
++        if (A.indexOf(27) === -1 && A.indexOf(157) === -1) return;
++      }
++    }
++    const g = this.colorQueryBuffer + (typeof A == "string" ? A : (this._colorQueryDecoder || (this._colorQueryDecoder = new TextDecoder())).decode(A, { stream: !0 })), I = /(?:\x1b\]|\x9d)(10|11);\?(?:\x07|\x1b\\|\x9c)/g;
+     let C = 0, Q = null;
+     for (; (Q = I.exec(g)) !== null; ) {
+       C = I.lastIndex;
++      this.wasmTerm.update && this.wasmTerm.update();
+       const i = this.wasmTerm.getColors(), o = Q[1] === "10" ? i.foreground : i.background, s = (G) => G.toString(16).padStart(2, "0").repeat(2);
+       this.dataEmitter.fire(
+         `\x1B]${Q[1]};rgb:${s(o.r)}/${s(o.g)}/${s(o.b)}\x1B\\`
+       );
+     }
+-    const E = g.slice(C), D = Math.max(E.lastIndexOf("\x1B]"), E.lastIndexOf(""));
++    const E = g.slice(C), D = Math.max(E.lastIndexOf("\x1B]"), E.lastIndexOf("\x9D"));
+     this.colorQueryBuffer = D >= 0 && E.length - D <= 16 ? E.slice(D) : "", !this.colorQueryBuffer && E.endsWith("\x1B") && (this.colorQueryBuffer = "\x1B");
+   }
+   /**

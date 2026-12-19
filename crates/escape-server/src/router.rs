@@ -8,7 +8,8 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderName, Method};
 use axum::middleware;
 use axum::response::Response;
-use axum::routing::{get, patch as patch_route, post, put};
+use axum::routing::{delete as delete_route, get, patch as patch_route, post, put};
+use axum::serve::ListenerExt;
 use escape_config::ConfigService;
 use escape_llm::{Catalog, LlmError};
 use tokio::net::{TcpListener, ToSocketAddrs};
@@ -195,9 +196,47 @@ pub fn router(state: AppState) -> Router {
         .route("/api/vcs", get(data::vcs::info))
         .route("/api/vcs/base", get(data::vcs::base))
         .route("/api/vcs/status", get(data::vcs::status))
-        .route("/api/vcs/branch", get(data::vcs::branches))
+        .route("/api/vcs/summary", get(data::vcs::summary))
+        .route(
+            "/api/vcs/branch",
+            get(data::vcs::branches)
+                .post(data::vcs::branch_create)
+                .delete(data::vcs::branch_delete),
+        )
+        .route("/api/vcs/branch/checkout", post(data::vcs::branch_checkout))
         .route("/api/vcs/diff", get(data::vcs::diff))
+        .route("/api/vcs/diff/file", get(data::vcs::diff_file))
         .route("/api/vcs/init", post(data::vcs::init))
+        .route("/api/vcs/stage", post(data::vcs::stage))
+        .route("/api/vcs/unstage", post(data::vcs::unstage))
+        .route("/api/vcs/discard", post(data::vcs::discard))
+        .route("/api/vcs/hunk", post(data::vcs::hunk))
+        .route("/api/vcs/commit", post(data::vcs::commit))
+        .route("/api/vcs/commit/last", get(data::vcs::commit_last))
+        .route("/api/vcs/commit/{oid}", get(data::vcs::commit_detail))
+        .route("/api/vcs/remote", get(data::vcs::remotes))
+        .route("/api/vcs/fetch", post(data::vcs::fetch))
+        .route("/api/vcs/pull", post(data::vcs::pull))
+        .route("/api/vcs/push", post(data::vcs::push))
+        .route("/api/vcs/log", get(data::vcs::log))
+        .route("/api/vcs/conflicts", get(data::vcs::conflicts))
+        .route(
+            "/api/vcs/conflict/resolve",
+            post(data::vcs::conflict_resolve),
+        )
+        .route("/api/vcs/abort", post(data::vcs::abort))
+        .route(
+            "/api/vcs/stash",
+            get(data::vcs::stash_list).post(data::vcs::stash_save),
+        )
+        .route(
+            "/api/vcs/stash/{index}",
+            delete_route(data::vcs::stash_drop),
+        )
+        .route("/api/vcs/stash/{index}/apply", post(data::vcs::stash_apply))
+        .route("/api/vcs/stash/{index}/pop", post(data::vcs::stash_pop))
+        .route("/api/vcs/stash/{index}/diff", get(data::vcs::stash_diff))
+        .route("/api/vcs/blame", get(data::vcs::blame))
         .route("/api/form", get(data::lists::forms))
         .route(
             "/api/experimental/usage/limits",
@@ -273,9 +312,10 @@ pub fn router(state: AppState) -> Router {
             ),
     );
 
+    let api = public.merge(protected).layer(TraceLayer::new_for_http());
+
     statics
-        .merge(public)
-        .merge(protected)
+        .merge(api)
         .layer(middleware::from_fn_with_state(state.clone(), inject_state))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -283,7 +323,6 @@ pub fn router(state: AppState) -> Router {
         ))
         .layer(cors(&state))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
-        .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
@@ -336,7 +375,11 @@ pub async fn bind(address: impl ToSocketAddrs) -> std::io::Result<TcpListener> {
     TcpListener::bind(address).await
 }
 
-/// Serve until the process is stopped.
+/// Serve until the process is stopped, disabling Nagle's algorithm so small
+/// SSE deltas and API responses flush immediately.
 pub async fn serve(listener: TcpListener, state: AppState) -> std::io::Result<()> {
+    let listener = listener.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
     axum::serve(listener, router(state)).await
 }

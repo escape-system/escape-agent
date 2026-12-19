@@ -112,7 +112,8 @@
     "@corvu/drawer@0.2.4": "patches/@corvu%2Fdrawer@0.2.4.patch",
     "app-builder-lib@26.15.7": "patches/app-builder-lib@26.15.7.patch",
     "electron-updater@6.8.9": "patches/electron-updater@6.8.9.patch",
-    "@pierre/trees@1.0.0-beta.6": "patches/@pierre%2Ftrees@1.0.0-beta.6.patch"
+    "@pierre/trees@1.0.0-beta.6": "patches/@pierre%2Ftrees@1.0.0-beta.6.patch",
+    "ghostty-web@github:anomalyco/ghostty-web#e91e38a": "patches/ghostty-web@github%3Aanomalyco%2Fghostty-web#e91e38a.patch"
   },
   "trustedDependencies": [
     "esbuild",

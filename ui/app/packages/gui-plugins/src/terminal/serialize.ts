@@ -527,7 +527,8 @@ export class SerializeAddon implements ITerminalAddon {
       return ""
     }
 
-    let content = !options?.excludeModes && getTerminalMode(this._terminal, 2031) ? "\u001b[?2031h" : ""
+    const excludeModes = !!options?.excludeModes
+    let content = !excludeModes && getTerminalMode(this._terminal, 2031) ? "\u001b[?2031h" : ""
     content += options?.range
       ? this._serializeBufferByRange(normalBuffer, options.range, true)
       : this._serializeBufferByScrollback(normalBuffer, options?.scrollback)
@@ -535,6 +536,15 @@ export class SerializeAddon implements ITerminalAddon {
     if (!options?.excludeAltBuffer && buffer.active?.type === "alternate" && altBuffer) {
       const alternateContent = this._serializeBufferByScrollback(altBuffer, undefined)
       content += `\u001b[?1049h\u001b[H${alternateContent}`
+    }
+
+    if (!excludeModes) {
+      if (getTerminalMode(this._terminal, 1002)) content += "\u001b[?1002h"
+      if (getTerminalMode(this._terminal, 1003)) content += "\u001b[?1003h"
+      if (getTerminalMode(this._terminal, 1006)) content += "\u001b[?1006h"
+      if (getTerminalMode(this._terminal, 1004)) content += "\u001b[?1004h"
+      if (getTerminalMode(this._terminal, 2004)) content += "\u001b[?2004h"
+      if (getTerminalMode(this._terminal, 25) === false) content += "\u001b[?25l"
     }
 
     return content

@@ -1,13 +1,17 @@
 //! HTTP handlers for the location-scoped VCS routes.
 
+mod sync;
+mod write;
+
 use std::collections::HashMap;
+use std::path::Path;
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use escape_types::{ApiError, LocationEnvelope};
+use escape_types::{ApiError, EventEnvelope, LocationEnvelope};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -17,14 +21,24 @@ use crate::data::session::LocationQuery;
 use crate::data::{no_content, query_error};
 use crate::error::ErrorResponse;
 
-use super::DEFAULT_CONTEXT;
-use super::diff::{diff_rows, untracked_stat};
+use super::diff::{diff_rows, single_file_patch, untracked_stat};
 use super::git::{
     current_branch, default_branch, git_failure, git_text, has_head, is_directory, repository_root,
     run_git,
 };
+use super::ops;
 use super::refs::base_value;
 use super::status::{numstat, status_changes};
+use super::{DEFAULT_CONTEXT, FULL_CONTEXT};
+
+pub use sync::{
+    abort, blame, conflict_resolve, conflicts, fetch, log, pull, push, remotes, stash_apply,
+    stash_diff, stash_drop, stash_list, stash_pop, stash_save,
+};
+pub use write::{
+    branch_checkout, branch_create, branch_delete, commit, commit_detail, commit_last, discard,
+    hunk, stage, unstage,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct BranchParams {
@@ -45,10 +59,70 @@ pub struct DiffParams {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DiffFileParams {
+    #[serde(rename = "location[directory]")]
+    directory: Option<String>,
+    path: String,
+    mode: Option<String>,
+    base: Option<String>,
+    context: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct InitParams {
     #[serde(rename = "location[directory]")]
     directory: Option<String>,
     provider: Option<String>,
+}
+
+pub(super) fn publish_vcs_event(
+    state: &AppState,
+    resolved: &location::RequestLocation,
+    event_type: &'static str,
+    data: Value,
+) {
+    let envelope = EventEnvelope::from_parts(
+        escape_types::EventId::new(),
+        Some(escape_types::now_millis()),
+        event_type,
+        None,
+        Some(resolved.event()),
+        data,
+        None,
+    );
+    state.publish(envelope);
+}
+
+pub(super) async fn require_repo(directory: &Path) -> Result<std::path::PathBuf, ErrorResponse> {
+    repository_root(directory).await?.ok_or_else(|| {
+        ErrorResponse::from(ApiError::new(
+            400,
+            "InvalidRequestError",
+            "Directory is not a git repository",
+        ))
+    })
+}
+
+pub(super) async fn emit_status_updated(
+    state: &AppState,
+    resolved: &location::RequestLocation,
+    root: &Path,
+    include_branch: bool,
+) {
+    if include_branch {
+        let branch = current_branch(root).await.ok().flatten();
+        let mut payload = Map::new();
+        if let Some(name) = branch {
+            payload.insert("name".into(), json!(name));
+        }
+        publish_vcs_event(
+            state,
+            resolved,
+            "vcs.branch.updated",
+            Value::Object(payload),
+        );
+    }
+    publish_vcs_event(state, resolved, "vcs.status.updated", json!({}));
 }
 
 /// `GET /api/vcs`
@@ -135,6 +209,33 @@ pub async fn status(
     )))
 }
 
+/// `GET /api/vcs/summary` — rich grouped git status + branch/upstream/state.
+pub async fn summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<LocationQuery>, QueryRejection>,
+) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
+    let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
+    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let directory = resolved.path();
+    let Some(root) = repository_root(&directory).await? else {
+        return Ok(Json(LocationEnvelope::new(
+            resolved.reference(),
+            json!({
+                "detached": false,
+                "ahead": 0,
+                "behind": 0,
+                "conflicted": [],
+                "staged": [],
+                "unstaged": [],
+                "untracked": [],
+            }),
+        )));
+    };
+    let data = ops::workspace_summary(&root).await?;
+    Ok(Json(LocationEnvelope::new(resolved.reference(), data)))
+}
+
 /// `GET /api/vcs/branch`
 pub async fn branches(
     State(state): State<AppState>,
@@ -160,11 +261,11 @@ pub async fn branches(
                 "for-each-ref",
                 "--sort=refname",
                 "--sort=-committerdate",
-                "--format=%(refname:lstrip=2)",
+                "--format=%(refname:lstrip=2)%00%(symref)",
                 "refs/heads",
                 "refs/remotes",
             ],
-            64 * 1024,
+            256 * 1024,
         )
         .await?
         .unwrap_or_default();
@@ -176,8 +277,17 @@ pub async fn branches(
         let limit = params.limit.unwrap_or(50).min(100);
         branches = text
             .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.ends_with("/HEAD"))
+            .filter_map(|line| {
+                let (name, symref) = line.split_once('\0').unwrap_or((line, ""));
+                if !symref.trim().is_empty() {
+                    return None;
+                }
+                let trimmed = name.trim();
+                if trimmed.is_empty() || trimmed.ends_with("/HEAD") {
+                    return None;
+                }
+                Some(trimmed)
+            })
             .filter(|line| {
                 search
                     .as_deref()
@@ -243,6 +353,30 @@ pub async fn diff(
     )))
 }
 
+/// `GET /api/vcs/diff/file` — single-file patch (defaults to full context).
+pub async fn diff_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<DiffFileParams>, QueryRejection>,
+) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
+    let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
+    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let directory = resolved.path();
+    let root = require_repo(&directory).await?;
+    let mode = params.mode.as_deref().unwrap_or("working");
+    let context = params.context.unwrap_or(FULL_CONTEXT);
+    let data = single_file_patch(
+        &directory,
+        &root,
+        &params.path,
+        mode,
+        params.base.as_deref(),
+        context,
+    )
+    .await?;
+    Ok(Json(LocationEnvelope::new(resolved.reference(), data)))
+}
+
 /// `POST /api/vcs/init`
 pub async fn init(
     State(state): State<AppState>,
@@ -284,5 +418,7 @@ pub async fn init(
     if !output.ok() {
         return Err(ErrorResponse::from(git_failure("git init", &output)));
     }
+    publish_vcs_event(&state, &resolved, "worktree.updated", json!({}));
+    emit_status_updated(&state, &resolved, &directory, true).await;
     Ok(no_content())
 }

@@ -43,7 +43,7 @@ impl Terminal {
         let handle = thread::Builder::new()
             .name(format!("escape-pty-read-{}", self.id))
             .spawn(move || {
-                let mut chunk = [0_u8; 8192];
+                let mut chunk = vec![0_u8; 32 * 1024].into_boxed_slice();
                 let mut titles = TitleScanner::default();
                 #[cfg(windows)]
                 let mut startup = ConPtyStartup::default();
@@ -56,11 +56,18 @@ impl Terminal {
                             let (output, answer_cursor) = startup.process(bytes);
                             #[cfg(windows)]
                             let bytes: &[u8] = output.as_deref().unwrap_or(bytes);
-                            lock(&terminal.buffer).append(bytes);
-                            terminal.emit(PtyEvent::Output {
-                                id: terminal.id.clone(),
-                                bytes: Bytes::copy_from_slice(bytes),
-                            });
+                            let end_byte = {
+                                let mut buffer = lock(&terminal.buffer);
+                                buffer.append(bytes);
+                                buffer.end_byte()
+                            };
+                            terminal.notify_output(end_byte);
+                            if terminal.has_event_subscribers() {
+                                terminal.emit(PtyEvent::Output {
+                                    id: terminal.id.clone(),
+                                    bytes: Bytes::copy_from_slice(bytes),
+                                });
+                            }
                             #[cfg(windows)]
                             if answer_cursor {
                                 // ConPTY with INHERIT_CURSOR blocks the child
@@ -85,7 +92,7 @@ impl Terminal {
     /// bound so a stuck reader cannot hang the caller.
     pub(crate) fn close(&self, timeout: Duration) {
         lock(&self.killer).take();
-        lock(&self.writer).take();
+        lock(&self.writer_tx).take();
         lock(&self.master).take();
         let handles = std::mem::take(&mut *lock(&self.threads));
         join_bounded(handles, timeout);

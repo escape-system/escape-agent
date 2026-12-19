@@ -9,6 +9,8 @@ enum TitleState {
     OscParams,
     OscText,
     OscEsc,
+    StringBody,
+    StringEsc,
 }
 
 /// Extracts xterm title reports (OSC 0/1/2) across chunk boundaries.
@@ -41,9 +43,25 @@ impl TitleScanner {
                         self.state = TitleState::OscParams;
                     }
                     b'[' => self.state = TitleState::Csi,
+                    // Skip DCS (P), SOS (X), PM (^), and APC (_) payloads until ST/BEL.
+                    b'P' | b'X' | b'^' | b'_' => self.state = TitleState::StringBody,
                     0x1B => {}
                     _ => self.state = TitleState::Ground,
                 },
+                TitleState::StringBody => {
+                    if byte == 0x07 {
+                        self.state = TitleState::Ground;
+                    } else if byte == 0x1B {
+                        self.state = TitleState::StringEsc;
+                    }
+                }
+                TitleState::StringEsc => {
+                    if byte == b'\\' {
+                        self.state = TitleState::Ground;
+                    } else if byte != 0x1B {
+                        self.state = TitleState::StringBody;
+                    }
+                }
                 TitleState::Csi => {
                     if (0x40..=0x7E).contains(&byte) {
                         self.state = TitleState::Ground;

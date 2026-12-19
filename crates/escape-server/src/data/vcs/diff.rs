@@ -1,4 +1,4 @@
-//! Patch assembly and per-file rows for `/api/vcs/diff`.
+//! Patch assembly and per-file rows for `/api/vcs/diff` and `/api/vcs/diff/file`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,10 @@ fn patch_args<'a>(unified: &'a str, reference: &'a str, target: Option<&'a str>)
 }
 
 /// One patch for every tracked change, split by file header.
+///
+/// When stdout hits `limit`, keeps all complete preceding file patches and
+/// drops only the trailing partial chunk (matching upstream `vcs/patch.ts`)
+/// instead of discarding the entire diff map.
 async fn batch_patches(
     directory: &Path,
     reference: &str,
@@ -39,16 +43,13 @@ async fn batch_patches(
 ) -> Result<HashMap<String, String>, ApiError> {
     let unified = format!("--unified={context}");
     let output = run_git(directory, &patch_args(&unified, reference, target), limit).await?;
-    if output.truncated {
-        return Ok(HashMap::new());
-    }
-    if !output.ok() {
+    if !output.truncated && !output.ok() {
         return Err(git_failure("git diff", &output));
     }
-    Ok(split_patch(&output.text()))
+    Ok(split_patch(&output.text(), output.truncated))
 }
 
-fn split_patch(text: &str) -> HashMap<String, String> {
+fn split_patch(text: &str, drop_last: bool) -> HashMap<String, String> {
     let mut chunks: HashMap<String, String> = HashMap::new();
     let mut current: Option<(String, usize)> = None;
     let mut offset = 0;
@@ -61,7 +62,7 @@ fn split_patch(text: &str) -> HashMap<String, String> {
         }
         offset += line.len();
     }
-    if let Some((header, start)) = current {
+    if !drop_last && let Some((header, start)) = current {
         chunks.insert(header, text[start..offset].to_owned());
     }
     chunks
@@ -72,7 +73,10 @@ fn header_for(file: &str) -> String {
 }
 
 /// Resolve a root-relative git path without escaping the repository.
-fn confined(root: &Path, file: &str) -> Option<PathBuf> {
+pub(super) fn confined(root: &Path, file: &str) -> Option<PathBuf> {
+    if file.is_empty() || file.contains('\0') {
+        return None;
+    }
     let relative = Path::new(file);
     if relative.is_absolute()
         || relative
@@ -91,11 +95,7 @@ async fn untracked_patch(
     context: u32,
     limit: usize,
 ) -> Result<String, ApiError> {
-    if file.ends_with('/') {
-        // A folder entry has no patch of its own.
-        return Ok(String::new());
-    }
-    if confined(root, file).is_none() {
+    if file.ends_with('/') || confined(root, file).is_none() {
         return Ok(String::new());
     }
     let unified = format!("--unified={context}");
@@ -162,8 +162,6 @@ pub(super) async fn untracked_stat(root: &Path, file: &str) -> (u64, u64) {
                     }
                     scanned += read;
                 }
-                // `split` always yields at least one part, so the newline count
-                // is one less than the part count.
                 let parts = window.split(|byte| *byte == b'\n').count() - 1;
                 newlines += u64::try_from(parts).unwrap_or(0);
                 total += u64::try_from(read).unwrap_or(0);
@@ -183,18 +181,18 @@ pub(super) async fn untracked_stat(root: &Path, file: &str) -> (u64, u64) {
     (additions, 0)
 }
 
-pub(super) async fn diff_rows(
+const MAX_INLINE_UNTRACKED_PATCHES: usize = 40;
+
+async fn resolve_review_refs(
     directory: &Path,
-    root: &Path,
     mode: &str,
     base: Option<&str>,
-    context: u32,
-    untracked: &str,
-) -> Result<Vec<Value>, ApiError> {
-    let head = has_head(directory).await?;
-    let (reference, target) = match mode {
-        "working" => (head.then(|| "HEAD".to_owned()), None),
-        _ if !head => return Ok(Vec::new()),
+    head: bool,
+) -> Result<Option<(Option<String>, Option<String>)>, ApiError> {
+    match mode {
+        "working" => Ok(Some((head.then(|| "HEAD".to_owned()), None))),
+        "branch" if !head => Ok(Some((None, None))),
+        _ if !head => Ok(None),
         _ => {
             let base = match base {
                 Some(base) => Some(base.to_owned()),
@@ -211,34 +209,65 @@ pub(super) async fn diff_rows(
                 )));
             };
             let target = (mode == "committed").then(|| "HEAD".to_owned());
-            (Some(merge_base), target)
+            Ok(Some((Some(merge_base), target)))
         }
+    }
+}
+
+pub(super) async fn diff_rows(
+    directory: &Path,
+    root: &Path,
+    mode: &str,
+    base: Option<&str>,
+    context: u32,
+    untracked: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let head = has_head(directory).await?;
+    let Some((reference, target)) = resolve_review_refs(directory, mode, base, head).await? else {
+        return Ok(Vec::new());
     };
     let target = target.as_deref();
 
-    // Tracked changes plus, outside committed mode, the untracked entries.
     let mut items: Vec<Change> = Vec::new();
     let mut stats: HashMap<String, (u64, u64)> = HashMap::new();
     let mut patches: HashMap<String, String> = HashMap::new();
+
     if let Some(reference) = reference.as_deref() {
-        items.extend(diff_names(directory, reference, target).await?);
-        stats = numstat(directory, reference, target).await?;
-        patches = batch_patches(directory, reference, target, context, MAX_DIFF_BYTES).await?;
-    }
-    if target.is_none() {
-        for change in status_changes(directory, untracked).await? {
-            if reference.is_none() || change.status == "added" {
-                items.push(change);
+        if target.is_none() {
+            let (names, st, pt, untracked_items) = tokio::try_join!(
+                diff_names(directory, reference, None),
+                numstat(directory, reference, None),
+                batch_patches(directory, reference, None, context, MAX_DIFF_BYTES),
+                status_changes(directory, untracked),
+            )?;
+            items.extend(names);
+            stats = st;
+            patches = pt;
+            for change in untracked_items {
+                if change.status == "added" {
+                    items.push(change);
+                }
             }
+        } else {
+            let (names, st, pt) = tokio::try_join!(
+                diff_names(directory, reference, target),
+                numstat(directory, reference, target),
+                batch_patches(directory, reference, target, context, MAX_DIFF_BYTES),
+            )?;
+            items.extend(names);
+            stats = st;
+            patches = pt;
         }
+    } else if target.is_none() {
+        items.extend(status_changes(directory, untracked).await?);
     }
 
-    // Deduplicate by path, keeping the first entry like upstream's `merge`.
     let mut seen = std::collections::HashSet::new();
     items.retain(|item| seen.insert(item.file.clone()));
     items.sort_by(|a, b| a.file.cmp(&b.file));
 
     let mut total = 0_usize;
+    let mut inline_untracked = 0_usize;
     let mut capped = false;
     let mut rows = Vec::with_capacity(items.len());
     for item in items {
@@ -252,7 +281,10 @@ pub(super) async fn diff_rows(
             String::new()
         } else if let Some(batched) = patches.get(&header) {
             batched.clone()
-        } else if reference.is_none() || item.status == "added" {
+        } else if (reference.is_none() || item.status == "added")
+            && inline_untracked < MAX_INLINE_UNTRACKED_PATCHES
+        {
+            inline_untracked += 1;
             untracked_patch(
                 root,
                 &item.file,
@@ -278,4 +310,104 @@ pub(super) async fn diff_rows(
         }));
     }
     Ok(rows)
+}
+
+async fn git_file_diff(
+    root: &Path,
+    extra: &[&str],
+    context: u32,
+    file: &str,
+    fallback_untracked: bool,
+) -> Result<String, ApiError> {
+    let unified = format!("--unified={context}");
+    let mut args = vec![
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--patch",
+        "--no-ext-diff",
+        "--no-renames",
+        &unified,
+    ];
+    args.extend_from_slice(extra);
+    args.extend(["--", file]);
+    let output = run_git(root, &args, MAX_FILE_PATCH_BYTES).await?;
+    if !output.ok() {
+        return Err(git_failure("git diff", &output));
+    }
+    let text = output.text();
+    if fallback_untracked && text.is_empty() {
+        untracked_patch(root, file, context, MAX_FILE_PATCH_BYTES).await
+    } else {
+        Ok(text)
+    }
+}
+
+/// Patch for a single file (supports `working`, `staged`, `unstaged`, `branch`,
+/// `committed`) with full context by default so UI Expand All works cleanly.
+pub(super) async fn single_file_patch(
+    directory: &Path,
+    root: &Path,
+    file: &str,
+    mode: &str,
+    base: Option<&str>,
+    context: u32,
+) -> Result<Value, ApiError> {
+    if confined(root, file).is_none() {
+        return Err(ApiError::new(
+            400,
+            "InvalidRequestError",
+            format!("Invalid file path: {file}"),
+        ));
+    }
+    let head = has_head(directory).await?;
+    let patch = match mode {
+        "staged" if head => {
+            git_file_diff(root, &["--cached", "HEAD"], context, file, false).await?
+        }
+        "staged" => git_file_diff(root, &["--cached"], context, file, false).await?,
+        "unstaged" => git_file_diff(root, &[], context, file, true).await?,
+        "branch" | "committed" if head => {
+            let base = match base {
+                Some(b) => Some(b.to_owned()),
+                None => default_branch(directory).await?.map(|b| b.reference),
+            };
+            let Some(base) = base else {
+                return Err(ApiError::service_unavailable("No review base available"));
+            };
+            let Some(mb) = merge_base(directory, &base).await? else {
+                return Err(ApiError::service_unavailable(format!(
+                    "No merge base available for {base}"
+                )));
+            };
+            let extra: Vec<&str> = if mode == "committed" {
+                vec![&mb, "HEAD"]
+            } else {
+                vec![&mb]
+            };
+            git_file_diff(root, &extra, context, file, false).await?
+        }
+        _ if head => git_file_diff(root, &["HEAD"], context, file, true).await?,
+        _ => untracked_patch(root, file, context, MAX_FILE_PATCH_BYTES).await?,
+    };
+    Ok(json!({
+        "file": file,
+        "patch": patch,
+        "context": context,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_patch;
+
+    #[test]
+    fn split_patch_keeps_complete_chunks_when_truncated() {
+        let sample = "diff --git a/one.rs b/one.rs\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/two.rs b/two.rs\n@@ -1 +1 @@\n-cut";
+        let kept = split_patch(sample, true);
+        assert!(kept.contains_key("diff --git a/one.rs b/one.rs"));
+        assert!(!kept.contains_key("diff --git a/two.rs b/two.rs"));
+        let all = split_patch(sample, false);
+        assert_eq!(all.len(), 2);
+    }
 }

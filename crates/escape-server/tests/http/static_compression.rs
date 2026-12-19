@@ -53,11 +53,20 @@ async fn static_assets_are_negotiated() {
         "accept-encoding",
         "a cached immutable asset must vary on accept-encoding"
     );
+    let compressed_len: usize = compressed
+        .headers()
+        .get("content-length")
+        .expect("pre-compressed cached response must advertise exact wire content-length")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(
-        !compressed.headers().contains_key("content-length"),
-        "the layer must drop the identity content-length when compressing"
+        compressed_len < asset.len(),
+        "compressed content-length must be smaller than the identity asset"
     );
     let body = to_bytes(compressed.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(body.len(), compressed_len);
     let mut decoded = Vec::new();
     GzDecoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
     assert_eq!(decoded, asset, "the wire body must round-trip the file");

@@ -5,6 +5,7 @@ import { createKeyed, usePlugin, type MountedSession } from "@escape/plugin/gui"
 import type Review from "./index"
 import type { ReviewModel } from "./model"
 import { ReviewEmpty, ReviewTitle } from "./parts"
+import { GitControls } from "./git-controls"
 
 type ScrollState = {
   scroll?: HTMLDivElement
@@ -20,14 +21,28 @@ export default function SessionMobileReview(props: { review: ReviewModel; sessio
   const mobileDiff = ctx.stores.mobileDiff
 
   return (
-    <div class="relative h-full overflow-hidden">
+    <div class="relative flex h-full flex-col overflow-hidden">
       <Show when={!props.review.deferRender()}>
+        <div class="flex items-center justify-between gap-2 border-b border-v2-border-border-base bg-v2-background-bg-layer-01/80 px-2 py-1">
+          <div class="min-w-0 flex-1">
+            <GitControls session={props.session} compact onSelectFile={(file) => void links.open({ href: file, exact: true, session: props.session })} />
+          </div>
+          <button
+            type="button"
+            class="min-h-8 shrink-0 rounded-md border border-v2-border-border-base px-2 text-[11px] font-medium hover:bg-v2-background-bg-layer-02 cursor-pointer"
+            onClick={() => mobileDiff.set("wrap", !mobileDiff.value.wrap)}
+          >
+            {mobileDiff.value.wrap ? "Wrap" : "Scroll"}
+          </button>
+        </div>
+        <div class="min-h-0 flex-1 overflow-hidden">
         <SessionReviewTab
           review={props.review}
           session={props.session}
           overflow={mobileDiff.value.wrap ? "wrap" : "scroll"}
           onViewFile={(file) => void links.open({ href: file, exact: true, session: props.session })}
         />
+        </div>
       </Show>
     </div>
   )
@@ -151,7 +166,7 @@ function SessionReviewTab(props: {
       diffStyle="unified"
       changeSummary
       overflow={props.overflow}
-      disableLineNumbers={false}
+      disableLineNumbers
       onViewFile={props.onViewFile}
       focusedFile={review.activeFile()}
       readFile={review.readFile}

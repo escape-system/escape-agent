@@ -6,14 +6,19 @@ use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, LAST_MODIFIED,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+    LAST_MODIFIED,
 };
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use escape_types::ApiError;
 use sha2::{Digest, Sha256};
 use tokio::fs;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+/// Threshold above which `fs/read` streams straight from disk without buffering
+/// the entire file into memory or running SHA-256 on the async worker.
+const STREAM_THRESHOLD_BYTES: u64 = 1024 * 1024;
 
 use crate::AppState;
 use crate::data::location;
@@ -60,21 +65,52 @@ pub async fn read(
         return Err(ErrorResponse::from(read_too_large(&path)));
     }
 
-    // Stream instead of `fs::read`: the cap is enforced on the bytes actually
-    // consumed, even if the file grows past its metadata length.
+    let len = meta.len();
+    let modified_sys = meta.modified().unwrap_or(UNIX_EPOCH);
+    let modified = http_date(modified_sys);
+    let content_type = mime_guess::from_path(&target)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_owned();
+    let requested = headers
+        .get("range")
+        .and_then(|value| value.to_str().ok())
+        .map_or(ByteRange::Full, |value| parse_range(value, len));
+
+    // Large files or range requests stream straight from disk (zero full-file
+    // RAM buffering and zero sync SHA-256 on Tokio worker threads).
+    if len > STREAM_THRESHOLD_BYTES || !matches!(requested, ByteRange::Full) {
+        return serve_streamed_read(
+            &target,
+            &path,
+            &headers,
+            len,
+            modified_sys,
+            modified,
+            content_type,
+            requested,
+        )
+        .await;
+    }
+
+    // Small files (<= 1 MiB): strong content ETag computed off the async worker.
     let file = fs::File::open(&target)
         .await
         .map_err(|_| ErrorResponse::from(file_not_found(&path)))?;
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.take(MAX_READ_BYTES + 1)
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(STREAM_THRESHOLD_BYTES + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| ErrorResponse::from(file_not_found(&path)))?;
     if bytes.len() as u64 > MAX_READ_BYTES {
         return Err(ErrorResponse::from(read_too_large(&path)));
     }
-    let etag = etag(&bytes);
-    let modified = http_date(meta.modified().unwrap_or(UNIX_EPOCH));
+    let (bytes, etag) = tokio::task::spawn_blocking(move || {
+        let tag = etag(&bytes);
+        (bytes, tag)
+    })
+    .await
+    .map_err(|error| ErrorResponse::from(internal(error)))?;
 
     if etag_matches(&headers, &etag) {
         return Response::builder()
@@ -85,28 +121,56 @@ pub async fn read(
             .map_err(|error| ErrorResponse::from(internal(error)));
     }
 
-    let content_type = mime_guess::from_path(&target)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_owned();
     let len = bytes.len() as u64;
-    let requested = headers
-        .get("range")
-        .and_then(|value| value.to_str().ok())
-        .map_or(ByteRange::Full, |value| parse_range(value, len));
+    let body = Bytes::from(bytes);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_LENGTH, len)
+        .header(ETAG, etag)
+        .header(LAST_MODIFIED, modified)
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CACHE_CONTROL, "no-cache")
+        .body(Body::from(body))
+        .map_err(|error| ErrorResponse::from(internal(error)))
+}
 
-    let (status, content_range, body) = match requested {
-        ByteRange::Full => (StatusCode::OK, None, Bytes::from(bytes)),
+#[allow(clippy::too_many_arguments)]
+async fn serve_streamed_read(
+    target: &std::path::Path,
+    path: &str,
+    headers: &HeaderMap,
+    len: u64,
+    modified_sys: std::time::SystemTime,
+    modified: String,
+    content_type: String,
+    requested: ByteRange,
+) -> Result<Response, ErrorResponse> {
+    let nanos = modified_sys
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let weak_etag = format!("W/\"{len:x}-{nanos:x}\"");
+    if etag_matches(headers, &weak_etag) {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(ETAG, weak_etag)
+            .header(LAST_MODIFIED, modified)
+            .body(Body::empty())
+            .map_err(|error| ErrorResponse::from(internal(error)));
+    }
+    let mut file = fs::File::open(target)
+        .await
+        .map_err(|_| ErrorResponse::from(file_not_found(path)))?;
+    let (status, content_range, stream_len) = match requested {
+        ByteRange::Full => (StatusCode::OK, None, len),
         ByteRange::Partial { start, end } => {
-            let full = Bytes::from(bytes);
-            let slice = match (usize::try_from(start), usize::try_from(end)) {
-                (Ok(start), Ok(end)) if start <= end && end < full.len() => full.slice(start..=end),
-                _ => full,
-            };
+            file.seek(std::io::SeekFrom::Start(start))
+                .await
+                .map_err(|error| ErrorResponse::from(internal(error)))?;
             (
                 StatusCode::PARTIAL_CONTENT,
                 Some(format!("bytes {start}-{end}/{len}")),
-                slice,
+                end - start + 1,
             )
         }
         ByteRange::Unsatisfiable => {
@@ -118,11 +182,11 @@ pub async fn read(
                 .map_err(|error| ErrorResponse::from(internal(error)));
         }
     };
-
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, content_type)
-        .header(ETAG, etag)
+        .header(CONTENT_LENGTH, stream_len)
+        .header(ETAG, weak_etag)
         .header(LAST_MODIFIED, modified)
         .header(ACCEPT_RANGES, "bytes")
         .header(CACHE_CONTROL, "no-cache");
@@ -130,8 +194,29 @@ pub async fn read(
         builder = builder.header(CONTENT_RANGE, range);
     }
     builder
-        .body(Body::from(body))
+        .body(Body::from_stream(file_stream(file, stream_len)))
         .map_err(|error| ErrorResponse::from(internal(error)))
+}
+
+fn file_stream(
+    file: fs::File,
+    remaining: u64,
+) -> impl futures_util::stream::Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+    futures_util::stream::unfold((file, remaining), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let to_read = usize::try_from(left.min(64 * 1024)).unwrap_or(64 * 1024);
+        let mut buf = vec![0_u8; to_read];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(Bytes::from(buf)), (file, left.saturating_sub(n as u64))))
+            }
+            Err(err) => Some((Err(err), (file, 0))),
+        }
+    })
 }
 
 fn is_directory(path: &str) -> ApiError {

@@ -55,8 +55,8 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
   // Opening the drawer (and arriving messages while it stays open) marks them read
   // so the badge clears instead of counting own sends or open-drawer arrivals.
   createEffect(() => {
-    const rows = threadItems()
     if (!props.open) return
+    const rows = threadItems()
     props.feed.markRead()
     if (rows.length > 0) queueMicrotask(() => list?.scrollTo({ top: list.scrollHeight }))
   })

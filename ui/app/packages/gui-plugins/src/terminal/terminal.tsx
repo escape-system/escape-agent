@@ -93,6 +93,7 @@ const useTerminalUiBindings = (input: {
   cleanups: VoidFunction[]
   handlePointerDown: () => void
   handleLinkClick: (event: MouseEvent) => void
+  onUnsafePaste?: (text: string) => void
 }) => {
   const handleCopy = (event: ClipboardEvent) => {
     const selection = input.term.getSelection()
@@ -115,6 +116,11 @@ const useTerminalUiBindings = (input: {
 
     event.preventDefault()
     event.stopPropagation()
+    const bracketed = input.term.getMode(2004)
+    if (!bracketed && input.onUnsafePaste && needsPasteGuard(text)) {
+      input.onUnsafePaste(text)
+      return
+    }
     input.term.paste(text)
   }
 
@@ -148,6 +154,25 @@ const useTerminalUiBindings = (input: {
   input.term.textarea?.addEventListener("blur", handleTextareaBlur)
   input.cleanups.push(() => input.term.textarea?.removeEventListener("focus", handleTextareaFocus))
   input.cleanups.push(() => input.term.textarea?.removeEventListener("blur", handleTextareaBlur))
+}
+
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f]/
+const BRACKET_END_RE = /\u001b\[201~/
+
+function needsPasteGuard(text: string): boolean {
+  return text.includes("\n") || text.includes("\r") || CONTROL_CHARS_RE.test(text) || BRACKET_END_RE.test(text)
+}
+
+function visualizeControlGlyphs(text: string): string {
+  return text
+    .slice(0, 600)
+    .replace(/\u001b/g, "␛")
+    .replace(/\r/g, "␍")
+    .replace(/\n/g, "␊\n")
+    .replace(/[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f]/g, (ch) => {
+      const code = ch.charCodeAt(0)
+      return code === 0x7f ? "␡" : String.fromCharCode(0x2400 + code)
+    })
 }
 
 const persistTerminal = (input: {
@@ -249,6 +274,21 @@ export const Terminal = (props: TerminalProps) => {
   // The opened terminal, for the quote toolbar.
   const [opened, setOpened] = createSignal<Term>()
   const [written, setWritten] = createSignal(0)
+  const [pendingPaste, setPendingPaste] = createSignal<string | undefined>()
+
+  const confirmPendingPaste = (trimTrailingNewline: boolean) => {
+    const text = pendingPaste()
+    setPendingPaste(undefined)
+    if (!text || !term) return
+    const next = trimTrailingNewline ? text.replace(/[\r\n]+$/, "") : text
+    if (next) term.paste(next)
+    focusTerminal()
+  }
+
+  const cancelPendingPaste = () => {
+    setPendingPaste(undefined)
+    focusTerminal()
+  }
 
   const reveal = () => setRevealed(true)
 
@@ -457,12 +497,21 @@ export const Terminal = (props: TerminalProps) => {
 
       term = t
       setOptionIfSupported(t, "colorScheme", theme.mode() === "dark" ? "dark" : "light")
-      output = terminalWriter((data, done) =>
-        t.write(data, () => {
-          setWritten((value) => value + 1)
-          done?.()
-        }),
-      )
+      // Decouple terminal writes from ghostty-web's rAF `done()` callback so
+      // high-throughput TUIs (`btop`) in hidden or slow tabs never lock up in
+      // an unbounded queue spiral.
+      const scheduleDrain = (flush: VoidFunction) => {
+        if (typeof document !== "undefined" && document.hidden) {
+          setTimeout(flush, 50)
+          return
+        }
+        requestAnimationFrame(flush)
+      }
+      output = terminalWriter((data, done) => {
+        t.write(data)
+        if (local.quote) setWritten((value) => value + 1)
+        done?.()
+      }, scheduleDrain)
 
       t.attachCustomKeyEventHandler((event) => {
         const key = event.key.toLowerCase()
@@ -506,6 +555,7 @@ export const Terminal = (props: TerminalProps) => {
         cleanups,
         handlePointerDown,
         handleLinkClick,
+        onUnsafePaste: (text) => setPendingPaste(text),
       })
       setOpened(t)
 
@@ -535,6 +585,21 @@ export const Terminal = (props: TerminalProps) => {
 
       if (typeof document !== "undefined" && document.fonts) {
         void document.fonts.ready.then(scheduleFit)
+      }
+
+      if (typeof window !== "undefined" && window.matchMedia) {
+        let dprMedia: MediaQueryList | undefined
+        const watchDpr = () => {
+          dprMedia?.removeEventListener("change", onDprChange)
+          dprMedia = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+          dprMedia.addEventListener("change", onDprChange)
+        }
+        const onDprChange = () => {
+          scheduleFit()
+          watchDpr()
+        }
+        watchDpr()
+        cleanups.push(() => dprMedia?.removeEventListener("change", onDprChange))
       }
 
       const onResize = t.onResize((size) => {
@@ -599,7 +664,7 @@ export const Terminal = (props: TerminalProps) => {
       }
 
       const once = { value: false }
-      const decoder = new TextDecoder()
+      let decoder = new TextDecoder("utf-8", { fatal: false })
 
       const fail = (err: Error) => {
         if (disposed) return
@@ -677,6 +742,7 @@ export const Terminal = (props: TerminalProps) => {
         const handleOpen = () => {
           if (disposed) return
           tries = 0
+          decoder = new TextDecoder("utf-8", { fatal: false })
           // The shell is attached now, so show the pane even when it has nothing to print yet (a bare prompt is
           // written by the renderer, not sent as PTY output).
           reveal()
@@ -689,11 +755,16 @@ export const Terminal = (props: TerminalProps) => {
         const handleMessage = (event: MessageEvent) => {
           if (disposed) return
 
-          // Binary frames are PTY output unless they carry the leading NUL that marks a control frame; treating every
-          // binary frame as a control frame dropped the whole shell output and left the pane black.
-          const frame = classifyPtyFrame(event.data, (bytes) => decoder.decode(bytes))
+          // Protocol v2 separates Text JSON control frames from pure Binary raw PTY bytes.
+          const frame = classifyPtyFrame(event.data, (bytes) => decoder.decode(bytes, { stream: true }), {
+            protocolV2: true,
+          })
 
           if (frame.type === "cursor") {
+            if (frame.truncated) {
+              output?.reset()
+              decoder = new TextDecoder("utf-8", { fatal: false })
+            }
             if (frame.cursor !== undefined) {
               cursor = frame.cursor
               seek = frame.cursor
@@ -704,7 +775,7 @@ export const Terminal = (props: TerminalProps) => {
 
           if (frame.type === "ignore") return
 
-          output?.push(frame.text)
+          output?.push(frame.type === "output" ? frame.data : frame.text)
 
           if (!revealed()) output?.flush(reveal)
           cursor += frame.bytes
@@ -813,6 +884,57 @@ export const Terminal = (props: TerminalProps) => {
         }}
         {...others}
       />
+      <Show when={pendingPaste()}>
+        {(text) => (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm terminal paste"
+            class="absolute inset-x-3 bottom-3 z-30 rounded-lg border border-border-base bg-surface-raised-base/95 p-3 shadow-lg text-12-regular text-text-base"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault()
+                cancelPendingPaste()
+              } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                confirmPendingPaste(true)
+              }
+            }}
+          >
+            <div class="font-medium text-13-medium mb-1">Confirm unsafe paste (bracketed paste is off)</div>
+            <div class="text-text-weak mb-2">
+              This clipboard text contains newlines or control characters that may run immediately.
+            </div>
+            <pre class="max-h-28 overflow-auto rounded bg-surface-inset-base p-2 text-11-regular font-mono whitespace-pre-wrap break-all mb-2.5">
+              {visualizeControlGlyphs(text())}
+              {text().length > 600 ? `\n… (${text().length - 600} more chars)` : ""}
+            </pre>
+            <div class="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                class="min-h-9 px-3 rounded-md border border-border-base bg-transparent text-text-base hover:bg-surface-base-hover cursor-pointer"
+                onClick={cancelPendingPaste}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="min-h-9 px-3 rounded-md border border-border-base bg-surface-base text-text-base hover:bg-surface-base-hover cursor-pointer"
+                onClick={() => confirmPendingPaste(false)}
+              >
+                Paste verbatim
+              </button>
+              <button
+                type="button"
+                class="min-h-9 px-3 rounded-md bg-button-primary-base text-button-primary-text hover:opacity-90 cursor-pointer"
+                onClick={() => confirmPendingPaste(true)}
+              >
+                Trim newline &amp; paste
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={local.quote}>
         {(target) => (
           <Show when={opened()}>

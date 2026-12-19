@@ -207,7 +207,16 @@ export function createReviewModel(input: {
     (current) =>
       onCleanup(
         current.data.listen(({ details }) => {
-          if (details.type === "filesystem.changed" && details.location?.directory === current.directory) refresh()
+          const evt = details as { type: string; location?: { directory?: string } }
+          const sameDir = !evt.location?.directory || evt.location.directory === current.directory
+          if (!sameDir) return
+          if (
+            evt.type === "filesystem.changed" ||
+            evt.type === "vcs.branch.updated" ||
+            evt.type === "vcs.status.updated"
+          ) {
+            refresh()
+          }
         }),
       ),
     { equals: (previous, next) => previous.directory === next.directory && previous.data === next.data },

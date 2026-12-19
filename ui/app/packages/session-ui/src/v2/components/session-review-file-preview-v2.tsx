@@ -204,10 +204,14 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
       // re-open a stale comment.
       focusToken++
       const token = focusToken
+      let pendingRaf: number | undefined
+      const escapedId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(focus.id) : focus.id.replace(/"/g, '\\"')
 
       const scrollTo = (attempt: number) => {
+        pendingRaf = undefined
         if (token !== focusToken) return
-        const anchor = scrollRef?.querySelector(`[data-comment-id="${focus.id}"]`)
+        const anchor = scrollRef?.querySelector(`[data-comment-id="${escapedId}"]`)
 
         if (anchor instanceof HTMLElement) {
           anchor.scrollIntoView({ block: "center" })
@@ -216,13 +220,18 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
         }
 
         if (attempt >= 120) return
-        requestAnimationFrame(() => scrollTo(attempt + 1))
+        pendingRaf = requestAnimationFrame(() => scrollTo(attempt + 1))
       }
 
-      requestAnimationFrame(() => scrollTo(0))
-      requestAnimationFrame(() => {
+      pendingRaf = requestAnimationFrame(() => scrollTo(0))
+      const clearRaf = requestAnimationFrame(() => {
         if (token !== focusToken) return
         props.onFocusedCommentChange?.(null)
+      })
+      onCleanup(() => {
+        focusToken++
+        if (pendingRaf !== undefined) cancelAnimationFrame(pendingRaf)
+        cancelAnimationFrame(clearRaf)
       })
     })
   })

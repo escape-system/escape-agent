@@ -140,14 +140,53 @@ impl RingBuffer {
     }
 
     /// Bytes from `cursor` (clamped into the retained window) to the end,
-    /// plus the absolute end cursor.
-    pub(crate) fn replay(&self, cursor: Option<u64>) -> (Bytes, u64) {
+    /// plus the absolute end cursor and whether bytes before `cursor` were
+    /// evicted (`truncated`).
+    pub(crate) fn replay(&self, cursor: Option<u64>) -> (Bytes, u64, bool) {
         let live = self.retained();
+        let truncated = cursor.is_some_and(|value| value < self.start_byte);
         let start = cursor.map_or(self.start_byte, |value| value.max(self.start_byte));
         let offset = usize::try_from(start - self.start_byte)
             .unwrap_or(usize::MAX)
             .min(live.len());
-        (Bytes::copy_from_slice(&live[offset..]), self.end_byte)
+        (
+            Bytes::copy_from_slice(&live[offset..]),
+            self.end_byte,
+            truncated,
+        )
+    }
+}
+
+/// Return the largest prefix length `<= max_len` that ends on a UTF-8 codepoint
+/// boundary (never splitting 2-, 3-, or 4-byte chars such as braille/box art).
+pub(crate) fn utf8_chunk_end(bytes: &[u8], max_len: usize) -> usize {
+    if max_len == 0 || bytes.len() <= max_len {
+        return bytes.len().min(max_len);
+    }
+    let mut end = max_len;
+    // Walk back across up to 3 trailing continuation bytes.
+    let mut cont = 0;
+    while end > 0 && cont < 3 && (bytes[end] & 0xC0) == 0x80 {
+        end -= 1;
+        cont += 1;
+    }
+    // Check whether the byte at `end` starts a multi-byte sequence that runs
+    // past `max_len`.
+    let lead = bytes[end];
+    let expected = if lead & 0xE0 == 0xC0 {
+        2
+    } else if lead & 0xF0 == 0xE0 {
+        3
+    } else if lead & 0xF8 == 0xF0 {
+        4
+    } else {
+        // ASCII or unexpected byte (binary stream): keep full max_len.
+        return max_len;
+    };
+    if end + expected > max_len && end > 0 {
+        end
+    } else {
+        max_len
     }
 }
 
@@ -274,12 +313,30 @@ mod tests {
     fn replay_clamps_to_retained_window() {
         let mut buffer = RingBuffer::new(4);
         buffer.append(b"abcdef");
-        let (bytes, cursor) = buffer.replay(Some(0));
+        let (bytes, cursor, truncated) = buffer.replay(Some(0));
         assert_eq!(bytes, Bytes::from_static(b"cdef"));
         assert_eq!(cursor, 6);
-        let (bytes, cursor) = buffer.replay(Some(6));
+        assert!(truncated);
+        let (bytes, cursor, truncated) = buffer.replay(Some(2));
+        assert_eq!(bytes, Bytes::from_static(b"cdef"));
+        assert_eq!(cursor, 6);
+        assert!(!truncated);
+        let (bytes, cursor, truncated) = buffer.replay(Some(6));
         assert!(bytes.is_empty());
         assert_eq!(cursor, 6);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn utf8_chunk_end_never_splits_braille_or_box_drawing() {
+        let sample = "a⣿─b".as_bytes(); // 1 + 3 + 3 + 1 = 8 bytes
+        assert_eq!(super::utf8_chunk_end(sample, 2), 1); // inside ⣿
+        assert_eq!(super::utf8_chunk_end(sample, 3), 1); // inside ⣿
+        assert_eq!(super::utf8_chunk_end(sample, 4), 4); // exact end of ⣿
+        assert_eq!(super::utf8_chunk_end(sample, 5), 4); // inside ─
+        assert_eq!(super::utf8_chunk_end(sample, 6), 4); // inside ─
+        assert_eq!(super::utf8_chunk_end(sample, 7), 7); // exact end of ─
+        assert_eq!(super::utf8_chunk_end(sample, 8), 8);
     }
 
     use bytes::Bytes;

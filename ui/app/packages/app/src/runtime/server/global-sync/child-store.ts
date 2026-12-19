@@ -174,22 +174,22 @@ export function createChildStoreManager(input: {
     if (!key) console.error("No directory provided")
 
     if (!children[key]) {
-      const vcs = runWithOwner(input.owner, () =>
-        input.persist(Persist.serverWorkspace(input.scope, directory, "vcs"), VcsState, { value: undefined }),
-      )
-
-      if (!vcs) throw new Error(input.translate("error.childStore.persistedCacheCreateFailed"))
-      const vcsStore = vcs[0]
-
-      const meta = runWithOwner(input.owner, () =>
-        input.persist(Persist.serverWorkspace(input.scope, directory, "project"), ProjectState, { value: undefined }),
-      )
-
-      if (!meta) throw new Error(input.translate("error.childStore.persistedProjectMetadataCreateFailed"))
-      metaCache.set(key, { store: meta[0], setStore: meta[1], ready: meta[3] })
-
       const init = () =>
         createRoot((dispose) => {
+          const vcs = input.persist(Persist.serverWorkspace(input.scope, directory, "vcs"), VcsState, {
+            value: undefined,
+          })
+
+          if (!vcs) throw new Error(input.translate("error.childStore.persistedCacheCreateFailed"))
+          const vcsStore = vcs[0]
+
+          const meta = input.persist(Persist.serverWorkspace(input.scope, directory, "project"), ProjectState, {
+            value: undefined,
+          })
+
+          if (!meta) throw new Error(input.translate("error.childStore.persistedProjectMetadataCreateFailed"))
+          metaCache.set(key, { store: meta[0], setStore: meta[1], ready: meta[3] })
+
           const initialMeta = meta[0].value
           const [instanceQueriesEnabled, setInstanceQueriesEnabled] = createSignal(false)
 

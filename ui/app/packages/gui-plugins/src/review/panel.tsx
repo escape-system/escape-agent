@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, Show, type JSX } from "solid-js"
+import { createMemo, createResource, createSignal, onCleanup, Show, type JSX } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import type { FileDiffInfo } from "@escape/client/promise"
 import {
@@ -34,6 +34,7 @@ import {
 } from "./kinds"
 import type { ReviewModel } from "./model"
 import { ReviewPanelEmpty, ReviewTitle } from "./parts"
+import { GitControls } from "./git-controls"
 
 type ReviewPanelState = {
   sidebar: PanelSidebar
@@ -197,7 +198,24 @@ function ReviewPanel(props: ReviewPanelProps) {
     return source
   })
 
+  const [narrowPane, setNarrowPane] = createSignal(false)
+  let wrapperRef: HTMLDivElement | undefined
+
+  const effectiveDiffStyle = () => (narrowPane() ? "unified" : props.diffStyle)
+
+  const bindWrapper = (el: HTMLDivElement) => {
+    wrapperRef = el
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth
+      if (width > 0) setNarrowPane(width < 680)
+    })
+    observer.observe(el)
+    onCleanup(() => observer.disconnect())
+  }
+
   return (
+    <div ref={bindWrapper} class="size-full min-h-0 min-w-0">
     <SessionReviewV2
       title={props.title}
       stats={<DiffChanges changes={diffs()} />}
@@ -232,7 +250,7 @@ function ReviewPanel(props: ReviewPanelProps) {
       activeFile={activeDiff()}
       files={navigationFiles()}
       onSelectFile={props.onSelectFile}
-      diffStyle={props.diffStyle}
+      diffStyle={effectiveDiffStyle()}
       onDiffStyleChange={props.onDiffStyleChange}
       expandMode={props.state.expandMode()}
       onExpandModeChange={props.state.setExpandMode}
@@ -247,7 +265,7 @@ function ReviewPanel(props: ReviewPanelProps) {
                 <SessionReviewFilePreviewV2
                   file={file}
                   diff={diff()}
-                  diffStyle={props.diffStyle}
+                  diffStyle={effectiveDiffStyle()}
                   expandMode={props.state.expandMode()}
                   readFile={props.readFile}
                   onLineComment={props.onLineComment}
@@ -264,6 +282,7 @@ function ReviewPanel(props: ReviewPanelProps) {
         </Show>
       }
     />
+    </div>
   )
 }
 
@@ -326,6 +345,7 @@ function ReviewPanelSidebar(props: {
       minWidth={SESSION_REVIEW_V2_SIDEBAR_WIDTH_MIN}
       maxWidth={SESSION_REVIEW_V2_SIDEBAR_WIDTH_MAX}
     >
+      <GitControls session={props.session} onSelectFile={props.onSelectFile} />
       <Show
         when={props.diffsReady}
         fallback={

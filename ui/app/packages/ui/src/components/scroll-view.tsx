@@ -359,15 +359,23 @@ export function ScrollView(props: ScrollViewProps) {
 
     const done = (e: PointerEvent) => {
       setState("dragging", undefined)
-      thumb.releasePointerCapture(e.pointerId)
+      if (thumb.hasPointerCapture?.(e.pointerId)) {
+        try {
+          thumb.releasePointerCapture(e.pointerId)
+        } catch {
+          // ignore if capture was already released
+        }
+      }
       thumb.removeEventListener("pointermove", onPointerMove)
       thumb.removeEventListener("pointerup", done)
       thumb.removeEventListener("pointercancel", done)
+      thumb.removeEventListener("lostpointercapture", done)
     }
 
     thumb.addEventListener("pointermove", onPointerMove)
     thumb.addEventListener("pointerup", done)
     thumb.addEventListener("pointercancel", done)
+    thumb.addEventListener("lostpointercapture", done)
   }
 
   const renderVerticalThumb = () => (

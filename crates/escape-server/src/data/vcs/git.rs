@@ -3,13 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use std::time::Duration;
+
 use escape_types::ApiError;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::data::git::GitOutput;
 
-use super::{MAX_STDERR, TIMEOUT};
+use super::{MAX_STDERR, NETWORK_TIMEOUT, TIMEOUT};
 
 pub(super) fn git_failure(operation: &str, output: &GitOutput) -> ApiError {
     let message = output.message();
@@ -26,12 +28,52 @@ pub(super) async fn run_git(
     args: &[&str],
     limit: usize,
 ) -> Result<GitOutput, ApiError> {
+    run_git_inner(directory, args, None, limit, TIMEOUT).await
+}
+
+/// Run git passing bytes on stdin (safe for commit messages and hunk patches).
+pub(super) async fn run_git_stdin(
+    directory: &Path,
+    args: &[&str],
+    stdin_bytes: &[u8],
+    limit: usize,
+) -> Result<GitOutput, ApiError> {
+    run_git_inner(directory, args, Some(stdin_bytes), limit, TIMEOUT).await
+}
+
+/// Run a network git command (`fetch` / `pull` / `push`) with a longer timeout.
+pub(super) async fn run_git_network(
+    directory: &Path,
+    args: &[&str],
+    limit: usize,
+) -> Result<GitOutput, ApiError> {
+    run_git_inner(directory, args, None, limit, NETWORK_TIMEOUT).await
+}
+
+async fn run_git_inner(
+    directory: &Path,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    limit: usize,
+    deadline: Duration,
+) -> Result<GitOutput, ApiError> {
     let mut command = Command::new("git");
     command
+        .arg("--no-optional-locks")
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg("core.longpaths=true")
         .arg("-C")
         .arg(directory)
         .args(args)
-        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -45,6 +87,11 @@ pub(super) async fn run_git(
             ApiError::internal("Internal error")
         }
     })?;
+    let stdin_opt = if stdin_bytes.is_some() {
+        child.stdin.take()
+    } else {
+        None
+    };
     let Some(stdout) = child.stdout.take() else {
         return Err(ApiError::internal("Internal error"));
     };
@@ -54,6 +101,12 @@ pub(super) async fn run_git(
 
     let mut out = Vec::new();
     let mut err = Vec::new();
+    let write_stdin = async move {
+        if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, stdin_opt) {
+            let _ = stdin.write_all(bytes).await;
+            let _ = stdin.shutdown().await;
+        }
+    };
     let read_stdout = async {
         let mut stdout_take = stdout.take(limit as u64 + 1);
         let res = stdout_take.read_to_end(&mut out).await;
@@ -66,10 +119,16 @@ pub(super) async fn run_git(
         drop(stderr_take);
         res
     };
-    let (out_result, err_result) =
-        tokio::time::timeout(TIMEOUT, async { tokio::join!(read_stdout, read_stderr) })
-            .await
-            .map_err(|_| ApiError::service_unavailable("git command timed out after 30 s"))?;
+    let ((), out_result, err_result) = tokio::time::timeout(deadline, async {
+        tokio::join!(write_stdin, read_stdout, read_stderr)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::service_unavailable(format!(
+            "git command timed out after {} s",
+            deadline.as_secs()
+        ))
+    })?;
     let read_error = |error: std::io::Error| {
         tracing::error!(error = %error, "failed to read git output");
         ApiError::internal("Internal error")
@@ -161,6 +220,9 @@ async fn primary_remote(directory: &Path) -> Result<Option<String>, ApiError> {
         .collect::<Vec<_>>();
     if remotes.contains(&"origin") {
         return Ok(Some("origin".to_owned()));
+    }
+    if remotes.contains(&"upstream") {
+        return Ok(Some("upstream".to_owned()));
     }
     Ok(remotes.drain(..).next().map(str::to_owned))
 }

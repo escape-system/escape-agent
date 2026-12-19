@@ -31,6 +31,7 @@ export function createPtyClient(api: OpenCodeClient, options: PtyClientOptions) 
       const url = new URL(`api/pty/${encodeURIComponent(input.ptyID)}/connect`, baseUrl)
       if (input.location?.directory) url.searchParams.set("location[directory]", input.location.directory)
       if (input.cursor !== undefined) url.searchParams.set("cursor", String(input.cursor))
+      url.searchParams.set("protocol", "2")
       url.searchParams.set("ticket", result.data.ticket)
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
 

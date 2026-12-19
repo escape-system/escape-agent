@@ -1,4 +1,4 @@
-import { splitProps, type JSX } from "solid-js"
+import { onCleanup, splitProps, type JSX } from "solid-js"
 
 export interface ResizeHandleProps extends Omit<JSX.HTMLAttributes<HTMLDivElement>, "onResize"> {
   direction: "horizontal" | "vertical"
@@ -27,6 +27,9 @@ export function ResizeHandle(props: ResizeHandleProps) {
     "class",
     "classList",
   ])
+
+  let activeCleanup: VoidFunction | undefined
+  onCleanup(() => activeCleanup?.())
 
   const handleMouseDown = (e: MouseEvent) => {
     if (e.detail > 1) return
@@ -78,13 +81,19 @@ export function ResizeHandle(props: ResizeHandleProps) {
       onResize(Math.min(max, Math.max(min, current)))
     }
 
-    const onMouseUp = () => {
+    const cleanupDrag = () => {
       document.body.style.userSelect = ""
       document.body.style.overflow = ""
       document.body.style.cursor = ""
       handle?.removeAttribute("data-dragging")
       document.removeEventListener("mousemove", onMouseMove)
       document.removeEventListener("mouseup", onMouseUp)
+      window.removeEventListener("blur", onMouseUp)
+      if (activeCleanup === cleanupDrag) activeCleanup = undefined
+    }
+
+    const onMouseUp = () => {
+      cleanupDrag()
 
       if (collapsed) {
         onCollapse?.()
@@ -95,8 +104,11 @@ export function ResizeHandle(props: ResizeHandleProps) {
       onCollapseChange?.(false)
     }
 
+    activeCleanup?.()
+    activeCleanup = cleanupDrag
     document.addEventListener("mousemove", onMouseMove)
     document.addEventListener("mouseup", onMouseUp)
+    window.addEventListener("blur", onMouseUp)
   }
 
   return (

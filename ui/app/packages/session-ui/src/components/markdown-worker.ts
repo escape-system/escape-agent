@@ -30,6 +30,8 @@ let worker: Worker | undefined
 
 let disabled: Error | undefined
 
+let workerCrashCount = 0
+
 let nextID = 0
 
 const pending = new Map<number, HighlightPending>()
@@ -263,7 +265,10 @@ function getWorker() {
 
   const fail = (message: string) => {
     const error = new Error(message)
-    disabled = error
+    workerCrashCount += 1
+    if (workerCrashCount >= 3) {
+      disabled = error
+    }
     transport.reset()
     projectTransport.reset()
     pending.forEach((request) => request.reject(error))

@@ -59,6 +59,33 @@ else
 fi
 
 bun "$root/ui/verify-dist.mjs"
+echo "generating pre-compressed brotli sidecars"
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const zlib = require("node:zlib");
+const root = process.argv[1];
+const exts = new Set([".js", ".mjs", ".css", ".html", ".svg", ".json", ".wasm"]);
+let count = 0, saved = 0;
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) { walk(full); continue; }
+    if (!exts.has(path.extname(entry.name))) continue;
+    const raw = fs.readFileSync(full);
+    if (raw.length < 1024) continue;
+    const quality = entry.name.endsWith(".wasm") ? 4 : 8;
+    const br = zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality } });
+    if (br.length < raw.length * 0.96) {
+      fs.writeFileSync(full + ".br", br);
+      count++;
+      saved += raw.length - br.length;
+    }
+  }
+}
+walk(root);
+console.log(`brotli sidecars: ${count} files (saved ${(saved / 1048576).toFixed(2)} MiB vs raw)`);
+' "$root/web/dist"
 echo "checking bundle budgets"
 node "$root/ui/perf/check-dist-budget.mjs" --dist "$root/web/dist"
 echo "web app written to $root/web/dist"

@@ -13,6 +13,9 @@ const removedSelector = [
   '[aria-hidden="true"]',
   ".sr-only",
   '[data-slot="markdown-copy-button"]',
+  '[data-slot="markdown-table-toolbar"]',
+  '[data-slot="mermaid-toolbar"]',
+  '[data-slot="mermaid-error-badge"]',
 ].join(", ")
 
 // Ancestors that give a partial selection its meaning, such as a phrase inside bold text or a line inside a code block.
@@ -20,6 +23,7 @@ const semanticTags = new Set([
   "A",
   "B",
   "BLOCKQUOTE",
+  "CAPTION",
   "CODE",
   "DEL",
   "EM",
@@ -32,11 +36,14 @@ const semanticTags = new Set([
   "I",
   "KBD",
   "LI",
+  "MARK",
   "OL",
   "P",
   "PRE",
   "S",
   "STRONG",
+  "SUB",
+  "SUP",
   "TABLE",
   "TBODY",
   "TD",

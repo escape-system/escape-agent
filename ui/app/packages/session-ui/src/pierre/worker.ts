@@ -6,12 +6,9 @@ function createPool(lineDiffType: "none" | "word-line") {
   const pool = new WorkerPoolManager(
     {
       workerFactory: () => new Worker(DiffsWorkerUrl, { type: "module" }),
-      // poolSize defaults to 8. More workers = more parallelism but
-      // also more memory. Too many can actually slow things down.
-      // NOTE: 2 is probably better for OpenCode, as I think 8 might be
-      // a bit overkill, especially because Safari has a significantly slower
-      // boot up time for workers
-      poolSize: 2,
+      // Keep the plain fallback pool single-worker so large reviews do not spin
+      // up 4 simultaneous highlighting workers duplicating Shiki memory.
+      poolSize: lineDiffType === "none" ? 1 : 2,
     },
     {
       ...highlightOptions,

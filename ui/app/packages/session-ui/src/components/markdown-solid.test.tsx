@@ -42,7 +42,7 @@ test("keeps completed block text compact", () => {
   ])
 })
 
-test("marks streamed inline code for animation", () => {
+test("marks streamed inline code for animation without per-character spans", () => {
   expect(parseMarkdownNodes("<p><code>file.ts:29-43</code></p>", true, true)).toEqual([
     {
       key: "0",
@@ -55,12 +55,7 @@ test("marks streamed inline code for animation", () => {
           type: "element",
           tag: "code",
           attributes: {},
-          children: Array.from("file.ts:29-43", (text, index) => ({
-            key: `0.0.0:${index}`,
-            type: "word",
-            text,
-            animate: true,
-          })),
+          children: [{ key: "0.0.0", type: "text", text: "file.ts:29-43" }],
           animate: true,
         },
       ],
