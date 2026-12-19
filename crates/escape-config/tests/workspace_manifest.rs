@@ -115,9 +115,14 @@ fn full_manifest_parses_jsonc_and_resolves_paths() {
         manifest.resolve_workspace_path("var/lib/escape"),
         root.join("var/lib/escape")
     );
+    let absolute_inside = if cfg!(windows) {
+        r"C:\abs\inside"
+    } else {
+        "/abs/inside"
+    };
     assert_eq!(
-        manifest.resolve_workspace_path("/abs/inside"),
-        Path::new("/abs/inside")
+        manifest.resolve_workspace_path(absolute_inside),
+        Path::new(absolute_inside)
     );
 
     assert_eq!(manifest.protected_paths, vec!["**/*.pem"]);

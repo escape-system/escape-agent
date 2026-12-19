@@ -262,13 +262,26 @@ mod tests {
 
     #[test]
     fn confines_paths_to_roots() {
-        let roots = vec![PathBuf::from("/work/project")];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let canonical_root = std::fs::canonicalize(root).expect("canonical root");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+        let inside = root.join("src").join("main.rs");
+        let roots = vec![root.to_path_buf()];
         assert_eq!(
-            confine_path(&roots, "/work/project/src/main.rs").expect("inside"),
-            PathBuf::from("/work/project/src/main.rs")
+            confine_path(&roots, inside.to_str().expect("utf8")).expect("inside"),
+            canonical_root.join("src").join("main.rs")
         );
-        assert!(confine_path(&roots, "/work/project/../secret").is_err());
-        assert!(confine_path(&roots, "/etc/passwd").is_err());
+        assert!(
+            confine_path(
+                &roots,
+                root.join("..").join("secret").to_str().expect("utf8")
+            )
+            .is_err()
+        );
+        let outside_dir = tempfile::tempdir().expect("outside");
+        let outside = outside_dir.path().join("passwd");
+        assert!(confine_path(&roots, outside.to_str().expect("utf8")).is_err());
         assert!(confine_path(&roots, "relative/path").is_err());
     }
 

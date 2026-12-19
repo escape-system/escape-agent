@@ -29,7 +29,11 @@ async fn project_list_patch_and_archive() {
     assert!(id.starts_with("prj_"), "{project:?}");
     assert_eq!(
         project["canonical"],
-        json!(harness.directory.path().to_string_lossy())
+        json!(
+            std::path::absolute(harness.directory.path())
+                .expect("absolute directory")
+                .to_string_lossy()
+        )
     );
     assert!(project["time"]["created"].is_i64());
     assert!(project["time"]["updated"].is_i64());

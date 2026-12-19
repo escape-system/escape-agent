@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use escape_server::router;
 
-use crate::support::{get, harness, json};
+use crate::support::{display_path, get, harness, json};
 
 #[tokio::test]
 async fn find_respects_gitignore_hidden_type_and_limit() {
@@ -99,14 +99,7 @@ async fn find_paths_are_relative_to_the_location_root() {
             "root-prefixed find path: {path}"
         );
         assert_eq!(path, "nested/dir/file.txt");
-        assert_eq!(
-            entry["absolute"].as_str().unwrap(),
-            canonical
-                .join("nested")
-                .join("dir")
-                .join("file.txt")
-                .to_string_lossy()
-                .as_ref()
-        );
+        let expected = display_path(&canonical.join("nested").join("dir").join("file.txt"));
+        assert_eq!(entry["absolute"].as_str().unwrap(), expected.as_str());
     }
 }

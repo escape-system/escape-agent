@@ -111,7 +111,9 @@ async fn workspace_route_present_manifest_returns_summary_envelope() {
     assert_eq!(body["version"], 1);
     let manifest_path = body["manifestPath"].as_str().expect("manifestPath");
     assert!(
-        manifest_path.ends_with(".escape-agent/workspace.json"),
+        manifest_path
+            .replace('\\', "/")
+            .ends_with(".escape-agent/workspace.json"),
         "{manifest_path}"
     );
     assert_eq!(body["repos"][0]["id"], "escape");

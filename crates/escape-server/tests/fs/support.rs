@@ -98,6 +98,19 @@ pub(crate) fn path_uri(path: &Path) -> String {
         .replace(' ', "%20")
 }
 
+/// Render an absolute path the way the fs routes do: without Windows' `\\?\`
+/// verbatim prefix.
+pub(crate) fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.into_owned()
+    }
+}
+
 pub(crate) fn create_file_symlink(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     {

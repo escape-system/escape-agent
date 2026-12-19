@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use escape_server::router;
 
-use crate::support::{entry_dir, get, harness, json, path_uri};
+use crate::support::{display_path, entry_dir, get, harness, json, path_uri};
 
 #[tokio::test]
 async fn list_returns_sorted_entries_with_metadata() {
@@ -45,6 +45,7 @@ async fn list_returns_sorted_entries_with_metadata() {
         ]
     );
 
+    let canonical_root = std::fs::canonicalize(&harness.root).unwrap();
     let alpha = entries
         .iter()
         .find(|entry| entry["name"] == "Alpha.txt")
@@ -53,19 +54,20 @@ async fn list_returns_sorted_entries_with_metadata() {
     assert_eq!(alpha["size"], 1);
     assert!(alpha["modified"].is_i64());
     assert_eq!(alpha["path"], "Alpha.txt", "paths are relative to the root");
+    let expected_alpha = display_path(&canonical_root.join("Alpha.txt"));
     assert_eq!(
         alpha["absolute"].as_str().unwrap(),
-        harness.root.join("Alpha.txt").to_string_lossy().as_ref(),
-        "absolute is the previous absolute path"
+        expected_alpha.as_str(),
+        "absolute is the canonical path without the Windows verbatim prefix"
     );
     // Every listing entry carries both forms; none leaks an absolute `path`.
-    let canonical_root = std::fs::canonicalize(&harness.root).unwrap();
     for entry in entries {
         let path = entry["path"].as_str().unwrap();
         assert!(!path.starts_with('/'), "absolute path in listing: {path}");
+        let expected = display_path(&canonical_root.join(path));
         assert_eq!(
             entry["absolute"].as_str().unwrap(),
-            canonical_root.join(path).to_string_lossy().as_ref(),
+            expected.as_str(),
             "absolute must be root-joined path"
         );
     }
@@ -87,14 +89,10 @@ async fn list_returns_sorted_entries_with_metadata() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["name"], "nested.txt");
     assert_eq!(entries[0]["path"], "sub/nested.txt");
+    let expected_sub = display_path(&canonical_root.join("sub").join("nested.txt"));
     assert_eq!(
         entries[0]["absolute"].as_str().unwrap(),
-        harness
-            .root
-            .join("sub")
-            .join("nested.txt")
-            .to_string_lossy()
-            .as_ref()
+        expected_sub.as_str()
     );
 
     // Missing directory is a 404, never an empty list.
@@ -121,10 +119,7 @@ async fn list_navigates_outside_the_location() {
     assert_eq!(entries[0]["type"], "file");
 
     let canonical = std::fs::canonicalize(outside_dir.path()).unwrap();
-    let expected_path = canonical.join("visible.txt");
-    let expected = expected_path.to_string_lossy().into_owned();
-    let stripped = expected.strip_prefix(r"\\?\").map(str::to_owned);
-    let expected = stripped.unwrap_or(expected);
+    let expected = display_path(&canonical.join("visible.txt"));
     assert_eq!(entries[0]["absolute"].as_str().unwrap(), expected.as_str());
     // Outside the location there is no relative form, so `path` falls back to
     // the absolute text instead of inventing a fake relative path.
@@ -160,17 +155,12 @@ async fn list_paths_are_relative_to_the_location_root() {
 
     let canonical = std::fs::canonicalize(&harness.root).unwrap();
     let root_text = canonical.to_string_lossy().into_owned();
-    let expected_absolute = canonical
-        .join("nested")
-        .join("dir")
-        .join("file.txt")
-        .to_string_lossy()
-        .into_owned();
+    let expected_absolute = display_path(&canonical.join("nested").join("dir").join("file.txt"));
 
     // Both an absolute `path=` and a location-relative one must answer paths
     // relative to the requested location root, never to the nested directory.
     for requested in [
-        path_uri(&canonical.join("nested").join("dir")),
+        path_uri(&harness.root.join("nested").join("dir")),
         "nested/dir".to_owned(),
     ] {
         let (status, _, bytes) = get(&app, &format!("/api/fs/list?path={requested}")).await;
@@ -185,7 +175,7 @@ async fn list_paths_are_relative_to_the_location_root() {
             assert!(path.ends_with("nested/dir/file.txt"), "{requested}: {path}");
             assert_eq!(
                 entry["absolute"].as_str().unwrap(),
-                expected_absolute,
+                expected_absolute.as_str(),
                 "{requested}"
             );
             // The old behavior serialized the absolute path in `path`; these

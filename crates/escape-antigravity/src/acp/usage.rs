@@ -325,8 +325,6 @@ fn now_rfc3339() -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::acp::discovery::RuntimeSource;
     use crate::acp::profile::{AntigravityAuthConfig, AntigravityProfile};
@@ -386,7 +384,7 @@ mod tests {
             .prepare(&AntigravityAuthConfig::default(), Some(tmp.path()))
             .expect("prepare");
         let runtime = AntigravityRuntime {
-            program: PathBuf::from("/usr/bin/true"),
+            program: tmp.path().join("fake-agy"),
             source: RuntimeSource::Managed,
             version: RuntimeVersion::new(1, 5, 22),
         };

@@ -101,7 +101,11 @@ async fn scoped_skills_and_commands_follow_directory() {
     );
 
     // Scoped directory query sees project B's command and skill.
-    let encoded_dir = project_b.path().to_string_lossy();
+    let encoded_dir = project_b
+        .path()
+        .to_string_lossy()
+        .replace('\\', "%5C")
+        .replace(' ', "%20");
     let (_, body) = call(
         &app,
         Method::GET,
@@ -154,7 +158,11 @@ async fn location_reload_invalidates_commands_and_command_agent_applies() {
     .unwrap();
 
     // Populate command cache first, then add a command and reload.
-    let encoded_dir = project_b.path().to_string_lossy();
+    let encoded_dir = project_b
+        .path()
+        .to_string_lossy()
+        .replace('\\', "%5C")
+        .replace(' ', "%20");
     let _ = call(
         &app,
         Method::GET,
