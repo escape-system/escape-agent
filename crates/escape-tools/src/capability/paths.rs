@@ -194,6 +194,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn posix_relative_and_absolute_behavior_is_preserved() {
         assert_eq!(

@@ -16,10 +16,13 @@ fn write(path: &Path, content: &str) {
 
 #[test]
 fn repo_root_never_falls_back_to_bare_root_home() {
-    assert_eq!(
-        resolve_repo_root(Path::new("/root"), Path::new("/root"), &[], None),
-        None
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            resolve_repo_root(Path::new("/root"), Path::new("/root"), &[], None),
+            None
+        );
+    }
     let home = tempfile::tempdir().unwrap();
     let nested_repo = home.path().join("escape-agent");
     write(&nested_repo.join("Cargo.toml"), "[package]\nname = \"e\"\n");

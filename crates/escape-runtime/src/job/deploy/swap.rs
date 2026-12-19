@@ -187,8 +187,17 @@ fn fsync_parent(path: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 fn fsync_dir(path: &Path) -> Result<(), String> {
     File::open(path)
         .and_then(|dir| dir.sync_all())
         .map_err(|error| format!("fsync directory `{}` failed: {error}", path.display()))
+}
+
+// Windows rejects `File::open` on directories (`Access is denied`); file fsyncs
+// in `sync_path` remain required and still propagate errors.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn fsync_dir(_path: &Path) -> Result<(), String> {
+    Ok(())
 }

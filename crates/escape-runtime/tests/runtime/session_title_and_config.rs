@@ -474,7 +474,7 @@ async fn session_environment_and_tool_output_limits_reach_tools() {
 
     let bounded_result = request_tool_result(&requests[2], 1);
     assert!(
-        bounded_result.contains("truncated"),
+        bounded_result.contains("truncated") || bounded_result.contains("[showing lines "),
         "expected shell/runtime truncation notice for max_lines=2 / max_bytes=300, got: {bounded_result:?}"
     );
 }
