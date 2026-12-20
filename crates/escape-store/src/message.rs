@@ -100,6 +100,7 @@ impl Store {
             ));
         }
         let encoded = db::encode_json(&data)?;
+        let fts_body = crate::doctor::extract_fts_body(&data);
         let id_for_wire = id.clone();
         let session_for_wire = session_id.clone();
         let kind_for_wire = kind.clone();
@@ -123,6 +124,7 @@ impl Store {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                     params![&id, &session_id, &kind, seq, &encoded, time_created],
                 )?;
+                crate::doctor::upsert_message_fts_body(transaction, &session_id, &id, &fts_body)?;
                 db::touch_session(transaction, &session_id, time_created)?;
                 Ok(())
             })
@@ -168,6 +170,7 @@ impl Store {
             ));
         }
         let encoded = db::encode_json(&data)?;
+        let fts_body = crate::doctor::extract_fts_body(&data);
         let session_id = session_id.to_owned();
         let id = id.to_owned();
         let updated = db::now_ms();
@@ -181,6 +184,7 @@ impl Store {
                 if changed == 0 {
                     return Err(StoreError::NotFound(format!("message {id}")));
                 }
+                crate::doctor::upsert_message_fts_body(transaction, &session_id, &id, &fts_body)?;
                 db::touch_session(transaction, &session_id, updated)?;
                 Ok(())
             })

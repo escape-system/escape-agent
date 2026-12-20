@@ -293,6 +293,19 @@ pub(crate) fn capability_denial(
     intent: &CapabilityIntent,
     denial: &CapabilityDenial,
 ) -> PolicyDenial {
+    if let CapabilityDenial::InvalidManifest(_) = denial {
+        return PolicyDenial::new(
+            "workspace_manifest_invalid",
+            intent.action.as_str(),
+            intent.resource.clone(),
+            PolicyAlternative::permission(
+                "Inspect and fix `.escape-agent/workspace.json` (read-only tools remain allowed), then retry.",
+            ),
+            denial.message(intent.action, &intent.resource),
+            "workspace_manifest",
+        )
+        .with_tool(tool);
+    }
     if let CapabilityDenial::LivePathProtected(path) = denial {
         return PolicyDenial::new(
             "live_path_protected",

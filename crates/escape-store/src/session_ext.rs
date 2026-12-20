@@ -48,6 +48,13 @@ impl Store {
         self.write(move |connection| {
             in_tx(connection, |transaction| {
                 ensure_session(transaction, &session_id)?;
+                transaction.execute(
+                    "DELETE FROM session_message_fts
+                     WHERE session_id = ?1 AND message_id IN (
+                         SELECT id FROM session_message WHERE session_id = ?1 AND seq >= ?2
+                     )",
+                    params![&session_id, boundary],
+                )?;
                 let messages = transaction.execute(
                     "DELETE FROM session_message WHERE session_id = ?1 AND seq >= ?2",
                     params![&session_id, boundary],

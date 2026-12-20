@@ -184,17 +184,27 @@ impl Runtime {
                 }
             };
             let effective_trigger = trigger.min(ceiling.min(turn.context_window * 85 / 100));
+            let pct = ((estimate.saturating_mul(100)) / turn.context_window).min(100);
             if effective_trigger > 0
                 && estimate.saturating_mul(100) >= effective_trigger.saturating_mul(65)
             {
-                let pct = ((estimate.saturating_mul(100)) / turn.context_window).min(100);
                 Some(format!(
-                    "<system-reminder>\nContext budget: ~{pct}% used \
-                     (~{estimate}/{} tokens; compaction trigger {effective_trigger}). \
+                    "<system-reminder>\n[meter] step={}/{} context={estimate}/{} ({pct}%) trigger={effective_trigger}\n\
+                     Context budget: ~{pct}% used (~{estimate}/{} tokens; compaction trigger {effective_trigger}). \
                      Call `compact_context` with a focused handoff `note` before starting a \
                      major new phase so compaction compresses cleanly at the turn \
                      boundary.\n</system-reminder>",
-                    turn.context_window
+                    state.step_number + 1,
+                    state.cap,
+                    turn.context_window,
+                    turn.context_window,
+                ))
+            } else if pct >= 35 {
+                Some(format!(
+                    "<system-reminder>\n[meter] step={}/{} context={estimate}/{} ({pct}%) trigger={effective_trigger}\n</system-reminder>",
+                    state.step_number + 1,
+                    state.cap,
+                    turn.context_window,
                 ))
             } else {
                 None

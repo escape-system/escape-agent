@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use escape_llm::{LlmMessage, LlmOptions, LlmRequest};
 use escape_types::MessageId;
@@ -10,6 +11,43 @@ use crate::runtime::{CancelToken, Runtime};
 use super::prepare::{compaction_summary_instruction, is_compaction_retryable_error};
 use super::shorten_messages_for_compaction_to_limit;
 use super::types::{CompactionAttempt, CompactionOutcome, RecordPolicy, compaction_failure};
+
+const COMPACTION_TRANSIENT_MAX_ATTEMPTS: usize = 3;
+const COMPACTION_TRANSIENT_BACKOFF_MS: [u64; 2] = [500, 1_500];
+const COMPACTION_MAX_RETRY_AFTER_MS: u64 = 10_000;
+
+pub(super) fn compaction_transient_delay(
+    error: &escape_llm::LlmError,
+    attempt_idx: usize,
+) -> Option<Duration> {
+    if attempt_idx + 1 >= COMPACTION_TRANSIENT_MAX_ATTEMPTS {
+        return None;
+    }
+    let retryable = match error {
+        escape_llm::LlmError::Transport { .. } => true,
+        escape_llm::LlmError::Http { status, .. } => {
+            matches!(status, 408 | 425 | 429 | 502 | 503 | 504)
+        }
+        escape_llm::LlmError::Failure { kind, .. } => matches!(
+            kind,
+            escape_llm::FailureKind::Transport
+                | escape_llm::FailureKind::RateLimit
+                | escape_llm::FailureKind::EmptyResponse
+        ),
+        _ => false,
+    };
+    if !retryable {
+        return None;
+    }
+    let base_ms = COMPACTION_TRANSIENT_BACKOFF_MS
+        .get(attempt_idx)
+        .copied()
+        .unwrap_or(1_500);
+    let hint_ms = error
+        .retry_after_ms()
+        .map_or(0, |ms| ms.min(COMPACTION_MAX_RETRY_AFTER_MS));
+    Some(Duration::from_millis(base_ms.max(hint_ms)))
+}
 
 impl Runtime {
     /// Open the summary stream for one candidate, selecting exactly one key.
@@ -90,11 +128,9 @@ impl Runtime {
             .as_ref()
             .and_then(|entry| entry.credential_id.clone())
             .or_else(|| preferred_key.map(ToOwned::to_owned));
-        let stream_result = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            result = self.inner.model.stream(request) => Some(result),
-        };
+        let stream_result = self
+            .stream_compaction_with_transient_retry(session, request, cancel)
+            .await;
         let Some(stream_result) = stream_result else {
             return Err(Box::new(CompactionOutcome::Cancelled));
         };
@@ -112,6 +148,44 @@ impl Runtime {
                 credential,
                 RecordPolicy::ModelAndKey,
             )))),
+        }
+    }
+
+    async fn stream_compaction_with_transient_retry(
+        &self,
+        session: &str,
+        request: LlmRequest,
+        cancel: &Arc<CancelToken>,
+    ) -> Option<Result<escape_llm::LlmStream, escape_llm::LlmError>> {
+        let mut attempt_idx = 0usize;
+        loop {
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return None,
+                result = self.inner.model.stream(request.clone()) => result,
+            };
+            match result {
+                Ok(stream) => return Some(Ok(stream)),
+                Err(error) => {
+                    if let Some(delay) = compaction_transient_delay(&error, attempt_idx) {
+                        attempt_idx += 1;
+                        tracing::warn!(
+                            session = %session,
+                            attempt = attempt_idx,
+                            delay_ms = delay.as_millis(),
+                            %error,
+                            "compaction stream hit transient error; retrying same model"
+                        );
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => return None,
+                            () = tokio::time::sleep(delay) => {}
+                        }
+                        continue;
+                    }
+                    return Some(Err(error));
+                }
+            }
         }
     }
 

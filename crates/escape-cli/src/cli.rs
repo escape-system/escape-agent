@@ -106,6 +106,45 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Inspect and safely maintain the SQLite database (read-only by default).
+    Db {
+        #[command(subcommand)]
+        command: DbCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DbCommand {
+    /// Report DB/WAL/event footprint, slim redundant events, vacuum, or rebuild FTS5.
+    Doctor {
+        /// SQLite database path (default: `<data>/escape.db` or `$ESCAPE_DB`).
+        #[arg(long, env = "ESCAPE_DB")]
+        db: Option<PathBuf>,
+        /// Emit machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+        /// Run `PRAGMA wal_checkpoint(TRUNCATE)`.
+        #[arg(long)]
+        checkpoint: bool,
+        /// Inspect (dry-run by default) or slim redundant tool/reasoning event bodies.
+        #[arg(long)]
+        slim_events: bool,
+        /// Minimum payload size in bytes for `--slim-events`.
+        #[arg(long, default_value_t = 4_096)]
+        min_bytes: usize,
+        /// Include non-idle sessions during `--slim-events`.
+        #[arg(long)]
+        include_active: bool,
+        /// Actually write slimmed events (without `--apply`, `--slim-events` is dry-run).
+        #[arg(long)]
+        apply: bool,
+        /// Reclaim freelist pages with `VACUUM` and run `PRAGMA optimize`.
+        #[arg(long)]
+        vacuum: bool,
+        /// Rebuild the lightweight `session_message_fts` FTS5 search index.
+        #[arg(long)]
+        reindex_fts: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

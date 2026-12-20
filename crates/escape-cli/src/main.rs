@@ -5,6 +5,7 @@ mod auth;
 mod bootstrap;
 mod cli;
 mod config_cmd;
+mod db_cmd;
 mod job;
 mod mcp_server;
 mod net;
@@ -49,7 +50,8 @@ async fn async_main() -> anyhow::Result<()> {
             | Command::Chat { .. }
             | Command::Auth(_)
             | Command::Mcp { .. }
-            | Command::Config { .. },
+            | Command::Config { .. }
+            | Command::Db { .. },
         )
         | None => "warn",
     };
@@ -144,5 +146,6 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
         Some(Command::Auth(args)) => run_auth(args).await,
         Some(Command::Mcp(opts)) => run_mcp(opts).await,
         Some(Command::Config { command }) => config_cmd::run_config(command),
+        Some(Command::Db { command }) => db_cmd::run_db(command).await,
     }
 }

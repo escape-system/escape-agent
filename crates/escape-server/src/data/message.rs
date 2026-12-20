@@ -202,6 +202,32 @@ fn strip_embedded_data_uris(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// `GET /api/experimental/message/search`
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchParams {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+/// `GET /api/experimental/message/search`
+pub async fn search(
+    State(state): State<AppState>,
+    params: Result<Query<MessageSearchParams>, QueryRejection>,
+) -> Result<Json<Value>, ErrorResponse> {
+    let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
+    let store = require_store(&state)?;
+    let query = params.q.unwrap_or_default();
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Json(json!({ "data": [] })));
+    }
+    let hits = store
+        .search_messages_fts(trimmed, params.limit.unwrap_or(20))
+        .await?;
+    Ok(Json(json!({ "data": hits })))
+}
+
 /// `GET /api/session/:sid/message/:mid`
 pub async fn get(
     Path((session_id, message_id)): Path<(String, String)>,

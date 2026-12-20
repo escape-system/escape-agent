@@ -228,3 +228,41 @@ fn compaction_retryable_error_matches_overflow_body_size_and_modality_errors() {
     }
     assert!(!is_compaction_retryable_error("invalid api key"));
 }
+
+#[test]
+fn compaction_transient_delay_retries_transport_and_5xx_with_clamped_retry_after() {
+    use std::time::Duration;
+
+    use super::stream::compaction_transient_delay;
+    use escape_llm::LlmError;
+
+    let transport = LlmError::Transport {
+        message: "connection reset".to_owned(),
+    };
+    assert_eq!(
+        compaction_transient_delay(&transport, 0),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(
+        compaction_transient_delay(&transport, 1),
+        Some(Duration::from_millis(1_500))
+    );
+    assert_eq!(compaction_transient_delay(&transport, 2), None);
+
+    let limited = LlmError::Http {
+        status: 429,
+        message: "slow down".to_owned(),
+        retry_after_ms: Some(30_000),
+    };
+    assert_eq!(
+        compaction_transient_delay(&limited, 0),
+        Some(Duration::from_millis(10_000))
+    );
+
+    let bad_req = LlmError::Http {
+        status: 400,
+        message: "invalid schema".to_owned(),
+        retry_after_ms: None,
+    };
+    assert_eq!(compaction_transient_delay(&bad_req, 0), None);
+}

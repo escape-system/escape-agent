@@ -125,8 +125,9 @@ impl Runtime {
 
     /// Loads the workspace manifest discovered from the session directory and
     /// converts its live/protected paths, DB patterns and services into the
-    /// effective policy. Invalid manifests are logged and ignored (fail-open
-    /// for tool authorization while `GET /api/workspace` surfaces the error).
+    /// effective policy. Invalid manifests fail closed for mutating/exec/deploy
+    /// actions (read-only core inspection stays allowed so the manifest can be
+    /// inspected and repaired).
     async fn workspace_policy_for_session(&self, session_id: &str) -> WorkspaceManifestPolicy {
         let directory = self.resolve_session_directory(session_id).await;
         match escape_config::load_workspace_manifest(&directory) {
@@ -136,9 +137,12 @@ impl Runtime {
                     session = %session_id,
                     directory = %directory,
                     %error,
-                    "workspace manifest is invalid; continuing without manifest path policy"
+                    "workspace manifest is invalid; failing closed for mutating/exec/deploy actions"
                 );
-                WorkspaceManifestPolicy::default()
+                WorkspaceManifestPolicy {
+                    invalid_reason: Some(error.to_string()),
+                    ..WorkspaceManifestPolicy::default()
+                }
             }
         }
     }

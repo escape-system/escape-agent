@@ -135,4 +135,17 @@ async fn list_messages_compact_omits_patches_and_inline_data_while_default_stays
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // FTS5 search hits indexed assistant text while ignoring omitted patch blobs.
+    let (status, found) = call(
+        &harness.app,
+        Method::GET,
+        "/api/experimental/message/search?q=Edited&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found = found.expect("search json body");
+    assert_eq!(found["data"][0]["sessionId"], session);
+    assert_eq!(found["data"][0]["messageId"], "msg_compact_1");
 }

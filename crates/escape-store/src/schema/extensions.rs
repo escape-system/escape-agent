@@ -468,3 +468,16 @@ WHERE (sc.remaining_runs IS NULL OR sc.status = 'done')
     ELSE 0
   END;
 ";
+
+/// Lean FTS5 index for fast cross-session message search without scanning
+/// hundreds of megabytes of `session_message` JSON blobs or patch diffs.
+/// Created empty so boot migration takes < 1 ms; populated incrementally on
+/// write and on demand via `escape-agent db doctor --reindex-fts`.
+pub(super) const MESSAGE_FTS: &str = r"
+CREATE VIRTUAL TABLE IF NOT EXISTS session_message_fts USING fts5(
+  session_id UNINDEXED,
+  message_id UNINDEXED,
+  body,
+  tokenize='unicode61'
+);
+";

@@ -13,8 +13,8 @@ use self::core::{
 };
 use self::extensions::{
     AUTOMATION, CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, DEPLOY_AUDIT,
-    GOAL_WAIT_STARTED, GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MISSION_LEDGER,
-    SESSION_IDLE_REASON, VERIFICATION_LEDGER,
+    GOAL_WAIT_STARTED, GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MESSAGE_FTS,
+    MISSION_LEDGER, SESSION_IDLE_REASON, VERIFICATION_LEDGER,
 };
 use self::wire::WIRE;
 
@@ -135,6 +135,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0022_automation",
         sql: AUTOMATION,
+        column_guard: None,
+    },
+    Migration {
+        id: "0023_message_fts",
+        sql: MESSAGE_FTS,
         column_guard: None,
     },
 ];

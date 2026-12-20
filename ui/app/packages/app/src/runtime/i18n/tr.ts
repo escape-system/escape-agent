@@ -1104,6 +1104,7 @@ export const dict = {
   "settings.boxes.list.title": "Proje kutuları",
   "settings.boxes.project.label": "Proje seçin",
   "common.refresh": "Yenile",
+  "session.timeline.collapseAll": "Tümünü daralt",
   "session.export.dialog.title": "Oturumu indir",
   "session.export.dialog.description": "İndirmek istediğiniz bağlam seviyesini seçin.",
   "session.export.mode.raw.title": "Ham",

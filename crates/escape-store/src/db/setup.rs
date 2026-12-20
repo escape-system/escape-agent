@@ -180,8 +180,9 @@ fn configure(connection: &Connection, memory: bool, cache_kib: i32) -> Result<()
     let extras = if memory {
         ""
     } else {
-        // Memory-mapped reads avoid redundant page-cache copies; cap WAL growth.
-        "PRAGMA mmap_size=134217728;\nPRAGMA journal_size_limit=67108864;\n"
+        // Memory-mapped reads avoid redundant page-cache copies without inflating
+        // anonymous RSS; bound WAL size and checkpoint frequency for tight RAM.
+        "PRAGMA mmap_size=268435456;\nPRAGMA journal_size_limit=67108864;\nPRAGMA wal_autocheckpoint=1000;\n"
     };
     connection.execute_batch(&format!(
         "PRAGMA journal_mode={journal_mode};\n\
@@ -207,7 +208,10 @@ fn spawn_writer(mut connection: Connection) -> Writer {
                             let _ = connection.execute_batch("ROLLBACK;");
                         }
                     }
-                    Command::Shutdown => break,
+                    Command::Shutdown => {
+                        let _ = connection.execute_batch("PRAGMA optimize;");
+                        break;
+                    }
                 }
             }
         });

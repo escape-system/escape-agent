@@ -1426,7 +1426,7 @@ export function createTimelineVirtualizer(input: Input) {
       ...restored,
     })
 
-    while (cache.size > 16) cache.delete(cache.keys().next().value!)
+    while (cache.size > 8) cache.delete(cache.keys().next().value!)
     coldPending = false
     contentObserver?.disconnect()
     viewportObserver?.disconnect()
@@ -1443,6 +1443,19 @@ export function createTimelineVirtualizer(input: Input) {
     disclosure: {
       patchGroupKeys,
       value: (key: string) => toolOpen[key],
+      hasExpanded: () => Object.values(toolOpen).some((value) => value === true),
+      collapseAll: () => {
+        setToolOpen(reconcile({}))
+        const root = listRoot()
+        if (root) {
+          root
+            .querySelectorAll<HTMLElement>('[data-component="markdown-code"][data-collapsible-code="true"]')
+            .forEach((node) => {
+              node.dataset.collapsed = "true"
+              node.querySelector("[data-code-toggle]")?.setAttribute("aria-expanded", "false")
+            })
+        }
+      },
       set: (key: string, open: boolean) => {
         // Following the end would scroll an opened user message's top away; it stays where it was pressed.
         if (open && key.startsWith("user-expanded:")) input.onUnpin()

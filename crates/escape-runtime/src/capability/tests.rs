@@ -218,3 +218,55 @@ fn delegation_layers_intersect_action_and_scope() {
     assert!(!effective.holds_action(CapabilityAction::ProcessExec));
     assert!(effective.holds_action(CapabilityAction::FsWrite));
 }
+
+#[test]
+fn invalid_manifest_fails_closed_for_side_effects_and_deploy_while_allowing_reads() {
+    use super::manifest::WorkspaceManifestPolicy;
+
+    let base = profile(vec![grant("*", None, None)], None);
+    let effective =
+        EffectiveCapabilityProfile::new("ses_root", "ses_root", None, base, vec![], false, true)
+            .with_workspace_policy(WorkspaceManifestPolicy {
+                invalid_reason: Some("syntax error at line 3".to_owned()),
+                ..WorkspaceManifestPolicy::default()
+            });
+
+    // Read-only core actions remain allowed so the manifest can be inspected.
+    assert!(
+        effective
+            .check_intent(
+                "/repo",
+                &CapabilityIntent::new(
+                    CapabilityAction::FsRead,
+                    ".escape-agent/workspace.json",
+                    Some(".escape-agent/workspace.json".into()),
+                    None,
+                ),
+            )
+            .is_ok()
+    );
+
+    // Side effects and deploy fail closed with a structured InvalidManifest denial.
+    for intent in [
+        CapabilityIntent::new(
+            CapabilityAction::FsWrite,
+            "src/lib.rs",
+            Some("src/lib.rs".into()),
+            None,
+        ),
+        CapabilityIntent::new(
+            CapabilityAction::ProcessExec,
+            "cargo test",
+            None,
+            Some("cargo test".into()),
+        ),
+        CapabilityIntent::new(CapabilityAction::Deploy, "svc", None, None),
+    ] {
+        let err = effective
+            .check_intent("/repo", &intent)
+            .expect_err("invalid manifest must fail closed");
+        let denial = super::denial::capability_denial("tool", &intent, &err);
+        assert_eq!(denial.reason_code, "workspace_manifest_invalid");
+        assert!(denial.message.contains("syntax error at line 3"));
+    }
+}

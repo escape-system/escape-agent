@@ -7,6 +7,7 @@ import type { SessionUserActions } from "@escape/session-ui/actions"
 import { Button } from "@escape/ui/button"
 import { Icon } from "@escape/ui/icon"
 import { IconButton } from "@escape/ui/icon-button"
+import { Tooltip } from "@escape/ui/tooltip"
 import { Menu } from "@escape/ui/menu"
 import { InlineInput } from "@escape/ui/inline-input"
 import { Keybind } from "@escape/ui/keybind"
@@ -790,7 +791,20 @@ function MessageTimelineView(
               </Show>
               <Show when={!parentID() && sessionID()} keyed>
                 {(id) => (
-                  <Menu
+                  <>
+                    <Show when={virtualized.disclosure.hasExpanded()}>
+                      <Tooltip placement="bottom" value={language.t("session.timeline.collapseAll")}>
+                        <IconButton
+                          icon={<Icon name="chevron-grabber-vertical" />}
+                          variant="ghost-muted"
+                          size="large"
+                          class="shrink-0"
+                          aria-label={language.t("session.timeline.collapseAll")}
+                          onClick={() => virtualized.disclosure.collapseAll()}
+                        />
+                      </Tooltip>
+                    </Show>
+                    <Menu
                     gutter={6}
                     placement="bottom-start"
                     open={title.menuOpen}
@@ -827,6 +841,11 @@ function MessageTimelineView(
                         <Menu.Item onSelect={() => props.action.openAudit(id)}>
                           {language.t("session.audit.menu")}
                         </Menu.Item>
+                        <Show when={virtualized.disclosure.hasExpanded()}>
+                          <Menu.Item onSelect={() => virtualized.disclosure.collapseAll()}>
+                            {language.t("session.timeline.collapseAll")}
+                          </Menu.Item>
+                        </Show>
                         <Menu.Item onSelect={() => void props.action.export(id)}>
                           {language.t("common.export")}…
                         </Menu.Item>
@@ -837,6 +856,7 @@ function MessageTimelineView(
                       </Menu.Content>
                     </Menu.Portal>
                   </Menu>
+                  </>
                 )}
               </Show>
               <Show when={!title.editing}>

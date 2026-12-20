@@ -24,6 +24,9 @@ pub struct WorkspaceManifestPolicy {
     pub db_patterns: Vec<String>,
     /// Configured manifest service ids (deploy gate).
     pub services: Vec<String>,
+    /// Populated when `.escape-agent/workspace.json` exists but fails to parse
+    /// or validate, causing mutating/exec/deploy actions to fail closed.
+    pub invalid_reason: Option<String>,
 }
 
 impl WorkspaceManifestPolicy {
@@ -88,6 +91,7 @@ impl WorkspaceManifestPolicy {
             protected_paths,
             db_patterns,
             services,
+            invalid_reason: None,
         }
     }
 

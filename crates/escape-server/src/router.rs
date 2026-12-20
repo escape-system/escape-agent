@@ -157,6 +157,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/reference", get(data::config::references))
         .route("/api/session/{sid}/message", get(data::message::list))
         .route("/api/session/{sid}/message/{mid}", get(data::message::get))
+        .route(
+            "/api/experimental/message/search",
+            get(data::message::search),
+        )
         .route("/api/session/{sid}/inbox", get(data::inbox::list))
         .route(
             "/api/session/{sid}/inbox/{id}",

@@ -92,6 +92,8 @@ pub enum CapabilityDenial {
     ProtectedPath(String),
     /// Manifest live/protected path (ordinary side-effect denied).
     LivePathProtected(String),
+    /// `.escape-agent/workspace.json` failed to parse/validate (fail-closed for side effects).
+    InvalidManifest(String),
 }
 
 impl CapabilityDenial {
@@ -117,6 +119,10 @@ impl CapabilityDenial {
             ),
             Self::LivePathProtected(path) => format!(
                 "Action `{}` on `{resource}` is denied: `{path}` is a workspace live or protected path; only a deploy job may modify it.",
+                action.as_str()
+            ),
+            Self::InvalidManifest(reason) => format!(
+                "Action `{}` on `{resource}` is denied: workspace manifest `.escape-agent/workspace.json` is invalid ({reason}); mutating, exec, and deploy actions fail closed until it is repaired.",
                 action.as_str()
             ),
         }
@@ -286,6 +292,11 @@ impl EffectiveCapabilityProfile {
                     CapabilityDenial::MissingAction(intent.action)
                 });
             }
+        }
+        if let Some(reason) = &self.workspace.invalid_reason
+            && (is_side_effect_action(intent.action) || intent.action == CapabilityAction::Deploy)
+        {
+            return Err(CapabilityDenial::InvalidManifest(reason.clone()));
         }
         if intent.action == CapabilityAction::Deploy {
             if self.workspace.has_service() {

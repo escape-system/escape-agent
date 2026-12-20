@@ -1422,6 +1422,7 @@ export const dict = {
   "settings.boxes.list.title": "Project boxes",
   "settings.boxes.project.label": "Select project",
   "common.refresh": "Refresh",
+  "session.timeline.collapseAll": "Collapse all",
   "session.export.dialog.title": "Download session",
   "session.export.dialog.description": "Choose how much context detail to include.",
   "session.export.mode.raw.title": "Raw",

@@ -49,6 +49,7 @@ mod credentials;
 mod cursor;
 mod db;
 mod deploy;
+mod doctor;
 mod error;
 mod event;
 mod form;
@@ -82,6 +83,10 @@ pub use credentials::{CredentialPatch, CredentialRow, NewCredential};
 pub use cursor::{Cursor, Order};
 pub use db::Store;
 pub use deploy::{DeployPhaseUpdate, DeployRunRow};
+pub use doctor::{
+    DbStats, EventTypeStat, MessageSearchHit, ReindexReport, SlimOptions, SlimReport,
+    inspect_db_file,
+};
 pub use error::StoreError;
 pub use event::{NewEvent, StoredEvent};
 pub use form::NewForm;
