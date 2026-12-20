@@ -167,7 +167,9 @@ impl Runtime {
             model_ref.variant.as_deref(),
             settings_thinking.as_deref(),
         );
-        let messages = cap_replay_media(downgrade_unsupported_modalities(model, messages));
+        let messages = prune_superseded_file_reads(cap_replay_media(
+            downgrade_unsupported_modalities(model, messages),
+        ));
         LlmRequest {
             model: model.clone(),
             system: turn.system.clone(),
@@ -518,6 +520,104 @@ pub(in crate::turn) fn cap_replay_media(messages: Vec<LlmMessage>) -> Vec<LlmMes
     out
 }
 
+const MIN_PRUNABLE_READ_CHARS: usize = 512;
+
+type ReadWindowKey = (String, Option<u64>, Option<u64>);
+
+struct ReadOccurrence {
+    msg_idx: usize,
+    part_idx: usize,
+    path: String,
+    key: ReadWindowKey,
+}
+
+fn read_window_key(input: &serde_json::Value) -> Option<ReadWindowKey> {
+    let path = input
+        .get("path")
+        .or_else(|| input.get("file_path"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())?;
+    let offset = input.get("offset").and_then(serde_json::Value::as_u64);
+    let limit = input.get("limit").and_then(serde_json::Value::as_u64);
+    Some((path.to_owned(), offset, limit))
+}
+
+/// Losslessly replaces earlier duplicate `read` tool results for the exact same
+/// `(path, offset, limit)` window with a concise pointer when a newer read of
+/// the same window already appears later in the conversation.
+///
+/// Only non-error results larger than [`MIN_PRUNABLE_READ_CHARS`] are pruned,
+/// and the newest read of each window is always kept verbatim.
+pub(in crate::turn) fn prune_superseded_file_reads(
+    mut messages: Vec<LlmMessage>,
+) -> Vec<LlmMessage> {
+    use std::collections::HashMap;
+
+    let mut call_keys: HashMap<String, ReadWindowKey> = HashMap::new();
+    let mut latest_result: HashMap<ReadWindowKey, usize> = HashMap::new();
+    let mut occurrences: Vec<ReadOccurrence> = Vec::new();
+
+    for (mi, msg) in messages.iter().enumerate() {
+        for (pi, part) in msg.content.iter().enumerate() {
+            match part {
+                ContentPart::ToolCall { id, name, input }
+                    if name == "read" || name == "view_file" =>
+                {
+                    if let Some(key) = read_window_key(input) {
+                        call_keys.insert(id.clone(), key);
+                    }
+                }
+                ContentPart::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    ..
+                } if !*is_error && content.len() > MIN_PRUNABLE_READ_CHARS => {
+                    if let Some(key) = call_keys.get(tool_call_id).cloned() {
+                        let idx = occurrences.len();
+                        latest_result.insert(key.clone(), idx);
+                        occurrences.push(ReadOccurrence {
+                            msg_idx: mi,
+                            part_idx: pi,
+                            path: key.0.clone(),
+                            key,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut pruned_count = 0usize;
+    let mut saved_chars = 0usize;
+    for (occ_idx, occ) in occurrences.into_iter().enumerate() {
+        if latest_result.get(&occ.key).copied() == Some(occ_idx) {
+            continue;
+        }
+        if let ContentPart::ToolResult { content, .. } =
+            &mut messages[occ.msg_idx].content[occ.part_idx]
+        {
+            let original = content.len();
+            saved_chars = saved_chars.saturating_add(original);
+            *content = format!(
+                "[superseded earlier read of `{}` ({original} chars): a newer read of this exact window appears later in this conversation]",
+                occ.path
+            );
+            pruned_count += 1;
+        }
+    }
+    if pruned_count > 0 {
+        tracing::debug!(
+            pruned_count,
+            saved_chars,
+            "pruned superseded duplicate file read results from outbound request"
+        );
+    }
+    messages
+}
+
 /// Replace media parts whose input modality is unsupported by `model` with a
 /// concise text marker so historical attachments (or lifted tool images after a
 /// model switch) never poison subsequent requests.
@@ -748,5 +848,69 @@ mod tests {
             capped_heavy[2].content[0],
             ContentPart::Image { .. }
         ));
+    }
+
+    #[test]
+    fn prune_superseded_file_reads_replaces_only_older_duplicate_windows() {
+        let body_a = "line A\n".repeat(120);
+        let body_b = "line B\n".repeat(120);
+        let body_c = "line C\n".repeat(120);
+        let messages = vec![
+            LlmMessage::new(
+                Role::Assistant,
+                vec![
+                    ContentPart::ToolCall {
+                        id: "c1".to_owned(),
+                        name: "read".to_owned(),
+                        input: serde_json::json!({"path": "src/lib.rs", "offset": 1, "limit": 50}),
+                    },
+                    ContentPart::ToolCall {
+                        id: "c2".to_owned(),
+                        name: "read".to_owned(),
+                        input: serde_json::json!({"path": "src/lib.rs", "offset": 51, "limit": 50}),
+                    },
+                ],
+            ),
+            LlmMessage::new(
+                Role::User,
+                vec![
+                    ContentPart::tool_result("c1", Some("read".to_owned()), body_a.clone(), false),
+                    ContentPart::tool_result("c2", Some("read".to_owned()), body_b.clone(), false),
+                ],
+            ),
+            LlmMessage::new(
+                Role::Assistant,
+                vec![ContentPart::ToolCall {
+                    id: "c3".to_owned(),
+                    name: "read".to_owned(),
+                    input: serde_json::json!({"path": "src/lib.rs", "offset": 1, "limit": 50}),
+                }],
+            ),
+            LlmMessage::new(
+                Role::User,
+                vec![ContentPart::tool_result(
+                    "c3",
+                    Some("read".to_owned()),
+                    body_c.clone(),
+                    false,
+                )],
+            ),
+        ];
+
+        let pruned = prune_superseded_file_reads(messages);
+        match &pruned[1].content[0] {
+            ContentPart::ToolResult { content, .. } => {
+                assert!(content.starts_with("[superseded earlier read of `src/lib.rs`"));
+            }
+            other => panic!("expected tool result, got {other:?}"),
+        }
+        match &pruned[1].content[1] {
+            ContentPart::ToolResult { content, .. } => assert_eq!(content, &body_b),
+            other => panic!("expected tool result, got {other:?}"),
+        }
+        match &pruned[3].content[0] {
+            ContentPart::ToolResult { content, .. } => assert_eq!(content, &body_c),
+            other => panic!("expected tool result, got {other:?}"),
+        }
     }
 }

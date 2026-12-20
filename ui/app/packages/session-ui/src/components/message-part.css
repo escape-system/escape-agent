@@ -884,6 +884,8 @@
   border-top: 0.5px solid var(--v2-border-border-muted);
   overflow-x: hidden;
   overflow-y: visible;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
 
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -903,6 +905,8 @@
   border-top: 0.5px solid var(--v2-border-border-muted);
   overflow-x: hidden;
   overflow-y: visible;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
 
   [data-component="code"] {
     padding-bottom: 0 !important;
@@ -1745,6 +1749,8 @@
   border-radius: inherit;
   overflow-x: hidden;
   overflow-y: visible;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
   scrollbar-width: none;
   -ms-overflow-style: none;
 

@@ -44,6 +44,7 @@
 mod agentic;
 mod audit;
 mod automation;
+mod blobs;
 mod boxes;
 mod credentials;
 mod cursor;
@@ -75,6 +76,7 @@ mod worktrees;
 pub use agentic::{GoalPatch, NewGoal, NewObservation, NewRepair, SessionNodeRow};
 pub use audit::{PolicyAuditData, PolicyPatternCount};
 pub use automation::{AutomationRow, AutomationSettle, AutomationUpdate, NewAutomation};
+pub use blobs::{BlobStats, DedupOptions, DedupReport};
 pub use boxes::{
     BOX_KINDS, BOX_SCOPES, BoxMetaPatch, BoxPage, BoxQuery, BoxSearchQuery, EditBox, MAX_BOX_CHARS,
     MAX_BOX_KEY_CHARS, NewBox, WriteBox,
@@ -91,7 +93,7 @@ pub use error::StoreError;
 pub use event::{NewEvent, StoredEvent};
 pub use form::NewForm;
 pub use inbox::{Delivery, InboxRow, NewInbox};
-pub use message::{MessagePage, MessageQuery, NewMessage};
+pub use message::{MessagePage, MessageQuery, MessageRawPage, NewMessage};
 pub use mission::{
     MissionDeliveryRow, MissionEventRow, MissionRow, MissionUpdate, NewMission, NewMissionEvent,
     NewPlanNode, PlanNodeRow, PolicyDeniedRow,

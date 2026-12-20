@@ -481,3 +481,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS session_message_fts USING fts5(
   tokenize='unicode61'
 );
 ";
+
+/// Content-addressed compressed blob table (`flate2` deflate, SHA-256 keyed)
+/// for deduplicating repeated diff patches across messages and forked sessions.
+pub(super) const BLOB_STORE: &str = r"
+CREATE TABLE IF NOT EXISTS blob_store (
+  hash TEXT PRIMARY KEY,
+  raw_bytes INTEGER NOT NULL,
+  compressed_bytes INTEGER NOT NULL,
+  data BLOB NOT NULL
+);
+";

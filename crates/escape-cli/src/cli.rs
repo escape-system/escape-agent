@@ -144,6 +144,12 @@ pub(crate) enum DbCommand {
         /// Rebuild the lightweight `session_message_fts` FTS5 search index.
         #[arg(long)]
         reindex_fts: bool,
+        /// Deduplicate and deflate-compress oversized `metadata.files[*].patch` diffs (dry-run unless `--apply`).
+        #[arg(long)]
+        dedup_blobs: bool,
+        /// Minimum byte length of a patch before deduplication/compression.
+        #[arg(long, default_value_t = 1_024)]
+        blob_min_bytes: usize,
     },
 }
 

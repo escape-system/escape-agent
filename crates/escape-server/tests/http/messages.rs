@@ -149,3 +149,84 @@ async fn list_messages_compact_omits_patches_and_inline_data_while_default_stays
     assert_eq!(found["data"][0]["sessionId"], session);
     assert_eq!(found["data"][0]["messageId"], "msg_compact_1");
 }
+
+#[tokio::test]
+async fn timeline_groups_consecutive_tool_and_reasoning_messages() {
+    let harness = WaitHarness::new(vec![]).await;
+    let session = harness.session.clone();
+    harness
+        .store
+        .append_message(NewMessage {
+            id: "msg_t_u1".to_owned(),
+            session_id: session.clone(),
+            kind: "user".to_owned(),
+            time_created: 1,
+            data: json!({ "text": "Fix the bug" }),
+        })
+        .await
+        .unwrap();
+    for (id, name, patch) in [
+        ("msg_t_a1", "read", ""),
+        ("msg_t_a2", "edit", "@@ -1 +1 @@\n-a\n+b\n"),
+    ] {
+        harness
+            .store
+            .append_message(NewMessage {
+                id: id.to_owned(),
+                session_id: session.clone(),
+                kind: "assistant".to_owned(),
+                time_created: 2,
+                data: json!({
+                    "content": [{
+                        "type": "tool",
+                        "id": format!("call_{id}"),
+                        "name": name,
+                        "state": {
+                            "status": "completed",
+                            "metadata": {
+                                "files": [{
+                                    "file": "src/main.rs",
+                                    "status": "modified",
+                                    "additions": 1,
+                                    "deletions": 1,
+                                    "patch": patch
+                                }]
+                            }
+                        }
+                    }]
+                }),
+            })
+            .await
+            .unwrap();
+    }
+    harness
+        .store
+        .append_message(NewMessage {
+            id: "msg_t_a3".to_owned(),
+            session_id: session.clone(),
+            kind: "assistant".to_owned(),
+            time_created: 3,
+            data: json!({ "content": [{ "type": "text", "text": "Done fixing the bug." }] }),
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        &format!("/api/session/{session}/timeline?limit=20"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = body.expect("timeline json");
+    let rows = body["data"].as_array().expect("timeline array");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "message");
+    assert_eq!(rows[0]["id"], "msg_t_u1");
+    assert_eq!(rows[1]["kind"], "group");
+    assert_eq!(rows[1]["toolCount"], 2);
+    assert_eq!(rows[1]["toolNames"], json!(["read", "edit"]));
+    assert_eq!(rows[2]["kind"], "message");
+    assert_eq!(rows[2]["id"], "msg_t_a3");
+}

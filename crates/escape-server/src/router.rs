@@ -156,6 +156,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/command", get(data::config::commands))
         .route("/api/reference", get(data::config::references))
         .route("/api/session/{sid}/message", get(data::message::list))
+        .route("/api/session/{sid}/timeline", get(data::message::timeline))
         .route("/api/session/{sid}/message/{mid}", get(data::message::get))
         .route(
             "/api/experimental/message/search",

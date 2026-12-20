@@ -750,12 +750,15 @@ export default function SessionContextTab(props: { session: MountedSession }) {
         ? "timeline.cacheTitle"
         : "timeline.title"
 
-  const cacheTooltip = () =>
-    ctx.t("summary.cacheDetail", {
+  const cacheTooltip = () => {
+    const base = ctx.t("summary.cacheDetail", {
       read: formatCompactTokens(breakdown().sessCacheRead),
       fresh: formatCompactTokens(breakdown().sessCacheIn),
       write: formatCompactTokens(breakdown().sessCacheWrite),
     })
+    const drop = breakdown().cacheDrop
+    return drop ? `${base} · ↓ #${drop.step}: ${drop.fromPct}% → ${drop.toPct}%` : base
+  }
 
   const rowHint = (row: ContextCategorySlice): string | undefined => {
     if (row.id === "codemode" && row.inputPct !== undefined) {
@@ -826,7 +829,7 @@ export default function SessionContextTab(props: { session: MountedSession }) {
                   class="ctx-cache-btn"
                   classList={{
                     "is-active": timelineMode() === "cache",
-                    "is-low": breakdown().cacheLow,
+                    "is-low": breakdown().cacheLow || breakdown().cacheDrop !== null,
                   }}
                   onClick={() => setTimelineMode((prev) => (prev === "cache" ? "added" : "cache"))}
                 >

@@ -11,11 +11,12 @@ description = "SQLite persistence for sessions, messages, inbox items and durabl
 [dependencies]
 base64.workspace = true
 escape-types.workspace = true
+flate2.workspace = true
 parking_lot.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

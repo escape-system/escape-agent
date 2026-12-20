@@ -255,6 +255,7 @@ export type ContextBreakdown = {
   cacheStepCount: number
   cacheMissCount: number
   cacheLow: boolean
+  cacheDrop: { step: number; fromPct: number; toPct: number } | null
   sessCacheRead: number
   sessCacheIn: number
   sessCacheWrite: number
@@ -908,6 +909,14 @@ export function buildContextBreakdown(input: {
   const cacheHitPct = sessDenom > 0 ? (sessCacheRead / sessDenom) * 100 : computeCacheHitPct(input.tokens)
   const lastCachePct = computeCacheHitPct(input.tokens)
   const cacheLow = cacheStepCount >= 3 && cacheHitPct !== null && cacheHitPct < 50
+  let cacheDrop: { step: number; fromPct: number; toPct: number } | null = null
+  for (let i = 1; i < timeline.length; i++) {
+    const prevPct = timeline[i - 1]!.cacheHitPct
+    const curPct = timeline[i]!.cacheHitPct
+    if (prevPct !== null && curPct !== null && prevPct - curPct >= 25) {
+      cacheDrop = { step: timeline[i]!.index, fromPct: Math.round(prevPct), toPct: Math.round(curPct) }
+    }
+  }
 
   const first = timeline[0]
   const last = timeline.at(-1)
@@ -925,6 +934,7 @@ export function buildContextBreakdown(input: {
     cacheStepCount,
     cacheMissCount,
     cacheLow,
+    cacheDrop,
     sessCacheRead,
     sessCacheIn,
     sessCacheWrite,

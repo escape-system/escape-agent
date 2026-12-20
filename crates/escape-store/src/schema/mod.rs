@@ -12,8 +12,8 @@ use self::core::{
     MEMORY_FTS, PROJECT_ARCHIVED, SCHEDULE, SNAPSHOT,
 };
 use self::extensions::{
-    AUTOMATION, CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, DEPLOY_AUDIT,
-    GOAL_WAIT_STARTED, GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MESSAGE_FTS,
+    AUTOMATION, BLOB_STORE, CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE,
+    DEPLOY_AUDIT, GOAL_WAIT_STARTED, GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MESSAGE_FTS,
     MISSION_LEDGER, SESSION_IDLE_REASON, VERIFICATION_LEDGER,
 };
 use self::wire::WIRE;
@@ -140,6 +140,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0023_message_fts",
         sql: MESSAGE_FTS,
+        column_guard: None,
+    },
+    Migration {
+        id: "0024_blob_store",
+        sql: BLOB_STORE,
         column_guard: None,
     },
 ];

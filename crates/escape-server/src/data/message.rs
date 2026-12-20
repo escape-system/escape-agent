@@ -63,6 +63,25 @@ pub async fn list(
         }
     };
 
+    if !compact {
+        let page = store
+            .list_messages_raw(MessageQuery {
+                session_id: session_id.clone(),
+                limit: params.limit.unwrap_or(0),
+                order,
+                cursor: params.cursor,
+                kind: params.kind,
+            })
+            .await?;
+        let cursor = cursor_value(page.cursor);
+        let payload = serde_json::to_value(json!({
+            "data": page.items,
+            "cursor": cursor,
+        }))
+        .map_err(|error| ErrorResponse::from(ApiError::internal(error.to_string())))?;
+        return Ok(Json(payload));
+    }
+
     let mut page = store
         .list_messages(MessageQuery {
             session_id: session_id.clone(),
@@ -73,10 +92,8 @@ pub async fn list(
         })
         .await?;
 
-    if compact {
-        for message in &mut page.items {
-            compact_message(message);
-        }
+    for message in &mut page.items {
+        compact_message(message);
     }
 
     Ok(Json(json!({
@@ -200,6 +217,224 @@ fn strip_embedded_data_uris(text: &str) -> Option<String> {
     }
     out.push_str(&text[cursor..]);
     Some(out)
+}
+
+/// `GET /api/session/:sid/timeline`
+///
+/// Server-side pre-grouped timeline projection: collapses consecutive
+/// tool/reasoning-only assistant messages into lightweight summary groups so
+/// initial session opens transfer only a few kilobytes. Clicking a group
+/// hydrates its underlying messages via `GET /api/session/:sid/message/:mid`.
+pub async fn timeline(
+    Path(session_id): Path<String>,
+    State(state): State<AppState>,
+    params: Result<Query<MessageParams>, QueryRejection>,
+) -> Result<Json<Value>, ErrorResponse> {
+    let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
+    let store = require_store(&state)?;
+    store
+        .session_node(&session_id)
+        .await?
+        .ok_or_else(|| session_not_found(&session_id))?;
+
+    let order = match params.order.as_deref() {
+        Some("asc") => Order::Asc,
+        None | Some("desc") => Order::Desc,
+        Some(other) => {
+            return Err(ApiError::new(
+                400,
+                "BadRequestError",
+                format!("Invalid order {other:?}; expected asc or desc"),
+            )
+            .into());
+        }
+    };
+    let page = store
+        .list_messages(MessageQuery {
+            session_id,
+            limit: params.limit.unwrap_or(80),
+            order,
+            cursor: params.cursor,
+            kind: params.kind,
+        })
+        .await?;
+
+    let mut ordered = page.items;
+    if order == Order::Desc {
+        ordered.reverse();
+    }
+    let groups = build_timeline_groups(&ordered);
+    Ok(Json(json!({
+        "data": groups,
+        "cursor": cursor_value(page.cursor),
+    })))
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "single linear pass collapsing consecutive tool/reasoning messages into summary groups"
+)]
+fn build_timeline_groups(messages: &[Value]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut group_ids: Vec<String> = Vec::new();
+    let mut tool_count = 0usize;
+    let mut reasoning_count = 0usize;
+    let mut tool_names: Vec<String> = Vec::new();
+    let mut files: Vec<Value> = Vec::new();
+    let mut additions = 0u64;
+    let mut deletions = 0u64;
+    let mut total_bytes = 0usize;
+
+    let flush = |out: &mut Vec<Value>,
+                 group_ids: &mut Vec<String>,
+                 tool_count: &mut usize,
+                 reasoning_count: &mut usize,
+                 tool_names: &mut Vec<String>,
+                 files: &mut Vec<Value>,
+                 additions: &mut u64,
+                 deletions: &mut u64,
+                 total_bytes: &mut usize| {
+        if group_ids.is_empty() {
+            return;
+        }
+        let mut obj = json!({
+            "kind": "group",
+            "messageIDs": std::mem::take(group_ids),
+            "toolCount": *tool_count,
+            "reasoningCount": *reasoning_count,
+            "toolNames": std::mem::take(tool_names),
+            "bytes": *total_bytes,
+        });
+        if !files.is_empty() {
+            obj["files"] = Value::Array(std::mem::take(files));
+            obj["additions"] = json!(*additions);
+            obj["deletions"] = json!(*deletions);
+        }
+        *tool_count = 0;
+        *reasoning_count = 0;
+        *additions = 0;
+        *deletions = 0;
+        *total_bytes = 0;
+        out.push(obj);
+    };
+
+    for msg in messages {
+        let msg_id = msg.get("id").and_then(Value::as_str).unwrap_or_default();
+        let kind = msg.get("type").and_then(Value::as_str).unwrap_or_default();
+        if kind == "assistant"
+            && let Some(parts) = msg.get("content").and_then(Value::as_array)
+        {
+            let has_visible_text = parts.iter().any(|p| {
+                p.get("type").and_then(Value::as_str) == Some("text")
+                    && p.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| !t.trim().is_empty())
+            });
+            let msg_tools: Vec<&Value> = parts
+                .iter()
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("tool"))
+                .collect();
+            let msg_reason = parts
+                .iter()
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("reasoning"))
+                .count();
+            if !has_visible_text && (!msg_tools.is_empty() || msg_reason > 0) {
+                group_ids.push(msg_id.to_owned());
+                tool_count += msg_tools.len();
+                reasoning_count += msg_reason;
+                total_bytes += msg.to_string().len();
+                for tool in msg_tools {
+                    if let Some(name) = tool.get("name").and_then(Value::as_str)
+                        && !tool_names.iter().any(|n| n == name)
+                    {
+                        tool_names.push(name.to_owned());
+                    }
+                    if let Some(file_arr) = tool
+                        .get("state")
+                        .and_then(|s| s.get("metadata"))
+                        .and_then(|m| m.get("files"))
+                        .and_then(Value::as_array)
+                    {
+                        for file in file_arr {
+                            let add = file.get("additions").and_then(Value::as_u64).unwrap_or(0);
+                            let del = file.get("deletions").and_then(Value::as_u64).unwrap_or(0);
+                            additions += add;
+                            deletions += del;
+                            if let Some(path) = file.get("file").and_then(Value::as_str) {
+                                files.push(json!({
+                                    "file": path,
+                                    "status": file.get("status").and_then(Value::as_str).unwrap_or("modified"),
+                                    "additions": add,
+                                    "deletions": del,
+                                }));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        flush(
+            &mut out,
+            &mut group_ids,
+            &mut tool_count,
+            &mut reasoning_count,
+            &mut tool_names,
+            &mut files,
+            &mut additions,
+            &mut deletions,
+            &mut total_bytes,
+        );
+        let preview = msg
+            .get("text")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                msg.get("content")
+                    .and_then(Value::as_array)
+                    .and_then(|parts| {
+                        parts.iter().find_map(|p| {
+                            (p.get("type").and_then(Value::as_str) == Some("text"))
+                                .then(|| p.get("text").and_then(Value::as_str))
+                                .flatten()
+                        })
+                    })
+            })
+            .map(|text| truncate_chars(text, 240));
+        let mut entry = json!({
+            "kind": "message",
+            "id": msg_id,
+            "type": kind,
+        });
+        if let Some(time) = msg.get("time") {
+            entry["time"] = time.clone();
+        }
+        if let Some(preview) = preview {
+            entry["preview"] = Value::String(preview);
+        }
+        out.push(entry);
+    }
+    flush(
+        &mut out,
+        &mut group_ids,
+        &mut tool_count,
+        &mut reasoning_count,
+        &mut tool_names,
+        &mut files,
+        &mut additions,
+        &mut deletions,
+        &mut total_bytes,
+    );
+    out
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 /// `GET /api/experimental/message/search`

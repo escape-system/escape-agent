@@ -97,6 +97,43 @@ export type CreateDataInput = {
 }
 
 const messagePageLimit = 20
+// Bounded stale-while-revalidate tail cache in sessionStorage for instant (<16ms) paint on reopen.
+const SWR_CACHE_PREFIX = "escape.msg.swr:"
+const SWR_CACHE_ORDER_KEY = "escape.msg.swr:order"
+const SWR_CACHE_MAX_SESSIONS = 8
+const SWR_CACHE_MAX_CHARS = 120_000
+
+function readSwrMessages(sessionID: string): SessionMessageInfo[] | undefined {
+  try {
+    if (typeof sessionStorage === "undefined") return undefined
+    const raw = sessionStorage.getItem(SWR_CACHE_PREFIX + sessionID)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? (parsed as SessionMessageInfo[]) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeSwrMessages(sessionID: string, messages: readonly SessionMessageInfo[]) {
+  try {
+    if (typeof sessionStorage === "undefined" || messages.length === 0) return
+    const tail = messages.slice(-messagePageLimit)
+    const encoded = JSON.stringify(tail)
+    if (encoded.length > SWR_CACHE_MAX_CHARS) return
+    sessionStorage.setItem(SWR_CACHE_PREFIX + sessionID, encoded)
+    const rawOrder = sessionStorage.getItem(SWR_CACHE_ORDER_KEY)
+    const order = (rawOrder ? (JSON.parse(rawOrder) as string[]) : []).filter((id) => id !== sessionID)
+    order.push(sessionID)
+    while (order.length > SWR_CACHE_MAX_SESSIONS) {
+      const evicted = order.shift()
+      if (evicted) sessionStorage.removeItem(SWR_CACHE_PREFIX + evicted)
+    }
+    sessionStorage.setItem(SWR_CACHE_ORDER_KEY, JSON.stringify(order))
+  } catch {
+    // Ignore storage quota / disabled storage errors cleanly.
+  }
+}
 // Trailing window for event bursts that each ask for the same refetch.
 export const settleMs = 150
 
@@ -2286,6 +2323,15 @@ export function createData(config: CreateDataInput) {
             const touched = new Set<string>()
             messageUpdates.set(sessionID, touched)
             try {
+              if ((store.session.message[sessionID]?.length ?? 0) === 0) {
+                const warm = readSwrMessages(sessionID)
+                if (warm && warm.length > 0) {
+                  batch(() => {
+                    messageIndex.set(sessionID, new Map(warm.map((message, index) => [message.id, index])))
+                    setStore("session", "message", sessionID, warm)
+                  })
+                }
+              }
               const isChildSession =
                 knownChildren.has(sessionID) || !!effectiveParentID(store.session.info[sessionID])
               const baseLimit = config.initialMessageLimit?.() ?? messagePageLimit
@@ -2351,6 +2397,7 @@ export function createData(config: CreateDataInput) {
                     : (response.cursor.next ?? undefined),
                 )
               })
+              writeSwrMessages(sessionID, fetched)
             } finally {
               if (messageUpdates.get(sessionID) === touched) messageUpdates.delete(sessionID)
               missingMessageResyncs.delete(sessionID)

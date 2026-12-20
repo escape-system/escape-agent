@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use escape_store::{SlimOptions, Store, inspect_db_file};
+use escape_store::{DedupOptions, SlimOptions, Store, inspect_db_file};
 
 use crate::cli::DbCommand;
 use crate::paths::default_db_path;
@@ -28,6 +28,8 @@ pub(crate) struct DbDoctorOptions {
     pub(crate) apply: bool,
     pub(crate) vacuum: bool,
     pub(crate) reindex_fts: bool,
+    pub(crate) dedup_blobs: bool,
+    pub(crate) blob_min_bytes: usize,
 }
 
 pub(crate) async fn run_db(command: DbCommand) -> anyhow::Result<()> {
@@ -41,6 +43,8 @@ pub(crate) async fn run_db(command: DbCommand) -> anyhow::Result<()> {
         apply,
         vacuum,
         reindex_fts,
+        dedup_blobs,
+        blob_min_bytes,
     } = command;
     run_doctor(DbDoctorOptions {
         db,
@@ -52,16 +56,23 @@ pub(crate) async fn run_db(command: DbCommand) -> anyhow::Result<()> {
         apply,
         vacuum,
         reindex_fts,
+        dedup_blobs,
+        blob_min_bytes,
     })
     .await
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "sequential CLI maintenance steps with matching JSON and text reports"
+)]
 async fn run_doctor(opts: DbDoctorOptions) -> anyhow::Result<()> {
     let path = match opts.db {
         Some(path) => path,
         None => default_db_path(),
     };
-    let mutates = opts.checkpoint || opts.slim_events || opts.vacuum || opts.reindex_fts;
+    let mutates =
+        opts.checkpoint || opts.slim_events || opts.vacuum || opts.reindex_fts || opts.dedup_blobs;
     if !mutates {
         let stats = inspect_db_file(&path)
             .with_context(|| format!("inspect database read-only: {}", path.display()))?;
@@ -109,6 +120,31 @@ async fn run_doctor(opts: DbDoctorOptions) -> anyhow::Result<()> {
             }
         }
         report.insert("slimEvents".to_owned(), serde_json::to_value(&slim)?);
+    }
+    if opts.dedup_blobs {
+        let dedup = store
+            .dedup_message_patches(DedupOptions {
+                min_bytes: opts.blob_min_bytes,
+                apply: opts.apply,
+            })
+            .await?;
+        if !opts.json {
+            let mode = if dedup.applied { "applied" } else { "dry-run" };
+            println!(
+                "dedup-blobs ({mode}): scanned={} updated={} patches={} unique_blobs={} saved={} ({} -> {})",
+                dedup.messages_scanned,
+                dedup.messages_updated,
+                dedup.patches_deduped,
+                dedup.unique_blobs_added,
+                format_mib(dedup.saved_bytes),
+                format_mib(dedup.raw_bytes),
+                format_mib(dedup.stored_bytes),
+            );
+            if !dedup.applied && dedup.patches_deduped > 0 {
+                println!("  re-run with `--dedup-blobs --apply --vacuum` to reclaim disk space.");
+            }
+        }
+        report.insert("dedupBlobs".to_owned(), serde_json::to_value(&dedup)?);
     }
     if opts.reindex_fts {
         let fts = store.reindex_message_fts().await?;

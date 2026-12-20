@@ -65,6 +65,15 @@ pub struct MessagePage {
     pub cursor: Cursor,
 }
 
+/// One page of raw serialized wire JSON message strings (`RawValue` zero-copy path).
+#[derive(Debug, Clone)]
+pub struct MessageRawPage {
+    /// Pre-serialized wire message JSON objects in the requested order.
+    pub items: Vec<Box<serde_json::value::RawValue>>,
+    /// Keyset cursors for the neighbouring pages.
+    pub cursor: Cursor,
+}
+
 pub(crate) const MESSAGE_COLUMNS: &str =
     "id, session_id, type, data, time_created, time_updated, seq";
 
@@ -150,7 +159,9 @@ impl Store {
         self.read(move |connection| {
             let mut statement = connection.prepare_cached(&GET_MESSAGE_SQL)?;
             let row = statement
-                .query_row(params![&id, &session_id], |row| Ok(message_value(row)))
+                .query_row(params![&id, &session_id], |row| {
+                    Ok(message_value(connection, row))
+                })
                 .optional()?;
             row.transpose()
         })
@@ -261,7 +272,7 @@ impl Store {
                 let mut items: Vec<(String, Value)> = Vec::new();
                 while let Some(row) = mapped.next()? {
                     let id: String = row.get(0)?;
-                    items.push((id, message_value(row)?));
+                    items.push((id, message_value(connection, row)?));
                 }
                 Ok(Some(items))
             })
@@ -324,21 +335,198 @@ impl Store {
             cursor: page_cursor,
         })
     }
+
+    /// Lists messages using a zero-copy [`serde_json::value::RawValue`] fast
+    /// path when rows carry no compressed `patchRef` blobs, avoiding redundant
+    /// `serde_json::Value` tree allocation and re-serialization.
+    #[allow(clippy::too_many_lines)]
+    pub async fn list_messages_raw(
+        &self,
+        query: MessageQuery,
+    ) -> Result<MessageRawPage, StoreError> {
+        let limit = if query.limit == 0 {
+            DEFAULT_LIMIT
+        } else {
+            query.limit.min(MAX_LIMIT)
+        };
+        let (anchor_id, direction, order) = match query.cursor.as_deref() {
+            Some(raw) => {
+                let decoded: MessageCursor = cursor::decode(raw)?;
+                (Some(decoded.id), decoded.direction, decoded.order)
+            }
+            None => (None, Direction::Next, query.order),
+        };
+        let effective = if direction == Direction::Previous {
+            order.flipped()
+        } else {
+            order
+        };
+        let has_anchor = anchor_id.is_some();
+        let rows = self
+            .read(move |connection| {
+                let anchor_seq = match &anchor_id {
+                    Some(anchor_id) => {
+                        let mut stmt = connection.prepare_cached(
+                            "SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2",
+                        )?;
+                        let seq: Option<i64> =
+                            stmt.query_row(params![&query.session_id, anchor_id], |row| row.get(0))
+                                .optional()?;
+                        if seq.is_none() {
+                            return Ok(None);
+                        }
+                        seq
+                    }
+                    None => None,
+                };
+                let mut conditions = vec!["session_id = ?".to_owned()];
+                let mut values: Vec<SqlValue> = vec![SqlValue::Text(query.session_id.clone())];
+                if let Some(ref kind) = query.kind {
+                    conditions.push("type = ?".to_owned());
+                    values.push(SqlValue::Text(kind.clone()));
+                }
+                if let Some(seq) = anchor_seq {
+                    conditions.push(
+                        if effective == Order::Asc {
+                            "seq > ?"
+                        } else {
+                            "seq < ?"
+                        }
+                        .to_owned(),
+                    );
+                    values.push(SqlValue::Integer(seq));
+                }
+                values.push(SqlValue::Integer(
+                    i64::try_from(limit + 1).unwrap_or(i64::MAX),
+                ));
+                let sql = format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM session_message WHERE {} ORDER BY seq {} LIMIT ?",
+                    conditions.join(" AND "),
+                    effective.sql()
+                );
+                let mut statement = connection.prepare_cached(&sql)?;
+                let mut mapped = statement.query(params_from_iter(values.iter()))?;
+                let mut items: Vec<(String, Box<serde_json::value::RawValue>)> = Vec::new();
+                while let Some(row) = mapped.next()? {
+                    let id: String = row.get(0)?;
+                    let session_id: String = row.get(1)?;
+                    let kind: String = row.get(2)?;
+                    let data: String = row.get(3)?;
+                    let time_created: i64 = row.get(4)?;
+                    let raw = message_raw_json(connection, &data, &id, &session_id, &kind, time_created)?;
+                    items.push((id, raw));
+                }
+                Ok(Some(items))
+            })
+            .await?;
+
+        let Some(rows) = rows else {
+            return Ok(MessageRawPage {
+                items: Vec::new(),
+                cursor: Cursor::default(),
+            });
+        };
+        let has_more = rows.len() > limit;
+        let mut rows = rows;
+        rows.truncate(limit);
+        if direction == Direction::Previous {
+            rows.reverse();
+        }
+        let encode = |id: &str, direction: Direction| {
+            cursor::encode(&MessageCursor {
+                id: id.to_owned(),
+                order,
+                direction,
+            })
+        };
+        let mut page_cursor = Cursor::default();
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            let next = match direction {
+                Direction::Next => has_more
+                    .then(|| encode(&last.0, Direction::Next))
+                    .transpose()?,
+                Direction::Previous => Some(encode(&last.0, Direction::Next)?),
+            };
+            let previous = match direction {
+                Direction::Next => has_anchor
+                    .then(|| encode(&first.0, Direction::Previous))
+                    .transpose()?,
+                Direction::Previous => has_more
+                    .then(|| encode(&first.0, Direction::Previous))
+                    .transpose()?,
+            };
+            page_cursor = Cursor { previous, next };
+        }
+        Ok(MessageRawPage {
+            items: rows.into_iter().map(|(_, value)| value).collect(),
+            cursor: page_cursor,
+        })
+    }
 }
 
-fn message_value(row: &Row<'_>) -> Result<Value, StoreError> {
+fn message_raw_json(
+    connection: &rusqlite::Connection,
+    data: &str,
+    id: &str,
+    session_id: &str,
+    kind: &str,
+    time_created: i64,
+) -> Result<Box<serde_json::value::RawValue>, StoreError> {
+    let trimmed = data.trim();
+    if !trimmed.contains("\"patchRef\"")
+        && !trimmed.contains("\"id\"")
+        && !trimmed.contains("\"sessionID\"")
+        && !trimmed.contains("\"type\"")
+        && trimmed.starts_with('{')
+        && trimmed.ends_with('}')
+    {
+        let mut out = String::with_capacity(trimmed.len() + 128);
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        let id_json = serde_json::to_string(id).map_err(StoreError::Json)?;
+        let sid_json = serde_json::to_string(session_id).map_err(StoreError::Json)?;
+        let kind_json = serde_json::to_string(kind).map_err(StoreError::Json)?;
+        out.push('{');
+        if !inner.is_empty() {
+            out.push_str(inner);
+            out.push(',');
+        }
+        out.push_str("\"id\":");
+        out.push_str(&id_json);
+        out.push_str(",\"sessionID\":");
+        out.push_str(&sid_json);
+        out.push_str(",\"type\":");
+        out.push_str(&kind_json);
+        if !trimmed.contains("\"time\"") {
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(",\"time\":{{\"created\":{time_created}}}"),
+            );
+        }
+        out.push('}');
+        if let Ok(raw) = serde_json::value::RawValue::from_string(out) {
+            return Ok(raw);
+        }
+    }
+    let mut value = db::decode_json(data)?;
+    if data.contains("\"patchRef\"") {
+        crate::blobs::hydrate_patch_refs_conn(connection, &mut value)?;
+    }
+    let composed = compose(value, id, session_id, kind, time_created)?;
+    let encoded = serde_json::to_string(&composed).map_err(StoreError::Json)?;
+    serde_json::value::RawValue::from_string(encoded).map_err(StoreError::Json)
+}
+
+fn message_value(connection: &rusqlite::Connection, row: &Row<'_>) -> Result<Value, StoreError> {
     let id: String = row.get(0)?;
     let session_id: String = row.get(1)?;
     let kind: String = row.get(2)?;
     let data: String = row.get(3)?;
     let time_created: i64 = row.get(4)?;
-    compose(
-        db::decode_json(&data)?,
-        &id,
-        &session_id,
-        &kind,
-        time_created,
-    )
+    let mut value = db::decode_json(&data)?;
+    if data.contains("\"patchRef\"") {
+        crate::blobs::hydrate_patch_refs_conn(connection, &mut value)?;
+    }
+    compose(value, &id, &session_id, &kind, time_created)
 }
 
 /// Adds the identity fields a wire message carries on top of its stored body.
