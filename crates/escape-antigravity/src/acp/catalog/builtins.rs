@@ -14,6 +14,7 @@ pub const ACP_PROVIDER_ID: &str = "antigravity-acp";
 pub const ACP_PROVIDER_NAME: &str = "Google Antigravity (ACP)";
 
 // Release dates as UTC epoch milliseconds (keeps recent frontier ACP models fresh).
+const RELEASE_2026_12: i64 = 1_796_083_200_000;
 const RELEASE_2026_11: i64 = 1_793_491_200_000;
 const RELEASE_2026_09: i64 = 1_788_220_800_000;
 const RELEASE_2026_07: i64 = 1_782_864_000_000;
@@ -53,6 +54,15 @@ const fn spec(
 
 const ACP_BUILTIN_MODELS: &[AcpModelSpec] = &[
     spec(
+        "gemini-4-helium",
+        "Gemini 4 Helium",
+        "gemini",
+        1_048_576,
+        262_144,
+        RELEASE_2026_12,
+        &["low", "medium", "high", "xhigh"],
+    ),
+    spec(
         "gemini-4-hydrogen",
         "Gemini 4 Hydrogen",
         "gemini",
@@ -84,7 +94,7 @@ const ACP_BUILTIN_MODELS: &[AcpModelSpec] = &[
         "Gemini 4 Carbon",
         "gemini",
         1_048_576,
-        65_536,
+        262_144,
         RELEASE_2026_11,
         &["low", "medium", "high"],
     ),

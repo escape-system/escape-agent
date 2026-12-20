@@ -103,7 +103,7 @@ pub fn build_for_state(
 
 fn parse_observer_config(config: &ConfigService) -> Option<ObserverConfig> {
     let value = config
-        .merged()
+        .merged_arc()
         .get("observer")
         .cloned()
         .unwrap_or_else(|| json!({}));
@@ -122,7 +122,7 @@ fn parse_observer_config(config: &ConfigService) -> Option<ObserverConfig> {
 
 fn parse_goal_config(config: &ConfigService) -> GoalConfig {
     config
-        .merged()
+        .merged_arc()
         .get("goal")
         .and_then(|value| serde_json::from_value::<GoalConfig>(value.clone()).ok())
         .unwrap_or_default()
@@ -145,7 +145,7 @@ fn resolve_model(
     client: &SharedLlmClient,
     observer: &ObserverConfig,
 ) -> Option<ResolvedModel> {
-    let merged = config.merged();
+    let merged = config.merged_arc();
     let subagents_digest = merged
         .get("subagents")
         .and_then(|subagents| subagents.get("digest_model"))

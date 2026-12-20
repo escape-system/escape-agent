@@ -63,6 +63,8 @@ async fn rejects_text_files_over_the_read_limit() {
 
 #[tokio::test]
 async fn rejects_media_over_the_media_limit() {
+    assert_eq!(MAX_MEDIA_BYTES, 10 * 1024 * 1024);
+
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("huge.png");
     let mut file = File::create(&path).unwrap();
@@ -75,9 +77,161 @@ async fn rejects_media_over_the_media_limit() {
         .await
         .unwrap_err();
     assert!(error.message.contains("too large"), "{}", error.message);
+    assert!(
+        error.message.contains(&(MAX_MEDIA_BYTES + 1).to_string()),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains(&MAX_MEDIA_BYTES.to_string()),
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("10 MiB"), "{}", error.message);
+    assert!(
+        error.message.contains("Resize") || error.message.contains("compress"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        error.metadata.as_ref().expect("metadata")["code"],
+        "file_too_large"
+    );
     assert_eq!(
         error.metadata.as_ref().expect("metadata")["limit"],
         MAX_MEDIA_BYTES
+    );
+    assert_eq!(
+        error.metadata.as_ref().expect("metadata")["size"],
+        MAX_MEDIA_BYTES + 1
+    );
+}
+
+#[tokio::test]
+async fn rejects_empty_image_and_pdf_files() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("empty.png"), b"").unwrap();
+    fs::write(dir.path().join("empty.pdf"), b"").unwrap();
+
+    for (name, kind) in [("empty.png", "image"), ("empty.pdf", "PDF")] {
+        let error = ReadTool
+            .execute(&ctx(dir.path()), json!({"path": name}))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("Empty"), "{}", error.message);
+        assert!(error.message.contains(kind), "{}", error.message);
+        assert!(error.message.contains("0 bytes"), "{}", error.message);
+        assert_eq!(
+            error.metadata.as_ref().expect("metadata")["code"],
+            "empty_media"
+        );
+    }
+}
+
+#[tokio::test]
+async fn valid_png_returns_named_file_part_with_single_line_base64() {
+    let dir = TempDir::new().unwrap();
+    // Minimal 1x1 transparent PNG.
+    let png_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    fs::write(dir.path().join("pixel.png"), &png_bytes).unwrap();
+
+    let result = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "pixel.png"}))
+        .await
+        .unwrap();
+    assert_eq!(result.output.as_deref(), Some("Image read successfully"));
+    let content = result.content.expect("content parts");
+    let parts = content.as_array().expect("array");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["type"], "text");
+    assert_eq!(parts[1]["type"], "file");
+    assert_eq!(parts[1]["mime"], "image/png");
+    assert_eq!(parts[1]["name"], "pixel.png");
+
+    let uri = parts[1]["uri"].as_str().expect("uri");
+    let encoded = uri
+        .strip_prefix("data:image/png;base64,")
+        .expect("data url prefix");
+    assert!(!encoded.is_empty());
+    assert!(
+        !encoded.chars().any(char::is_whitespace),
+        "base64 must be single-line without whitespace"
+    );
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .expect("valid base64");
+    assert_eq!(decoded, png_bytes);
+}
+
+#[tokio::test]
+async fn rejects_svg_disguised_as_png_including_mid_file_polyglot() {
+    let dir = TempDir::new().unwrap();
+
+    // Pure SVG markup saved with a `.png` extension.
+    fs::write(
+        dir.path().join("fake.png"),
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>",
+    )
+    .unwrap();
+    let fake_err = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "fake.png"}))
+        .await
+        .unwrap_err();
+    assert!(fake_err.message.contains("SVG"), "{}", fake_err.message);
+    assert_eq!(
+        fake_err.metadata.as_ref().expect("metadata")["code"],
+        "unsupported_media_svg"
+    );
+
+    // PNG magic header + padding pushing `<svg>` far past head/tail inspection windows.
+    let mut polyglot = b"\x89PNG\r\n\x1a\n".to_vec();
+    polyglot.resize(8192, b'A');
+    polyglot.extend_from_slice(b"<svg onload=\"alert(1)\"></svg>");
+    polyglot.resize(16384, b'B');
+    fs::write(dir.path().join("polyglot.png"), &polyglot).unwrap();
+    let poly_err = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "polyglot.png"}))
+        .await
+        .unwrap_err();
+    assert!(poly_err.message.contains("SVG"), "{}", poly_err.message);
+    assert_eq!(
+        poly_err.metadata.as_ref().expect("metadata")["code"],
+        "unsupported_media_svg"
+    );
+
+    // Raster magic bytes disguised with `.svg` extension.
+    fs::write(dir.path().join("wrong_ext.svg"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let ext_err = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "wrong_ext.svg"}))
+        .await
+        .unwrap_err();
+    assert!(ext_err.message.contains("SVG"), "{}", ext_err.message);
+    assert_eq!(
+        ext_err.metadata.as_ref().expect("metadata")["code"],
+        "unsupported_media_svg"
+    );
+
+    // Legitimate `.svg` source files remain readable as text.
+    fs::write(
+        dir.path().join("icon.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+    )
+    .unwrap();
+    let text_svg = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "icon.svg"}))
+        .await
+        .unwrap();
+    assert!(text_svg.content.is_none());
+    assert!(
+        text_svg.output.as_deref().unwrap().contains("1: <svg"),
+        "{:?}",
+        text_svg.output
     );
 }
 

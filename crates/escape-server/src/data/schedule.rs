@@ -1,4 +1,8 @@
-//! Experimental schedule routes.
+//! Experimental schedule routes (compatibility surface).
+//!
+//! Legacy `/api/experimental/schedule` endpoints stay active for backwards
+//! compatibility while `escape-cli` runs [`escape_runtime::AutomationService`]
+//! as the single scheduler so migrated schedule rows never double-fire.
 //!
 //! `Schedule.Info` is persisted by `escape-store`; this module only decodes the
 //! wire request, resolves the owning session and shapes the `{data}` envelope.

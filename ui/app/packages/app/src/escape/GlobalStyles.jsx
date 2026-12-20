@@ -325,10 +325,10 @@ body {
   margin: 16px auto 6px;
   padding: 11px 18px;
   border-radius: 16px;
-  background-color: rgb(255 255 255 / 0.035);
+  background-color: rgb(18 17 15 / 0.88);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 14px 38px rgb(0 0 0 / 0.16);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   pointer-events: none;
   user-select: none;
 }
@@ -410,7 +410,7 @@ body {
 }
 
 :root[data-color-scheme="light"] .ea-home-hero {
-  background-color: rgb(255 255 255 / 0.55);
+  background-color: rgb(255 252 245 / 0.90);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85), 0 14px 38px rgb(60 46 20 / 0.08);
 }
 :root[data-color-scheme="light"] .ea-home-hero-title,
@@ -430,15 +430,15 @@ body {
    Session header
    ═══════════════════════════════════════════════════════════════════ */
 [data-session-title] > div:first-child {
-  background-color: rgb(8 8 8 / 0.38);
+  background-color: rgb(12 12 11 / 0.92);
   background-image: linear-gradient(90deg, rgb(var(--ea-gold-rgb) / 0.08), transparent 34%);
   box-shadow: inset 0 -1px 0 var(--ea-hairline);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   color: var(--ea-text);
 }
 :root[data-color-scheme="light"] [data-session-title] > div:first-child {
-  background-color: rgb(255 251 242 / 0.48);
+  background-color: rgb(255 251 242 / 0.94);
   background-image: linear-gradient(90deg, rgb(var(--ea-gold-rgb) / 0.08), transparent 34%);
   box-shadow: inset 0 -1px 0 var(--ea-hairline);
 }
@@ -679,11 +679,14 @@ form[data-component="composer"]:focus-within,
   outline: none;
 }
 [data-component="home-session-search-panel"] {
-  background-color: var(--ea-glass-strong);
+  background-color: rgb(12 12 11 / 0.94);
   border: 0;
   box-shadow: 0 24px 70px rgb(0 0 0 / 0.48), var(--ea-sheen);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-color-scheme="light"] [data-component="home-session-search-panel"] {
+  background-color: rgb(255 251 242 / 0.96);
 }
 /* Focus paints the results panel; an empty query must not paint a dark slab
    behind the field. */
@@ -722,13 +725,13 @@ form[data-component="composer"]:focus-within,
 [data-component="session-tab-popover"],
 [data-component="tooltip-v2"] {
   border: 0;
-  background-color: var(--ea-glass-strong);
+  background-color: rgb(14 14 13 / 0.94);
   box-shadow:
     0 30px 90px rgb(0 0 0 / 0.52),
     var(--ea-sheen),
     inset 0 0 0 1px rgb(255 255 255 / 0.05);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 :root[data-color-scheme="light"] [data-slot="dialog-content"],
 :root[data-color-scheme="light"] [data-component="menu-v2-content"],
@@ -737,6 +740,7 @@ form[data-component="composer"]:focus-within,
 :root[data-color-scheme="light"] [data-component="hover-card-content"],
 :root[data-color-scheme="light"] [data-component="session-tab-popover"],
 :root[data-color-scheme="light"] [data-component="tooltip-v2"] {
+  background-color: rgb(255 252 245 / 0.96);
   box-shadow:
     0 26px 70px rgb(60 46 20 / 0.16),
     var(--ea-sheen),
@@ -750,8 +754,8 @@ form[data-component="composer"]:focus-within,
 [data-component="session-tab-popover"] { border-radius: 11px; }
 [data-component="tooltip-v2"] { border-radius: 8px; color: var(--ea-cream); }
 [data-component="dialog-v2"]::backdrop {
-  background: rgb(0 0 0 / 0.55);
-  backdrop-filter: blur(10px) saturate(0.9);
+  background: rgb(0 0 0 / 0.62);
+  backdrop-filter: none;
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -769,7 +773,7 @@ form[data-component="composer"]:focus-within,
   padding: 34px 34px 30px;
   border: 0;
   border-radius: 22px;
-  background-color: rgb(9 9 9 / 0.42);
+  background-color: rgb(12 12 11 / 0.88);
   background-image:
     radial-gradient(100% 60% at 50% 0%, rgb(212 175 55 / 0.12), transparent 62%),
     linear-gradient(180deg, rgb(255 255 255 / 0.035), transparent 38%);
@@ -777,8 +781,8 @@ form[data-component="composer"]:focus-within,
     0 40px 120px rgb(0 0 0 / 0.55),
     inset 0 1px 0 rgb(255 255 255 / 0.09),
     inset 0 0 0 1px rgb(255 255 255 / 0.05);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 :root[data-color-scheme="light"] [data-component="connect-server"] {
   background-image:
@@ -787,7 +791,7 @@ form[data-component="composer"]:focus-within,
     linear-gradient(180deg, #f6f1e6 0%, #eee7da 58%, #e7dece 100%);
 }
 :root[data-color-scheme="light"] [data-component="connect-server"] .server-connect-content {
-  background-color: rgb(255 252 245 / 0.55);
+  background-color: rgb(255 252 245 / 0.92);
   box-shadow:
     0 30px 90px rgb(60 46 20 / 0.16),
     var(--ea-sheen),

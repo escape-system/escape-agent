@@ -12,6 +12,7 @@ description = "Job conveyor belt: classifier, timers/cron/deps, merge/split/hold
 futures-util.workspace = true
 escape-config.workspace = true
 escape-observer.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shell-words.workspace = true

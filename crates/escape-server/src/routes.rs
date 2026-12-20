@@ -35,7 +35,8 @@ pub async fn location(
     params: Result<Query<LocationQuery>, QueryRejection>,
 ) -> Result<Json<LocationRef>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     if !resolved.path().is_dir() {
         return Err(ApiError::not_found(
             "LocationNotFoundError",

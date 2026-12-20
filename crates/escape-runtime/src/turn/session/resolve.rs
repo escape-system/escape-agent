@@ -182,6 +182,11 @@ impl Runtime {
         merged.extend(&crate::skill::SkillTools::new(self.clone()).registry());
         merged.register(Arc::new(escape_tools::KeyHealthTool));
         merged.extend(&crate::job::JobTools::new(self.clone()).registry());
+        if let Some(automations) = self.automations()
+            && automations.enabled(&info.location.directory)
+        {
+            merged.extend(&crate::automation::AutomationTools::new(self.clone()).registry());
+        }
         let registry = Arc::new(merged);
         let (tools, tool_names) =
             self.render_session_tools(&registry, agent_id, session_rules, profile);

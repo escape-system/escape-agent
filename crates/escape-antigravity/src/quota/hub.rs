@@ -122,11 +122,13 @@ pub(super) async fn fetch_hub_quota(
     }
 }
 
-fn classify_hub_quota_group(model_id: &str) -> Option<&'static str> {
+pub(super) fn classify_hub_quota_group(model_id: &str) -> Option<&'static str> {
     let lower = model_id.to_ascii_lowercase();
     if lower.contains("claude") {
         Some("claude")
-    } else if lower.contains("gemini") && (lower.contains("flash") || lower.contains("hydrogen")) {
+    } else if lower.contains("gemini")
+        && (lower.contains("flash") || lower.contains("hydrogen") || lower.contains("helium"))
+    {
         Some("gemini-flash")
     } else if lower.contains("gemini") {
         Some("gemini-pro")

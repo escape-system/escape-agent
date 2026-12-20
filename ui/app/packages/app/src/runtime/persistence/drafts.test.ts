@@ -399,7 +399,7 @@ describe("draft store media refs", () => {
     }
   })
 
-  test("a media ref no server can serve saves without failing and submits as the ref", async () => {
+  test("a media ref no server can serve saves without failing and rejects on submit instead of emitting media:", async () => {
     const ref = `media:${"b".repeat(64)}`
     const media = serveMedia("srv-draft-media-gone", new Map())
     const error = console.error
@@ -411,10 +411,57 @@ describe("draft store media refs", () => {
       await store.setDocument("doc", { prompt: [{ type: "image", mime: "image/png", blob: { id: ref, url: ref } }] })
       expect(JSON.parse(memory.documents.get("doc")!).prompt[0].blob).toEqual({ id: ref })
       expect(await resolveBlobUrl({ id: ref, url: ref })).toBeUndefined()
-      expect(await blobDataUrl({ id: ref, url: ref }, "image/png")).toBe(ref)
+      await expect(blobDataUrl({ id: ref, url: ref }, "image/png")).rejects.toThrow("no longer available")
+      await expect(blobDataUrl({ id: "local-id", url: ref }, "image/png")).rejects.toThrow("no longer available")
     } finally {
       console.error = error
       media.close()
+    }
+  })
+
+  test("blobDataUrl rejects malformed and double-prefixed data URLs instead of slicing from 0", async () => {
+    await expect(blobDataUrl({ id: "no-comma", url: "data:image/png;base64" }, "image/png")).rejects.toThrow(
+      "malformed data URL",
+    )
+    await expect(blobDataUrl({ id: "not-base64", url: "data:image/png,rawbytes" }, "image/png")).rejects.toThrow(
+      "malformed data URL",
+    )
+    await expect(
+      blobDataUrl({ id: "double", url: "data:image/png;base64,data:image/png;base64,YQ==" }, "image/png"),
+    ).rejects.toThrow("malformed data URL")
+
+    const originalFileReader = globalThis.FileReader
+    const memory = memoryDriver()
+    const store = createDraftStore(memory.driver)
+    const saved = await store.putBlob(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }))
+
+    for (const badResult of [
+      "data:image/png;base64",
+      "data:image/png,rawbytes",
+      "data:image/png;base64,data:image/png;base64,YQ==",
+      "not-a-data-url",
+    ]) {
+      globalThis.FileReader = class MockFileReader {
+        result: string | null = badResult
+        error: DOMException | null = null
+        private listeners = new Map<string, Array<() => void>>()
+
+        addEventListener(event: string, listener: () => void) {
+          const list = this.listeners.get(event) ?? []
+          list.push(listener)
+          this.listeners.set(event, list)
+        }
+
+        readAsDataURL() {
+          for (const listener of this.listeners.get("load") ?? []) listener()
+        }
+      } as unknown as typeof globalThis.FileReader
+
+      try {
+        await expect(blobDataUrl(saved, "image/png")).rejects.toThrow("malformed data URL")
+      } finally {
+        globalThis.FileReader = originalFileReader
+      }
     }
   })
 })

@@ -12,7 +12,7 @@ use self::core::{
     MEMORY_FTS, PROJECT_ARCHIVED, SCHEDULE, SNAPSHOT,
 };
 use self::extensions::{
-    CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, DEPLOY_AUDIT,
+    AUTOMATION, CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE, DEPLOY_AUDIT,
     GOAL_WAIT_STARTED, GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MISSION_LEDGER,
     SESSION_IDLE_REASON, VERIFICATION_LEDGER,
 };
@@ -130,6 +130,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0021_deploy_audit",
         sql: DEPLOY_AUDIT,
+        column_guard: None,
+    },
+    Migration {
+        id: "0022_automation",
+        sql: AUTOMATION,
         column_guard: None,
     },
 ];

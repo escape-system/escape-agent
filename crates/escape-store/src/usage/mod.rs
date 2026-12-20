@@ -84,6 +84,7 @@ SELECT json_extract(m.data,'$.model.providerID') provider_id,
        CAST(SUM(COALESCE(json_extract(m.data,'$.cost'),0.0)) AS REAL) cost
 FROM session_message m
 WHERE m.type='assistant'
+  AND m.time_created >= ?1
   AND (CASE
          WHEN json_type(m.data,'$.time') IS NULL THEN m.time_created
          WHEN json_type(m.data,'$.time.created') IN ('integer','real') THEN CAST(json_extract(m.data,'$.time.created') AS INTEGER)
@@ -331,6 +332,7 @@ impl Store {
                         CAST(SUM(COALESCE(json_extract(m.data,'$.cost'),0.0)) AS REAL) cost
                  FROM session_message m
                  WHERE m.type='assistant'
+                   AND m.time_created >= ?1
                    AND json_type(m.data,'$.model.providerID') = 'text'
                    AND json_extract(m.data,'$.model.providerID') != ''
                    AND json_type(m.data,'$.model.id') = 'text'

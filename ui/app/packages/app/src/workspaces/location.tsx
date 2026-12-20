@@ -42,7 +42,7 @@ const context = createSimpleContext({
       })
       setState("missing", undefined)
 
-      if (serverSDK.connection.status() !== "connected") return
+      if (server.health?.unauthorized) return
       // Generic sync failures do not prove the directory is missing; only the server's typed
       // LocationNotFoundError does, and retrying it cannot succeed until the folder changes.
       void retry(() => (stale ? Promise.resolve() : data.location.sync(location)), {
@@ -55,7 +55,7 @@ const context = createSimpleContext({
     createEffect(() => {
       const id = current()?.project.id
 
-      if (!id || serverSDK.connection.status() !== "connected") return
+      if (!id || server.health?.unauthorized) return
       // Showing a Location is the demand for its project's worktree inventory (workspace styling, picker).
       void server.ctx.sync.worktrees.list(id).then(() => server.ctx.sync.worktrees.refresh(id))
     })

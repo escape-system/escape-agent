@@ -286,3 +286,39 @@ async fn static_head_matches_get_headers() {
         );
     }
 }
+
+#[tokio::test]
+async fn static_assets_fonts_use_day_swr_cache_not_immutable() {
+    let dir = static_dist();
+    std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/Inter.ttf"), vec![0_u8; 2048]).unwrap();
+
+    let app = router(state(None).with_web_dist(dir.path()));
+
+    let font = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/Inter.ttf")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(font.status(), StatusCode::OK);
+    assert_eq!(
+        font.headers().get("cache-control").unwrap(),
+        "public, max-age=86400, stale-while-revalidate=604800"
+    );
+
+    let missing_font = app
+        .oneshot(
+            Request::builder()
+                .uri("/assets/missing.ttf")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_font.status(), StatusCode::NOT_FOUND);
+}

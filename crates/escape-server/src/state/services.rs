@@ -8,6 +8,7 @@ use escape_lsp::LspSupervisor;
 use escape_observer::ObserverEngine;
 use escape_plugin::PluginRegistry;
 use escape_pty::PtyManager;
+use escape_runtime::AutomationService;
 
 use crate::data::mcp::McpManager;
 use crate::permission::PermissionBroker;
@@ -119,6 +120,32 @@ impl AppState {
     #[must_use]
     pub fn jobs(&self) -> Option<&Arc<JobService>> {
         self.jobs.as_ref()
+    }
+
+    /// Attach the automation service serving `/api/experimental/automation*`.
+    #[must_use]
+    pub fn with_automations(self, service: Arc<AutomationService>) -> Self {
+        self.set_automations(service);
+        self
+    }
+
+    /// Set or replace the automation service after construction.
+    ///
+    /// Shared across clones of this [`AppState`].
+    pub fn set_automations(&self, service: Arc<AutomationService>) {
+        *self
+            .automations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(service);
+    }
+
+    /// Return the attached automation service, if any.
+    #[must_use]
+    pub fn automations(&self) -> Option<Arc<AutomationService>> {
+        self.automations
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Compat alias for [`Self::with_jobs`].

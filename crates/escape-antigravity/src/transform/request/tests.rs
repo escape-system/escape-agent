@@ -224,3 +224,153 @@ fn disabling_synthetic_signatures_drops_unrecoverable_thoughts_on_gemini() {
             .any(|p| p.get("thought").and_then(Value::as_bool) == Some(true))
     );
 }
+
+#[test]
+fn builds_helium_and_dynamic_gemini4_envelopes_with_tier_sync_and_cli_strip() {
+    use std::sync::Arc;
+
+    let mut cat = Catalog::from_snapshot("{}").expect("empty");
+    overlay_catalog_models(&mut cat, None);
+    let cfg = AntigravityConfig::default();
+
+    let helium = cat
+        .resolve("google/antigravity-gemini-4-helium#xhigh")
+        .expect("resolve helium xhigh");
+    let mut req_h = LlmRequest::new(helium);
+    req_h.messages = vec![LlmMessage::user("hi")];
+    let out_h = build_cloud_code_request(&req_h, "proj", "ses", &cfg, None, None, false, 1);
+    assert_eq!(out_h.envelope["model"], "gemini-4-helium-xhigh");
+    assert_eq!(
+        out_h.envelope["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "xhigh"
+    );
+    assert_eq!(
+        out_h.envelope["request"]["generationConfig"]["maxOutputTokens"],
+        32_768
+    );
+
+    // Override style GeminiCli -> strips dynamic Gemini 4 tier suffix cleanly.
+    let mut dyn_resolved = cat
+        .resolve("google/antigravity-gemini-4-helium#xhigh")
+        .expect("helium");
+    dyn_resolved.model.id = "antigravity-gemini-4-krypton".to_owned();
+    let mut dyn_req = LlmRequest::new(dyn_resolved);
+    dyn_req.messages = vec![LlmMessage::user("hi")];
+    let out_k = build_cloud_code_request(&dyn_req, "proj", "ses", &cfg, None, None, false, 1);
+    assert_eq!(out_k.envelope["model"], "gemini-4-krypton-xhigh");
+    let out_k_cli = build_cloud_code_request(
+        &dyn_req,
+        "proj",
+        "ses",
+        &cfg,
+        Some(HeaderStyle::GeminiCli),
+        None,
+        false,
+        1,
+    );
+    assert_eq!(out_k_cli.envelope["model"], "gemini-4-krypton");
+
+    // Unsuffixed dynamic Gemini 4 model keeps its unsuffixed ID on Antigravity style override
+    // unless variant options explicitly set a thinking level.
+    let mut exp_resolved = cat
+        .resolve("google/antigravity-gemini-4-helium")
+        .expect("base");
+    exp_resolved.model.id = "antigravity-gemini-4-exp".to_owned();
+    exp_resolved.variant = None;
+    let mut exp_req = LlmRequest::new(exp_resolved.clone());
+    exp_req.messages = vec![LlmMessage::user("hi")];
+    let out_exp = build_cloud_code_request(
+        &exp_req,
+        "proj",
+        "ses",
+        &cfg,
+        Some(HeaderStyle::Antigravity),
+        None,
+        false,
+        1,
+    );
+    assert_eq!(out_exp.envelope["model"], "gemini-4-exp");
+
+    let mut settings = Map::new();
+    settings.insert("thinkingLevel".to_owned(), json!("medium"));
+    exp_resolved.variant = Some(escape_llm::Variant {
+        id: "default".to_owned(),
+        settings: Some(Arc::new(settings)),
+        ..escape_llm::Variant::default()
+    });
+    let mut exp_tiered_req = LlmRequest::new(exp_resolved);
+    exp_tiered_req.messages = vec![LlmMessage::user("hi")];
+    let out_exp_tiered =
+        build_cloud_code_request(&exp_tiered_req, "proj", "ses", &cfg, None, None, false, 1);
+    assert_eq!(out_exp_tiered.envelope["model"], "gemini-4-exp-medium");
+}
+
+#[test]
+fn normalizes_image_and_document_data_urls_whitespace_and_url_safe_base64() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use escape_llm::ContentPart;
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nhello\xfb\xff";
+    let expected_png = STANDARD.encode(png_bytes);
+    let url_safe_png = URL_SAFE_NO_PAD.encode(png_bytes);
+    let wrapped_png = format!(
+        "DATA:image/jpeg;base64, data:image/png;BASE64,  {}\r\n\t{}  ",
+        &url_safe_png[..6],
+        &url_safe_png[6..]
+    );
+
+    let pdf_bytes = b"%PDF-1.7\n\xfb\xff%%EOF";
+    let expected_pdf = STANDARD.encode(pdf_bytes);
+    let url_safe_pdf = URL_SAFE_NO_PAD.encode(pdf_bytes);
+    let wrapped_pdf = format!(
+        "DATA:APPLICATION/OCTET-STREAM;BASE64, data:APPLICATION/PDF;base64,\n{}\t{} ",
+        &url_safe_pdf[..5],
+        &url_safe_pdf[5..]
+    );
+
+    let nested_svg = format!("DATA:image/png;base64,data:image/svg+xml;base64,{expected_png}");
+    let messages = vec![LlmMessage::new(
+        escape_llm::Role::User,
+        vec![
+            ContentPart::image("", &wrapped_png),
+            ContentPart::image("image/png", "data:image/png,not-base64"),
+            ContentPart::image("image/png", "   \r\n  "),
+            ContentPart::image("image/png", "!!!bad"),
+            ContentPart::image("image/png", &nested_svg),
+            ContentPart::image("image/png", &expected_pdf),
+            ContentPart::document("", &wrapped_pdf, Some("report.bin".to_owned())),
+            ContentPart::document("application/pdf", "data:application/pdf,raw", None),
+            ContentPart::document("application/pdf", "   \n ", None),
+            ContentPart::document(
+                "application/pdf",
+                &expected_pdf,
+                Some("vector.svg".to_owned()),
+            ),
+        ],
+    )];
+
+    let contents = super::convert::messages_to_cloud_code_contents(&messages);
+    let parts = contents[0]["parts"].as_array().expect("parts");
+    assert_eq!(parts.len(), 10);
+
+    assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
+    assert_eq!(parts[0]["inlineData"]["data"], expected_png);
+    for omitted in &parts[1..=5] {
+        assert_eq!(
+            omitted["text"],
+            "[Omitted unsupported or unsafe non-raster image attachment]"
+        );
+        assert!(omitted.get("inlineData").is_none());
+    }
+
+    assert_eq!(parts[6]["inlineData"]["mimeType"], "application/pdf");
+    assert_eq!(parts[6]["inlineData"]["data"], expected_pdf);
+    for omitted in &parts[7..=9] {
+        assert_eq!(
+            omitted["text"],
+            "[Omitted unsupported or invalid document attachment]"
+        );
+        assert!(omitted.get("inlineData").is_none());
+    }
+}

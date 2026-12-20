@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { ClientError } from "@escape/client/promise"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { SessionMessageHandoff } from "@/session/handoff"
 import { Skill } from "@escape/schema/skill"
@@ -10,7 +11,7 @@ import type {
   NewSessionComposerAdapter,
 } from "./adapter"
 import { createMemoryComposerState, type Prompt } from "./state"
-import { createComposerSubmit } from "./submit"
+import { createComposerSubmit, isRetryablePromptError } from "./submit"
 import { createSteerBackground } from "@/session/requests/steer-background"
 import type { ComposerStateTarget } from "./submission-state"
 
@@ -1127,5 +1128,109 @@ describe("Composer submission", () => {
     const state2 = createMemoryComposerState({ prompt: "again" }).capture()
     await submitInput(active(state2, target, keyedControls)).submit(new Event("submit"))
     expect(calls).toHaveLength(1)
+  })
+
+  describe("prompt retry gating", () => {
+    test.each([400, 401, 403, 404, 409, 413, 422])(
+      "does not retry deterministic HTTP %i errors",
+      async (status) => {
+        const state = createMemoryComposerState({ prompt: "huge image" }).capture()
+        let attempts = 0
+        const failed = Promise.withResolvers<unknown>()
+        const error = new ClientError("UnexpectedStatus", { cause: { status }, detail: String(status) })
+
+        expect(isRetryablePromptError(error)).toBe(false)
+
+        const target = session({
+          calls: [],
+          prompt: async () => {
+            attempts++
+            throw error
+          },
+        })
+
+        await submitInput(active(state, target), {
+          missingSelection() {},
+          unqueueable() {},
+          failed: (_kind, err) => failed.resolve(err),
+        }).submit(new Event("submit"))
+
+        expect(await failed.promise).toBe(error)
+        expect(attempts).toBe(1)
+        expect(state.current()).toEqual([{ type: "text", content: "huge image", start: 0, end: 10 }])
+      },
+    )
+
+    test.each([
+      "InvalidRequestError",
+      "UnauthorizedError",
+      "ForbiddenError",
+      "SessionNotFoundError",
+      "ConflictError",
+      "SessionBusyError",
+      "PayloadTooLargeError",
+      "UnprocessableEntityError",
+    ])("does not retry declared %s errors", async (tag) => {
+      const state = createMemoryComposerState({ prompt: "bad request" }).capture()
+      let attempts = 0
+      const failed = Promise.withResolvers<unknown>()
+      const error = Object.assign(new Error(tag), { _tag: tag, name: tag })
+
+      expect(isRetryablePromptError(error)).toBe(false)
+
+      const target = session({
+        calls: [],
+        prompt: async () => {
+          attempts++
+          throw error
+        },
+      })
+
+      await submitInput(active(state, target), {
+        missingSelection() {},
+        unqueueable() {},
+        failed: (_kind, err) => failed.resolve(err),
+      }).submit(new Event("submit"))
+
+      expect(await failed.promise).toBe(error)
+      expect(attempts).toBe(1)
+    })
+
+    test.each([
+      new ClientError("Transport", { cause: new TypeError("Failed to fetch") }),
+      new ClientError("UnexpectedStatus", { cause: { status: 429 }, detail: "429" }),
+      new ClientError("UnexpectedStatus", { cause: { status: 500 }, detail: "500" }),
+      new ClientError("UnexpectedStatus", { cause: { status: 502 }, detail: "502" }),
+      new ClientError("UnexpectedStatus", { cause: { status: 503 }, detail: "503" }),
+      new ClientError("UnexpectedStatus", { cause: { status: 504 }, detail: "504" }),
+      Object.assign(new Error("Service unavailable"), { _tag: "ServiceUnavailableError", name: "ServiceUnavailableError" }),
+    ])("retries transient error once: %s", async (error) => {
+      const state = createMemoryComposerState({ prompt: "retry me" }).capture()
+      let attempts = 0
+      const failed = Promise.withResolvers<unknown>()
+
+      expect(isRetryablePromptError(error)).toBe(true)
+
+      const target = session({
+        calls: [],
+        prompt: async () => {
+          attempts++
+          throw error
+        },
+      })
+
+      await submitInput(active(state, target), {
+        missingSelection() {},
+        unqueueable() {},
+        failed: (_kind, err) => failed.resolve(err),
+      }).submit(new Event("submit"))
+
+      expect(await failed.promise).toBe(error)
+      expect(attempts).toBe(2)
+    })
+
+    test("does not retry AbortError", () => {
+      expect(isRetryablePromptError(new DOMException("Aborted", "AbortError"))).toBe(false)
+    })
   })
 })

@@ -38,7 +38,7 @@ pub async fn sync_once(state: &AppState, changed_keys: &[String]) {
     if touched("lanes")
         && let Some(jobs) = state.jobs()
     {
-        let merged = config.merged();
+        let merged = config.merged_arc();
         let mut lanes = HashMap::new();
         if let Some(lanes_obj) = merged.get("lanes").and_then(Value::as_object) {
             for (k, v) in lanes_obj {
@@ -54,7 +54,7 @@ pub async fn sync_once(state: &AppState, changed_keys: &[String]) {
         && let Some(observer) = state.observer()
     {
         let value = config
-            .merged()
+            .merged_arc()
             .get("observer")
             .cloned()
             .unwrap_or_else(|| json!({}));
@@ -71,12 +71,35 @@ pub async fn sync_once(state: &AppState, changed_keys: &[String]) {
         tracing::warn!(%error, "live MCP config reconcile failed");
     }
 
-    if (touched("providers") || touched("models"))
+    if touched("providers")
         && let Some(catalog_cell) = state.catalog_cell()
     {
-        match crate::catalog_from_config(config) {
-            Ok(catalog) => catalog_cell.replace(catalog),
-            Err(error) => tracing::warn!(%error, "live catalog rebuild failed"),
+        let providers = config.merged_arc().get("providers").cloned();
+        let current = catalog_cell.current();
+        let antigravity = state.antigravity().cloned();
+        let antigravity_acp = state.antigravity_acp().cloned();
+        let rebuild = tokio::task::spawn_blocking(
+            move || -> Result<escape_llm::Catalog, escape_llm::LlmError> {
+                // Clone the active catalog so live overlays (models-cache.json,
+                // opencode-go, discovery, antigravity, antigravity-acp) are kept.
+                let mut next = (*current).clone();
+                if let Some(providers) = providers.as_ref() {
+                    next.apply_config(providers)?;
+                }
+                if let Some(ag) = antigravity {
+                    ag.overlay_catalog(&mut next);
+                }
+                if let Some(acp) = antigravity_acp {
+                    acp.overlay_catalog(&mut next);
+                }
+                Ok(next)
+            },
+        )
+        .await;
+        match rebuild {
+            Ok(Ok(catalog)) => catalog_cell.replace(catalog),
+            Ok(Err(error)) => tracing::warn!(%error, "live catalog rebuild failed"),
+            Err(error) => tracing::warn!(%error, "live catalog rebuild task failed"),
         }
     }
 }

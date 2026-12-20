@@ -11,6 +11,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { useModelsRegistry } from "@/settings/models/api"
+import { useAgenticRequest } from "@/settings/agentic/config"
 import { errorMessage } from "@/shell/layout/helpers"
 import { showToast } from "@/shell/notifications/toast"
 import { VoiceComposer } from "@/voice/composer"
@@ -45,6 +46,7 @@ export function ActiveSessionComposerRegion(props: {
   const location = useWorkspaceLocation()
   const data = useData()
   const server = useServerSDK()
+  const request = useAgenticRequest()
   const language = useLanguage()
   const openRoute = useOpenSessionRoute()
 
@@ -102,14 +104,23 @@ export function ActiveSessionComposerRegion(props: {
   }
 
   const stop = (item: SessionActivityItem) => {
-    const request = item.sessionID
+    const jobRequest = item.target.startsWith("job_")
+      ? request(`/api/job/${encodeURIComponent(item.target)}/cancel`, { method: "POST" }).then(async (response) => {
+          if (!response.ok) {
+            const detail = await response.text().catch(() => "")
+            throw new Error(detail || `${response.status} ${response.statusText}`)
+          }
+        })
+      : undefined
+    const pending = item.sessionID
       ? server.api.session.interrupt({ sessionID: item.sessionID })
-      : server.api.shell.remove({
+      : (jobRequest ??
+        server.api.shell.remove({
           id: item.target,
           location: { directory: data.shell.get(item.target)?.location.directory ?? location().directory },
-        })
+        }))
 
-    return request.then(
+    return pending.then(
       () => true,
       (error) => {
         showToast({

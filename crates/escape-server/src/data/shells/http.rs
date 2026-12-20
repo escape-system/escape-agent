@@ -1,7 +1,8 @@
 //! `/api/shell` HTTP handlers: create, list, inspect, page output and delete.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::Json;
@@ -9,18 +10,20 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
+use escape_jobs::{Job, JobError, JobState};
 use escape_types::{ApiError, EventLocation, LocationEnvelope};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
+use crate::data::job::job_error;
 use crate::data::location;
 use crate::data::session::LocationQuery;
 use crate::data::{no_content, query_error, require_store, schema_error, session_not_found};
 use crate::error::ErrorResponse;
 
-use super::OUTPUT_LIMIT;
 use super::manager::{CreateShell, manager};
+use super::{OUTPUT_LIMIT, SHELL_BUFFER};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -96,6 +99,18 @@ pub async fn get_one(
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    if id.starts_with("job_")
+        && let Some(jobs) = state.jobs()
+    {
+        let job = jobs
+            .job(&id)
+            .await
+            .ok_or_else(|| ErrorResponse::from(shell_not_found(&id)))?;
+        return Ok(Json(LocationEnvelope::new(
+            resolved.reference(),
+            job_to_shell_info(&job),
+        )));
+    }
     if !manager().owned_by(&id, &resolved.directory) {
         return Err(ErrorResponse::from(shell_not_found(&id)));
     }
@@ -114,20 +129,27 @@ pub(crate) async fn output(
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    if id.starts_with("job_")
+        && let Some(jobs) = state.jobs()
+    {
+        let job = jobs
+            .job(&id)
+            .await
+            .ok_or_else(|| ErrorResponse::from(shell_not_found(&id)))?;
+        let explicit_cursor = params
+            .cursor
+            .as_deref()
+            .map(|raw| parse_number(Some(raw), "cursor"))
+            .transpose()?;
+        let limit = parse_limit(params.limit.as_deref())?;
+        let page = read_job_output_page(job.output_path.as_deref(), explicit_cursor, limit).await;
+        return Ok(Json(LocationEnvelope::new(resolved.reference(), page)));
+    }
     if !manager().owned_by(&id, &resolved.directory) {
         return Err(ErrorResponse::from(shell_not_found(&id)));
     }
     let cursor = parse_number(params.cursor.as_deref(), "cursor")?;
-    let limit = match params.limit.as_deref() {
-        Some(raw) => usize::try_from(parse_number(Some(raw), "limit")?).map_err(|_| {
-            ErrorResponse::from(ApiError::new(
-                400,
-                "InvalidRequestError",
-                "limit is out of range",
-            ))
-        })?,
-        None => OUTPUT_LIMIT,
-    };
+    let limit = parse_limit(params.limit.as_deref())?;
     let page = manager()
         .output(&id, cursor, limit)
         .map_err(ErrorResponse::from)?;
@@ -143,6 +165,15 @@ pub async fn remove(
 ) -> Result<Response, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    if id.starts_with("job_")
+        && let Some(jobs) = state.jobs()
+    {
+        return match jobs.cancel(&id).await {
+            Ok(_) => Ok(no_content()),
+            Err(JobError::UnknownJob(_)) => Err(ErrorResponse::from(shell_not_found(&id))),
+            Err(error) => Err(ErrorResponse::from(job_error(error))),
+        };
+    }
     if !manager().owned_by(&id, &resolved.directory) {
         return Err(ErrorResponse::from(shell_not_found(&id)));
     }
@@ -241,6 +272,135 @@ fn parse_number(raw: Option<&str>, field: &str) -> Result<u64, ErrorResponse> {
             ))
         }),
     }
+}
+
+fn parse_limit(raw: Option<&str>) -> Result<usize, ErrorResponse> {
+    match raw {
+        Some(raw) => usize::try_from(parse_number(Some(raw), "limit")?).map_err(|_| {
+            ErrorResponse::from(ApiError::new(
+                400,
+                "InvalidRequestError",
+                "limit is out of range",
+            ))
+        }),
+        None => Ok(OUTPUT_LIMIT),
+    }
+}
+
+fn job_to_shell_info(job: &Job) -> Value {
+    let (status, exit) = match &job.state {
+        JobState::Succeeded { exit } => ("completed", Some(*exit)),
+        JobState::Failed { exit, .. } => ("failed", Some(*exit)),
+        JobState::Cancelled => ("killed", None),
+        JobState::Merged { .. } => ("completed", None),
+        JobState::Scheduled { .. }
+        | JobState::WaitingDep { .. }
+        | JobState::Held
+        | JobState::Queued
+        | JobState::Running
+        | JobState::PendingRestart => ("running", None),
+    };
+    let cwd = job.cwd.to_string_lossy().into_owned();
+    let mut time = Map::new();
+    time.insert("created".to_owned(), json!(job.queued_ms));
+    if let Some(completed) = job.finished_ms {
+        time.insert("completed".to_owned(), json!(completed));
+    }
+    let mut info = Map::new();
+    info.insert("id".to_owned(), json!(job.id));
+    info.insert("command".to_owned(), json!(job.command));
+    info.insert("status".to_owned(), json!(status));
+    if let Some(exit) = exit {
+        info.insert("exit".to_owned(), json!(exit));
+    }
+    info.insert("location".to_owned(), json!({ "directory": cwd }));
+    info.insert("time".to_owned(), Value::Object(time));
+    Value::Object(info)
+}
+
+async fn read_job_output_page(
+    output_path: Option<&Path>,
+    explicit_cursor: Option<u64>,
+    limit: usize,
+) -> Value {
+    let empty = || {
+        json!({
+            "output": "",
+            "cursor": 0,
+            "size": 0,
+            "truncated": false,
+        })
+    };
+    let Some(path) = output_path else {
+        return empty();
+    };
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || read_job_output_page_sync(&path, explicit_cursor, limit))
+        .await
+        .unwrap_or_else(|_| empty())
+}
+
+fn read_job_output_page_sync(path: &Path, explicit_cursor: Option<u64>, limit: usize) -> Value {
+    let empty = || {
+        json!({
+            "output": "",
+            "cursor": 0,
+            "size": 0,
+            "truncated": false,
+        })
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return empty();
+    };
+    let Ok(metadata) = file.metadata() else {
+        return empty();
+    };
+    let size = metadata.len();
+    let max_window = u64::try_from(SHELL_BUFFER).unwrap_or(u64::MAX);
+    let limit_u64 = u64::try_from(limit.min(SHELL_BUFFER)).unwrap_or(u64::MAX);
+    let (start, end, truncated) = match explicit_cursor {
+        None => {
+            let start = size.saturating_sub(limit_u64);
+            (start, size, start > 0)
+        }
+        Some(cursor) => {
+            let window_start = size.saturating_sub(max_window);
+            let (start, truncated) = if cursor < window_start {
+                (window_start, true)
+            } else {
+                (cursor.min(size), false)
+            };
+            let end = size.min(start.saturating_add(limit_u64));
+            (start, end, truncated)
+        }
+    };
+    let to_read = usize::try_from(end.saturating_sub(start)).unwrap_or(0);
+    let mut buf = Vec::with_capacity(to_read.min(128 * 1024));
+    if to_read > 0 {
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return empty();
+        }
+        if file
+            .take(end.saturating_sub(start))
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            return empty();
+        }
+    }
+    let cursor = start.saturating_add(u64::try_from(buf.len()).unwrap_or(0));
+    let mut skip = 0usize;
+    if truncated {
+        while skip < buf.len().min(3) && buf[skip] & 0xC0 == 0x80 {
+            skip += 1;
+        }
+    }
+    json!({
+        "output": String::from_utf8_lossy(&buf[skip..]).into_owned(),
+        "cursor": cursor,
+        "size": size,
+        "truncated": truncated,
+    })
 }
 
 pub(super) fn shell_not_found(id: &str) -> ApiError {

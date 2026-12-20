@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
@@ -12,6 +14,8 @@ use axum::http::HeaderValue;
 pub(super) const MAX_CACHED_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum combined byte budget for cached raw + gzip + br bodies (24 MiB).
 const MAX_CACHE_TOTAL_BYTES: usize = 24 * 1024 * 1024;
+/// Skip LRU write-lock promotion while cache occupancy is below 80%.
+const LRU_TOUCH_HIGH_WATER_BYTES: usize = MAX_CACHE_TOTAL_BYTES * 4 / 5;
 /// Maximum resolved path hints retained for fast lookup.
 const MAX_PATH_HINTS: usize = 1024;
 /// Minimum body size before pre-compressing with gzip (matches `CompressionLayer`).
@@ -44,6 +48,7 @@ struct CacheInner {
     canonical_dist: Option<(PathBuf, PathBuf)>,
     path_hints: HashMap<String, PathBuf>,
     path_hint_order: VecDeque<String>,
+    dir_sidecars: HashMap<PathBuf, (Option<u128>, bool)>,
     entries: HashMap<PathBuf, Arc<CachedStatic>>,
     entry_order: VecDeque<PathBuf>,
     total_bytes: usize,
@@ -114,6 +119,7 @@ impl CacheInner {
 #[derive(Debug, Default)]
 pub(crate) struct StaticCache {
     inner: RwLock<CacheInner>,
+    approx_bytes: AtomicUsize,
 }
 
 impl StaticCache {
@@ -144,17 +150,23 @@ impl StaticCache {
             .cloned()
     }
 
-    pub(super) fn try_touch(&self, file: &Path) {
+    pub(super) fn try_touch(&self, file: &Path, immutable: bool) {
+        if immutable && self.approx_bytes.load(Ordering::Relaxed) < LRU_TOUCH_HIGH_WATER_BYTES {
+            return;
+        }
         if let Ok(mut guard) = self.inner.try_write() {
             guard.touch_lru(file);
         }
     }
 
     pub(super) fn insert(&self, file: PathBuf, entry: Arc<CachedStatic>) {
-        self.inner
+        let mut guard = self
+            .inner
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert_entry(file, entry);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert_entry(file, entry);
+        self.approx_bytes
+            .store(guard.total_bytes, Ordering::Relaxed);
     }
 
     pub(super) fn evict(&self, file: &Path, relative: &str) {
@@ -164,6 +176,55 @@ impl StaticCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove_entry(file);
         guard.path_hints.remove(relative);
+        self.approx_bytes
+            .store(guard.total_bytes, Ordering::Relaxed);
+    }
+
+    /// Returns whether `dir` contains any `.br` or `.gz` sidecar file, caching
+    /// the directory scan by directory mtime so cold boots skip per-file ENOENT
+    /// probes when no sidecars were emitted at build time.
+    pub(super) async fn dir_has_sidecars(&self, dir: &Path) -> bool {
+        let mtime = tokio::fs::metadata(dir).await.ok().and_then(|meta| {
+            meta.modified()
+                .ok()
+                .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+        });
+        {
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((cached_mtime, has_sidecars)) = guard.dir_sidecars.get(dir)
+                && *cached_mtime == mtime
+            {
+                return *has_sidecars;
+            }
+        }
+        let dir_owned = dir.to_path_buf();
+        let has_sidecars = tokio::task::spawn_blocking(move || {
+            let Ok(entries) = std::fs::read_dir(&dir_owned) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                if entry.path().extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("br") || ext.eq_ignore_ascii_case("gz")
+                }) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .dir_sidecars
+            .insert(dir.to_path_buf(), (mtime, has_sidecars));
+        has_sidecars
     }
 }
 
@@ -173,7 +234,7 @@ pub(super) enum ResolveOutcome {
     NotReady,
 }
 
-pub(super) fn cache_control_for(file: &Path, is_asset: bool) -> &'static str {
+pub(super) fn cache_control_for(relative: &str, file: &Path, is_asset: bool) -> &'static str {
     let is_index = file.file_name().is_some_and(|name| name == "index.html");
     let is_service_worker = file
         .file_name()
@@ -181,6 +242,10 @@ pub(super) fn cache_control_for(file: &Path, is_asset: bool) -> &'static str {
         .is_some_and(|name| name == "sw.js" || name == "registerSW.js");
     if is_index || is_service_worker || !is_asset {
         "no-cache"
+    } else if relative.starts_with("assets/") {
+        // Shipped fonts under `assets/` are unhashed (e.g. `Inter.ttf`), so
+        // serve them with a day-long cache + SWR rather than immutable.
+        "public, max-age=86400, stale-while-revalidate=604800"
     } else {
         "public, max-age=31536000, immutable"
     }

@@ -124,12 +124,68 @@ pub fn resolve_antigravity_catalog_model(
                 return Some(resolved);
             }
         }
+        if let Some(alias) = canonical_hub_alias(base) {
+            let alias_ref = format!("{}/{alias}#{tier}", parsed.provider);
+            if let Ok(resolved) = overlay.resolve(&alias_ref) {
+                return Some(resolved);
+            }
+        }
+    }
+
+    if let Some(alias) = canonical_hub_alias(&parsed.id) {
+        let alias_ref = match parsed.variant {
+            Some(ref var) => format!("{}/{alias}#{var}", parsed.provider),
+            None => format!("{}/{alias}", parsed.provider),
+        };
+        if let Ok(resolved) = overlay.resolve(&alias_ref) {
+            return Some(resolved);
+        }
     }
 
     None
 }
 
-pub(super) const TIER_ORDER: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+pub(super) const TIER_ORDER: &[&str] = &[
+    "extra-low",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
+
+const TIER_SUFFIXES: &[&str] = &[
+    "extra-low",
+    "xhigh",
+    "minimal",
+    "medium",
+    "high",
+    "low",
+    "max",
+];
+
+const DISPLAY_TIER_SUFFIXES: &[&str] = &[
+    " (Extra Low)",
+    " (Extra-Low)",
+    " (Extra High)",
+    " (Extra-High)",
+    " (XHigh)",
+    " (Extra)",
+    " (Minimal)",
+    " (Low)",
+    " (Medium)",
+    " (High)",
+    " (Max)",
+    " (Thinking)",
+];
+
+fn canonical_hub_alias(id: &str) -> Option<&'static str> {
+    match id {
+        "gemini-helium" | "antigravity-gemini-helium" => Some("antigravity-gemini-4-helium"),
+        _ => None,
+    }
+}
 
 pub(super) fn catalog_id_for_raw(raw_id: &str) -> String {
     if raw_id.starts_with("antigravity-") {
@@ -150,8 +206,13 @@ pub(super) fn is_skipped_discovered_id(raw_id: &str) -> bool {
 }
 
 pub(super) fn split_tier_suffix(raw_id: &str) -> Option<(&str, &str)> {
-    for &tier in &["xhigh", "minimal", "medium", "high", "low"] {
-        if let Some(base) = raw_id.strip_suffix(&format!("-{tier}")) {
+    if raw_id == "gpt-oss-120b-medium" || raw_id == "antigravity-gpt-oss-120b-medium" {
+        return None;
+    }
+    for &tier in TIER_SUFFIXES {
+        if let Some(base) = raw_id.strip_suffix(tier).and_then(|p| p.strip_suffix('-'))
+            && !base.is_empty()
+        {
             return Some((base, tier));
         }
     }
@@ -180,19 +241,23 @@ pub(super) fn discovered_display_name(raw_id: &str, upstream: Option<&str>) -> S
 }
 
 pub(super) fn strip_display_tier_suffix(display: &str) -> &str {
-    for suffix in [
-        " (Minimal)",
-        " (Low)",
-        " (Medium)",
-        " (High)",
-        " (XHigh)",
-        " (Extra)",
-    ] {
-        if let Some(stripped) = display.strip_suffix(suffix) {
-            return stripped.trim();
+    let mut cleaned = display.trim();
+    loop {
+        let mut changed = false;
+        for suffix in DISPLAY_TIER_SUFFIXES {
+            if let Some(stripped) = cleaned.strip_suffix(suffix)
+                && !stripped.trim().is_empty()
+            {
+                cleaned = stripped.trim();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
         }
     }
-    display.trim()
+    cleaned
 }
 
 pub(super) fn discovered_snapshot_entry(
@@ -208,7 +273,7 @@ pub(super) fn discovered_snapshot_entry(
         "type": "chat",
         "name": display,
         "family": family,
-        "release_date": "2026-10-01",
+        "release_date": "2026-12-01",
         "status": "active",
         "modalities": {
             "input": ["text", "image/png", "application/pdf"],

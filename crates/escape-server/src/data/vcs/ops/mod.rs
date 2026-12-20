@@ -9,8 +9,8 @@ use std::path::Path;
 
 use escape_types::ApiError;
 
+use super::cache::resolve_git_dir;
 use super::diff::confined;
-use super::git::git_text;
 
 pub(super) use branches::{
     checkout_branch, create_branch, delete_branch, git_fetch, git_pull, git_push, list_remotes,
@@ -57,16 +57,11 @@ pub(super) fn validate_paths(root: &Path, paths: &[String]) -> Result<Vec<String
 }
 
 pub(super) async fn repo_op_state(root: &Path) -> Option<&'static str> {
-    let git_dir_text = git_text(root, &["rev-parse", "--git-dir"], 4096)
+    let root_owned = root.to_path_buf();
+    let git_dir = tokio::task::spawn_blocking(move || resolve_git_dir(&root_owned))
         .await
         .ok()
         .flatten()?;
-    let raw = git_dir_text.trim();
-    let git_dir = if Path::new(raw).is_absolute() {
-        Path::new(raw).to_path_buf()
-    } else {
-        root.join(raw)
-    };
     if tokio::fs::metadata(git_dir.join("MERGE_HEAD"))
         .await
         .is_ok()

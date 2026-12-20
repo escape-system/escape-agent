@@ -249,3 +249,11 @@ fn dynamic_hub_quota_groups_separate_argon_hydrogen_and_claude_pools() {
     assert_eq!(claude.label.as_deref(), Some("Claude Opus 5.5"));
     assert!((claude.remaining_fraction.unwrap_or_default() - 0.50).abs() < 1e-6);
 }
+
+#[test]
+fn hub_quota_group_classifies_helium_as_gemini_flash() {
+    assert_eq!(
+        hub::classify_hub_quota_group("gemini-4-helium-xhigh"),
+        Some("gemini-flash")
+    );
+}

@@ -591,6 +591,22 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         navigate("/")
       },
+      toggleAutomations(input: { active: boolean; current?: Tab }) {
+        if (input.active) {
+          const tab = store.find((tab) => tabKey(tab) === recentKey())
+
+          if (tab) navigateTab(tab)
+          else navigate("/")
+
+          return
+        }
+
+        if (input.current) {
+          setRecentKey(tabKey(input.current))
+        }
+
+        navigate("/automations")
+      },
       state<T>(tab: Tab, name: string, init: () => T) {
         return memory.ensure(tabKey(tab), name, init)
       },

@@ -207,6 +207,187 @@ fn attachment_parts_sniff_image_bytes_and_downgrade_svg_to_text() {
 }
 
 #[test]
+fn attachment_parts_downgrade_uri_refs_and_empty_payloads_to_text_markers() {
+    let messages = vec![json!({
+        "id": "msg_uri_refs",
+        "type": "user",
+        "time": {"created": 1},
+        "text": "check refs",
+        "files": [
+            {
+                "mime": "image/png",
+                "data": "",
+                "source": {"type": "uri", "uri": "file:///foo.png"}
+            },
+            {
+                "name": "spec.pdf",
+                "mime": "application/pdf",
+                "data": "",
+                "source": {"type": "uri", "uri": "media:spec_1"}
+            },
+            {
+                "name": "echo.png",
+                "mime": "image/png",
+                "data": "file:///echo.png",
+                "source": {"type": "uri", "uri": "file:///echo.png"}
+            },
+            {
+                "name": "blank.pdf",
+                "mime": "application/pdf",
+                "data": "   \r\n ",
+                "source": {"type": "inline"}
+            }
+        ]
+    })];
+    let converted = messages_from_store(&messages);
+    assert_eq!(converted.len(), 1);
+    assert_eq!(
+        converted[0].content[1].as_text(),
+        Some("[file reference unavailable: file:///foo.png (image/png)]")
+    );
+    assert_eq!(
+        converted[0].content[2].as_text(),
+        Some("[file reference unavailable: spec.pdf (application/pdf)]")
+    );
+    assert_eq!(
+        converted[0].content[3].as_text(),
+        Some("[file reference unavailable: echo.png (image/png)]")
+    );
+    assert_eq!(
+        converted[0].content[4].as_text(),
+        Some("[file reference unavailable: blank.pdf (application/pdf)]")
+    );
+    for part in &converted[0].content {
+        assert!(
+            !matches!(
+                part,
+                escape_llm::ContentPart::Image { .. } | escape_llm::ContentPart::Document { .. }
+            ),
+            "unresolved or empty attachment must never emit Image/Document: {part:?}"
+        );
+    }
+}
+
+#[test]
+fn attachment_parts_normalize_nested_uppercase_whitespace_and_downgrade_bad_payloads() {
+    // `\xff\xd8\xff\xe0\x00\x10JFIF` encoded as base64 with embedded whitespace.
+    let jpeg_b64 = "/9j/4AAQSkZJRg==";
+    let nested_jpeg = format!(
+        "  DATA:image/png;base64, data:image/jpeg;BASE64, \r\n{}\n\t{}  ",
+        &jpeg_b64[..8],
+        &jpeg_b64[8..]
+    );
+    let nested_svg = "data:image/png;base64,data:image/svg+xml;base64,iVBORw0KGgo=";
+    let messages = vec![json!({
+        "id": "msg_norm",
+        "type": "user",
+        "time": {"created": 1},
+        "text": "normalize these",
+        "files": [
+            {
+                "name": "photo.png",
+                "mime": "image/png",
+                "data": nested_jpeg,
+                "source": {"type": "inline"}
+            },
+            {
+                "name": "bad.png",
+                "mime": "image/png",
+                "data": "not!valid@base64",
+                "source": {"type": "inline"}
+            },
+            {
+                "name": "nested.png",
+                "mime": "image/png",
+                "data": nested_svg,
+                "source": {"type": "inline"}
+            },
+            {
+                "name": "malformed.png",
+                "mime": "image/png",
+                "data": "data:image/png,abcd",
+                "source": {"type": "inline"}
+            }
+        ]
+    })];
+    let converted = messages_from_store(&messages);
+    assert_eq!(
+        converted[0].content[1],
+        escape_llm::ContentPart::image("image/jpeg", jpeg_b64)
+    );
+    assert!(matches!(
+        &converted[0].content[2],
+        escape_llm::ContentPart::Text { text } if text.contains("bad.png") && text.contains("unavailable")
+    ));
+    assert!(matches!(
+        &converted[0].content[3],
+        escape_llm::ContentPart::Text { text } if text.contains("nested.png") && text.contains("SVG")
+    ));
+    assert!(matches!(
+        &converted[0].content[4],
+        escape_llm::ContentPart::Text { text } if text.contains("malformed.png") && text.contains(";base64,")
+    ));
+}
+
+#[test]
+fn tool_attachment_parts_normalize_nested_uppercase_and_summarize_without_inlining() {
+    let jpeg_b64 = "/9j/4AAQSkZJRg==";
+    let nested_jpeg = format!(
+        "  DATA:image/png;base64, data:image/jpeg;BASE64, \r\n{}\n\t{}  ",
+        &jpeg_b64[..8],
+        &jpeg_b64[8..]
+    );
+    let nested_svg = "data:image/png;base64,data:image/svg+xml;base64,iVBORw0KGgo=";
+    let messages = vec![json!({
+        "id": "msg_tool_norm",
+        "type": "assistant",
+        "content": [
+            {
+                "type": "tool",
+                "id": "call_read_media",
+                "name": "read",
+                "time": {"created": 2},
+                "state": {
+                    "status": "completed",
+                    "input": {"path": "img"},
+                    "content": [
+                        {"type": "file", "uri": nested_jpeg, "mime": "image/png", "name": "shot.png"},
+                        {"type": "file", "uri": nested_svg, "mime": "image/png", "name": "evil.png"},
+                        {"type": "file", "uri": "DATA:image/png;base64,not!valid", "mime": "image/png", "name": "corrupt.png"}
+                    ]
+                }
+            }
+        ]
+    })];
+    let converted = messages_from_store(&messages);
+    let escape_llm::ContentPart::ToolResult { content, .. } = &converted[1].content[0] else {
+        panic!("expected ToolResult");
+    };
+    assert!(
+        !content.contains(jpeg_b64) && !content.contains("DATA:"),
+        "tool summary must not inline nested/uppercase DATA URL payloads: {content}"
+    );
+    assert!(
+        content.contains("[file image/png (shot.png): 12 bytes]"),
+        "{content}"
+    );
+
+    assert_eq!(converted[2].role, Role::User);
+    assert_eq!(
+        converted[2].content[0],
+        escape_llm::ContentPart::image("image/jpeg", jpeg_b64)
+    );
+    assert!(matches!(
+        &converted[2].content[1],
+        escape_llm::ContentPart::Text { text } if text.contains("evil.png") && text.contains("SVG")
+    ));
+    assert!(matches!(
+        &converted[2].content[2],
+        escape_llm::ContentPart::Text { text } if text.contains("corrupt.png") && text.contains("unavailable")
+    ));
+}
+
+#[test]
 fn model_references_parse_both_shapes() {
     assert_eq!(
         model_ref(&json!("test/alpha#fast")),

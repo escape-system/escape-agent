@@ -167,7 +167,10 @@ pub(crate) fn available_provider_ids_with_credentials(
     let mut available = BTreeSet::new();
 
     if let Some(config) = state.config()
-        && let Some(providers) = config.merged().get("providers").and_then(Value::as_object)
+        && let Some(providers) = config
+            .merged_arc()
+            .get("providers")
+            .and_then(Value::as_object)
     {
         for id in providers.keys() {
             insert_enabled(catalog, &mut available, id);
@@ -258,7 +261,10 @@ pub(crate) fn active_provider_ids_with_credentials(
     }
 
     if let Some(config) = state.config()
-        && let Some(providers) = config.merged().get("providers").and_then(Value::as_object)
+        && let Some(providers) = config
+            .merged_arc()
+            .get("providers")
+            .and_then(Value::as_object)
     {
         for id in providers.keys() {
             if credential_integrations.contains(id) {
@@ -300,7 +306,7 @@ pub(crate) fn has_direct_google_access_with_credentials(
     let antigravity_attached = state.antigravity().is_some();
     if let Some(config) = state.config()
         && config
-            .merged()
+            .merged_arc()
             .get("providers")
             .and_then(Value::as_object)
             .is_some_and(|p| p.contains_key(ANTIGRAVITY_PROVIDER_ID))

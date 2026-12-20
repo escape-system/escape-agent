@@ -67,8 +67,8 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
 
   const [configQuery, pathQuery] = useQueries(() => ({
     queries: [
-      { ...queryOptionsApi.globalConfig(), enabled: connected() },
-      { ...queryOptionsApi.path(), enabled: connected() },
+      { ...queryOptionsApi.globalConfig(), enabled: true },
+      { ...queryOptionsApi.path(), enabled: true },
     ],
   }))
 
@@ -126,7 +126,7 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
 
       return Date.now()
     },
-    enabled: connected(),
+    enabled: true,
   }))
 
   const paused = () => untrack(() => globalStore.reload) !== undefined
@@ -146,7 +146,6 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
     isBooting: (directory) => booting.has(directory),
     isLoadingSessions: () => false,
     onBootstrap: (directory) => {
-      if (!connected()) return
       void bootstrapInstance(directory)
     },
     onMcp: (directory) => {
@@ -184,8 +183,11 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
         refetchType: "none",
       })
     },
-    connected: () => {
-      if (bootstrap.data !== undefined && !bootstrap.isFetching) void bootstrap.refetch()
+    connected: ({ reconnect }) => {
+      if (((reconnect && bootstrap.data !== undefined) || bootstrap.isError) && !bootstrap.isFetching)
+        void bootstrap.refetch()
+
+      if (!reconnect) return
       // The refresh queue re-syncs two directories at a time, held ones first. Syncing every active
       // directory here as well sent the whole catalog fan-out for all of them at once.
       reconnectOrder(Object.keys(children.children).filter(children.active), children.pinned).forEach((directory) =>

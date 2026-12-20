@@ -68,7 +68,7 @@ pub(super) async fn resolve_session_flags(
         .session_node(session_id)
         .await?
         .map_or_else(|| session_id.to_owned(), |node| node.root_id);
-    let mut flags = SessionFlags::from_config(&config.merged());
+    let mut flags = SessionFlags::from_config(&config.merged_arc());
     if root_id != session_id
         && let Some(root_session) = store.get_session(&root_id).await?
         && let Some(meta) = root_session.get("metadata")
@@ -93,7 +93,7 @@ pub(super) async fn persist_session_flags(
 ) -> Result<SessionFlags, ErrorResponse> {
     let store = require_store(state)?;
     let config_flags = require_config(state)
-        .map(|cfg| SessionFlags::from_config(&cfg.merged()))
+        .map(|cfg| SessionFlags::from_config(&cfg.merged_arc()))
         .unwrap_or_default();
     let norm = flags.normalized();
     let root_id = store
@@ -307,7 +307,7 @@ pub async fn put_flags(
         .map_or_else(|| session_id.clone(), |node| node.root_id);
     // Apply the patch to `root_id`'s flags so updating via a non-root session
     // does not silently promote unrelated stale child-only overrides onto root.
-    let mut flags = SessionFlags::from_config(&config.merged());
+    let mut flags = SessionFlags::from_config(&config.merged_arc());
     let root_session = if root_id == session_id {
         Some(session.clone())
     } else {

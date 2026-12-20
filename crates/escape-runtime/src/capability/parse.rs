@@ -184,9 +184,10 @@ pub fn parse_tool_intents(
             vec![CommandLike::network(resource)]
         }
         "box_list" | "box_read" | "box_search" | "box_write" | "box_edit" | "box_meta"
-        | "box_delete" | "goal_set" | "goal_update" | "goal_complete" | "goal_status" | "talk"
-        | "session_write" | "roster" | "digest" | "key_health" | "todowrite"
-        | "compact_context" => Vec::new(),
+        | "box_delete" | "goal_set" | "goal_update" | "goal_complete" | "goal_status"
+        | "automation_create" | "automation_list" | "automation_pause" | "automation_resume"
+        | "automation_delete" | "talk" | "session_write" | "roster" | "digest" | "key_health"
+        | "todowrite" | "compact_context" => Vec::new(),
         other => vec![CapabilityIntent::new(
             CapabilityAction::ProcessExec,
             other.to_owned(),

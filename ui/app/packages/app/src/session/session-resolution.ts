@@ -49,11 +49,23 @@ export function createSessionResolution<T>(
 
   const [status, setStatus] = createSignal<Resolution<T>>()
 
+  let previousTarget: { id: string; store: SessionStore<T> } | undefined
+  let previousConnected: boolean | undefined
+
   // Start independent reads before constructing the selected view, including
   // when its metadata is cached but its transcript has never been loaded.
+  // Initial REST reads run immediately without waiting for the SSE stream;
+  // reconnect transitions (connected flipping false -> true) still refresh.
   createRenderEffect(
     on([sessionID, sessions, () => options?.connected?.() ?? true] as const, ([id, store, connected]) => {
-      if (!id || !connected) return
+      const targetChanged = !previousTarget || previousTarget.id !== id || previousTarget.store !== store
+      const reconnected = previousConnected === false && connected
+      previousTarget = id ? { id, store } : undefined
+      previousConnected = connected
+
+      if (!id) return
+
+      if (!targetChanged && !reconnected) return
       let stale = false
       onCleanup(() => {
         stale = true

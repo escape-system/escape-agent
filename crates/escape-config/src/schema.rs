@@ -263,6 +263,18 @@ pub fn schema() -> ConfigSchema {
             true,
         ),
         field(
+            "automations",
+            "core",
+            "Automations",
+            "Enable scheduled automations and background cron jobs.",
+            FieldKind::Bool,
+            json!(true),
+            None,
+            None,
+            None,
+            false,
+        ),
+        field(
             "snapshots",
             "core",
             "Snapshots",
@@ -1034,6 +1046,10 @@ pub fn validate_patch(patch: &Value) -> Vec<ValidationIssue> {
             // `null` clears a key back to its default in PATCH semantics.
             continue;
         }
+        if field.path == "mcp.timeout" && value.is_object() {
+            validate_mcp_timeout_object(value, &mut issues);
+            continue;
+        }
         validate_field_value(field, value, &mut issues);
     }
     // Validate `permissions` object form if supplied.
@@ -1069,6 +1085,34 @@ pub fn validate_patch(patch: &Value) -> Vec<ValidationIssue> {
         }
     }
     issues
+}
+
+fn validate_mcp_timeout_object(value: &Value, issues: &mut Vec<ValidationIssue>) {
+    let Some(obj) = value.as_object() else {
+        issues.push(ValidationIssue::new(
+            "mcp.timeout",
+            "expected a positive integer or { startup?, catalog?, execution? } object",
+        ));
+        return;
+    };
+    for (key, val) in obj {
+        if val.is_null() {
+            continue;
+        }
+        if !matches!(key.as_str(), "startup" | "catalog" | "execution") {
+            issues.push(ValidationIssue::new(
+                format!("mcp.timeout.{key}"),
+                "expected one of: startup, catalog, execution",
+            ));
+            continue;
+        }
+        if val.as_u64().is_none_or(|n| n == 0) {
+            issues.push(ValidationIssue::new(
+                format!("mcp.timeout.{key}"),
+                "expected a positive integer",
+            ));
+        }
+    }
 }
 
 fn validate_field_value(

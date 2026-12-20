@@ -5,16 +5,26 @@ mod secondary;
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::catalog::discovery::DiscoveryApi;
 use crate::catalog::refresh::{NOUS_PROVIDER_ID, apply_builtin_providers};
+use crate::catalog::variants::{ReasoningSupport, variants_for};
+use crate::catalog::{
+    Activation, Capabilities, Catalog, Compatibility, Cost, Limit, ModelInfo, ModelStatus,
+    ModelTime, Protocol, ProviderInfo, parse_release_date,
+};
 use crate::provider_quota_capability;
 
 use super::traits::{
     DescriptorPlugin, DiscoveryAuthKind, DiscoveryEndpointSpec, IntegrationAuthSpec,
     ProviderDescriptor, ProviderPlugin, ProviderRateDefaults,
 };
+
+pub(super) const MALIBU_PROVIDER_ID: &str = "malibu";
+pub(super) const MALIBU_BASE_URL: &str = "https://api.malibu.tech/v1";
+const MALIBU_STARTER_MODEL_ID: &str = "deepseek-v4.1-flash-1214";
+const MALIBU_PACKAGE: &str = "@ai-sdk/openai-compatible";
 
 pub(super) struct BuiltinEntry {
     pub(super) id: &'static str,
@@ -112,6 +122,79 @@ fn build_descriptor(entry: &BuiltinEntry) -> ProviderDescriptor {
     desc
 }
 
+fn apply_malibu_builtin(catalog: &mut Catalog) {
+    if catalog.provider(MALIBU_PROVIDER_ID).is_none() {
+        let mut settings = Map::new();
+        settings.insert(
+            "baseURL".to_owned(),
+            Value::String(MALIBU_BASE_URL.to_owned()),
+        );
+        catalog.upsert_provider(ProviderInfo {
+            id: MALIBU_PROVIDER_ID.to_owned(),
+            canonical: Some(MALIBU_PROVIDER_ID.to_owned()),
+            name: "Malibu".to_owned(),
+            activation: Activation::Auto,
+            package: MALIBU_PACKAGE.to_owned(),
+            compatibility: None,
+            settings: Some(Arc::new(settings)),
+            headers: None,
+            body: None,
+            env: vec!["MALIBU_API_KEY".to_owned()],
+        });
+    }
+    if catalog
+        .model(MALIBU_PROVIDER_ID, MALIBU_STARTER_MODEL_ID)
+        .is_none()
+    {
+        let mut settings = Map::new();
+        settings.insert(
+            "baseURL".to_owned(),
+            Value::String(MALIBU_BASE_URL.to_owned()),
+        );
+        let mut model = ModelInfo::default_for(MALIBU_PROVIDER_ID, MALIBU_STARTER_MODEL_ID);
+        "DeepSeek V4.1 Flash 1214".clone_into(&mut model.name);
+        model.family = Some("deepseek".to_owned());
+        model.kind = Some("chat".to_owned());
+        model.package = Some(MALIBU_PACKAGE.to_owned());
+        model.protocol = Protocol::OpenAiChat;
+        model.settings = Some(Arc::new(settings));
+        model.limit = Limit {
+            context: 1_048_576,
+            input: None,
+            output: 131_072,
+        };
+        model.capabilities = Capabilities {
+            tools: true,
+            input: vec!["text".to_owned(), "image".to_owned()],
+            output: vec!["text".to_owned()],
+            temperature: Some(true),
+        };
+        model.compatibility = Some(Box::new(Compatibility {
+            reasoning_field: Some("reasoning_content".to_owned()),
+            max_tokens_field: None,
+            media_input: None,
+        }));
+        model.cost = vec![Cost::default()];
+        model.status = ModelStatus::Active;
+        model.enabled = true;
+        model.time = ModelTime {
+            released: parse_release_date("2026-12-14"),
+        };
+        let support = ReasoningSupport {
+            supported: true,
+            toggle: false,
+            effort: Some(vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+            ]),
+            budget: None,
+        };
+        model.variants = variants_for(&model, MALIBU_PACKAGE, Protocol::OpenAiChat, &support);
+        catalog.upsert_provider_models(vec![model]);
+    }
+}
+
 /// Construct the default list of built-in [`ProviderPlugin`] registrations.
 #[must_use]
 pub fn builtin_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
@@ -125,6 +208,11 @@ pub fn builtin_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
                 plugin = plugin.with_overlay(Arc::new(super::traits::FnCatalogOverlay::new(
                     "builtin-frontier-and-nous",
                     apply_builtin_providers,
+                )));
+            } else if entry.id == MALIBU_PROVIDER_ID {
+                plugin = plugin.with_overlay(Arc::new(super::traits::FnCatalogOverlay::new(
+                    "builtin-malibu",
+                    apply_malibu_builtin,
                 )));
             }
             Arc::new(plugin)

@@ -7,10 +7,14 @@ pub(crate) use decode::Decoder;
 
 use serde_json::{Map, Value, json};
 
-use super::{WireRequest, apply_body_overlays, clamp_thinking_level_str, data_url};
+use super::{
+    WireRequest, apply_body_overlays, clamp_thinking_level_str, data_url, normalize_document_part,
+    normalize_image_part,
+};
+use crate::error::LlmError;
 use crate::event::{ContentPart, LlmMessage, LlmRequest, Role};
 
-pub(crate) fn request(request: &LlmRequest) -> WireRequest {
+pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     let model = &request.model;
     let settings = model.settings();
 
@@ -23,7 +27,7 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
         }));
     }
     for message in &request.messages {
-        push_message(&mut input, message);
+        push_message(&mut input, message)?;
     }
 
     let mut body = Map::new();
@@ -105,10 +109,10 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
     let mut value = Value::Object(body);
     apply_body_overlays(&mut value, model);
 
-    WireRequest {
+    Ok(WireRequest {
         path: "/responses".to_owned(),
         body: value,
-    }
+    })
 }
 
 fn tool_choice(choice: &str) -> Value {
@@ -118,7 +122,7 @@ fn tool_choice(choice: &str) -> Value {
     }
 }
 
-fn push_message(input: &mut Vec<Value>, message: &LlmMessage) {
+fn push_message(input: &mut Vec<Value>, message: &LlmMessage) -> Result<(), LlmError> {
     match message.role {
         Role::System => {
             let text = message
@@ -138,13 +142,14 @@ fn push_message(input: &mut Vec<Value>, message: &LlmMessage) {
                 }));
             }
         }
-        Role::User => push_user_message(input, &message.content),
+        Role::User => push_user_message(input, &message.content)?,
         Role::Assistant => push_assistant_message(input, &message.content),
         Role::Tool => push_tool_message(input, &message.content),
     }
+    Ok(())
 }
 
-fn push_user_message(input: &mut Vec<Value>, content: &[ContentPart]) {
+fn push_user_message(input: &mut Vec<Value>, content: &[ContentPart]) -> Result<(), LlmError> {
     let mut parts = Vec::new();
     for part in content {
         match part {
@@ -152,9 +157,10 @@ fn push_user_message(input: &mut Vec<Value>, content: &[ContentPart]) {
                 parts.push(json!({ "type": "input_text", "text": text }));
             }
             ContentPart::Image { data, media_type } => {
+                let (canonical_mime, clean_data) = normalize_image_part(media_type, data)?;
                 parts.push(json!({
                     "type": "input_image",
-                    "image_url": data_url(media_type, data),
+                    "image_url": data_url(&canonical_mime, &clean_data),
                 }));
             }
             ContentPart::Document {
@@ -162,7 +168,9 @@ fn push_user_message(input: &mut Vec<Value>, content: &[ContentPart]) {
                 media_type,
                 filename,
             } => {
-                let default_name = if media_type == "application/pdf" {
+                let (canonical_mime, clean_data) =
+                    normalize_document_part(media_type, data, filename.as_deref())?;
+                let default_name = if canonical_mime == "application/pdf" {
                     "document.pdf"
                 } else {
                     "file"
@@ -170,7 +178,7 @@ fn push_user_message(input: &mut Vec<Value>, content: &[ContentPart]) {
                 parts.push(json!({
                     "type": "input_file",
                     "filename": filename.as_deref().unwrap_or(default_name),
-                    "file_data": data_url(media_type, data),
+                    "file_data": data_url(&canonical_mime, &clean_data),
                 }));
             }
             ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => {}
@@ -183,6 +191,7 @@ fn push_user_message(input: &mut Vec<Value>, content: &[ContentPart]) {
             "content": parts,
         }));
     }
+    Ok(())
 }
 
 fn push_assistant_message(input: &mut Vec<Value>, content: &[ContentPart]) {
@@ -243,5 +252,34 @@ fn push_tool_message(input: &mut Vec<Value>, content: &[ContentPart]) {
                 "output": content,
             }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn responses_normalizes_image_and_rejects_empty_media() {
+        let mut input = Vec::new();
+        let err =
+            push_user_message(&mut input, &[ContentPart::image("image/png", "")]).unwrap_err();
+        assert!(matches!(err, LlmError::InvalidRequest { .. }));
+
+        let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\nimg");
+        push_user_message(
+            &mut input,
+            &[ContentPart::image(
+                "image/jpeg",
+                format!("data:image/jpeg;base64, {png_b64}"),
+            )],
+        )
+        .expect("normalized");
+        assert_eq!(
+            input[0]["content"][0]["image_url"],
+            format!("data:image/png;base64,{png_b64}")
+        );
     }
 }

@@ -38,7 +38,7 @@ impl ConfigService {
     /// Markdown slash commands, sorted by name.
     #[must_use]
     pub fn commands(&self) -> Vec<CommandInfo> {
-        self.snapshot().commands.clone()
+        (*self.snapshot().commands).clone()
     }
 
     #[must_use]
@@ -56,7 +56,7 @@ impl ConfigService {
     pub fn commands_for(&self, directory: &Path) -> Arc<Vec<CommandInfo>> {
         let snap = self.snapshot();
         if directory.as_os_str().is_empty() {
-            return Arc::new(snap.commands.clone());
+            return Arc::clone(&snap.commands);
         }
         let resolved = if directory.is_absolute() {
             directory.to_path_buf()
@@ -66,7 +66,7 @@ impl ConfigService {
         let resolved = std::path::absolute(&resolved).unwrap_or(resolved);
         let key = discovery::path_key(&resolved);
         if key == discovery::path_key(&snap.discovery.location) {
-            return Arc::new(snap.commands.clone());
+            return Arc::clone(&snap.commands);
         }
         if let Some(cached) = self.cached_commands(&key) {
             return cached;

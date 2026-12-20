@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -34,13 +36,37 @@ pub async fn entries(State(state): State<AppState>) -> Result<Json<Value>, Error
     Ok(Json(Value::Array(entries)))
 }
 
+const SHELL_CACHE_TTL: Duration = Duration::from_secs(60);
+
+type ShellCacheEntry = (Option<String>, Instant, Vec<Value>);
+
+static SHELL_CACHE: OnceLock<Mutex<Option<ShellCacheEntry>>> = OnceLock::new();
+
 /// `GET /api/config/shell` — shells available for terminals and agent tool
 /// calls as upstream `ConfigShell.Option[]` (`{path,name,acceptable}`).
 pub async fn shells(State(state): State<AppState>) -> Json<Value> {
     let configured = state.config().map(|config| config.shell());
+    let now = Instant::now();
+    if let Some(cache) = SHELL_CACHE.get() {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_configured, cached_at, options)) = guard.as_ref()
+            && *cached_configured == configured
+            && now.saturating_duration_since(*cached_at) < SHELL_CACHE_TTL
+        {
+            return Json(Value::Array(options.clone()));
+        }
+    }
+    let key = configured.clone();
     let options = tokio::task::spawn_blocking(move || shell_options(configured.as_deref()))
         .await
         .unwrap_or_default();
+    let cache = SHELL_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Some((key, now, options.clone()));
     Json(Value::Array(options))
 }
 
@@ -204,7 +230,8 @@ pub async fn skills(
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let config = require_config(&state)?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     let scoped_skills = config.skills_for(&resolved.path());
     let skills: Vec<Value> = scoped_skills
         .iter()
@@ -237,7 +264,8 @@ pub async fn commands(
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let config = require_config(&state)?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     let scoped_commands = config.commands_for(&resolved.path());
     let mut commands: Vec<Value> = scoped_commands
         .iter()
@@ -297,6 +325,21 @@ pub async fn commands(
             }));
         }
     }
+    let automations_enabled = config
+        .merged_arc()
+        .get("automations")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if automations_enabled
+        && !scoped_commands
+            .iter()
+            .any(|command| command.name.eq_ignore_ascii_case("automation"))
+    {
+        commands.push(json!({
+            "name": "automation",
+            "description": "Create, list, pause, resume, or delete automations",
+        }));
+    }
     Ok(Json(LocationEnvelope::new(
         resolved.reference(),
         Value::Array(commands),
@@ -317,7 +360,7 @@ pub async fn references(
     let config = require_config(&state)?;
     let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
     let configured = config
-        .merged()
+        .merged_arc()
         .get("references")
         .and_then(Value::as_object)
         .is_some_and(|references| !references.is_empty());

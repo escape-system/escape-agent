@@ -49,12 +49,16 @@ struct ReplayState {
 }
 
 fn parse_after_seq(params: &LogParams, headers: &HeaderMap) -> Result<i64, ErrorResponse> {
-    let raw_after = params.after.as_deref().filter(|s| !s.is_empty()).or_else(|| {
-        headers
-            .get("last-event-id")
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.is_empty())
-    });
+    let raw_after = params
+        .after
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("last-event-id")
+                .and_then(|v| v.to_str().ok())
+                .filter(|s| !s.is_empty())
+        });
     match raw_after {
         None => Ok(0),
         Some(raw) => raw.parse::<i64>().map_err(|_| {

@@ -82,7 +82,8 @@ pub async fn models(
 ) -> Result<Response, ErrorResponse> {
     let params = Params::parse(raw.as_deref());
     let catalog = require_catalog(&state)?;
-    let resolved = location::resolve(&state, &headers, None, params.first("location[directory]"));
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.first("location[directory]")).await;
 
     let credentials = load_credentials(&state).await;
     let available = available_provider_ids_with_credentials(&state, catalog.as_ref(), &credentials);
@@ -121,7 +122,8 @@ pub async fn default_model(
     let params = Params::parse(raw.as_deref());
     let catalog = require_catalog(&state)?;
     let config = require_config(&state)?;
-    let resolved = location::resolve(&state, &headers, None, params.first("location[directory]"));
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.first("location[directory]")).await;
 
     let Some(reference) = config.model() else {
         return Err(model_not_found("", "", "No default model configured".to_owned()).into());
@@ -169,7 +171,8 @@ pub async fn providers(
 ) -> Result<Response, ErrorResponse> {
     let params = Params::parse(raw.as_deref());
     let catalog = require_catalog(&state)?;
-    let resolved = location::resolve(&state, &headers, None, params.first("location[directory]"));
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.first("location[directory]")).await;
     let available = available_provider_ids(&state, catalog.as_ref()).await;
     let json_array = filtered_providers_json(&state, catalog.as_ref(), &available);
     Ok(location_envelope_response(
@@ -187,7 +190,8 @@ pub async fn provider(
 ) -> Result<Json<LocationEnvelope<ProviderInfo>>, ErrorResponse> {
     let params = Params::parse(raw.as_deref());
     let catalog = require_catalog(&state)?;
-    let resolved = location::resolve(&state, &headers, None, params.first("location[directory]"));
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.first("location[directory]")).await;
     let available = available_provider_ids(&state, catalog.as_ref()).await;
     let synthesized_acp = (id == escape_antigravity::acp::ACP_PROVIDER_ID
         && available.contains(&id))

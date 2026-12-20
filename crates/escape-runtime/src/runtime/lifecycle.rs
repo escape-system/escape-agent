@@ -154,6 +154,7 @@ impl Runtime {
             }
         }
         self.inner.actors.lock().expect("actor map").clear();
+        self.inner.automations.lock().expect("automations").take();
         self.stop_observer();
     }
 }

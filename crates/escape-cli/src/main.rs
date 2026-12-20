@@ -10,7 +10,6 @@ mod mcp_server;
 mod net;
 mod paths;
 mod run;
-mod schedule;
 mod scribe;
 mod serve;
 mod serve_restart;

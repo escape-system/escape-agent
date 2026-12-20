@@ -11,6 +11,8 @@ mod actor_error_terminal;
 mod audit_support;
 #[path = "runtime/audit_warnings.rs"]
 mod audit_warnings;
+#[path = "runtime/automations.rs"]
+mod automations;
 #[path = "runtime/capability_delegation.rs"]
 mod capability_delegation;
 #[path = "runtime/capability_deploy_gate.rs"]

@@ -17,7 +17,9 @@ use crate::{Tool, ToolContext, ToolError, ToolResult};
 
 pub const MAX_READ_LINES: usize = 2_000;
 pub const MAX_READ_BYTES: usize = 50 * 1024;
-pub const MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+/// Hard ceiling for inline image/PDF media reads (10 MiB raw ≈ 13.3 MiB base64 in JSON),
+/// aligned with provider and ACP attachment limits.
+pub const MAX_MEDIA_BYTES: u64 = 10 * 1024 * 1024;
 /// Hard ceiling for a whole-file read. Larger files must be searched with
 /// `grep` (or read in bounded sections by another tool).
 pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -136,24 +138,50 @@ fn execute_read_sync(
         return Err(non_regular(path));
     }
 
+    let display_path = Path::new(path);
     let bytes = read_prefix(&mut file, path)?;
+    if bytes.is_empty() {
+        if is_pdf_extension(display_path) {
+            return Err(empty_media(path, "PDF"));
+        }
+        if is_raster_image_extension(display_path) {
+            return Err(empty_media(path, "image"));
+        }
+    }
     let media = media_mime(&bytes);
-    let byte_limit = if media.is_some() {
+    let is_media = media.is_some();
+    let byte_limit = if is_media {
         MAX_MEDIA_BYTES
     } else {
         MAX_FILE_BYTES
     };
     if metadata.len() > byte_limit {
-        return Err(too_large(path, metadata.len(), byte_limit));
+        return Err(if is_media {
+            media_too_large(path, metadata.len(), byte_limit)
+        } else {
+            too_large(path, metadata.len(), byte_limit)
+        });
     }
     let bytes = read_bounded(file, bytes, byte_limit)
         .map_err(|error| ToolError::new(format!("Unable to read {path}: {error}")))?;
     let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if observed > byte_limit {
-        return Err(too_large(path, observed, byte_limit));
+        return Err(if is_media {
+            media_too_large(path, observed, byte_limit)
+        } else {
+            too_large(path, observed, byte_limit)
+        });
     }
 
     if let Some(mime) = media {
+        if mime.starts_with("image/") {
+            if is_svg_extension(display_path) || is_svg_extension(absolute) {
+                return Err(svg_rejected(path, "has an SVG extension"));
+            }
+            if contains_svg_payload(&bytes) {
+                return Err(svg_rejected(path, "contains SVG markup"));
+            }
+        }
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let uri = format!("data:{mime};base64,{encoded}");
         let label = if mime == "application/pdf" {
@@ -161,14 +189,29 @@ fn execute_read_sync(
         } else {
             "Image read successfully"
         };
+        let file_name = display_path
+            .file_name()
+            .or_else(|| absolute.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty());
+        let mut file_part = json!({"type": "file", "uri": uri, "mime": mime});
+        if let Some(name) = file_name
+            && let Some(obj) = file_part.as_object_mut()
+        {
+            obj.insert("name".to_string(), Value::String(name));
+        }
         return Ok(ToolResult::new(
             Some(label.to_string()),
             Some(json!([
                 {"type": "text", "text": label},
-                {"type": "file", "uri": uri, "mime": mime}
+                file_part
             ])),
             Some(json!({"truncated": false})),
         ));
+    }
+
+    if is_raster_image_extension(display_path) && looks_like_svg_document(&bytes) {
+        return Err(svg_rejected(path, "contains SVG markup"));
     }
 
     if bytes.contains(&0) {
@@ -315,6 +358,128 @@ fn non_regular(display: &str) -> ToolError {
     ToolError::new(format!(
         "Cannot read non-regular file (device, FIFO, socket or directory): {display}"
     ))
+}
+
+fn has_extension(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            exts.iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        })
+}
+
+fn is_raster_image_extension(path: &Path) -> bool {
+    has_extension(
+        path,
+        &[
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif",
+            "ico",
+        ],
+    )
+}
+
+fn is_svg_extension(path: &Path) -> bool {
+    has_extension(path, &["svg", "svgz"])
+}
+
+fn is_pdf_extension(path: &Path) -> bool {
+    has_extension(path, &["pdf"])
+}
+
+fn starts_with_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+}
+
+/// Scans the full raw byte buffer (not just head/tail windows) for embedded SVG
+/// markup or namespace identifiers so raster+SVG polyglots cannot bypass checks.
+fn contains_svg_payload(bytes: &[u8]) -> bool {
+    const SVG_NS: &[u8] = b"http://www.w3.org/2000/svg";
+    const DOCTYPE_SVG: &[u8] = b"<!doctype svg";
+    for (idx, &byte) in bytes.iter().enumerate() {
+        let tail = &bytes[idx..];
+        match byte {
+            b'<' => {
+                if starts_with_ascii_ci(tail, DOCTYPE_SVG) {
+                    return true;
+                }
+                if starts_with_ascii_ci(tail, b"<svg")
+                    && tail.get(4).is_some_and(|next| {
+                        matches!(next, b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r')
+                    })
+                {
+                    return true;
+                }
+                if starts_with_ascii_ci(tail, b"</svg")
+                    && tail
+                        .get(5)
+                        .is_some_and(|next| matches!(next, b' ' | b'>' | b'\t' | b'\n' | b'\r'))
+                {
+                    return true;
+                }
+            }
+            b'h' | b'H' if starts_with_ascii_ci(tail, SVG_NS) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn looks_like_svg_document(bytes: &[u8]) -> bool {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = stripped
+        .iter()
+        .position(|b| !b.is_ascii_whitespace() && *b != 0)
+        .map_or(&[][..], |idx| &stripped[idx..]);
+    if starts_with_ascii_ci(trimmed, b"<svg")
+        || starts_with_ascii_ci(trimmed, b"<?xml")
+        || starts_with_ascii_ci(trimmed, b"<!doctype svg")
+        || starts_with_ascii_ci(trimmed, b"<!doctype html")
+        || starts_with_ascii_ci(trimmed, b"<html")
+        || starts_with_ascii_ci(trimmed, b"<script")
+    {
+        return true;
+    }
+    contains_svg_payload(bytes)
+}
+
+fn format_mib(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    let whole = bytes / MIB;
+    let rem = bytes % MIB;
+    if rem == 0 {
+        format!("{whole} MiB")
+    } else {
+        let hundredths = (rem * 100).div_ceil(MIB);
+        if hundredths >= 100 {
+            format!("{}.00 MiB", whole + 1)
+        } else {
+            format!("{whole}.{hundredths:02} MiB")
+        }
+    }
+}
+
+fn empty_media(display: &str, kind: &str) -> ToolError {
+    ToolError::new(format!(
+        "Empty {kind} file: {display} is 0 bytes and cannot be read as media"
+    ))
+    .with_metadata(json!({"code": "empty_media", "size": 0}))
+}
+
+fn svg_rejected(display: &str, reason: &str) -> ToolError {
+    ToolError::new(format!(
+        "Cannot read SVG as raster image: {display} {reason}. SVG is not supported as an image attachment; convert it to PNG, JPEG, GIF, or WebP, or read it as a `.svg` text file."
+    ))
+    .with_metadata(json!({"code": "unsupported_media_svg"}))
+}
+
+fn media_too_large(display: &str, size: u64, limit: u64) -> ToolError {
+    let size_mib = format_mib(size);
+    let limit_mib = format_mib(limit);
+    ToolError::new(format!(
+        "Media file too large to read: {display} is {size} bytes ({size_mib}), which exceeds the {limit} byte ({limit_mib}) media limit (base64 encoding adds ~33% overhead). Resize, compress, or split it before reading."
+    ))
+    .with_metadata(json!({"code": "file_too_large", "size": size, "limit": limit}))
 }
 
 fn too_large(display: &str, size: u64, limit: u64) -> ToolError {

@@ -7,7 +7,7 @@ use escape_types::ApiError;
 use serde_json::{Map, Value, json};
 
 use super::repo_op_state;
-use crate::data::vcs::diff::untracked_stat;
+use crate::data::vcs::diff::untracked_stats_batch;
 use crate::data::vcs::git::{git_failure, run_git};
 use crate::data::vcs::{MAX_ENTRIES, MAX_STATUS_BYTES};
 
@@ -189,7 +189,7 @@ pub(in crate::data::vcs) async fn workspace_summary(root: &Path) -> Result<Value
     let mut conflicted = Vec::<Value>::new();
     let mut staged = Vec::<Value>::new();
     let mut unstaged = Vec::<Value>::new();
-    let mut untracked = Vec::<Value>::new();
+    let mut untracked_files = Vec::<String>::new();
 
     let mut records = output.stdout.split(|b| *b == 0);
     while let Some(rec) = records.next() {
@@ -202,10 +202,9 @@ pub(in crate::data::vcs) async fn workspace_summary(root: &Path) -> Result<Value
         }
 
         let tag = rec[0];
-        if tag == b'?' && rec.len() > 2 && untracked.len() < MAX_ENTRIES {
+        if tag == b'?' && rec.len() > 2 && untracked_files.len() < MAX_ENTRIES {
             let file = String::from_utf8_lossy(&rec[2..]).into_owned();
-            let line_counts = untracked_stat(root, &file).await;
-            untracked.push(entry_json(&file, "added", line_counts, "?", "?", None));
+            untracked_files.push(file);
         } else if (tag == b'1' || tag == b'2') && rec.len() > 4 {
             push_tracked_entries(
                 rec,
@@ -220,6 +219,15 @@ pub(in crate::data::vcs) async fn workspace_summary(root: &Path) -> Result<Value
             conflicted.push(parse_unmerged_entry(rec));
         }
     }
+
+    let untracked_counts = untracked_stats_batch(root, &untracked_files).await;
+    let untracked: Vec<Value> = untracked_files
+        .into_iter()
+        .map(|file| {
+            let line_counts = untracked_counts.get(&file).copied().unwrap_or((0, 0));
+            entry_json(&file, "added", line_counts, "?", "?", None)
+        })
+        .collect();
 
     let mut out = Map::new();
     if let Some(b) = hdr.branch {

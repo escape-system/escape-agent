@@ -155,3 +155,29 @@ async fn static_assets_etag_and_cache_work() {
     assert_eq!(repeat.headers().get(ETAG).unwrap(), &etag);
     assert_eq!(repeat.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
 }
+
+#[tokio::test]
+async fn json_api_responses_above_1kib_are_compressed() {
+    let app = router(state(None));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/config/schema")
+                .header(ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(CONTENT_ENCODING).unwrap(),
+        "gzip",
+        "large JSON API responses must be gzip-compressed"
+    );
+    let body = to_bytes(response.into_body(), 4 << 20).await.unwrap();
+    let mut decoded = Vec::new();
+    GzDecoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+    assert!(parsed["fields"].is_array());
+}

@@ -380,3 +380,57 @@ async fn local_key_usage_groups_by_credential_and_skips_unattributed_rows() {
     assert_eq!(k2.requests, 1);
     assert!((k2.cost_usd - 0.40).abs() < 1e-6);
 }
+
+#[tokio::test]
+async fn model_usage_query_plan_uses_assistant_time_index() {
+    let store = Store::open_memory().await.expect("memory store");
+    seed(&store).await;
+    append(
+        &store,
+        "msg_old",
+        "assistant",
+        json!({
+            "model": {"providerID": "google", "id": "gemini-3-pro"},
+            "cost": 1.0,
+            "time": { "created": 1_000 }
+        }),
+        1_000,
+    )
+    .await;
+    append(
+        &store,
+        "msg_new",
+        "assistant",
+        json!({
+            "model": {"providerID": "google", "id": "gemini-3-pro"},
+            "cost": 2.5,
+            "tokens": {"input": 10, "output": 5},
+            "time": { "created": 9_000 }
+        }),
+        9_000,
+    )
+    .await;
+
+    let plan: Vec<String> = store
+        .read(|connection| {
+            let mut stmt = connection.prepare(&format!("EXPLAIN QUERY PLAN {SQL}"))?;
+            let rows = stmt
+                .query_map(rusqlite::params![5_000_i64, 2_000_i64], |row| {
+                    row.get::<_, String>(3)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .expect("explain query plan");
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("message_assistant_time_idx")),
+        "expected message_assistant_time_idx in query plan: {plan:?}"
+    );
+
+    let rows = store.model_usage(5_000).await.expect("model_usage");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].requests, 1);
+    assert!((rows[0].cost - 2.5).abs() < 1e-9);
+}

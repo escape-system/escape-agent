@@ -148,6 +148,234 @@ fn custom_plugin_dialect_and_catalog_pipeline_assemble_cleanly() {
 }
 
 #[test]
+fn malibu_builtin_descriptor_and_starter_overlay() {
+    let reg = ProviderRegistry::builtin();
+    let desc = reg.descriptor("malibu").expect("malibu descriptor");
+    assert_eq!(desc.display_name, "Malibu");
+    assert_eq!(
+        desc.default_package.as_deref(),
+        Some("@ai-sdk/openai-compatible")
+    );
+    assert_eq!(
+        desc.default_base_url.as_deref(),
+        Some("https://api.malibu.tech/v1")
+    );
+    assert_eq!(desc.env_vars, vec!["MALIBU_API_KEY"]);
+    assert!(desc.builtin_catalog_owner);
+    assert!(desc.tos_safe);
+    assert_eq!(desc.control_plane_route, None);
+    let discovery = desc.discovery.as_ref().expect("malibu discovery spec");
+    assert_eq!(
+        discovery.api,
+        escape_llm::catalog::discovery::DiscoveryApi::OpenAiCompatible
+    );
+    assert_eq!(discovery.base_url, "https://api.malibu.tech/v1");
+    assert_eq!(
+        discovery.package.as_deref(),
+        Some("@ai-sdk/openai-compatible")
+    );
+    assert_eq!(
+        discovery.auth,
+        escape_llm::registry::DiscoveryAuthKind::Bearer
+    );
+
+    // Works with empty base catalog and no snapshot/config.
+    let catalog = CatalogPipeline::new(&reg)
+        .with_base(Catalog::default())
+        .with_builtins(false)
+        .build()
+        .expect("pipeline builds without snapshot");
+    let provider = catalog.provider("malibu").expect("malibu provider");
+    assert_eq!(provider.name, "Malibu");
+    assert_eq!(provider.env, vec!["MALIBU_API_KEY"]);
+    assert_eq!(provider.package, "@ai-sdk/openai-compatible");
+
+    let resolved = catalog
+        .resolve("malibu/deepseek-v4.1-flash-1214#high")
+        .expect("starter model resolves");
+    assert_eq!(resolved.protocol, Protocol::OpenAiChat);
+    assert_eq!(resolved.base_url, "https://api.malibu.tech/v1");
+    assert_eq!(resolved.model.name, "DeepSeek V4.1 Flash 1214");
+    assert_eq!(resolved.model.family.as_deref(), Some("deepseek"));
+    assert_eq!(resolved.model.limit.context, 1_048_576);
+    assert_eq!(resolved.model.limit.output, 131_072);
+    assert!(resolved.model.capabilities.tools);
+    assert_eq!(resolved.model.capabilities.input, vec!["text", "image"]);
+    assert_eq!(resolved.model.capabilities.output, vec!["text"]);
+    assert_eq!(resolved.model.capabilities.temperature, Some(true));
+    assert_eq!(
+        resolved
+            .model
+            .compatibility
+            .as_deref()
+            .and_then(|c| c.reasoning_field.as_deref()),
+        Some("reasoning_content")
+    );
+    assert_eq!(resolved.model.cost.len(), 1);
+    assert_eq!(resolved.model.cost[0].input, 0.0);
+    assert_eq!(resolved.model.cost[0].output, 0.0);
+    assert_eq!(resolved.model.status, escape_llm::ModelStatus::Active);
+    assert!(resolved.model.enabled);
+    assert_eq!(resolved.model.time.released, 1_797_206_400_000);
+    let variant_ids: Vec<&str> = resolved
+        .model
+        .variants
+        .iter()
+        .map(|v| v.id.as_str())
+        .collect();
+    assert_eq!(variant_ids, vec!["low", "medium", "high"]);
+    assert_eq!(
+        resolved.settings().get("reasoningEffort"),
+        Some(&Value::String("high".to_owned()))
+    );
+}
+
+#[test]
+fn malibu_overlay_preserves_preexisting_and_allows_config_override() {
+    let reg = ProviderRegistry::builtin();
+    // Pre-existing provider & starter model in base catalog are preserved by overlay.
+    let mut pre = Catalog::default();
+    pre.upsert_provider(escape_llm::ProviderInfo {
+        id: "malibu".to_owned(),
+        canonical: None,
+        name: "Custom Malibu".to_owned(),
+        activation: escape_llm::Activation::Enabled,
+        package: "@ai-sdk/openai-compatible".to_owned(),
+        compatibility: None,
+        settings: None,
+        headers: None,
+        body: None,
+        env: vec!["CUSTOM_KEY".to_owned()],
+    });
+    let mut custom_model = ModelInfo::default_for("malibu", "deepseek-v4.1-flash-1214");
+    custom_model.name = "Custom Starter".to_owned();
+    custom_model.protocol = Protocol::OpenAiChat;
+    pre.upsert_provider_models(vec![custom_model]);
+    let preserved = CatalogPipeline::new(&reg)
+        .with_base(pre)
+        .with_builtins(false)
+        .build()
+        .expect("pipeline preserves overrides");
+    assert_eq!(preserved.provider("malibu").unwrap().name, "Custom Malibu");
+    assert_eq!(
+        preserved
+            .model("malibu", "deepseek-v4.1-flash-1214")
+            .unwrap()
+            .name,
+        "Custom Starter"
+    );
+
+    // User config overlay cleanly overrides starter metadata.
+    let override_cfg = json!({
+        "malibu": {
+            "name": "Malibu Override",
+            "models": {
+                "deepseek-v4.1-flash-1214": {
+                    "name": "Override Flash",
+                    "limit": { "output": 65_536 }
+                }
+            }
+        }
+    });
+    let overridden = CatalogPipeline::new(&reg)
+        .with_base(Catalog::default())
+        .with_builtins(false)
+        .with_user_config(&override_cfg)
+        .build()
+        .expect("pipeline applies config overlay");
+    assert_eq!(
+        overridden.provider("malibu").unwrap().name,
+        "Malibu Override"
+    );
+    let m = overridden
+        .model("malibu", "deepseek-v4.1-flash-1214")
+        .unwrap();
+    assert_eq!(m.name, "Override Flash");
+    assert_eq!(m.limit.output, 65_536);
+}
+
+#[test]
+fn frontier_gemini_4_helium_and_output_limits() {
+    let reg = ProviderRegistry::builtin();
+    let catalog = CatalogPipeline::new(&reg)
+        .with_base(Catalog::default())
+        .with_builtins(true)
+        .build()
+        .expect("frontier pipeline succeeds");
+
+    for (provider, expected_name) in [
+        ("google", "Gemini 4 Helium"),
+        ("google-vertex", "Vertex: Gemini 4 Helium"),
+    ] {
+        let helium = catalog.model(provider, "gemini-4-helium").expect("helium");
+        assert_eq!(helium.name, expected_name);
+        assert_eq!(helium.family.as_deref(), Some("gemini"));
+        assert_eq!(helium.limit.context, 1_048_576);
+        assert_eq!(helium.limit.output, 262_144);
+        assert_eq!(helium.time.released, 1_796_083_200_000);
+        let efforts: Vec<&str> = helium.variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(efforts, vec!["low", "medium", "high", "xhigh"]);
+
+        for id in ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"] {
+            let model = catalog.model(provider, id).expect(id);
+            assert_eq!(model.limit.output, 262_144, "{provider}/{id} output limit");
+        }
+    }
+
+    assert_eq!(
+        catalog
+            .model("google", "antigravity-preview-09-2026")
+            .unwrap()
+            .limit
+            .output,
+        131_072
+    );
+    assert_eq!(
+        catalog
+            .model("google-vertex", "claude-opus-5-5@default")
+            .unwrap()
+            .limit
+            .output,
+        131_072
+    );
+}
+
+#[test]
+fn gemini_4_inference_exposes_xhigh_for_helium_hydrogen_neon() {
+    for id in [
+        "gemini-4-helium",
+        "google/gemini-4-hydrogen",
+        "gemini-4-neon-preview",
+    ] {
+        let support = escape_llm::registry::infer_reasoning_support("google", id, Protocol::Gemini)
+            .expect(id);
+        assert_eq!(
+            support.effort.as_deref(),
+            Some(
+                [
+                    "low".to_owned(),
+                    "medium".to_owned(),
+                    "high".to_owned(),
+                    "xhigh".to_owned()
+                ]
+                .as_slice()
+            ),
+            "{id}"
+        );
+    }
+    let carbon = escape_llm::registry::infer_reasoning_support(
+        "google",
+        "gemini-4-carbon",
+        Protocol::Gemini,
+    )
+    .expect("carbon");
+    assert_eq!(
+        carbon.effort.as_deref(),
+        Some(["low".to_owned(), "medium".to_owned(), "high".to_owned()].as_slice())
+    );
+}
+
+#[test]
 fn non_chat_media_and_decision_packages_stay_unsupported() {
     let snapshot = json!({
         "test": {

@@ -70,6 +70,7 @@
 //! sets on every execution.
 
 pub mod audit;
+pub mod automation;
 pub mod capability;
 pub mod compaction;
 mod context_box;
@@ -90,6 +91,9 @@ pub mod subagent;
 pub mod tokens;
 mod turn;
 
+pub use automation::{
+    AUTOMATION_COMMAND_PROMPT, AutomationError, AutomationService, AutomationTools,
+};
 pub use compaction::{CompactionConfig, CompactionResult, SUMMARY_SECTIONS, summary_prompt};
 pub use context_box::{
     BOX_READ_CHUNK, BoxTools, MAX_BOX_WRITE_CHARS, render_box_index, render_project_box_index,

@@ -32,6 +32,7 @@ impl Runtime {
             harness_turn: Mutex::new(None),
             active_harness_sessions: Mutex::new(std::collections::HashSet::new()),
             jobs: Mutex::new(None),
+            automations: Mutex::new(None),
             subagents: Mutex::new(crate::subagent::SubagentState::default()),
             model_health: escape_llm::ModelHealth::new(),
             key_pool: escape_llm::KeyPool::new(),

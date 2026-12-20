@@ -30,10 +30,16 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// diagnostics, revision, and legacy import availability.
 pub async fn state(State(state): State<AppState>) -> Response {
     let config = match require_config(&state) {
-        Ok(c) => c,
+        Ok(c) => std::sync::Arc::clone(c),
         Err(err) => return err.respond(),
     };
-    let mut response = Json(config.state_json()).into_response();
+    let payload = match tokio::task::spawn_blocking(move || config.state_json()).await {
+        Ok(value) => value,
+        Err(err) => {
+            return ApiError::internal(format!("config state task failed: {err}")).respond();
+        }
+    };
+    let mut response = Json(payload).into_response();
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -91,7 +97,7 @@ pub async fn patch(State(state): State<AppState>, Json(body): Json<Value>) -> Re
         }
     }
 
-    finish_hot_reload(&state, "patch")
+    finish_hot_reload(&state, "patch").await
 }
 
 /// `GET /api/config/raw` — read raw global `escape.jsonc` / `escape.json` text.
@@ -159,12 +165,12 @@ pub async fn put_raw(State(state): State<AppState>, Json(body): Json<RawConfigBo
             return ApiError::internal(format!("config raw write failed: {error}")).respond();
         }
     }
-    finish_hot_reload(&state, "raw")
+    finish_hot_reload(&state, "raw").await
 }
 
 /// `POST /api/config/reload` — force re-read from disk and hot-reload now.
 pub async fn reload(State(state): State<AppState>) -> Response {
-    finish_hot_reload(&state, "manual")
+    finish_hot_reload(&state, "manual").await
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,7 +211,7 @@ pub async fn reset(State(state): State<AppState>, Json(body): Json<ResetBody>) -
         Ok(Err(error)) => return error.respond(),
         Err(error) => return ApiError::internal(format!("config reset failed: {error}")).respond(),
     }
-    finish_hot_reload(&state, "reset")
+    finish_hot_reload(&state, "reset").await
 }
 
 /// `GET /api/config/history` — list rolling config backup snapshots.
@@ -248,7 +254,7 @@ pub async fn rollback(State(state): State<AppState>, Json(body): Json<RollbackBo
         Ok(Err(error)) => return error.respond(),
         Err(error) => return ApiError::internal(format!("rollback failed: {error}")).respond(),
     }
-    finish_hot_reload(&state, "rollback")
+    finish_hot_reload(&state, "rollback").await
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -320,18 +326,30 @@ pub async fn evaluate_rule(
     .into_response()
 }
 
-fn finish_hot_reload(state: &AppState, source: &str) -> Response {
-    let Some(config) = state.config() else {
+async fn finish_hot_reload(state: &AppState, source: &str) -> Response {
+    let Some(config) = state.config().cloned() else {
         let mut response = StatusCode::NO_CONTENT.into_response();
         response
             .headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return response;
     };
-    let event = match config.reload_from_disk(source) {
-        Ok(ev) => ev,
-        Err(err) => {
+    let source = source.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        let event = config
+            .reload_from_disk(&source)
+            .map_err(|err| err.to_string())?;
+        let payload = config.state_json();
+        Ok::<_, String>((event, payload))
+    })
+    .await;
+    let (event, mut payload) = match result {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => {
             return ApiError::internal(format!("config reload failed: {err}")).respond();
+        }
+        Err(err) => {
+            return ApiError::internal(format!("config reload task failed: {err}")).respond();
         }
     };
     let header_val = if event.changed_keys.is_empty() {
@@ -339,7 +357,6 @@ fn finish_hot_reload(state: &AppState, source: &str) -> Response {
     } else {
         event.changed_keys.join(",")
     };
-    let mut payload = config.state_json();
     if let Some(map) = payload.as_object_mut() {
         map.insert("changedKeys".to_owned(), json!(event.changed_keys));
     }

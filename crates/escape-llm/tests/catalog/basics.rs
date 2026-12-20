@@ -260,3 +260,20 @@ fn embedded_snapshot_exposes_deepseek_v41_flash_1214() {
     assert_eq!(router.model.name, "DeepSeek V4.1 Flash 1214");
     assert_eq!(router.base_url, "https://openrouter.ai/api/v1");
 }
+
+#[test]
+fn embedded_catalog_cache_returns_equal_clones() {
+    let first = escape_llm::catalog::embedded_catalog().expect("first cached catalog");
+    let second = Catalog::embedded_cached().expect("second cached catalog");
+    assert_eq!(first.provider_count(), second.provider_count());
+    assert_eq!(first.model_count(), second.model_count());
+    assert_eq!(first.providers(), second.providers());
+    assert_eq!(
+        first.resolve("anthropic/claude-sonnet-4-5").unwrap().model,
+        second.resolve("anthropic/claude-sonnet-4-5").unwrap().model
+    );
+    assert_eq!(
+        first.resolve("openai/gpt-5").unwrap().model,
+        second.resolve("openai/gpt-5").unwrap().model
+    );
+}

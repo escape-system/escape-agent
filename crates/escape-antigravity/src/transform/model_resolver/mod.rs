@@ -8,6 +8,7 @@ mod tests;
 use crate::accounts::ModelFamily;
 use crate::constants::HeaderStyle;
 use gemini::resolve_gemini_model;
+pub(crate) use gemini::{is_dynamic_tiered_gemini4_base, is_known_tiered_gemini_base};
 use serde::{Deserialize, Serialize};
 
 /// Resolved thinking configuration derived from model ID, variant, and request options.
@@ -57,8 +58,8 @@ pub fn resolve_antigravity_model(
 
     let effective_variant = variant
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| inline_variant.filter(|s| !s.is_empty()));
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .or_else(|| inline_variant.filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")));
 
     let is_antigravity_explicit =
         base_name.starts_with("antigravity-") || base_name.contains("claude");

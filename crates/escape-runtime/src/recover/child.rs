@@ -12,6 +12,9 @@ impl Runtime {
     /// the parent transcript and pending inbox, so repeated restarts cannot
     /// duplicate it.
     pub(super) async fn settle_recovered_child(&self, child: &str) -> Result<(), RuntimeError> {
+        if escape_types::is_automation_run_session(child) {
+            return Ok(());
+        }
         let Some(node) = self.inner.config.store.session_node(child).await? else {
             return Ok(());
         };

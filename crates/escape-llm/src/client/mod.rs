@@ -221,6 +221,8 @@ impl LlmClient {
             .cost
             .first()
             .map_or(0.0, |c| (f64::from(est_tokens) / 1_000_000.0) * c.input);
+        let (media_parts, media_b64_bytes) = count_media_payload(&request.messages);
+        let body_bytes = body.len();
         let cred_slot = request
             .options
             .credential_id
@@ -240,6 +242,9 @@ impl LlmClient {
                     est_tokens,
                     est_cost_usd,
                     credential_id: request.options.credential_id.as_deref(),
+                    body_bytes,
+                    media_parts,
+                    media_b64_bytes,
                 }),
             )
             .await?;
@@ -255,6 +260,19 @@ impl LlmClient {
         };
         Ok(into_llm_stream(state))
     }
+}
+
+fn count_media_payload(messages: &[crate::event::LlmMessage]) -> (usize, usize) {
+    messages.iter().flat_map(|message| &message.content).fold(
+        (0usize, 0usize),
+        |(parts, bytes), part| match part {
+            crate::event::ContentPart::Image { data, .. }
+            | crate::event::ContentPart::Document { data, .. } => {
+                (parts + 1, bytes.saturating_add(data.len()))
+            }
+            _ => (parts, bytes),
+        },
+    )
 }
 
 /// Shared client used by runtimes that clone a handle into each session.

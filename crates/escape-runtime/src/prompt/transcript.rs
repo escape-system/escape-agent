@@ -1,6 +1,7 @@
 use escape_llm::{ContentPart, LlmMessage, Role};
 use escape_types::message::{
-    AssistantPart, PromptFileAttachment, ToolContent, ToolPart, ToolState, UserMessage,
+    AssistantPart, PromptFileAttachment, PromptFileSource, ToolContent, ToolPart, ToolState,
+    UserMessage,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -152,38 +153,79 @@ fn user_parts(message: &Value) -> Vec<ContentPart> {
 
 fn attachment_parts(file: PromptFileAttachment) -> Vec<ContentPart> {
     let PromptFileAttachment {
-        data, mime, name, ..
+        data,
+        mime,
+        source,
+        name,
+        ..
     } = file;
-    let data = strip_data_url_owned(data);
-    if let Some(image_mime) = escape_llm::resolve_image_mime(&mime, &data, name.as_deref()) {
-        return vec![ContentPart::image(image_mime, data)];
+    let label = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| match &source {
+            PromptFileSource::Uri { uri } => {
+                let trimmed = uri.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            PromptFileSource::Inline {} => None,
+        })
+        .unwrap_or("attachment");
+    let cleaned_declared = escape_llm::clean_mime(&mime);
+    let display_mime = if cleaned_declared.is_empty() {
+        mime.as_str()
+    } else {
+        cleaned_declared.as_str()
+    };
+    let trimmed_data = data.trim();
+    if trimmed_data.is_empty()
+        || matches!(&source, PromptFileSource::Uri { uri } if trimmed_data == uri.trim())
+    {
+        return vec![ContentPart::text(format!(
+            "[file reference unavailable: {label} ({display_mime})]"
+        ))];
     }
-    if escape_llm::clean_mime(&mime) == "application/pdf" {
-        return vec![ContentPart::document("application/pdf", data, name)];
+    match escape_llm::normalize_base64_media(&mime, &data, name.as_deref()) {
+        Ok((canonical_mime, normalized)) => {
+            if canonical_mime.starts_with("image/") {
+                vec![ContentPart::image(canonical_mime, normalized)]
+            } else if canonical_mime == "application/pdf" {
+                vec![ContentPart::document("application/pdf", normalized, name)]
+            } else {
+                vec![ContentPart::text(format!(
+                    "[attached file: {label} ({canonical_mime}), {} bytes]",
+                    normalized.len()
+                ))]
+            }
+        }
+        Err(reason) => {
+            if matches!(source, PromptFileSource::Uri { .. }) {
+                vec![ContentPart::text(format!(
+                    "[file reference unavailable: {label} ({display_mime}): {reason}]"
+                ))]
+            } else {
+                vec![ContentPart::text(format!(
+                    "[attached file unavailable: {label} ({display_mime}): {reason}]"
+                ))]
+            }
+        }
     }
-    let name = name.as_deref().unwrap_or("attachment");
-    vec![ContentPart::text(format!(
-        "[attached file: {name} ({mime}), {} bytes]",
-        data.len()
-    ))]
 }
 
-fn strip_data_url_owned(mut data: String) -> String {
-    if data.starts_with("data:")
-        && let Some(index) = data.find(',')
-    {
-        data.drain(..=index);
-    }
-    data
+fn is_data_url(data: &str) -> bool {
+    let trimmed = data.trim_start();
+    trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:")
 }
 
-fn strip_data_url(data: &str) -> String {
-    if let Some((_, rest)) = data.split_once(',')
-        && data.starts_with("data:")
-    {
-        return rest.to_owned();
+fn strip_data_url_slice(data: &str) -> &str {
+    let mut current = data.trim_start();
+    while current.len() >= 5 && current[..5].eq_ignore_ascii_case("data:") {
+        let Some((_, rest)) = current.split_once(',') else {
+            break;
+        };
+        current = rest.trim_start();
     }
-    data.to_owned()
+    current
 }
 
 fn assistant_messages(message: &Value, out: &mut Vec<LlmMessage>) {
@@ -291,10 +333,11 @@ fn join_content(content: &[ToolContent]) -> String {
 fn push_tool_file_summary(out: &mut String, uri: &str, mime: &str, name: Option<&str>) {
     use std::fmt::Write as _;
 
-    if uri.starts_with("data:") {
-        let payload_len = uri
-            .split_once(',')
-            .map_or(uri.len(), |(_, rest)| rest.len());
+    if is_data_url(uri) {
+        let payload_len = strip_data_url_slice(uri)
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count();
         let approx_bytes = payload_len * 3 / 4;
         match name.filter(|name| !name.is_empty()) {
             Some(name) => {
@@ -315,14 +358,33 @@ fn tool_attachment_parts(content: &[ToolContent]) -> Vec<ContentPart> {
         let ToolContent::File { uri, mime, name } = item else {
             continue;
         };
-        if !uri.starts_with("data:") {
+        if !is_data_url(uri) {
             continue;
         }
-        let data = strip_data_url(uri);
-        if let Some(image_mime) = escape_llm::resolve_image_mime(mime, &data, name.as_deref()) {
-            parts.push(ContentPart::image(image_mime, data));
-        } else if escape_llm::clean_mime(mime) == "application/pdf" {
-            parts.push(ContentPart::document("application/pdf", data, name.clone()));
+        let label = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("attachment");
+        let cleaned_mime = escape_llm::clean_mime(mime);
+        let display_mime = if cleaned_mime.is_empty() {
+            mime.as_str()
+        } else {
+            cleaned_mime.as_str()
+        };
+        match escape_llm::normalize_base64_media(mime, uri, name.as_deref()) {
+            Ok((canonical_mime, data)) => {
+                if canonical_mime.starts_with("image/") {
+                    parts.push(ContentPart::image(canonical_mime, data));
+                } else if canonical_mime == "application/pdf" {
+                    parts.push(ContentPart::document("application/pdf", data, name.clone()));
+                }
+            }
+            Err(reason) => {
+                parts.push(ContentPart::text(format!(
+                    "[tool attachment unavailable: {label} ({display_mime}): {reason}]"
+                )));
+            }
         }
     }
     parts

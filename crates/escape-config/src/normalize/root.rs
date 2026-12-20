@@ -56,6 +56,7 @@ pub(crate) fn normalize(source: Option<&str>, input: Value) -> (Option<Value>, V
     copy_object(&input, "enterprise", &mut out, &mut ctx);
     copy_string(&input, "username", &mut out, &mut ctx);
     copy_string(&input, "timezone", &mut out, &mut ctx);
+    copy_bool(&input, "automations", &mut out, &mut ctx);
 
     normalize_permissions(&input, &mut out, &mut ctx);
     normalize_policies(&input, &mut out, &mut ctx);

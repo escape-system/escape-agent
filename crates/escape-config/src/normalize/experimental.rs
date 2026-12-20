@@ -34,7 +34,6 @@ pub(super) fn normalize_experimental(
         "background_compaction",
         "media_blob",
         "image_generate",
-        "schedules",
     ] {
         if let Some(value) = object.get(key) {
             match value.as_bool() {
@@ -43,6 +42,16 @@ pub(super) fn normalize_experimental(
                 }
                 None => ctx.invalid(&jp("$.experimental", key)),
             }
+        }
+    }
+    if let Some(value) = object.get("schedules") {
+        match value.as_bool() {
+            Some(value) => {
+                if !input.contains_key("automations") {
+                    out.insert("automations".to_owned(), Value::Bool(value));
+                }
+            }
+            None => ctx.invalid("$.experimental.schedules"),
         }
     }
     for key in ["subagent_depth", "location_idle_timeout"] {

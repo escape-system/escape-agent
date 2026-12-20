@@ -16,6 +16,8 @@ pub fn tool_action(name: &str) -> &str {
         "subagent" => "subagent",
         "talk" | "session_write" | "roster" | "digest" => "read",
         "goal_set" | "goal_update" | "goal_complete" | "goal_status" => "goal",
+        "automation_create" | "automation_list" | "automation_pause" | "automation_resume"
+        | "automation_delete" => "automation",
         "skill" | "skill_lint" => "skill",
         "skill_write" => "skill:write",
         "box_list" | "box_read" | "box_search" => "box:read",

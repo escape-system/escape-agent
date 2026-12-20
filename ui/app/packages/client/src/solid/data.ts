@@ -2556,15 +2556,18 @@ export function createData(config: CreateDataInput) {
       async sync(ref?: LocationRef) {
         await result.location.syncInfo(ref)
         const location = ref ?? defaultLocation()
+        // Resolve the composer/model-picker essentials first; slower git, MCP, and skill reads settle in the background.
         await Promise.all([
-          result.location.vcs.sync(location),
           result.location.agent.sync(location),
           result.location.command.sync(location),
+          result.location.model.sync(location),
+          result.location.provider.sync(location),
+        ])
+        void Promise.allSettled([
+          result.location.vcs.sync(location),
           result.location.integration.sync(location),
           result.location.mcp.server.sync(location),
           result.location.mcp.resource.sync(location),
-          result.location.model.sync(location),
-          result.location.provider.sync(location),
           result.location.reference.sync(location),
           result.location.skill.sync(location),
           result.shell.sync(location),

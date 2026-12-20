@@ -1,9 +1,9 @@
 type Entry = { method: string; url: string; at: number; slow: boolean; priority: number }
 
-// Chromium allows six connections per origin. The event stream holds one for the life of the
-// connection and health probes use their own fetch, so the app's API calls stay below that or
-// a burst stalls probes and user actions inside the browser where nothing can observe it.
-const requestQueueLimit = 4
+// Keep SSE outside the queue (bypassed below). A higher limit than Chromium's historical 6-conn
+// cap avoids head-of-line stalling inside JS on loopback/HTTP/2 while slow git/worktree endpoints
+// remain capped at `requestQueueSlowLimit`.
+const requestQueueLimit = 8
 
 // Endpoints that shell out to git or walk the filesystem take seconds on a large repository. They
 // may hold at most this many slots, so a session mount's small reads never queue behind them.

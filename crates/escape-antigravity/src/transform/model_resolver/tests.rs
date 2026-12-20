@@ -73,3 +73,67 @@ fn resolves_gemini_and_claude_variants_and_pools() {
     assert_eq!(carbon.actual_model, "gemini-4-carbon-low");
     assert_eq!(carbon.thinking, ThinkingMode::GeminiLevel("low".to_owned()));
 }
+
+#[test]
+fn resolves_helium_and_generalized_gemini4_tiered_models() {
+    let helium_default = resolve_antigravity_model("antigravity-gemini-4-helium", None, false);
+    assert_eq!(helium_default.actual_model, "gemini-4-helium-high");
+    assert_eq!(
+        helium_default.thinking,
+        ThinkingMode::GeminiLevel("high".to_owned())
+    );
+
+    let helium_xhigh =
+        resolve_antigravity_model("antigravity-gemini-4-helium", Some("xhigh"), false);
+    assert_eq!(helium_xhigh.actual_model, "gemini-4-helium-xhigh");
+    assert_eq!(
+        helium_xhigh.thinking,
+        ThinkingMode::GeminiLevel("xhigh".to_owned())
+    );
+
+    let helium_alias = resolve_antigravity_model("antigravity-gemini-helium#xhigh", None, false);
+    assert_eq!(helium_alias.actual_model, "gemini-4-helium-xhigh");
+    assert_eq!(
+        helium_alias.thinking,
+        ThinkingMode::GeminiLevel("xhigh".to_owned())
+    );
+
+    // Argon & Carbon preserve supports_xhigh=false and default="medium".
+    let argon_default = resolve_antigravity_model("antigravity-gemini-4-argon", None, false);
+    assert_eq!(argon_default.actual_model, "gemini-4-argon-medium");
+    let argon_xhigh = resolve_antigravity_model("antigravity-gemini-4-argon", Some("xhigh"), false);
+    assert_eq!(argon_xhigh.actual_model, "gemini-4-argon-high");
+    let carbon_default = resolve_antigravity_model("antigravity-gemini-4-carbon", None, false);
+    assert_eq!(carbon_default.actual_model, "gemini-4-carbon-medium");
+    let carbon_xhigh =
+        resolve_antigravity_model("antigravity-gemini-4-carbon", Some("xhigh"), false);
+    assert_eq!(carbon_xhigh.actual_model, "gemini-4-carbon-high");
+
+    // Generalized future Gemini 4 models keep their tier suffix when a thinking level is set.
+    let krypton_xhigh =
+        resolve_antigravity_model("antigravity-gemini-4-krypton", Some("xhigh"), false);
+    assert_eq!(krypton_xhigh.actual_model, "gemini-4-krypton-xhigh");
+    assert_eq!(
+        krypton_xhigh.thinking,
+        ThinkingMode::GeminiLevel("xhigh".to_owned())
+    );
+    let krypton_suffixed =
+        resolve_antigravity_model("antigravity-gemini-4-krypton-medium", None, false);
+    assert_eq!(krypton_suffixed.actual_model, "gemini-4-krypton-medium");
+    assert_eq!(
+        krypton_suffixed.thinking,
+        ThinkingMode::GeminiLevel("medium".to_owned())
+    );
+    let krypton_plain = resolve_antigravity_model("antigravity-gemini-4-krypton", None, false);
+    assert_eq!(krypton_plain.actual_model, "gemini-4-krypton");
+    let krypton_none =
+        resolve_antigravity_model("antigravity-gemini-4-krypton", Some("none"), false);
+    assert_eq!(krypton_none.actual_model, "gemini-4-krypton");
+    assert_eq!(krypton_none.thinking, ThinkingMode::Disabled);
+
+    let g4_lite = resolve_antigravity_model("antigravity-gemini-4-flash-lite", Some("low"), false);
+    assert_eq!(g4_lite.actual_model, "gemini-4-flash-lite");
+    let g4_image = resolve_antigravity_model("antigravity-gemini-4-image", None, false);
+    assert_eq!(g4_image.actual_model, "gemini-4-image");
+    assert_eq!(g4_image.thinking, ThinkingMode::Disabled);
+}

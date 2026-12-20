@@ -6,7 +6,9 @@ use crate::catalog::refresh::{
     OPENCODE_INFERENCE_BASE_URL, OPENCODE_PROVIDER_ID,
 };
 
-use super::{BuiltinEntry, DiscoveryAuthKindDef, DiscoveryDef};
+use super::{
+    BuiltinEntry, DiscoveryAuthKindDef, DiscoveryDef, MALIBU_BASE_URL, MALIBU_PROVIDER_ID,
+};
 
 pub(super) const ENTRIES: &[BuiltinEntry] = &[
     BuiltinEntry {
@@ -234,6 +236,27 @@ pub(super) const ENTRIES: &[BuiltinEntry] = &[
         rate_defaults: None,
         oauth: false,
         builtin_owner: false,
+        tos_safe: true,
+        control_plane_route: None,
+    },
+    BuiltinEntry {
+        id: MALIBU_PROVIDER_ID,
+        display_name: "Malibu",
+        aliases: &[],
+        package: Some("@ai-sdk/openai-compatible"),
+        base_url: Some(MALIBU_BASE_URL),
+        env_vars: &["MALIBU_API_KEY"],
+        partners: &[],
+        discovery: Some(DiscoveryDef {
+            api: DiscoveryApi::OpenAiCompatible,
+            base_url: MALIBU_BASE_URL,
+            package: Some("@ai-sdk/openai-compatible"),
+            auth: DiscoveryAuthKindDef::Bearer,
+            headers: &[],
+        }),
+        rate_defaults: None,
+        oauth: false,
+        builtin_owner: true,
         tos_safe: true,
         control_plane_route: None,
     },

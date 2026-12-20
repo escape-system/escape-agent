@@ -74,6 +74,7 @@ pub fn parse_step_limit(reason: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+mod automation;
 mod checkpoint;
 mod compaction;
 mod deploy;
@@ -90,6 +91,7 @@ mod trace;
 mod verification;
 mod wait;
 
+pub use automation::{AutomationFired, AutomationUpdated};
 pub use checkpoint::CheckpointCreated;
 pub use compaction::{
     CompactionCommandArgs, CompactionLevel, CompactionTrigger, SessionCompactionDelta,

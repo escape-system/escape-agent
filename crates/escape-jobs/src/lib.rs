@@ -18,6 +18,10 @@ pub use budget::{
 };
 pub use classifier::classify;
 pub use config::{DEFAULT_CONCURRENCY, DEFAULT_MAX_QUEUE, JobConfig, LaneConfig};
+pub use cron::{
+    format_iso_in_tz, next_cron_after_tz, next_every_due_ms, parse_automation_time_ms,
+    parse_duration_ms, resolve_timezone, validate_cron_expr,
+};
 pub use error::{JobError, LaneError, RestoreError};
 pub use service::{
     BoxFuture, CancellationTokens, DeployRunner, JobEvents, JobRunner, JobService, JobSource,

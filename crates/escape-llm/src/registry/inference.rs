@@ -106,6 +106,12 @@ fn infer_gemini_support(base: &str) -> Option<ReasoningSupport> {
         let min_budget = if base.contains("pro") { 128 } else { 0 };
         return Some(budget_support(Some(min_budget), Some(max_budget)));
     }
+    if base.starts_with("gemini-4-helium")
+        || base.starts_with("gemini-4-hydrogen")
+        || base.starts_with("gemini-4-neon")
+    {
+        return Some(effort_support(&["low", "medium", "high", "xhigh"], false));
+    }
     if base.starts_with("gemini-3")
         || base.starts_with("gemini-4")
         || base.starts_with("antigravity-")

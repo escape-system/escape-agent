@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.2"
+version = "0.9.3"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -63,6 +63,7 @@ hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
 ignore = "0.4"
+jiff = "1"
 jsonc-parser = { version = "0.34", features = ["serde", "serde_json"] }
 # Published crate supplies the app-profile (`EscapeAgent`) and safe buffer-pool
 # APIs; resolved from crates.io with no sibling checkout required.

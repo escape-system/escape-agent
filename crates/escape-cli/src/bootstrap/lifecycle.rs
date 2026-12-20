@@ -6,19 +6,18 @@ use tokio_util::sync::CancellationToken;
 
 use super::catalog::spawn_catalog_refresh_loop;
 use super::runtime::Extensions;
-use crate::schedule::spawn_schedule_runner;
 use crate::service;
 
 /// Stop everything spawned for the server, in dependency order.
 pub(crate) async fn shutdown_services(
-    schedule_runner: Option<JoinHandle<()>>,
+    automation_runner: Option<JoinHandle<()>>,
     lsp: &escape_lsp::LspSupervisor,
     extensions: &Extensions,
     runtime: &escape_runtime::Runtime,
     pty: &escape_pty::PtyManager,
     broker: &escape_server::PermissionBroker,
 ) {
-    if let Some(handle) = schedule_runner {
+    if let Some(handle) = automation_runner {
         handle.abort();
         let _ = handle.await;
     }
@@ -37,7 +36,8 @@ pub(crate) async fn shutdown_services(
 }
 
 /// Spawn the ctrl-c watcher, the managed-service registration watcher and the
-/// schedule runner. Returns the runner handle so shutdown can abort it.
+/// durable automation scheduler. Returns the scheduler handle so shutdown can
+/// abort it.
 pub(crate) fn start_background_tasks(
     state: &AppState,
     shutdown: &CancellationToken,
@@ -58,7 +58,9 @@ pub(crate) fn start_background_tasks(
     if let Some(cell) = state.catalog_cell() {
         spawn_catalog_refresh_loop(std::sync::Arc::clone(cell), state.clone(), shutdown.clone());
     }
-    spawn_schedule_runner(state.clone(), shutdown.clone())
+    state
+        .automations()
+        .map(|automations| tokio::spawn(automations.run(shutdown.clone())))
 }
 
 #[cfg(unix)]

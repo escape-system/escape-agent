@@ -10,6 +10,7 @@
 pub mod antigravity;
 pub mod antigravity_acp;
 pub mod antigravity_tools;
+pub mod automation;
 pub mod boxes;
 pub mod config;
 pub mod config_patch;

@@ -11,6 +11,7 @@
 //! an empty `branch` object and no `provider`, exactly like upstream's
 //! no-provider state, and the change routes report no changes.
 
+pub(crate) mod cache;
 pub mod diff;
 pub mod git;
 pub mod http;
@@ -18,6 +19,8 @@ pub mod ops;
 pub mod refs;
 pub mod status;
 pub mod watcher;
+
+pub(crate) use cache::VcsCache;
 
 pub use http::{
     BranchParams, DiffParams, InitParams, abort, base, blame, branch_checkout, branch_create,

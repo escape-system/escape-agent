@@ -7,6 +7,7 @@ export const popularProviders = [
   "antigravity-acp",
   "google",
   "openrouter",
+  "malibu",
   "nous",
   "vercel",
 ]

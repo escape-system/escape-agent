@@ -23,6 +23,21 @@ mod tests {
     fn builtin_models_include_gemini4_claude55_and_gemini3_variants() {
         let models = builtin_antigravity_models();
 
+        let helium = models
+            .get("antigravity-gemini-4-helium")
+            .expect("gemini 4 helium");
+        let helium_vars: Vec<&str> = helium.variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(helium_vars, vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(helium.limit.context, 1_048_576);
+        assert_eq!(helium.limit.output, 262_144);
+        assert_eq!(helium.name, "Gemini 4 Helium (Antigravity)");
+        assert_eq!(helium.time.released, 1_796_083_200_000);
+
+        let carbon = models
+            .get("antigravity-gemini-4-carbon")
+            .expect("gemini 4 carbon");
+        assert_eq!(carbon.limit.output, 262_144);
+
         let h2 = models
             .get("antigravity-gemini-4-hydrogen")
             .expect("gemini 4 hydrogen");
@@ -262,5 +277,118 @@ mod tests {
             .expect("hydrogen");
         assert_eq!(h2.limit.context, 1_000_000);
         assert_eq!(h2.limit.output, 200_000);
+    }
+
+    #[test]
+    fn helium_aliases_resolve_cleanly() {
+        let mut cat = Catalog::from_snapshot("{}").expect("empty");
+        overlay_catalog_models(&mut cat, None);
+
+        let h_xhigh = resolve_antigravity_catalog_model(
+            &cat,
+            None,
+            "google/antigravity-gemini-4-helium#xhigh",
+        )
+        .expect("helium xhigh");
+        assert_eq!(h_xhigh.model.id, "antigravity-gemini-4-helium");
+        assert_eq!(
+            h_xhigh.variant.as_ref().map(|v| v.id.as_str()),
+            Some("xhigh")
+        );
+
+        for (raw, expected_var) in [
+            ("google/gemini-helium", None),
+            ("google/antigravity-gemini-helium", None),
+            ("google/gemini-helium#xhigh", Some("xhigh")),
+            ("google/antigravity-gemini-helium-low", Some("low")),
+        ] {
+            let resolved =
+                resolve_antigravity_catalog_model(&cat, None, raw).expect("helium alias");
+            assert_eq!(resolved.model.id, "antigravity-gemini-4-helium", "{raw}");
+            assert_eq!(
+                resolved.variant.as_ref().map(|v| v.id.as_str()),
+                expected_var,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn gpt_oss_guard_zero_limits_and_display_suffixes() {
+        // Guard gpt-oss-120b-medium even with zero builtins in the map.
+        assert_eq!(overlay::split_tier_suffix("gpt-oss-120b-medium"), None);
+        assert_eq!(
+            overlay::split_tier_suffix("antigravity-gpt-oss-120b-medium"),
+            None
+        );
+        let mut cache = DiscoveredModelCache::default();
+        for (id, display, ctx, out) in [
+            (
+                "gpt-oss-120b-medium",
+                "GPT-OSS 120B (Medium)",
+                Some(0),
+                Some(0),
+            ),
+            (
+                "gemini-4-krypton-xhigh",
+                "Gemini 4 Krypton (Extra High)",
+                Some(0),
+                Some(0),
+            ),
+            (
+                "gemini-4-krypton-extra-low",
+                "Gemini 4 Krypton (Extra Low) (Thinking)",
+                None,
+                None,
+            ),
+            (
+                "gemini-4-krypton-max",
+                "Gemini 4 Krypton (Max)",
+                Some(0),
+                Some(0),
+            ),
+        ] {
+            cache.models.insert(
+                id.to_owned(),
+                DiscoveredModelInfo {
+                    id: id.to_owned(),
+                    display_name: Some(display.to_owned()),
+                    max_tokens: ctx,
+                    max_output_tokens: out,
+                    supports_thinking: true,
+                    remaining_fraction: Some(1.0),
+                    reset_time_ms: None,
+                },
+            );
+        }
+        let mut empty_map = serde_json::Map::new();
+        discovery::insert_discovered_models(&mut empty_map, &cache);
+        assert!(empty_map.contains_key("antigravity-gpt-oss-120b-medium"));
+        assert!(!empty_map.contains_key("antigravity-gpt-oss-120b"));
+        assert_eq!(
+            empty_map["antigravity-gpt-oss-120b-medium"]["limit"]["context"],
+            1_048_576
+        );
+        assert_eq!(
+            empty_map["antigravity-gpt-oss-120b-medium"]["limit"]["output"],
+            64_000
+        );
+        assert_eq!(
+            empty_map["antigravity-gpt-oss-120b-medium"]["release_date"],
+            "2026-12-01"
+        );
+
+        let krypton = &empty_map["antigravity-gemini-4-krypton"];
+        assert_eq!(krypton["name"], "Gemini 4 Krypton (Antigravity)");
+        assert_eq!(krypton["limit"]["context"], 1_048_576);
+        assert_eq!(krypton["limit"]["output"], 64_000);
+        assert_eq!(
+            krypton["capabilities"]["reasoning"]["effort"],
+            serde_json::json!(["extra-low", "xhigh", "max"])
+        );
+        assert_eq!(
+            overlay::strip_display_tier_suffix("Gemini 4 Test (Extra-High) (Thinking)"),
+            "Gemini 4 Test"
+        );
     }
 }

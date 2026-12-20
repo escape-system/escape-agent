@@ -117,6 +117,11 @@ pub(crate) fn permission_target(
         "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
             (action, "*".to_owned(), None)
         }
+        "automation_create" | "automation_list" | "automation_pause" | "automation_resume"
+        | "automation_delete" => {
+            let id = trimmed_field(input, "id").unwrap_or("*");
+            (action, id.to_owned(), None)
+        }
         "box_list" | "box_read" | "box_search" | "box_write" | "box_edit" | "box_meta"
         | "box_delete" => {
             let key = trimmed_field(input, "key").unwrap_or("*");

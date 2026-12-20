@@ -12,7 +12,7 @@ use escape_lsp::LspSupervisor;
 use escape_observer::ObserverEngine;
 use escape_plugin::PluginRegistry;
 use escape_pty::PtyManager;
-use escape_runtime::Runtime;
+use escape_runtime::{AutomationService, Runtime};
 use escape_store::Store;
 use escape_types::{EventEnvelope, ServerInfo};
 use tokio::sync::RwLock;
@@ -56,6 +56,7 @@ pub struct AppState {
     lsp: Option<Arc<LspSupervisor>>,
     plugins: Option<Arc<PluginRegistry>>,
     jobs: Option<Arc<JobService>>,
+    automations: Arc<std::sync::RwLock<Option<Arc<AutomationService>>>>,
     antigravity: Option<Arc<AntigravityService>>,
     antigravity_acp: Option<Arc<AntigravityAcpManager>>,
     llm: Option<Arc<SharedLlmClient>>,
@@ -63,6 +64,7 @@ pub struct AppState {
     static_cache: Arc<static_files::StaticCache>,
     location_cache: Arc<data::location::LocationCache>,
     model_cache: Arc<data::model::ModelCache>,
+    vcs_cache: Arc<data::vcs::VcsCache>,
     tickets: Arc<TicketStore>,
 }
 
@@ -129,6 +131,7 @@ impl AppState {
             lsp: None,
             plugins: None,
             jobs: None,
+            automations: Arc::new(std::sync::RwLock::new(None)),
             antigravity: None,
             antigravity_acp: None,
             llm: None,
@@ -136,6 +139,7 @@ impl AppState {
             static_cache: Arc::new(static_files::StaticCache::default()),
             location_cache: Arc::new(data::location::LocationCache::default()),
             model_cache: Arc::new(data::model::ModelCache::default()),
+            vcs_cache: Arc::new(data::vcs::VcsCache::default()),
             tickets: Arc::new(TicketStore::new()),
         }
     }

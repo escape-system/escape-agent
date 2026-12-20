@@ -57,6 +57,13 @@ pub async fn command(
     }
     let raw_cmd_args = body.text.clone().unwrap_or_default();
     if found.is_none()
+        && let Some(text) = expand_builtin_automation(config, &name, &raw_cmd_args)
+    {
+        let extra = build_prompt_extra(body.files, body.agents, body.skills, None)?;
+        admit(&state, &session_id, None, text, extra, body.delivery).await?;
+        return Ok(no_content());
+    }
+    if found.is_none()
         && let Some((parsed, arguments)) = command_flag_action(&name, &raw_cmd_args)
     {
         match parsed {
@@ -78,7 +85,7 @@ pub async fn command(
             }
         }
         if !arguments.trim().is_empty() {
-            let extra = build_prompt_extra(body.files, body.agents, body.skills, None);
+            let extra = build_prompt_extra(body.files, body.agents, body.skills, None)?;
             admit(
                 &state,
                 &session_id,
@@ -111,9 +118,33 @@ pub async fn command(
     if text.trim().is_empty() {
         return Err(ApiError::new(400, "BadRequestError", "text must not be empty").into());
     }
-    let extra = build_prompt_extra(body.files, body.agents, body.skills, None);
+    let extra = build_prompt_extra(body.files, body.agents, body.skills, None)?;
     admit(&state, &session_id, None, text, extra, body.delivery).await?;
     Ok(no_content())
+}
+
+fn expand_builtin_automation(
+    config: &escape_config::ConfigService,
+    name: &str,
+    raw_args: &str,
+) -> Option<String> {
+    if !name.eq_ignore_ascii_case("automation") {
+        return None;
+    }
+    let enabled = config
+        .merged_arc()
+        .get("automations")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !enabled {
+        return None;
+    }
+    let trimmed = raw_args.trim();
+    Some(if trimmed.is_empty() {
+        escape_runtime::AUTOMATION_COMMAND_PROMPT.to_owned()
+    } else {
+        format!("{}\n\n{trimmed}", escape_runtime::AUTOMATION_COMMAND_PROMPT)
+    })
 }
 
 async fn apply_command_selection(

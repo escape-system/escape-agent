@@ -179,3 +179,82 @@ async fn steered_compaction_outranks_already_queued_user_prompts_when_idle() {
         "queued prompt must run after compaction with summary present"
     );
 }
+
+#[tokio::test]
+async fn compaction_strips_images_and_documents_on_first_attempt() {
+    let harness = Harness::new(vec![text_script("## Objective\nsummarized without media")]).await;
+    let now = escape_types::now_millis();
+    let jpeg_b64 = "/9j/4AAQSkZJRg==";
+    let pdf_b64 = "JVBERi0xLjQK";
+    harness
+        .store
+        .append_message(NewMessage {
+            id: "msg_media_turn".to_owned(),
+            session_id: harness.session.clone(),
+            kind: "user".to_owned(),
+            data: json!({
+                "text": "summarize these files",
+                "time": {"created": now},
+                "files": [
+                    {
+                        "name": "shot.jpg",
+                        "mime": "image/jpeg",
+                        "data": jpeg_b64,
+                        "source": {"type": "inline"}
+                    },
+                    {
+                        "name": "spec.pdf",
+                        "mime": "application/pdf",
+                        "data": pdf_b64,
+                        "source": {"type": "inline"}
+                    }
+                ]
+            }),
+            time_created: now,
+        })
+        .await
+        .expect("media message");
+
+    harness.enqueue_compaction().await;
+    harness
+        .runtime
+        .notify(&harness.session)
+        .await
+        .expect("notify");
+    let rows = harness
+        .wait_compaction_settled(Duration::from_secs(10))
+        .await;
+    assert!(rows.iter().any(|row| row["status"] == "completed"));
+
+    let requests = harness.model.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "compaction should succeed on first attempt"
+    );
+    let has_raw_media = requests[0].messages.iter().any(|msg| {
+        msg.content.iter().any(|part| {
+            matches!(
+                part,
+                escape_llm::ContentPart::Image { .. } | escape_llm::ContentPart::Document { .. }
+            )
+        })
+    });
+    assert!(
+        !has_raw_media,
+        "first compaction attempt must strip Image/Document parts: {:?}",
+        requests[0].messages
+    );
+    let joined: String = requests[0]
+        .messages
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .filter_map(escape_llm::ContentPart::as_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("[omitted image/jpeg attachment")
+            && joined.contains("[omitted application/pdf document"),
+        "expected omission placeholders in first compaction request: {joined}"
+    );
+}

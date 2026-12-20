@@ -247,3 +247,165 @@ async fn gemini_query_auth_is_sent_and_not_logged() {
     assert!(!error.to_string().contains("sk-gemini"), "{error}");
     assert!(error.to_string().contains("google"), "{error}");
 }
+
+#[test]
+fn malibu_style_openai_compatible_metadata_and_availability() {
+    let body = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "offline-model",
+                "available": false,
+                "routed": true,
+                "capabilities": {
+                    "max_context_tokens": 512_000,
+                    "max_output_tokens": 64_000,
+                    "tools": true,
+                    "vision": true
+                }
+            },
+            {
+                "id": "deepseek-v4-custom",
+                "name": "DeepSeek V4 Custom",
+                "available": true,
+                "routed": true,
+                "capabilities": {
+                    "max_context_tokens": 1_048_576,
+                    "max_output_tokens": 131_072,
+                    "tools": false,
+                    "vision": false,
+                    "reasoning_field": "  reasoning_content  ",
+                    "supported_reasoning_efforts": ["default", "", "low", "max", "low"]
+                }
+            },
+            {
+                "id": "fallback-meta",
+                "context_length": 262_144,
+                "max_output_tokens": 16_384,
+                "capabilities": {
+                    "max_context_tokens": 0,
+                    "max_output_tokens": 0,
+                    "tools": true,
+                    "vision": true,
+                    "reasoning_field": "   ",
+                    "supported_reasoning_efforts": ["default", ""]
+                }
+            },
+            {
+                "id": "deepseek-v4-heuristic",
+                "capabilities": {
+                    "context_length": 300_000,
+                    "supported_reasoning_efforts": []
+                }
+            }
+        ]
+    });
+
+    let target = chat_target(
+        "malibu",
+        DiscoveryApi::OpenAiCompatible,
+        "https://api.malibu.tech/v1",
+    )
+    .with_package("@ai-sdk/openai-compatible");
+    let models = parse_discovery_body(&body.to_string(), &target).expect("malibu body parses");
+
+    // `available: false` row is dropped; boolean `routed: true` does not confuse `routed_ids`.
+    assert_eq!(models.len(), 3);
+    assert!(models.iter().all(|m| m.id != "offline-model"));
+
+    let custom = models
+        .iter()
+        .find(|m| m.id == "deepseek-v4-custom")
+        .expect("deepseek-v4-custom");
+    assert_eq!(custom.protocol, Protocol::OpenAiChat);
+    assert_eq!(custom.limit.context, 1_048_576);
+    assert_eq!(custom.limit.output, 131_072);
+    assert!(!custom.capabilities.tools, "explicit tools:false preserved");
+    assert_eq!(custom.capabilities.input, vec!["text"]);
+    assert_eq!(
+        custom
+            .compatibility
+            .as_deref()
+            .and_then(|c| c.reasoning_field.as_deref()),
+        Some("reasoning_content")
+    );
+    let custom_variants: Vec<&str> = custom.variants.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(custom_variants, vec!["low", "max"]);
+
+    let fallback = models
+        .iter()
+        .find(|m| m.id == "fallback-meta")
+        .expect("fallback-meta");
+    assert_eq!(fallback.limit.context, 262_144);
+    assert_eq!(fallback.limit.output, 16_384);
+    assert!(fallback.capabilities.tools);
+    assert_eq!(fallback.capabilities.input, vec!["text", "image"]);
+    assert!(fallback.compatibility.is_none());
+    assert!(fallback.variants.is_empty());
+
+    // Empty `supported_reasoning_efforts` falls back to keyword heuristic inference.
+    let heuristic = models
+        .iter()
+        .find(|m| m.id == "deepseek-v4-heuristic")
+        .expect("deepseek-v4-heuristic");
+    assert_eq!(heuristic.limit.context, 300_000);
+    assert_eq!(heuristic.limit.output, 32_000);
+    let heuristic_variants: Vec<&str> = heuristic.variants.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(heuristic_variants, vec!["low", "high", "max"]);
+}
+
+#[test]
+fn malibu_style_metadata_without_package_preserves_fields_and_skips_variants() {
+    let body = json!({
+        "data": [{
+            "id": "deepseek-v4-raw",
+            "capabilities": {
+                "max_context_tokens": 100_000,
+                "max_output_tokens": 10_000,
+                "tools": false,
+                "vision": false,
+                "reasoning_field": "reasoning_content",
+                "supported_reasoning_efforts": ["low", "high"]
+            }
+        }]
+    });
+    let target = chat_target(
+        "malibu",
+        DiscoveryApi::OpenAiCompatible,
+        "https://api.malibu.tech/v1",
+    );
+    let models = parse_discovery_body(&body.to_string(), &target).expect("parses");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].protocol, Protocol::Unsupported);
+    assert_eq!(models[0].limit.context, 100_000);
+    assert_eq!(models[0].limit.output, 10_000);
+    assert!(!models[0].capabilities.tools);
+    assert_eq!(models[0].capabilities.input, vec!["text"]);
+    assert_eq!(
+        models[0]
+            .compatibility
+            .as_deref()
+            .and_then(|c| c.reasoning_field.as_deref()),
+        Some("reasoning_content")
+    );
+    assert!(models[0].variants.is_empty());
+}
+
+#[test]
+fn malibu_all_unavailable_rows_returns_error() {
+    let body = json!({
+        "data": [
+            {"id": "off-1", "available": false},
+            {"id": "off-2", "available": false}
+        ]
+    });
+    let target = chat_target(
+        "malibu",
+        DiscoveryApi::OpenAiCompatible,
+        "https://api.malibu.tech/v1",
+    )
+    .with_package("@ai-sdk/openai-compatible");
+    let err =
+        parse_discovery_body(&body.to_string(), &target).expect_err("no available rows must fail");
+    assert!(err.to_string().contains("no usable ids"), "{err}");
+}

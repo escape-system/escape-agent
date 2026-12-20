@@ -136,13 +136,16 @@ async fn serve_until_shutdown(
 ) -> anyhow::Result<()> {
     let (config_stop_tx, config_stop_rx) = tokio::sync::watch::channel(false);
     escape_server::spawn_config_sync(state.clone(), config_stop_rx);
-    let schedule_runner = start_background_tasks(&state, shutdown, registration);
+    let automation_runner = start_background_tasks(&state, shutdown, registration);
 
-    tokio::task::yield_now().await;
-    escape_alloc::purge_idle_memory();
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        escape_alloc::purge_idle_memory();
+    let boot_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = boot_shutdown.cancelled() => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {
+                escape_alloc::purge_idle_memory();
+            }
+        }
     });
     let idle_purge = spawn_idle_purge(state.bus().subscribe(), shutdown.clone());
     let (vcs_stop_tx, vcs_stop_rx) = tokio::sync::watch::channel(false);
@@ -157,7 +160,7 @@ async fn serve_until_shutdown(
     idle_purge.abort();
     let _ = vcs_stop_tx.send(true);
     let _ = config_stop_tx.send(true);
-    shutdown_services(schedule_runner, lsp, extensions, runtime, pty, broker).await;
+    shutdown_services(automation_runner, lsp, extensions, runtime, pty, broker).await;
     if let Some((path, service_id)) = registration {
         service::remove_if_owned(path, service_id);
     }

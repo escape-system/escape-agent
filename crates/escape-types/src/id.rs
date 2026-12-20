@@ -126,6 +126,7 @@ id_type!(WaitId, "wait_", new, false);
 id_type!(CheckpointId, "chk_", new, false);
 id_type!(VerificationId, "ver_", new, false);
 id_type!(PlanNodeId, "pln_", new, false);
+id_type!(AutomationId, "aut_", new, false);
 
 /// Message ids for event-backed messages are derived by replacing the prefix.
 #[must_use]
@@ -254,6 +255,7 @@ mod tests {
         assert!(CheckpointId::new().as_str().starts_with("chk_"));
         assert!(VerificationId::new().as_str().starts_with("ver_"));
         assert!(PlanNodeId::new().as_str().starts_with("pln_"));
+        assert!(AutomationId::new().as_str().starts_with("aut_"));
     }
 
     #[test]

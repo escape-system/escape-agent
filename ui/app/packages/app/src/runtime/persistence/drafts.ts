@@ -616,15 +616,43 @@ function referenced(json: string) {
   return ids
 }
 
+function parseBase64DataUrl(value: string): string | undefined {
+  if (!/^data:/i.test(value)) return undefined
+  const commaIdx = value.indexOf(",")
+
+  if (commaIdx < 0) return undefined
+  const header = value.slice(0, commaIdx)
+
+  if (!/^data:[^,]*;base64$/i.test(header)) return undefined
+  const payload = value.slice(commaIdx + 1)
+
+  if (/^data:/i.test(payload)) return undefined
+
+  return payload
+}
+
 // Submits always carry the bytes, so a send never depends on a server blob that may have been swept.
-// A `media:` ref goes out only when no bytes are reachable here; the server still resolves it if it can.
+// Unreachable `media:` refs fail loudly instead of emitting an unresolvable URI.
 export async function blobDataUrl(blob: BlobReference, mime: string) {
   const kept = retained.get(aliases.get(blob.id) ?? blob.id)
   const url = kept ? undefined : await resolveBlobUrl(blob)
 
-  if (!kept && !url && mediaHashFromUri(blob.id)) return blob.id
+  if (!kept && (!url || mediaHashFromUri(url))) {
+    const ref = mediaHashFromUri(blob.id) ? blob.id : mediaHashFromUri(url) ? url : undefined
 
-  if (!kept && !url) throw new Error(`Attachment ${blob.id} has no stored bytes`)
+    if (ref) throw new Error(`Attachment ${ref} is no longer available`)
+
+    throw new Error(`Attachment ${blob.id} has no stored bytes`)
+  }
+
+  if (!kept && url && /^data:/i.test(url)) {
+    const payload = parseBase64DataUrl(url)
+
+    if (payload === undefined) throw new Error(`Attachment ${blob.id} has a malformed data URL`)
+
+    return `data:${mime};base64,${payload}`
+  }
+
   const data = kept ? kept.blob : await fetch(url!).then((response) => response.blob())
 
   return new Promise<string>((resolve, reject) => {
@@ -632,7 +660,15 @@ export async function blobDataUrl(blob: BlobReference, mime: string) {
     reader.addEventListener("error", () => reject(reader.error))
     reader.addEventListener("load", () => {
       const value = typeof reader.result === "string" ? reader.result : ""
-      resolve(`data:${mime};base64,${value.slice(value.indexOf(",") + 1)}`)
+      const payload = parseBase64DataUrl(value)
+
+      if (payload === undefined) {
+        reject(new Error(`Attachment ${blob.id} produced a malformed data URL`))
+
+        return
+      }
+
+      resolve(`data:${mime};base64,${payload}`)
     })
     reader.readAsDataURL(data)
   })

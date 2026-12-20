@@ -1,4 +1,5 @@
 import { useDirectoryPicker } from "@/workspaces/selection/picker"
+import { useNavigate } from "@solidjs/router"
 import { useServerActionsController } from "@/servers/registry/controller"
 import { useSettingsCommand } from "@/settings/command"
 import { useSettingsSurface } from "@/settings/surface"
@@ -27,6 +28,7 @@ export function createHomeProjectsController(home: HomeController) {
   const dialog = useDialog()
   const language = useLanguage()
   const openSettings = useSettingsCommand()
+  const navigate = useNavigate()
   const settings = useSettingsSurface()
   const serverManagement = useServerActionsController()
   const global = useGlobal()
@@ -167,6 +169,7 @@ export function createHomeProjectsController(home: HomeController) {
       reveal: revealProject.reveal,
     },
     utility: {
+      automations: () => navigate("/automations"),
       settings: openSettings,
       help: () => platform.openExternal("https://opencode.ai/desktop-feedback"),
     },

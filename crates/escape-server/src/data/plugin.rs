@@ -32,7 +32,7 @@ use crate::error::ErrorResponse;
 fn plugins_configured(state: &AppState) -> bool {
     state
         .config()
-        .is_some_and(|config| match config.merged().get("plugins") {
+        .is_some_and(|config| match config.merged_arc().get("plugins") {
             Some(Value::Array(items)) => !items.is_empty(),
             Some(Value::Object(entries)) => !entries.is_empty(),
             Some(Value::String(target)) => !target.trim().is_empty(),

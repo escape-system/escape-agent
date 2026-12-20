@@ -118,9 +118,16 @@ fn media_content(parts: &[McpContent]) -> Option<Value> {
                 mime_type,
                 uri,
             } => {
-                let uri = uri
-                    .clone()
-                    .unwrap_or_else(|| format!("data:{mime_type};base64,{data}"));
+                let trimmed_data = data.trim();
+                let uri = if !trimmed_data.is_empty() {
+                    format!("data:{mime_type};base64,{trimmed_data}")
+                } else if let Some(external) =
+                    uri.as_deref().map(str::trim).filter(|u| !u.is_empty())
+                {
+                    external.to_owned()
+                } else {
+                    format!("data:{mime_type};base64,{data}")
+                };
                 json!({"type": "file", "uri": uri, "mime": mime_type})
             }
         })
@@ -148,5 +155,47 @@ impl escape_runtime::ToolProvider for McpToolProvider {
             .into_iter()
             .map(|(client, tool)| Arc::new(McpToolAdapter::new(client, tool)) as Arc<dyn Tool>)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::media_content;
+    use escape_mcp::McpContent;
+    use serde_json::json;
+
+    #[test]
+    fn media_content_preserves_inline_data_even_when_uri_is_present() {
+        let content = media_content(&[
+            McpContent::Text {
+                text: "caption".to_owned(),
+            },
+            McpContent::Media {
+                data: "aW1n".to_owned(),
+                mime_type: "image/png".to_owned(),
+                uri: Some("file:///tmp/screenshot.png".to_owned()),
+            },
+            McpContent::Media {
+                data: "   ".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                uri: Some("file:///tmp/doc.pdf".to_owned()),
+            },
+            McpContent::Media {
+                data: "cGRm".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+                uri: None,
+            },
+        ])
+        .expect("media content present");
+
+        assert_eq!(
+            content,
+            json!([
+                { "type": "text", "text": "caption" },
+                { "type": "file", "uri": "data:image/png;base64,aW1n", "mime": "image/png" },
+                { "type": "file", "uri": "file:///tmp/doc.pdf", "mime": "application/pdf" },
+                { "type": "file", "uri": "data:application/pdf;base64,cGRm", "mime": "application/pdf" },
+            ])
+        );
     }
 }

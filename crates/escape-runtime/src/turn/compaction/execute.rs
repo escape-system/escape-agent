@@ -15,7 +15,9 @@ use crate::tokens;
 use super::super::types::ResolvedTurn;
 use super::failure::compaction_error_kind;
 use super::microcompact_stale_tool_results;
-use super::prepare::compaction_summary_instruction_with_mission_state;
+use super::prepare::{
+    compaction_summary_instruction_with_mission_state, strip_media_for_compaction,
+};
 use super::types::{
     COMPACTION_MAX_ATTEMPTS, CompactionAttempt, CompactionOutcome, CompactionRequest, RecordPolicy,
     event_reason, trigger_wire,
@@ -203,6 +205,7 @@ impl Runtime {
         let (micro_keep_recent, micro_min_chars) = level.microcompact_params();
         let mut messages =
             microcompact_stale_tool_results(context, micro_keep_recent, micro_min_chars);
+        strip_media_for_compaction(&mut messages);
         messages.push(LlmMessage::user(summary_instruction.clone()));
         // Compaction selects a model from `models.chains.compaction` (else
         // `models.chain`), then the turn's current model. Automatic model

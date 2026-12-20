@@ -20,7 +20,7 @@ impl ConfigService {
     /// Discovered skills, sorted by id.
     #[must_use]
     pub fn skills(&self) -> Vec<SkillInfo> {
-        self.snapshot().skills.clone()
+        (*self.snapshot().skills).clone()
     }
 
     #[must_use]
@@ -51,7 +51,7 @@ impl ConfigService {
     pub fn skills_for(&self, directory: &Path) -> Arc<Vec<SkillInfo>> {
         let snap = self.snapshot();
         if directory.as_os_str().is_empty() {
-            return Arc::new(snap.skills.clone());
+            return Arc::clone(&snap.skills);
         }
         let resolved = if directory.is_absolute() {
             directory.to_path_buf()
@@ -61,7 +61,7 @@ impl ConfigService {
         let resolved = std::path::absolute(&resolved).unwrap_or(resolved);
         let key = discovery::path_key(&resolved);
         if key == discovery::path_key(&snap.discovery.location) {
-            return Arc::new(snap.skills.clone());
+            return Arc::clone(&snap.skills);
         }
         if let Some(cached) = self.cached_skills(&key) {
             return cached;

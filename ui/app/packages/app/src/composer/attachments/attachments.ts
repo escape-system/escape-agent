@@ -65,9 +65,15 @@ export function createComposerAttachments(
     if (!target) return false
     const mime = await attachmentMime(file)
     const destination = input.destination()
-
-    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, clipboard)
     const sourcePath = input.getPathForFile?.(file) || undefined
+
+    if (native(mime, destination.input)) {
+      const prepared = await prepareInlineImage(file, mime)
+
+      if (prepared.file.size <= MAX_INLINE_BYTES) {
+        return addInline(prepared.file, prepared.mime, target, clipboard, sourcePath)
+      }
+    }
 
     if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
     void stage(file, mime, target, destination)
@@ -75,9 +81,14 @@ export function createComposerAttachments(
     return true
   }
 
-  const addInline = async (file: File, mime: string, target: NonNullable<ReturnType<typeof capture>>, clipboard: boolean) => {
+  const addInline = async (
+    file: File,
+    mime: string,
+    target: NonNullable<ReturnType<typeof capture>>,
+    clipboard: boolean,
+    sourcePath?: string,
+  ) => {
     const blob = input.store ? await input.store(file) : await createBlobReference(file)
-    const sourcePath = input.getPathForFile?.(file) || undefined
 
     // Native clipboard images arrive with a fresh timestamped filename on every paste, so identical
     // clipboard content is matched on bytes alone.
@@ -274,8 +285,183 @@ export function createComposerAttachments(
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
-// The server rejects inline attachments above this size, so larger media takes the path route.
-const MAX_INLINE_BYTES = 20 * 1024 * 1024
+const compressibleImageMimes = new Set(["image/png", "image/jpeg", "image/webp"])
+
+// The server rejects inline attachments above this size, aligned with escape-tools and ACP.
+export const MAX_INLINE_BYTES = 10 * 1024 * 1024
+
+const INLINE_PASSTHROUGH_BYTES = 1.5 * 1024 * 1024
+const INLINE_MAX_EDGE = 2048
+const INLINE_REDUCED_EDGE = 1568
+const INLINE_RECOMPRESS_TARGET_BYTES = 3.5 * 1024 * 1024
+const MAX_COMPRESS_INPUT_BYTES = 50 * 1024 * 1024
+const WEBP_QUALITY = 0.85
+const JPEG_QUALITY = 0.82
+
+function normalizeMime(mime: string | undefined) {
+  return mime?.split(";", 1)[0]?.trim().toLowerCase() ?? ""
+}
+
+function scaleToEdge(width: number, height: number, maxEdge: number) {
+  const longest = Math.max(width, height)
+
+  if (longest <= maxEdge || longest <= 0) return { width, height }
+  const ratio = maxEdge / longest
+
+  return {
+    width: Math.max(1, Math.round(width * ratio)),
+    height: Math.max(1, Math.round(height * ratio)),
+  }
+}
+
+type EncodableCanvas = {
+  draw(bitmap: ImageBitmap, width: number, height: number): boolean
+  encode(type: string, quality: number): Promise<Blob | null>
+}
+
+function makeCanvas(width: number, height: number): EncodableCanvas | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- OffscreenCanvas is absent in older browsers and non-DOM tests
+  if (typeof OffscreenCanvas === "function") {
+    try {
+      const canvas = new OffscreenCanvas(width, height)
+      const ctx = canvas.getContext("2d")
+
+      if (ctx) {
+        return {
+          draw: (bitmap, w, h) => {
+            ctx.drawImage(bitmap, 0, 0, w, h)
+
+            return true
+          },
+          encode: (type, quality) => canvas.convertToBlob({ type, quality }),
+        }
+      }
+    } catch {
+      // Fall back to HTMLCanvasElement below.
+    }
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- document is absent in headless/non-DOM unit tests
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    try {
+      const canvas = document.createElement("canvas")
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext("2d")
+
+      if (ctx) {
+        return {
+          draw: (bitmap, w, h) => {
+            ctx.drawImage(bitmap, 0, 0, w, h)
+
+            return true
+          },
+          encode: (type, quality) =>
+            new Promise<Blob | null>((resolve) => {
+              try {
+                canvas.toBlob((blob) => resolve(blob), type, quality)
+              } catch {
+                resolve(null)
+              }
+            }),
+        }
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  return undefined
+}
+
+async function encodeAtDimensions(bitmap: ImageBitmap, width: number, height: number): Promise<Blob | undefined> {
+  const canvas = makeCanvas(width, height)
+
+  if (!canvas || !canvas.draw(bitmap, width, height)) return undefined
+
+  const candidates: Array<{ type: string; quality: number }> = [
+    { type: "image/webp", quality: WEBP_QUALITY },
+    { type: "image/jpeg", quality: JPEG_QUALITY },
+  ]
+
+  let best: Blob | undefined
+
+  for (const candidate of candidates) {
+    try {
+      const blob = await canvas.encode(candidate.type, candidate.quality)
+
+      if (!blob || blob.size === 0) continue
+
+      if (!best || blob.size < best.size) best = blob
+    } catch {
+      // Try the remaining target format.
+    }
+  }
+
+  return best
+}
+
+/** Downscale and recompress large raster images before inlining; falls back safely without DOM/Canvas APIs. */
+export async function prepareInlineImage(file: File, mime: string): Promise<{ file: File; mime: string }> {
+  const normalizedMime = normalizeMime(mime)
+
+  if (!compressibleImageMimes.has(normalizedMime) || file.size > MAX_COMPRESS_INPUT_BYTES) {
+    return { file, mime }
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- createImageBitmap is absent in non-DOM tests
+  if (typeof createImageBitmap !== "function") {
+    return { file, mime }
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- feature-detect canvas before decoding image bytes
+  const hasOffscreen = typeof OffscreenCanvas === "function"
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- feature-detect document before decoding image bytes
+  const hasDomCanvas = typeof document !== "undefined" && typeof document.createElement === "function"
+
+  if (!hasOffscreen && !hasDomCanvas) {
+    return { file, mime }
+  }
+
+  let bitmap: ImageBitmap | undefined
+
+  try {
+    bitmap = await createImageBitmap(file)
+
+    if (bitmap.width <= 0 || bitmap.height <= 0) return { file, mime }
+
+    const longest = Math.max(bitmap.width, bitmap.height)
+
+    if (file.size <= INLINE_PASSTHROUGH_BYTES && longest <= INLINE_MAX_EDGE) {
+      return { file, mime }
+    }
+
+    const firstTarget = scaleToEdge(bitmap.width, bitmap.height, INLINE_MAX_EDGE)
+    let best = await encodeAtDimensions(bitmap, firstTarget.width, firstTarget.height)
+
+    if ((!best || best.size > INLINE_RECOMPRESS_TARGET_BYTES) && longest > INLINE_REDUCED_EDGE) {
+      const reducedTarget = scaleToEdge(bitmap.width, bitmap.height, INLINE_REDUCED_EDGE)
+      const second = await encodeAtDimensions(bitmap, reducedTarget.width, reducedTarget.height)
+
+      if (second && (!best || second.size < best.size)) best = second
+    }
+
+    if (!best) return { file, mime }
+
+    if (best.size >= file.size && file.size <= MAX_INLINE_BYTES) {
+      return { file, mime }
+    }
+
+    const outputMime = normalizeMime(best.type) || normalizedMime
+    const outputFile = new File([best], file.name, { type: outputMime, lastModified: file.lastModified })
+
+    return { file: outputFile, mime: outputMime }
+  } catch {
+    return { file, mime }
+  } finally {
+    bitmap?.close?.()
+  }
+}
 
 // Mirrors the media the server forwards to the model as message content.
 function native(mime: string, input: AttachmentDestination["input"]) {

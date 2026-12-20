@@ -63,7 +63,9 @@ pub(crate) async fn serve_with_headers(
         return Some(not_found());
     }
 
-    let is_asset = relative.starts_with("_assets/") || relative.starts_with("icons/");
+    let is_asset = relative.starts_with("_assets/")
+        || relative.starts_with("icons/")
+        || relative.starts_with("assets/");
     let cache = state.static_cache();
 
     // Fast path: content-hashed immutable `_assets/*` hit directly with zero
@@ -80,16 +82,21 @@ pub(crate) async fn serve_with_headers(
 
     let stamp = stamp_of(&meta);
     if let Some(entry) = cache.get_fresh(&file, stamp) {
-        cache.try_touch(&file);
+        cache.try_touch(&file, entry.immutable);
         return Some(build_cached_response(method, req_headers, &entry));
     }
 
-    let cache_control = cache_control_for(&file, is_asset);
+    let cache_control = cache_control_for(relative, &file, is_asset);
     let immutable = cache_control.contains("immutable");
     let mime = mime_guess::from_path(&file).first_or_octet_stream();
     let compressible = is_compressible(mime.as_ref());
     let content_type = HeaderValue::from_str(mime.as_ref())
         .unwrap_or(HeaderValue::from_static("application/octet-stream"));
+
+    let check_sidecars = match file.parent() {
+        Some(parent) if compressible => cache.dir_has_sidecars(parent).await,
+        _ => false,
+    };
 
     // Large files (>2 MiB): stream via `file_stream` with zero full-file RAM
     // buffering and zero sync SHA-256 on Tokio worker threads.
@@ -104,6 +111,7 @@ pub(crate) async fn serve_with_headers(
                 cache_control,
                 content_type,
                 compressible,
+                check_sidecars,
             )
             .await,
         );
@@ -114,7 +122,7 @@ pub(crate) async fn serve_with_headers(
         return Some(if is_asset { not_found() } else { not_ready() });
     };
 
-    let brotli_sidecar = if compressible && bytes.len() > GZIP_THRESHOLD_BYTES {
+    let brotli_sidecar = if check_sidecars && bytes.len() > GZIP_THRESHOLD_BYTES {
         tokio::fs::read(&sidecar_path(&file, "br"))
             .await
             .ok()
@@ -162,6 +170,7 @@ async fn serve_large_static(
     cache_control: &'static str,
     content_type: HeaderValue,
     compressible: bool,
+    check_sidecars: bool,
 ) -> Response {
     let etag_header = stamp_etag(stamp.0, stamp.1);
     if etag_matches(req_headers, &etag_header) {
@@ -169,7 +178,7 @@ async fn serve_large_static(
     }
 
     let (selected_path, encoding, wire_len) =
-        pick_sidecar(file, file_len, req_headers, compressible).await;
+        pick_sidecar(file, file_len, req_headers, compressible, check_sidecars).await;
     let mut response = if *method == Method::HEAD {
         StatusCode::OK.into_response()
     } else {
@@ -241,11 +250,7 @@ fn build_cached_response(
     response
 }
 
-fn not_modified(
-    etag: &HeaderValue,
-    cache_control: &'static str,
-    compressible: bool,
-) -> Response {
+fn not_modified(etag: &HeaderValue, cache_control: &'static str, compressible: bool) -> Response {
     let mut response = StatusCode::NOT_MODIFIED.into_response();
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));

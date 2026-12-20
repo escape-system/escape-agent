@@ -2,7 +2,9 @@
 
 use crate::accounts::ModelFamily;
 use crate::constants::HeaderStyle;
-use crate::transform::model_resolver::{ResolvedTargetModel, ThinkingMode};
+use crate::transform::model_resolver::{
+    ResolvedTargetModel, ThinkingMode, is_dynamic_tiered_gemini4_base, is_known_tiered_gemini_base,
+};
 use escape_llm::{ContentPart, LlmMessage, Role};
 use serde_json::{Map, Value, json};
 
@@ -27,64 +29,83 @@ pub(super) fn apply_style_override(resolved: &mut ResolvedTargetModel, style: He
         } else if model == "gemini-3-pro-preview" {
             "gemini-3-pro".clone_into(&mut resolved.actual_model);
         }
-        sync_actual_model_tier(resolved);
+        sync_actual_model_tier(resolved, true);
     }
 }
 
 fn strip_antigravity_tier_for_cli(model: &str) -> Option<&str> {
-    for prefix in [
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
-        "gemini-4-argon",
-        "gemini-4-carbon",
-        "gemini-3.8-flash",
-    ] {
-        if let Some(rest) = model.strip_prefix(prefix)
-            && matches!(rest, "-minimal" | "-low" | "-medium" | "-high" | "-xhigh")
-        {
-            return Some(prefix);
-        }
+    let (base, had_suffix) = split_known_tier_suffix(model);
+    if had_suffix && (is_known_tiered_gemini_base(base) || is_dynamic_tiered_gemini4_base(base)) {
+        return Some(base);
     }
     None
 }
 
-fn strip_known_tier_suffix(model: &str) -> &str {
-    for suffix in ["-minimal", "-low", "-medium", "-high", "-xhigh"] {
-        if let Some(base) = model.strip_suffix(suffix) {
-            return base;
+fn split_known_tier_suffix(model: &str) -> (&str, bool) {
+    for suffix in [
+        "-extra-low",
+        "-minimal",
+        "-low",
+        "-medium",
+        "-high",
+        "-xhigh",
+    ] {
+        if let Some(base) = model.strip_suffix(suffix)
+            && !base.is_empty()
+        {
+            return (base, true);
         }
     }
-    model
+    (model, false)
 }
 
-fn sync_actual_model_tier(resolved: &mut ResolvedTargetModel) {
+fn sync_actual_model_tier(resolved: &mut ResolvedTargetModel, preserve_unsuffixed_dynamic: bool) {
     if resolved.header_style != HeaderStyle::Antigravity {
         return;
     }
-    let base = strip_known_tier_suffix(&resolved.actual_model).to_owned();
+    let (raw_base, had_suffix) = split_known_tier_suffix(&resolved.actual_model);
+    let base = raw_base.to_owned();
     let lvl_tier = match &resolved.thinking {
         ThinkingMode::GeminiLevel(lvl) => Some(lvl.to_ascii_lowercase()),
         _ => None,
     };
 
-    if base == "gemini-4-hydrogen" || base == "gemini-4-neon" {
+    if matches!(
+        base.as_str(),
+        "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-4-helium"
+    ) {
         let tier = match lvl_tier.as_deref() {
-            Some("minimal" | "low") => "low",
+            Some("extra-low" | "minimal" | "low") => "low",
             Some("medium") => "medium",
             Some("xhigh" | "extra" | "max") => "xhigh",
             _ => "high",
         };
         resolved.actual_model = format!("{base}-{tier}");
-    } else if base == "gemini-4-argon" || base == "gemini-4-carbon" || base == "gemini-3.8-flash" {
+    } else if matches!(
+        base.as_str(),
+        "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.8-flash"
+    ) {
         let tier = match lvl_tier.as_deref() {
-            Some("minimal" | "low") => "low",
+            Some("extra-low" | "minimal" | "low") => "low",
             Some("high" | "max" | "xhigh" | "extra") => "high",
             _ => "medium",
         };
         resolved.actual_model = format!("{base}-{tier}");
+    } else if is_dynamic_tiered_gemini4_base(&base) {
+        if let Some(lvl) = lvl_tier.as_deref()
+            && (had_suffix || !preserve_unsuffixed_dynamic)
+        {
+            let tier = match lvl {
+                "extra-low" | "minimal" | "low" => "low",
+                "medium" => "medium",
+                "xhigh" | "extra" | "max" => "xhigh",
+                _ => "high",
+            };
+            resolved.actual_model = format!("{base}-{tier}");
+        }
     } else if base == "gemini-3.1-pro" || base == "gemini-3-pro" {
         let tier = match lvl_tier.as_deref() {
-            Some("minimal" | "low") => "low",
+            Some("extra-low" | "minimal" | "low") => "low",
             _ => "high",
         };
         resolved.actual_model = format!("{base}-{tier}");
@@ -95,7 +116,7 @@ fn sync_actual_model_tier(resolved: &mut ResolvedTargetModel) {
             ThinkingMode::Budget(b) if *b <= 16384 => "medium",
             ThinkingMode::Budget(_) => "high",
             ThinkingMode::GeminiLevel(l) => match l.to_ascii_lowercase().as_str() {
-                "minimal" | "low" => "low",
+                "extra-low" | "minimal" | "low" => "low",
                 "high" | "max" | "xhigh" => "high",
                 _ => "medium",
             },
@@ -120,7 +141,7 @@ pub(super) fn apply_catalog_variant_options(
             == Some(false)
     {
         resolved.thinking = ThinkingMode::Disabled;
-        sync_actual_model_tier(resolved);
+        sync_actual_model_tier(resolved, false);
         return;
     }
     if let Some(lvl) = options
@@ -137,7 +158,7 @@ pub(super) fn apply_catalog_variant_options(
     {
         if lvl.eq_ignore_ascii_case("none") || lvl.eq_ignore_ascii_case("disabled") {
             resolved.thinking = ThinkingMode::Disabled;
-            sync_actual_model_tier(resolved);
+            sync_actual_model_tier(resolved, false);
             return;
         }
         if resolved.family == ModelFamily::Claude {
@@ -150,7 +171,7 @@ pub(super) fn apply_catalog_variant_options(
         } else {
             resolved.thinking = ThinkingMode::GeminiLevel(lvl.to_owned());
         }
-        sync_actual_model_tier(resolved);
+        sync_actual_model_tier(resolved, false);
         return;
     }
     if let Some(budget) = options
@@ -169,7 +190,7 @@ pub(super) fn apply_catalog_variant_options(
         } else {
             ThinkingMode::Budget(budget)
         };
-        sync_actual_model_tier(resolved);
+        sync_actual_model_tier(resolved, false);
     }
 }
 
@@ -235,58 +256,45 @@ fn content_part_to_cloud_code(part: &ContentPart) -> Option<Value> {
             fr.insert("response".to_owned(), payload);
             Some(json!({ "functionResponse": Value::Object(fr) }))
         }
-        ContentPart::Image { media_type, data } => {
-            let (effective_mime, b64) = match parse_data_url(data) {
-                Some((inline_mime, raw_b64)) => (
-                    if media_type.is_empty() {
-                        inline_mime
-                    } else {
-                        media_type.as_str()
-                    },
-                    raw_b64,
-                ),
-                None => (media_type.as_str(), data.as_str()),
-            };
-            Some(
-                if let Some(safe_mime) = escape_llm::resolve_image_mime(effective_mime, b64, None) {
+        ContentPart::Image { media_type, data } => Some(
+            match escape_llm::normalize_base64_media(media_type, data, None) {
+                Ok((safe_mime, clean_b64)) if safe_mime.starts_with("image/") => {
                     json!({
                         "inlineData": {
                             "mimeType": safe_mime,
-                            "data": b64
+                            "data": clean_b64
                         }
                     })
-                } else {
+                }
+                _ => {
                     json!({
                         "text": "[Omitted unsupported or unsafe non-raster image attachment]"
                     })
-                },
-            )
-        }
+                }
+            },
+        ),
         ContentPart::Document {
-            media_type, data, ..
-        } => Some(if let Some((inline_mime, b64)) = parse_data_url(data) {
-            json!({
-                "inlineData": {
-                    "mimeType": if media_type.is_empty() { inline_mime } else { media_type.as_str() },
-                    "data": b64
+            media_type,
+            data,
+            filename,
+        } => Some(
+            match escape_llm::normalize_base64_media(media_type, data, filename.as_deref()) {
+                Ok((canonical_mime, clean_b64)) => {
+                    json!({
+                        "inlineData": {
+                            "mimeType": canonical_mime,
+                            "data": clean_b64
+                        }
+                    })
                 }
-            })
-        } else {
-            json!({
-                "inlineData": {
-                    "mimeType": media_type,
-                    "data": data
+                Err(_) => {
+                    json!({
+                        "text": "[Omitted unsupported or invalid document attachment]"
+                    })
                 }
-            })
-        }),
+            },
+        ),
     }
-}
-
-fn parse_data_url(url: &str) -> Option<(&str, &str)> {
-    let rest = url.strip_prefix("data:")?;
-    let (meta, data) = rest.split_once(',')?;
-    let mime = meta.strip_suffix(";base64")?;
-    Some((mime, data))
 }
 
 pub(super) fn generate_simple_uuid() -> String {

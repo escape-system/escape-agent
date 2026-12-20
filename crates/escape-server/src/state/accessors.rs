@@ -31,6 +31,10 @@ impl AppState {
         &self.model_cache
     }
 
+    pub(crate) fn vcs_cache(&self) -> &data::vcs::VcsCache {
+        &self.vcs_cache
+    }
+
     /// Short-lived single-use WebSocket tickets.
     pub(crate) fn tickets(&self) -> &TicketStore {
         &self.tickets

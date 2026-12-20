@@ -10,8 +10,14 @@ use serde_json::Value;
 use crate::catalog::ModelInfo;
 use crate::event::{ContentPart, LlmMessage, ToolDef};
 
-/// Tokens an image attachment is charged.
+/// Tokens an image attachment is charged (baseline for images up to 512 KiB of base64).
 pub const IMAGE_TOKENS: u64 = 1_500;
+/// Base64 length threshold above which image token estimates scale upward.
+const IMAGE_BASE_B64_BYTES: usize = 512 * 1024;
+/// Additional base64 bytes per image token scaling step above [`IMAGE_BASE_B64_BYTES`].
+const IMAGE_EXTRA_B64_STEP: usize = 256 * 1024;
+/// Extra tokens charged per scaling step above [`IMAGE_BASE_B64_BYTES`].
+const IMAGE_EXTRA_TOKENS_PER_STEP: u64 = 256;
 /// Tokens a PDF attachment is charged.
 pub const PDF_TOKENS: u64 = 2_000;
 /// Characters per token used for text estimation.
@@ -22,7 +28,7 @@ pub const CHARS_PER_TOKEN: u64 = 4;
 pub fn estimate_part_tokens(part: &ContentPart) -> u64 {
     match part {
         ContentPart::Text { text } => text_tokens(text),
-        ContentPart::Image { .. } => IMAGE_TOKENS,
+        ContentPart::Image { data, .. } => estimate_image_tokens(data.len()),
         // Documents are almost always PDFs on this path; the runtime prices any
         // document attachment the same way rather than decoding page structure.
         ContentPart::Document { .. } => PDF_TOKENS,
@@ -31,6 +37,15 @@ pub fn estimate_part_tokens(part: &ContentPart) -> u64 {
         }
         ContentPart::ToolResult { content, .. } => text_tokens(content) + 4,
     }
+}
+
+fn estimate_image_tokens(b64_len: usize) -> u64 {
+    if b64_len <= IMAGE_BASE_B64_BYTES {
+        return IMAGE_TOKENS;
+    }
+    let excess = b64_len - IMAGE_BASE_B64_BYTES;
+    let steps = excess.div_ceil(IMAGE_EXTRA_B64_STEP) as u64;
+    IMAGE_TOKENS.saturating_add(steps.saturating_mul(IMAGE_EXTRA_TOKENS_PER_STEP))
 }
 
 /// Estimate tokens for a message's content.
@@ -109,6 +124,27 @@ mod tests {
         assert_eq!(
             estimate_part_tokens(&ContentPart::image("image/png", "AAAA")),
             IMAGE_TOKENS
+        );
+        assert_eq!(
+            estimate_part_tokens(&ContentPart::image(
+                "image/png",
+                "A".repeat(IMAGE_BASE_B64_BYTES)
+            )),
+            IMAGE_TOKENS
+        );
+        assert_eq!(
+            estimate_part_tokens(&ContentPart::image(
+                "image/png",
+                "A".repeat(IMAGE_BASE_B64_BYTES + 1)
+            )),
+            IMAGE_TOKENS + IMAGE_EXTRA_TOKENS_PER_STEP
+        );
+        assert_eq!(
+            estimate_part_tokens(&ContentPart::image(
+                "image/png",
+                "A".repeat(IMAGE_BASE_B64_BYTES + 2 * IMAGE_EXTRA_B64_STEP)
+            )),
+            IMAGE_TOKENS + 2 * IMAGE_EXTRA_TOKENS_PER_STEP
         );
         assert_eq!(
             estimate_part_tokens(&ContentPart::document("application/pdf", "AAAA", None)),

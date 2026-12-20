@@ -6,8 +6,11 @@ pub(crate) use decode::Decoder;
 
 use serde_json::{Map, Value, json};
 
-use super::{WireRequest, apply_body_overlays, text_of};
+use super::{
+    WireRequest, apply_body_overlays, normalize_document_part, normalize_image_part, text_of,
+};
 use crate::ResolvedModel;
+use crate::error::LlmError;
 use crate::event::{ContentPart, LlmMessage, LlmRequest, Role};
 
 const DEFAULT_MAX_TOKENS: u64 = 32_000;
@@ -17,12 +20,12 @@ fn ephemeral_cache_control() -> Value {
     json!({"type": "ephemeral"})
 }
 
-pub(crate) fn request(request: &LlmRequest) -> WireRequest {
+pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     let model = &request.model;
     let settings = model.settings();
     let mut messages: Vec<Value> = Vec::new();
     for message in &request.messages {
-        lower_message(message, &mut messages);
+        lower_message(message, &mut messages)?;
     }
     let max_tokens = request.options.max_output_tokens.unwrap_or_else(|| {
         let limit = model.model.limit.output;
@@ -104,7 +107,7 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
     let path = apply_vertex_or_messages_route(model, &settings, &mut object);
     let mut body = Value::Object(object);
     apply_body_overlays(&mut body, model);
-    WireRequest { path, body }
+    Ok(WireRequest { path, body })
 }
 
 fn apply_vertex_or_messages_route(
@@ -206,41 +209,42 @@ fn anthropic_settings(thinking: &Value) -> Value {
     Value::Object(output)
 }
 
-fn lower_message(message: &LlmMessage, output: &mut Vec<Value>) {
+fn push_user_blocks(output: &mut Vec<Value>, blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
+    if let Some(last) = output.last_mut()
+        && last.get("role").and_then(Value::as_str) == Some("user")
+        && let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut)
+    {
+        existing.extend(blocks);
+        return;
+    }
+    output.push(json!({"role": "user", "content": blocks}));
+}
+
+fn lower_message(message: &LlmMessage, output: &mut Vec<Value>) -> Result<(), LlmError> {
     match message.role {
         Role::System => {
-            // System content outside `system` is folded into the first user turn;
+            // System content outside `system` is folded into the user turn;
             // the runtime always supplies system separately.
-            output.push(json!({"role": "user", "content": [{"type": "text", "text": text_of(&message.content)}]}));
+            let text = text_of(&message.content);
+            if !text.is_empty() {
+                push_user_blocks(output, vec![json!({"type": "text", "text": text})]);
+            }
         }
         Role::User => {
-            let content = lower_content(&message.content);
-            let has_media_only = message.content.iter().all(|part| {
-                matches!(
-                    part,
-                    ContentPart::Image { .. } | ContentPart::Document { .. }
-                )
-            });
-            if has_media_only
-                && let Some(last) = output.last_mut()
-                && last.get("role").and_then(Value::as_str) == Some("user")
-                && last
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|blocks| {
-                        blocks.iter().any(|block| {
-                            block.get("type").and_then(Value::as_str) == Some("tool_result")
-                        })
-                    })
-                && let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut)
-            {
-                blocks.extend(content);
-                return;
+            if message.content.is_empty() {
+                return Ok(());
             }
-            output.push(json!({"role": "user", "content": content}));
+            let content = lower_content(&message.content)?;
+            // Merge every non-empty user turn following a `user` turn (including
+            // text+image turns after `tool_result` and consecutive user messages)
+            // so Anthropic never rejects adjacent `role: "user"` messages.
+            push_user_blocks(output, content);
         }
         Role::Assistant => {
-            let content = lower_content(&message.content);
+            let content = lower_content(&message.content)?;
             output.push(json!({"role": "assistant", "content": content}));
         }
         Role::Tool => {
@@ -263,45 +267,53 @@ fn lower_message(message: &LlmMessage, output: &mut Vec<Value>) {
                     blocks.push(Value::Object(block));
                 }
             }
-            // Consecutive tool results belong to one user message.
+            if blocks.is_empty() {
+                return Ok(());
+            }
+            // Consecutive tool results belong to one user message, ordered before
+            // any trailing text/media blocks in that user message.
             if let Some(last) = output.last_mut()
                 && last.get("role").and_then(Value::as_str) == Some("user")
-                && last
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|content| {
-                        content.iter().any(|block| {
-                            block.get("type").and_then(Value::as_str) == Some("tool_result")
-                        })
-                    })
-                && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut)
+                && let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut)
             {
-                content.extend(blocks);
-                return;
+                let insert_at = existing
+                    .iter()
+                    .position(|block| {
+                        block.get("type").and_then(Value::as_str) != Some("tool_result")
+                    })
+                    .unwrap_or(existing.len());
+                existing.splice(insert_at..insert_at, blocks);
+                return Ok(());
             }
             output.push(json!({"role": "user", "content": blocks}));
         }
     }
+    Ok(())
 }
 
-fn lower_content(content: &[ContentPart]) -> Vec<Value> {
+fn lower_content(content: &[ContentPart]) -> Result<Vec<Value>, LlmError> {
     let mut blocks = Vec::new();
     for part in content {
         match part {
             ContentPart::Text { text } => blocks.push(json!({"type": "text", "text": text})),
-            ContentPart::Image { media_type, data } => blocks.push(json!({
-                "type": "image",
-                "source": {"type": "base64", "media_type": media_type, "data": data},
-            })),
+            ContentPart::Image { media_type, data } => {
+                let (canonical_mime, clean_data) = normalize_image_part(media_type, data)?;
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": canonical_mime, "data": clean_data},
+                }));
+            }
             ContentPart::Document {
                 media_type,
                 data,
                 filename,
             } => {
+                let (canonical_mime, clean_data) =
+                    normalize_document_part(media_type, data, filename.as_deref())?;
                 let mut source = Map::new();
                 source.insert("type".to_string(), json!("base64"));
-                source.insert("media_type".to_string(), json!(media_type));
-                source.insert("data".to_string(), json!(data));
+                source.insert("media_type".to_string(), json!(canonical_mime));
+                source.insert("data".to_string(), json!(clean_data));
                 let mut block = Map::new();
                 block.insert("type".to_string(), json!("document"));
                 block.insert("source".to_string(), Value::Object(source));
@@ -340,5 +352,64 @@ fn lower_content(content: &[ContentPart]) -> Vec<Value> {
             }
         }
     }
-    blocks
+    Ok(blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn merges_consecutive_user_turns_and_skips_empty_user_content() {
+        let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\nshot");
+        let messages = vec![
+            LlmMessage::new(Role::User, Vec::new()),
+            LlmMessage::tool_result("toolu_1", Some("read".to_owned()), "ok", false),
+            LlmMessage::new(Role::User, Vec::new()),
+            LlmMessage::new(
+                Role::User,
+                vec![
+                    ContentPart::text("look at this"),
+                    ContentPart::image("image/jpeg", format!("data:image/jpeg;base64, {png_b64}")),
+                ],
+            ),
+            LlmMessage::user("follow-up"),
+        ];
+        let mut out = Vec::new();
+        for msg in &messages {
+            lower_message(msg, &mut out).expect("lower");
+        }
+        assert_eq!(out.len(), 1, "all consecutive user turns merge: {out:?}");
+        let blocks = out[0]["content"].as_array().expect("blocks");
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "look at this");
+        assert_eq!(blocks[2]["type"], "image");
+        assert_eq!(blocks[2]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[2]["source"]["data"], png_b64);
+        assert_eq!(blocks[3]["type"], "text");
+        assert_eq!(blocks[3]["text"], "follow-up");
+    }
+
+    #[test]
+    fn rejects_empty_image_and_svg_payload() {
+        let mut out = Vec::new();
+        let err = lower_message(
+            &LlmMessage::new(Role::User, vec![ContentPart::image("image/png", "  ")]),
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LlmError::InvalidRequest { .. }));
+
+        let svg_b64 = STANDARD.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        let svg_err = lower_message(
+            &LlmMessage::new(Role::User, vec![ContentPart::image("image/png", svg_b64)]),
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(svg_err, LlmError::InvalidRequest { .. }));
+    }
 }

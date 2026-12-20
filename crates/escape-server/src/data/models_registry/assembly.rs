@@ -2,7 +2,7 @@
 // Assembly
 // ---------------------------------------------------------------------------
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use escape_llm::ModelInfo;
 use serde_json::Value;
@@ -54,13 +54,14 @@ pub(super) async fn build_registry(
         has_direct_google_access_with_credentials(state, catalog.as_ref(), &credentials);
     let (filtered_models, _) =
         filtered_catalog_models(state, catalog.as_ref(), &available, direct_google);
-    let mut infos: Vec<ModelInfo> = (*filtered_models).clone();
+    let mut infos: Vec<&ModelInfo> = filtered_models.iter().collect();
     infos.sort_by(|a, b| {
         a.provider_id
             .cmp(&b.provider_id)
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.id.cmp(&b.id))
     });
+    infos.truncate(MAX_MODELS);
 
     let now = escape_types::now_millis();
     // Runtime health, keyed variant-insensitively (`provider/id`, lowercased,
@@ -116,70 +117,81 @@ pub(super) async fn build_registry(
         .map(|pool| pool.entries(now))
         .unwrap_or_default();
 
+    let normalize_usage = |map: &BTreeMap<(String, String), UsageAccum>| {
+        let mut by_norm: HashMap<String, UsageAccum> = HashMap::with_capacity(map.len());
+        for ((pid, mid), row) in map {
+            let key = normalize_model_ref(&format!("{pid}/{mid}"));
+            let total = by_norm.entry(key).or_default();
+            total.requests += row.requests;
+            total.tokens_input += row.tokens_input;
+            total.tokens_output += row.tokens_output;
+            total.tokens_reasoning += row.tokens_reasoning;
+            total.cost_usd += row.cost_usd;
+        }
+        by_norm
+    };
+    let usage_by_norm = normalize_usage(&usage);
+    let quota_usage_by_norm = quota_usage.as_ref().map(normalize_usage);
+    let quota_rules_by_norm = parsed.quota.normalized_rules();
+    let mut pricing_by_norm = HashMap::with_capacity(parsed.pricing.len());
+    for (key, entry) in &parsed.pricing {
+        pricing_by_norm
+            .entry(normalize_model_ref(key))
+            .or_insert(*entry);
+    }
+    let mut notes_by_norm: HashMap<String, &str> = HashMap::with_capacity(parsed.notes.len());
+    for (key, note) in &parsed.notes {
+        notes_by_norm
+            .entry(normalize_model_ref(key))
+            .or_insert(note.as_str());
+    }
+    let hidden_norm: HashSet<String> = parsed
+        .hidden
+        .iter()
+        .map(|entry| normalize_model_ref(entry))
+        .collect();
+    let favorites_norm: HashSet<String> = parsed
+        .favorites
+        .iter()
+        .map(|entry| normalize_model_ref(entry))
+        .collect();
+
     let mut models = Vec::with_capacity(infos.len());
     for info in infos {
         let reference = format!("{}/{}", info.provider_id, info.id);
         let norm = normalize_model_ref(&reference);
-        let sum_usage = |map: &BTreeMap<(String, String), UsageAccum>| -> UsageAccum {
-            let mut total = UsageAccum::default();
-            for ((pid, mid), row) in map {
-                if normalize_model_ref(&format!("{pid}/{mid}")) == norm {
-                    total.requests += row.requests;
-                    total.tokens_input += row.tokens_input;
-                    total.tokens_output += row.tokens_output;
-                    total.tokens_reasoning += row.tokens_reasoning;
-                    total.cost_usd += row.cost_usd;
-                }
-            }
-            total
-        };
-        let accum = sum_usage(&usage);
-        let quota = parsed.quota.rule(&reference).map(|rule| {
-            let used = quota_usage
-                .as_ref()
-                .map_or_else(UsageAccum::default, sum_usage);
-            model_quota(rule, used, reserve_percent)
-        });
+        let accum = usage_by_norm.get(&norm).copied().unwrap_or_default();
+        let quota = parsed
+            .quota
+            .rule_with_index(&reference, &norm, &quota_rules_by_norm)
+            .map(|rule| {
+                let used = quota_usage_by_norm
+                    .as_ref()
+                    .and_then(|map| map.get(&norm).copied())
+                    .unwrap_or_default();
+                model_quota(rule, used, reserve_percent)
+            });
         let cost = parsed
             .pricing
             .get(&reference)
-            .or_else(|| {
-                parsed
-                    .pricing
-                    .iter()
-                    .find(|(k, _)| normalize_model_ref(k) == norm)
-                    .map(|(_, v)| v)
-            })
+            .or_else(|| pricing_by_norm.get(&norm))
             .map_or_else(|| info.cost.clone(), |entry| entry.cost());
         let note = parsed
             .notes
             .get(&reference)
-            .or_else(|| {
-                parsed
-                    .notes
-                    .iter()
-                    .find(|(k, _)| normalize_model_ref(k) == norm)
-                    .map(|(_, v)| v)
-            })
-            .map(|note| note.trim())
+            .map(String::as_str)
+            .or_else(|| notes_by_norm.get(&norm).copied())
+            .map(str::trim)
             .filter(|note| !note.is_empty())
             .map(str::to_owned);
-        let is_hidden = parsed.hidden.contains(&reference)
-            || parsed
-                .hidden
-                .iter()
-                .any(|entry| normalize_model_ref(entry) == norm);
-        let is_favorite = parsed.favorites.contains(&reference)
-            || parsed
-                .favorites
-                .iter()
-                .any(|entry| normalize_model_ref(entry) == norm);
+        let is_hidden = parsed.hidden.contains(&reference) || hidden_norm.contains(&norm);
+        let is_favorite = parsed.favorites.contains(&reference) || favorites_norm.contains(&norm);
         models.push(RegistryModel {
             visible: !is_hidden,
             favorite: is_favorite,
-            provider_id: info.provider_id,
-            id: info.id,
-            name: info.name,
+            provider_id: info.provider_id.clone(),
+            id: info.id.clone(),
+            name: info.name.clone(),
             variants: info
                 .variants
                 .iter()
@@ -207,7 +219,6 @@ pub(super) async fn build_registry(
         total_cost_usd += accum.cost_usd;
         total_requests += accum.requests;
     }
-    models.truncate(MAX_MODELS);
 
     Ok(RegistryBody {
         models,

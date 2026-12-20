@@ -73,7 +73,7 @@ export type LaneStatus = {
 
 export type LaneTicket = {
   id: string
-  kind?: "command" | "prompt" | "restart"
+  kind?: "command" | "prompt" | "restart" | "deploy"
   lane: string
   command: string
   /** The owning session, from `ownerSession`; `undefined` when the submitter was unknown. */
@@ -253,7 +253,10 @@ export function parseLaneTicket(value: unknown): LaneTicket | undefined {
   if (!id || !lane) return undefined
 
   const kindText = asText(ticket.kind)
-  const kind = kindText === "command" || kindText === "prompt" || kindText === "restart" ? kindText : undefined
+  const kind =
+    kindText === "command" || kindText === "prompt" || kindText === "restart" || kindText === "deploy"
+      ? kindText
+      : undefined
 
   return {
     id,

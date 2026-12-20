@@ -78,7 +78,7 @@ pub(super) fn derive_rows(state: &AppState, credentials: &[Value]) -> Vec<Integr
 /// empty.
 fn provider_rows(state: &AppState) -> Vec<IntegrationRow> {
     let antigravity_enabled = state.antigravity().is_some();
-    let configured_merged = state.config().map(|config| config.merged());
+    let configured_merged = state.config().map(|config| config.merged_arc());
     let configured = configured_merged
         .as_ref()
         .and_then(|merged| merged.get("providers"))

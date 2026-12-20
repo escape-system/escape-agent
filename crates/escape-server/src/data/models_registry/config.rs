@@ -2,7 +2,7 @@
 // Parsed config
 // ---------------------------------------------------------------------------
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use escape_llm::{Cost, CostCache};
 use serde_json::Value;
@@ -117,6 +117,28 @@ impl ParsedQuota {
         self.default.is_some() || !self.models.is_empty()
     }
 
+    pub(super) fn normalized_rules(&self) -> HashMap<String, QuotaRule> {
+        let mut map = HashMap::with_capacity(self.models.len());
+        for (key, rule) in &self.models {
+            map.entry(normalize_model_ref(key)).or_insert(*rule);
+        }
+        map
+    }
+
+    pub(super) fn rule_with_index(
+        &self,
+        reference: &str,
+        norm: &str,
+        index: &HashMap<String, QuotaRule>,
+    ) -> Option<QuotaRule> {
+        self.models
+            .get(reference)
+            .copied()
+            .or_else(|| index.get(norm).copied())
+            .or(self.default)
+    }
+
+    #[allow(dead_code)]
     pub(super) fn rule(&self, reference: &str) -> Option<QuotaRule> {
         if let Some(rule) = self.models.get(reference) {
             return Some(*rule);

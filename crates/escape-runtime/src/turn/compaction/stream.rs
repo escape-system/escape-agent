@@ -7,9 +7,9 @@ use futures_util::StreamExt;
 
 use crate::runtime::{CancelToken, Runtime};
 
-use super::prepare::compaction_summary_instruction;
+use super::prepare::{compaction_summary_instruction, is_compaction_retryable_error};
+use super::shorten_messages_for_compaction_to_limit;
 use super::types::{CompactionAttempt, CompactionOutcome, RecordPolicy, compaction_failure};
-use super::{is_context_overflow_message, shorten_messages_for_compaction_to_limit};
 
 impl Runtime {
     /// Open the summary stream for one candidate, selecting exactly one key.
@@ -100,7 +100,10 @@ impl Runtime {
         };
         match stream_result {
             Ok(stream) => Ok((stream, credential)),
-            Err(error) if is_context_overflow_message(&error.to_string()) => {
+            Err(error)
+                if matches!(error, escape_llm::LlmError::Http { status: 413, .. })
+                    || is_compaction_retryable_error(&error.to_string()) =>
+            {
                 self.retry_compaction_overflow(attempt, api_key, credential)
                     .await
             }

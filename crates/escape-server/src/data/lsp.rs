@@ -183,7 +183,7 @@ pub async fn reload(State(state): State<AppState>) -> Result<Response, ErrorResp
     let supervisor = require_supervisor(&state)?;
     let config = state
         .config()
-        .map(|config| escape_lsp::LspConfig::from_config(&config.merged()));
+        .map(|config| escape_lsp::LspConfig::from_config(&config.merged_arc()));
     supervisor.reload_config(config).await;
     Ok(axum::http::StatusCode::NO_CONTENT.into_response())
 }

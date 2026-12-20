@@ -52,13 +52,13 @@ fn build_snapshot(options: &LoadOptions) -> Result<(ConfigSnapshot, Value), Conf
     permissions::expand_home(&mut permissions, &discovery.home);
     let (config_roots, extra_skill_roots) =
         collect_skill_roots(&entries, &documents, &discovery, &mut diagnostics);
-    let skills = skills::discover(
+    let skills = Arc::new(skills::discover(
         &config_roots,
         &extra_skill_roots,
         &discovery,
         &mut diagnostics,
-    );
-    let commands = commands::discover(&config_roots, &mut diagnostics);
+    ));
+    let commands = Arc::new(commands::discover(&config_roots, &mut diagnostics));
     let instructions = Arc::new(instructions::discover(
         &discovery.location,
         &mut diagnostics,
@@ -97,7 +97,7 @@ fn build_snapshot(options: &LoadOptions) -> Result<(ConfigSnapshot, Value), Conf
         entries,
         documents,
         discovery,
-        merged,
+        merged: Arc::new(merged),
         agents,
         default_agent,
         permissions,
@@ -129,6 +129,7 @@ impl ConfigService {
             instruction_cache: RwLock::new(HashMap::new()),
             skill_cache: RwLock::new(HashMap::new()),
             command_cache: RwLock::new(HashMap::new()),
+            legacy_cache: RwLock::new(None),
             models: RwLock::new(ModelsCell {
                 value: models,
                 revision: 0,
@@ -226,6 +227,10 @@ impl ConfigService {
         self.invalidate_instructions();
         self.invalidate_skills();
         self.invalidate_commands();
+        *self
+            .legacy_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
         Ok(self.emit_reload(source, changed_keys))
     }
@@ -268,9 +273,15 @@ impl ConfigService {
         self.snapshot().entries.clone()
     }
 
+    /// Share the merged configuration document cheaply (`Arc::clone`).
+    #[must_use]
+    pub fn merged_arc(&self) -> Arc<Value> {
+        Arc::clone(&self.snapshot().merged)
+    }
+
     /// Last-wins scalar merge with deep-merging of structured sections.
     #[must_use]
     pub fn merged(&self) -> Value {
-        self.snapshot().merged.clone()
+        (*self.merged_arc()).clone()
     }
 }

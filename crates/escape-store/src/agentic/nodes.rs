@@ -37,7 +37,7 @@ impl Store {
                 "SELECT {NODE_COLUMNS} FROM session_v2
                  WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC"
             );
-            let mut statement = connection.prepare(&sql)?;
+            let mut statement = connection.prepare_cached(&sql)?;
             let mut rows = statement.query([&id])?;
             let mut items = Vec::new();
             while let Some(row) = rows.next()? {
@@ -57,7 +57,7 @@ impl Store {
                  WHERE json_extract(metadata, '$.peerID') = ?1
                  ORDER BY time_created ASC, id ASC"
             );
-            let mut statement = connection.prepare(&sql)?;
+            let mut statement = connection.prepare_cached(&sql)?;
             let mut rows = statement.query([&id])?;
             let mut items = Vec::new();
             while let Some(row) = rows.next()? {
@@ -91,7 +91,7 @@ impl Store {
                  ORDER BY depth ASC, time_created ASC, id ASC
                  LIMIT ?2"
             );
-            let mut statement = connection.prepare(&sql)?;
+            let mut statement = connection.prepare_cached(&sql)?;
             let mut rows = statement.query(params![&root_id, cap])?;
             let mut items = Vec::new();
             while let Some(row) = rows.next()? {

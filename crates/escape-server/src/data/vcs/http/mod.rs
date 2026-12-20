@@ -21,11 +21,12 @@ use crate::data::session::LocationQuery;
 use crate::data::{no_content, query_error};
 use crate::error::ErrorResponse;
 
-use super::diff::{diff_rows, single_file_patch, untracked_stat};
-use super::git::{
-    current_branch, default_branch, git_failure, git_text, has_head, is_directory, repository_root,
-    run_git,
+use super::cache::{
+    cached_current_branch, cached_default_branch, cached_repository_root, dir_mtime,
+    snapshot_for_root,
 };
+use super::diff::{diff_rows, single_file_patch, untracked_stats_batch};
+use super::git::{git_failure, git_text, has_head, is_directory, repository_root, run_git};
 use super::ops;
 use super::refs::base_value;
 use super::status::{numstat, status_changes};
@@ -109,8 +110,9 @@ pub(super) async fn emit_status_updated(
     root: &Path,
     include_branch: bool,
 ) {
+    state.vcs_cache().invalidate_root(root);
     if include_branch {
-        let branch = current_branch(root).await.ok().flatten();
+        let branch = cached_current_branch(state, root).await.ok().flatten();
         let mut payload = Map::new();
         if let Some(name) = branch {
             payload.insert("name".into(), json!(name));
@@ -132,17 +134,18 @@ pub async fn info(
     params: Result<Query<LocationQuery>, QueryRejection>,
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     let directory = resolved.path();
 
     let mut data = Map::new();
     let mut branch = Map::new();
-    if repository_root(&directory).await?.is_some() {
+    if let Some(root) = cached_repository_root(&state, &directory).await? {
         data.insert("provider".to_owned(), json!("git"));
-        if let Some(current) = current_branch(&directory).await? {
+        if let Some(current) = cached_current_branch(&state, &root).await? {
             branch.insert("current".to_owned(), json!(current));
         }
-        if let Some(default) = default_branch(&directory).await? {
+        if let Some(default) = cached_default_branch(&state, &root).await? {
             branch.insert("default".to_owned(), json!(default.name));
         }
     }
@@ -160,11 +163,12 @@ pub async fn base(
     params: Result<Query<LocationQuery>, QueryRejection>,
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     let directory = resolved.path();
 
     let mut data = Value::Null;
-    if repository_root(&directory).await?.is_some() && has_head(&directory).await? {
+    if cached_repository_root(&state, &directory).await?.is_some() && has_head(&directory).await? {
         data = base_value(&directory).await?;
     }
     Ok(Json(LocationEnvelope::new(resolved.reference(), data)))
@@ -177,11 +181,27 @@ pub async fn status(
     params: Result<Query<LocationQuery>, QueryRejection>,
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     let directory = resolved.path();
 
     let mut entries = Vec::new();
-    if let Some(root) = repository_root(&directory).await? {
+    if let Some(root) = cached_repository_root(&state, &directory).await? {
+        let stamp = snapshot_for_root(&root).await;
+        let dir_for_mtime = directory.clone();
+        let mtime = tokio::task::spawn_blocking(move || dir_mtime(&dir_for_mtime))
+            .await
+            .ok()
+            .flatten();
+        if let Some(ref current_stamp) = stamp
+            && let Some(cached) =
+                state
+                    .vcs_cache()
+                    .get_status(&directory, &root, current_stamp, mtime)
+        {
+            return Ok(Json(LocationEnvelope::new(resolved.reference(), cached)));
+        }
+
         let mut changes = status_changes(&directory, "all").await?;
         changes.sort_by(|a, b| a.file.cmp(&b.file));
         let file_stats = if has_head(&directory).await? {
@@ -189,10 +209,19 @@ pub async fn status(
         } else {
             HashMap::new()
         };
+        let untracked_files: Vec<String> = changes
+            .iter()
+            .filter(|change| !file_stats.contains_key(&change.file) && change.status == "added")
+            .map(|change| change.file.clone())
+            .collect();
+        let untracked_counts = untracked_stats_batch(&root, &untracked_files).await;
         for change in changes {
             let (additions, deletions) = match file_stats.get(&change.file) {
                 Some(stat) => *stat,
-                None if change.status == "added" => untracked_stat(&root, &change.file).await,
+                None if change.status == "added" => untracked_counts
+                    .get(&change.file)
+                    .copied()
+                    .unwrap_or((0, 0)),
                 None => (0, 0),
             };
             entries.push(json!({
@@ -202,6 +231,13 @@ pub async fn status(
                 "status": change.status,
             }));
         }
+        let payload = Value::Array(entries);
+        if let Some(current_stamp) = stamp {
+            state
+                .vcs_cache()
+                .put_status(&directory, &root, current_stamp, mtime, payload.clone());
+        }
+        return Ok(Json(LocationEnvelope::new(resolved.reference(), payload)));
     }
     Ok(Json(LocationEnvelope::new(
         resolved.reference(),
@@ -216,9 +252,10 @@ pub async fn summary(
     params: Result<Query<LocationQuery>, QueryRejection>,
 ) -> Result<Json<LocationEnvelope<Value>>, ErrorResponse> {
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
-    let resolved = location::resolve(&state, &headers, None, params.directory.as_deref());
+    let resolved =
+        location::resolve_async(&state, &headers, None, params.directory.as_deref()).await;
     let directory = resolved.path();
-    let Some(root) = repository_root(&directory).await? else {
+    let Some(root) = cached_repository_root(&state, &directory).await? else {
         return Ok(Json(LocationEnvelope::new(
             resolved.reference(),
             json!({
@@ -232,7 +269,23 @@ pub async fn summary(
             }),
         )));
     };
+    let stamp = snapshot_for_root(&root).await;
+    let root_for_mtime = root.clone();
+    let mtime = tokio::task::spawn_blocking(move || dir_mtime(&root_for_mtime))
+        .await
+        .ok()
+        .flatten();
+    if let Some(ref current_stamp) = stamp
+        && let Some(cached) = state.vcs_cache().get_summary(&root, current_stamp, mtime)
+    {
+        return Ok(Json(LocationEnvelope::new(resolved.reference(), cached)));
+    }
     let data = ops::workspace_summary(&root).await?;
+    if let Some(current_stamp) = stamp {
+        state
+            .vcs_cache()
+            .put_summary(&root, current_stamp, mtime, data.clone());
+    }
     Ok(Json(LocationEnvelope::new(resolved.reference(), data)))
 }
 
@@ -254,7 +307,7 @@ pub async fn branches(
     let directory = resolved.path();
 
     let mut branches: Vec<String> = Vec::new();
-    if repository_root(&directory).await?.is_some() {
+    if cached_repository_root(&state, &directory).await?.is_some() {
         let text = git_text(
             &directory,
             &[
@@ -336,7 +389,7 @@ pub async fn diff(
     let directory = resolved.path();
 
     let mut rows = Vec::new();
-    if let Some(root) = repository_root(&directory).await? {
+    if let Some(root) = cached_repository_root(&state, &directory).await? {
         rows = diff_rows(
             &directory,
             &root,
@@ -418,6 +471,7 @@ pub async fn init(
     if !output.ok() {
         return Err(ErrorResponse::from(git_failure("git init", &output)));
     }
+    state.vcs_cache().invalidate_dir(&directory);
     publish_vcs_event(&state, &resolved, "worktree.updated", json!({}));
     emit_status_updated(&state, &resolved, &directory, true).await;
     Ok(no_content())

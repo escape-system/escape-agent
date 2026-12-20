@@ -80,7 +80,7 @@ pub async fn prompt(
                 }
             })));
         }
-        let extra = build_prompt_extra(body.files, body.agents, body.skills, body.metadata);
+        let extra = build_prompt_extra(body.files, body.agents, body.skills, body.metadata)?;
         let item = admit(
             &state,
             &session_id,
@@ -92,7 +92,7 @@ pub async fn prompt(
         .await?;
         return Ok(Json(json!({ "data": item })));
     }
-    let extra = build_prompt_extra(body.files, body.agents, body.skills, body.metadata);
+    let extra = build_prompt_extra(body.files, body.agents, body.skills, body.metadata)?;
     let item = admit(
         &state,
         &session_id,
@@ -105,103 +105,280 @@ pub async fn prompt(
     Ok(Json(json!({ "data": item })))
 }
 
-/// Normalizes incoming prompt file attachments into canonical `PromptFileAttachment` objects.
+/// Maximum decoded size for one inline media prompt attachment (10 MiB).
+const MAX_INLINE_MEDIA_BYTES: usize = 10 * 1024 * 1024;
+/// Upper bound on non-whitespace base64 characters for [`MAX_INLINE_MEDIA_BYTES`].
+const MAX_INLINE_MEDIA_B64_LEN: usize = MAX_INLINE_MEDIA_BYTES.div_ceil(3) * 4;
+
+fn is_data_url(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:")
+}
+
+/// Returns `true` when the payload (after skipping well-formed `data:...;base64,`
+/// prefixes) contains more non-whitespace characters than [`MAX_INLINE_MEDIA_BYTES`]
+/// can encode. Malformed `data:` prefixes return `false` so
+/// `escape_llm::normalize_base64_media` reports a `400 InvalidRequestError`.
+fn raw_payload_exceeds_cap(raw: &str) -> bool {
+    let mut current = raw.trim();
+    loop {
+        if current.len() >= 5 && current[..5].eq_ignore_ascii_case("data:") {
+            let Some((prefix, rest)) = current.split_once(',') else {
+                return false;
+            };
+            let meta = prefix[5..].trim();
+            if meta.len() < 7 || !meta[meta.len() - 7..].eq_ignore_ascii_case(";base64") {
+                return false;
+            }
+            current = rest.trim();
+        } else {
+            break;
+        }
+    }
+    let mut count = 0usize;
+    for ch in current.chars() {
+        if !ch.is_ascii_whitespace() {
+            count += 1;
+            if count > MAX_INLINE_MEDIA_B64_LEN {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn decoded_b64_len(canonical: &str) -> usize {
+    let pad = canonical
+        .bytes()
+        .rev()
+        .take(2)
+        .filter(|&b| b == b'=')
+        .count();
+    (canonical.len() / 4) * 3 - pad
+}
+
+fn payload_too_large_error() -> ApiError {
+    ApiError::new(
+        413,
+        "PayloadTooLargeError",
+        format!(
+            "inline media attachment exceeds the {} MiB decoded size limit",
+            MAX_INLINE_MEDIA_BYTES / (1024 * 1024)
+        ),
+    )
+}
+
+fn normalize_inline_media(
+    declared_mime: &str,
+    raw_data: &str,
+    name: Option<&str>,
+) -> Result<(String, String), ApiError> {
+    if raw_payload_exceeds_cap(raw_data) {
+        return Err(payload_too_large_error());
+    }
+    let (canonical_mime, clean_data) =
+        escape_llm::normalize_base64_media(declared_mime, raw_data, name).map_err(|reason| {
+            ApiError::new(
+                400,
+                "InvalidRequestError",
+                format!("invalid inline media attachment: {reason}"),
+            )
+        })?;
+    if decoded_b64_len(&clean_data) > MAX_INLINE_MEDIA_BYTES {
+        return Err(payload_too_large_error());
+    }
+    Ok((canonical_mime, clean_data))
+}
+
+fn guess_mime(name: Option<&str>, fallback_path: Option<&str>) -> String {
+    if let Some(name) = name {
+        return mime_guess::from_path(name)
+            .first_or_octet_stream()
+            .to_string();
+    }
+    if let Some(path) = fallback_path {
+        return mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .to_string();
+    }
+    "application/octet-stream".to_owned()
+}
+
+/// Normalizes and validates incoming prompt file attachments into canonical
+/// `PromptFileAttachment` objects.
 ///
 /// Converts client `PromptInput.FileAttachment` records carrying a `uri` (such as inline
 /// data URLs like `data:image/png;base64,...` or external URIs) into the stored representation
 /// with `data`, `mime`, and `source` (`{ type: "inline" }` or `{ type: "uri", uri }`).
-fn normalize_prompt_files(files: Vec<Value>) -> Vec<Value> {
-    files
-        .into_iter()
-        .map(|val| {
-            if let Value::Object(mut map) = val {
-                if map.contains_key("data")
-                    && map.contains_key("mime")
-                    && map.contains_key("source")
-                {
-                    return Value::Object(map);
-                }
+/// Already-shaped objects are still validated and normalized via
+/// `escape_llm::normalize_base64_media` whenever they carry inline bytes or a `data:` URI;
+/// only genuinely empty external URI references (`source.type == "uri"`, non-`data:` URI,
+/// empty `data`) pass through untouched.
+fn normalize_prompt_files(files: Vec<Value>) -> Result<Vec<Value>, ApiError> {
+    files.into_iter().map(normalize_prompt_file).collect()
+}
 
-                let name = map
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let uri = map
-                    .get("uri")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
+fn data_must_be_string_error() -> ApiError {
+    ApiError::new(
+        400,
+        "InvalidRequestError",
+        "invalid inline media attachment: data must be a string",
+    )
+}
 
-                if uri.starts_with("data:") {
-                    let (header, data_part) = uri.split_once(',').unwrap_or(("", &uri));
-                    let header_rest = header.strip_prefix("data:").unwrap_or(header);
-                    let mut mime_candidate = header_rest
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_owned();
-                    if mime_candidate.is_empty() {
-                        if let Some(ref n) = name {
-                            mime_candidate =
-                                mime_guess::from_path(n).first_or_octet_stream().to_string();
-                        } else {
-                            "application/octet-stream".clone_into(&mut mime_candidate);
-                        }
-                    }
-                    map.remove("uri");
-                    map.insert("data".to_owned(), Value::String(data_part.to_owned()));
-                    map.insert("mime".to_owned(), Value::String(mime_candidate));
-                    map.insert("source".to_owned(), json!({ "type": "inline" }));
-                    return Value::Object(map);
-                }
-
-                if !uri.is_empty() {
-                    let mime = map.get("mime").and_then(Value::as_str).map_or_else(
-                        || {
-                            if let Some(ref n) = name {
-                                mime_guess::from_path(n).first_or_octet_stream().to_string()
-                            } else {
-                                mime_guess::from_path(&uri)
-                                    .first_or_octet_stream()
-                                    .to_string()
-                            }
-                        },
-                        ToOwned::to_owned,
-                    );
-                    let data = map
-                        .get("data")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    map.remove("uri");
-                    map.insert("data".to_owned(), Value::String(data));
-                    map.insert("mime".to_owned(), Value::String(mime));
-                    map.insert("source".to_owned(), json!({ "type": "uri", "uri": uri }));
-                    return Value::Object(map);
-                }
-
-                if map.contains_key("data") {
-                    if !map.contains_key("mime") {
-                        let mime = if let Some(ref n) = name {
-                            mime_guess::from_path(n).first_or_octet_stream().to_string()
-                        } else {
-                            "application/octet-stream".to_owned()
-                        };
-                        map.insert("mime".to_owned(), Value::String(mime));
-                    }
-                    if !map.contains_key("source") {
-                        map.insert("source".to_owned(), json!({ "type": "inline" }));
-                    }
-                    return Value::Object(map);
-                }
-
-                Value::Object(map)
+fn declared_mime_for_inline(
+    map: &Map<String, Value>,
+    raw_data: &str,
+    name: Option<&str>,
+    fallback_path: Option<&str>,
+) -> String {
+    map.get("mime").and_then(Value::as_str).map_or_else(
+        || {
+            if is_data_url(raw_data) {
+                String::new()
             } else {
-                val
+                guess_mime(name, fallback_path)
             }
-        })
-        .collect()
+        },
+        ToOwned::to_owned,
+    )
+}
+
+fn normalize_prompt_file(val: Value) -> Result<Value, ApiError> {
+    let Value::Object(mut map) = val else {
+        return Ok(val);
+    };
+    let name = map
+        .get("name")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let uri = map
+        .get("uri")
+        .and_then(Value::as_str)
+        .map_or("", str::trim)
+        .to_owned();
+
+    if is_data_url(&uri) {
+        let declared_mime = map
+            .get("mime")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let (canonical_mime, clean_data) =
+            normalize_inline_media(&declared_mime, &uri, name.as_deref())?;
+        map.remove("uri");
+        map.insert("data".to_owned(), Value::String(clean_data));
+        map.insert("mime".to_owned(), Value::String(canonical_mime));
+        map.insert("source".to_owned(), json!({ "type": "inline" }));
+        return Ok(Value::Object(map));
+    }
+
+    if map.contains_key("data") && map.contains_key("mime") && map.contains_key("source") {
+        return normalize_shaped_prompt_file(map, name.as_deref());
+    }
+
+    if !uri.is_empty() {
+        let raw_data = map.get("data").and_then(Value::as_str);
+        if let Some(data_str) = raw_data
+            && !data_str.trim().is_empty()
+            && (is_data_url(data_str) || data_str.trim() != uri)
+        {
+            let declared_mime =
+                declared_mime_for_inline(&map, data_str, name.as_deref(), Some(&uri));
+            let (canonical_mime, clean_data) =
+                normalize_inline_media(&declared_mime, data_str, name.as_deref())?;
+            map.remove("uri");
+            map.insert("data".to_owned(), Value::String(clean_data));
+            map.insert("mime".to_owned(), Value::String(canonical_mime));
+            map.insert("source".to_owned(), json!({ "type": "inline" }));
+            return Ok(Value::Object(map));
+        }
+        let mime = map.get("mime").and_then(Value::as_str).map_or_else(
+            || guess_mime(name.as_deref(), Some(&uri)),
+            ToOwned::to_owned,
+        );
+        map.remove("uri");
+        map.insert("data".to_owned(), Value::String(String::new()));
+        map.insert("mime".to_owned(), Value::String(mime));
+        map.insert("source".to_owned(), json!({ "type": "uri", "uri": uri }));
+        return Ok(Value::Object(map));
+    }
+
+    if map.contains_key("data") {
+        let Some(raw_data) = map.get("data").and_then(Value::as_str) else {
+            return Err(data_must_be_string_error());
+        };
+        let declared_mime = declared_mime_for_inline(&map, raw_data, name.as_deref(), None);
+        let (canonical_mime, clean_data) =
+            normalize_inline_media(&declared_mime, raw_data, name.as_deref())?;
+        map.insert("data".to_owned(), Value::String(clean_data));
+        map.insert("mime".to_owned(), Value::String(canonical_mime));
+        if !map.contains_key("source") {
+            map.insert("source".to_owned(), json!({ "type": "inline" }));
+        }
+        return Ok(Value::Object(map));
+    }
+
+    Ok(Value::Object(map))
+}
+
+fn normalize_shaped_prompt_file(
+    mut map: Map<String, Value>,
+    name: Option<&str>,
+) -> Result<Value, ApiError> {
+    let declared_mime = map
+        .get("mime")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let source_type = map
+        .get("source")
+        .and_then(|source| source.get("type"))
+        .and_then(Value::as_str);
+    let source_uri = map
+        .get("source")
+        .and_then(|source| source.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let data_str = map.get("data").and_then(Value::as_str);
+
+    if source_type == Some("uri") {
+        if let Some(ext_uri) = source_uri
+            && is_data_url(ext_uri)
+        {
+            let raw = data_str
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(ext_uri)
+                .to_owned();
+            let (canonical_mime, clean_data) = normalize_inline_media(&declared_mime, &raw, name)?;
+            map.insert("data".to_owned(), Value::String(clean_data));
+            map.insert("mime".to_owned(), Value::String(canonical_mime));
+            map.insert("source".to_owned(), json!({ "type": "inline" }));
+            return Ok(Value::Object(map));
+        }
+        let Some(raw_data) = data_str else {
+            return Err(data_must_be_string_error());
+        };
+        let trimmed = raw_data.trim();
+        if trimmed.is_empty()
+            || (!is_data_url(trimmed) && source_uri.is_some_and(|ext| trimmed == ext))
+        {
+            return Ok(Value::Object(map));
+        }
+        let (canonical_mime, clean_data) = normalize_inline_media(&declared_mime, raw_data, name)?;
+        map.insert("data".to_owned(), Value::String(clean_data));
+        map.insert("mime".to_owned(), Value::String(canonical_mime));
+        map.insert("source".to_owned(), json!({ "type": "inline" }));
+        return Ok(Value::Object(map));
+    }
+
+    let Some(raw_data) = data_str else {
+        return Err(data_must_be_string_error());
+    };
+    let (canonical_mime, clean_data) = normalize_inline_media(&declared_mime, raw_data, name)?;
+    map.insert("data".to_owned(), Value::String(clean_data));
+    map.insert("mime".to_owned(), Value::String(canonical_mime));
+    Ok(Value::Object(map))
 }
 
 /// Durably admit one user prompt, then wake the runtime.
@@ -477,12 +654,12 @@ pub(super) fn build_prompt_extra(
     agents: Option<Vec<Value>>,
     skills: Option<Vec<Value>>,
     metadata: Option<Map<String, Value>>,
-) -> Map<String, Value> {
+) -> Result<Map<String, Value>, ErrorResponse> {
     let mut extra = Map::new();
     if let Some(files) = files {
         extra.insert(
             "files".to_owned(),
-            Value::Array(normalize_prompt_files(files)),
+            Value::Array(normalize_prompt_files(files)?),
         );
     }
     if let Some(agents) = agents {
@@ -494,5 +671,5 @@ pub(super) fn build_prompt_extra(
     if let Some(metadata) = metadata {
         extra.insert("metadata".to_owned(), Value::Object(metadata));
     }
-    extra
+    Ok(extra)
 }

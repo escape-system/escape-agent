@@ -168,7 +168,7 @@ impl Store {
                 "SELECT {CREDENTIAL_COLUMNS} FROM credential
                  ORDER BY integration_id ASC, rowid ASC"
             );
-            let mut statement = connection.prepare(&sql)?;
+            let mut statement = connection.prepare_cached(&sql)?;
             let mut rows = statement.query([])?;
             let mut items = Vec::new();
             while let Some(row) = rows.next()? {
@@ -317,7 +317,7 @@ impl Store {
                  WHERE integration_id = ?1
                  ORDER BY active DESC, id ASC"
             );
-            let mut statement = connection.prepare(&sql)?;
+            let mut statement = connection.prepare_cached(&sql)?;
             let mut rows = statement.query([&integration_id])?;
             let mut items = Vec::new();
             while let Some(row) = rows.next()? {

@@ -21,6 +21,54 @@ pub(super) struct SendTarget<'a> {
     pub(super) est_tokens: u32,
     pub(super) est_cost_usd: f64,
     pub(super) credential_id: Option<&'a str>,
+    pub(super) body_bytes: usize,
+    pub(super) media_parts: usize,
+    pub(super) media_b64_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct AttemptMeta<'a> {
+    provider_id: &'a str,
+    model_id: &'a str,
+    credential_id: Option<&'a str>,
+    body_bytes: usize,
+    media_parts: usize,
+    media_b64_bytes: usize,
+}
+
+fn is_reserved_framing_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-type")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("content-encoding")
+        || name.eq_ignore_ascii_case("accept-encoding")
+}
+
+fn url_host(url: &str) -> Option<&str> {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, rest)| rest);
+    if host_port.is_empty() {
+        return None;
+    }
+    if let Some(rest) = host_port.strip_prefix('[') {
+        return rest.split_once(']').map(|(ipv6, _)| ipv6);
+    }
+    host_port.split(':').next().filter(|host| !host.is_empty())
+}
+
+fn is_opencode_route(provider_id: &str, base_url: &str) -> bool {
+    if matches!(provider_id, "opencode" | "opencode-go") {
+        return true;
+    }
+    url_host(base_url).is_some_and(|host| {
+        let lower = host.to_ascii_lowercase();
+        lower == "opencode.ai" || lower.ends_with(".opencode.ai")
+    })
 }
 
 impl LlmClient {
@@ -69,16 +117,35 @@ impl LlmClient {
             }
         }
         for (name, value) in model.headers() {
+            if is_reserved_framing_header(&name) {
+                tracing::warn!(
+                    header = %name,
+                    provider = %model.provider.id,
+                    model = %model.model.id,
+                    "ignoring custom model header that would overwrite a reserved framing header"
+                );
+                continue;
+            }
             headers.insert(name, value);
         }
         if let Some(cache_key) = &request.options.cache_key
             && !cache_key.is_empty()
+            && is_opencode_route(&model.provider.id, &model.base_url)
         {
             headers.insert("x-session-affinity".to_string(), cache_key.clone());
             headers.insert("x-opencode-session-id".to_string(), cache_key.clone());
             headers.insert("x-opencode-session".to_string(), cache_key.clone());
         }
         for (name, value) in &request.options.headers {
+            if is_reserved_framing_header(name) {
+                tracing::warn!(
+                    header = %name,
+                    provider = %model.provider.id,
+                    model = %model.model.id,
+                    "ignoring custom request header that would overwrite a reserved framing header"
+                );
+                continue;
+            }
             headers.insert(name.clone(), value.clone());
         }
         Ok(headers.into_iter().collect())
@@ -117,7 +184,14 @@ impl LlmClient {
                     &parsed_headers,
                     timeouts.header,
                     deadline,
-                    target.map(|t| (t.provider_id, t.model_id, t.credential_id)),
+                    target.map(|t| AttemptMeta {
+                        provider_id: t.provider_id,
+                        model_id: t.model_id,
+                        credential_id: t.credential_id,
+                        body_bytes: t.body_bytes,
+                        media_parts: t.media_parts,
+                        media_b64_bytes: t.media_b64_bytes,
+                    }),
                 )
                 .await;
             // Release concurrency permit immediately before checking/sleeping on retry
@@ -151,7 +225,7 @@ impl LlmClient {
         headers: &[(HeaderName, HeaderValue)],
         header_timeout: Duration,
         deadline: Option<Instant>,
-        target: Option<(&str, &str, Option<&str>)>,
+        target: Option<AttemptMeta<'_>>,
     ) -> Result<Response, LlmError> {
         let mut builder = self
             .http
@@ -161,6 +235,13 @@ impl LlmClient {
             .header(ACCEPT_ENCODING, "identity")
             .body(body);
         for (name, value) in headers {
+            if is_reserved_framing_header(name.as_str()) {
+                tracing::warn!(
+                    header = %name,
+                    "ignoring custom header that would overwrite a reserved framing header"
+                );
+                continue;
+            }
             builder = builder.header(name.clone(), value.clone());
         }
 
@@ -180,20 +261,40 @@ impl LlmClient {
             };
 
         let status = response.status();
-        if let Some((provider_id, model_id, credential_id)) = target
+        if let Some(meta) = target
             && let Some(snapshot) = extract_rate_limit(
-                provider_id,
-                model_id,
+                meta.provider_id,
+                meta.model_id,
                 status.as_u16(),
                 response.headers(),
                 now_epoch_ms(),
             )
         {
-            self.record_rate_limit(snapshot.with_credential_id(credential_id.map(str::to_owned)));
+            self.record_rate_limit(
+                snapshot.with_credential_id(meta.credential_id.map(str::to_owned)),
+            );
         }
         if status.is_success() {
             return Ok(response);
         }
+        let host = url_host(url).unwrap_or("");
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        tracing::warn!(
+            provider = target.map_or("", |meta| meta.provider_id),
+            model = target.map_or("", |meta| meta.model_id),
+            host = %host,
+            http_version = ?response.version(),
+            status = status.as_u16(),
+            body_bytes = target.map_or(0, |meta| meta.body_bytes),
+            media_parts = target.map_or(0, |meta| meta.media_parts),
+            media_b64_bytes = target.map_or(0, |meta| meta.media_b64_bytes),
+            content_type = %content_type,
+            "provider returned non-2xx HTTP status"
+        );
         Err(classify_http_error(response).await)
     }
 }

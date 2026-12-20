@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use escape_llm::{LlmMessage, LlmOptions, LlmRequest};
+use escape_llm::{ContentPart, LlmMessage, LlmOptions, LlmRequest};
 use escape_types::ModelRef;
 
 use crate::runtime::{CancelToken, Runtime, RuntimeError};
@@ -167,6 +167,7 @@ impl Runtime {
             model_ref.variant.as_deref(),
             settings_thinking.as_deref(),
         );
+        let messages = downgrade_unsupported_modalities(model, messages);
         LlmRequest {
             model: model.clone(),
             system: turn.system.clone(),
@@ -397,5 +398,173 @@ impl Runtime {
                 "rotation could not move the primary credential"
             ),
         }
+    }
+}
+
+/// Replace media parts whose input modality is unsupported by `model` with a
+/// concise text marker so historical attachments (or lifted tool images after a
+/// model switch) never poison subsequent requests.
+pub(in crate::turn) fn downgrade_unsupported_modalities(
+    model: &escape_llm::ResolvedModel,
+    messages: Vec<LlmMessage>,
+) -> Vec<LlmMessage> {
+    let inputs = &model.model.capabilities.input;
+    if inputs.is_empty() || escape_llm::model_supports_request_modalities(model, &messages) {
+        return messages;
+    }
+    let has = |kind: &str| inputs.iter().any(|entry| entry.eq_ignore_ascii_case(kind));
+    messages
+        .into_iter()
+        .map(|mut message| {
+            for part in &mut message.content {
+                let replacement = match part {
+                    ContentPart::Image { media_type, .. } => {
+                        let needed = media_type
+                            .split('/')
+                            .next()
+                            .unwrap_or(media_type.as_str())
+                            .to_ascii_lowercase();
+                        let supported = match needed.as_str() {
+                            "image" => has("image"),
+                            "audio" => has("audio"),
+                            "video" => has("video"),
+                            _ => true,
+                        };
+                        (!supported).then(|| {
+                            ContentPart::text(format!(
+                                "[omitted {media_type} attachment: model does not support {needed} input]"
+                            ))
+                        })
+                    }
+                    ContentPart::Document {
+                        media_type,
+                        filename,
+                        ..
+                    } => {
+                        let needed = if escape_llm::clean_mime(media_type) == "application/pdf" {
+                            "pdf".to_owned()
+                        } else {
+                            media_type
+                                .split('/')
+                                .next()
+                                .unwrap_or(media_type.as_str())
+                                .to_ascii_lowercase()
+                        };
+                        let supported = match needed.as_str() {
+                            "pdf" => has("pdf") || has("document"),
+                            "image" => has("image"),
+                            "audio" => has("audio"),
+                            "video" => has("video"),
+                            _ => true,
+                        };
+                        (!supported).then(|| {
+                            match filename
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                            {
+                                Some(name) => ContentPart::text(format!(
+                                    "[omitted {media_type} attachment ({name}): model does not support {needed} input]"
+                                )),
+                                None => ContentPart::text(format!(
+                                    "[omitted {media_type} attachment: model does not support {needed} input]"
+                                )),
+                            }
+                        })
+                    }
+                    ContentPart::Text { .. }
+                    | ContentPart::ToolCall { .. }
+                    | ContentPart::ToolResult { .. } => None,
+                };
+                if let Some(text_part) = replacement {
+                    *part = text_part;
+                }
+            }
+            message
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use escape_llm::{Catalog, Role};
+
+    fn resolve_with_inputs(inputs: &[&str]) -> escape_llm::ResolvedModel {
+        let snapshot = serde_json::json!({
+            "test": {
+                "id": "test",
+                "name": "Test",
+                "env": ["TEST_KEY"],
+                "models": {
+                    "m": {
+                        "id": "m",
+                        "type": "chat",
+                        "name": "M",
+                        "release_date": "2025-01-01",
+                        "modalities": {"input": inputs, "output": ["text"]},
+                        "capabilities": {"tools": {"supported": true}, "temperature": true},
+                        "limit": {"context": 32000, "output": 4096},
+                        "cost": {"text": {"input": {"price": 1}, "output": {"price": 1}}},
+                        "api": {
+                            "chat-completions": {
+                                "base_url": "http://unused.invalid",
+                                "sdk": {"aisdk": "@ai-sdk/openai-compatible"}
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let catalog = Catalog::from_snapshot(&snapshot.to_string()).expect("catalog");
+        catalog.resolve("test/m").expect("model")
+    }
+
+    #[test]
+    fn downgrade_unsupported_modalities_replaces_only_unsupported_parts() {
+        let messages = vec![
+            LlmMessage::new(
+                Role::User,
+                vec![
+                    ContentPart::text("check these"),
+                    ContentPart::image("image/png", "AAAA"),
+                    ContentPart::document("application/pdf", "BBBB", Some("spec.pdf".to_owned())),
+                ],
+            ),
+            LlmMessage::assistant("ok").with_reasoning("kept thought"),
+        ];
+
+        let text_only = resolve_with_inputs(&["text"]);
+        let downgraded = downgrade_unsupported_modalities(&text_only, messages.clone());
+        assert!(escape_llm::model_supports_request_modalities(
+            &text_only,
+            &downgraded
+        ));
+        assert_eq!(downgraded[0].content[0].as_text(), Some("check these"));
+        assert_eq!(
+            downgraded[0].content[1].as_text(),
+            Some("[omitted image/png attachment: model does not support image input]")
+        );
+        assert_eq!(
+            downgraded[0].content[2].as_text(),
+            Some(
+                "[omitted application/pdf attachment (spec.pdf): model does not support pdf input]"
+            )
+        );
+        assert_eq!(downgraded[1].reasoning.as_deref(), Some("kept thought"));
+
+        let vision_only = resolve_with_inputs(&["text", "image"]);
+        let partial = downgrade_unsupported_modalities(&vision_only, messages);
+        assert!(escape_llm::model_supports_request_modalities(
+            &vision_only,
+            &partial
+        ));
+        assert!(matches!(partial[0].content[1], ContentPart::Image { .. }));
+        assert_eq!(
+            partial[0].content[2].as_text(),
+            Some(
+                "[omitted application/pdf attachment (spec.pdf): model does not support pdf input]"
+            )
+        );
     }
 }

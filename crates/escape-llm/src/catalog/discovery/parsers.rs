@@ -7,11 +7,18 @@ use super::super::convert::protocol_for;
 use super::super::refresh::{self, MIN_PLAUSIBLE_PROVIDER_MODELS};
 use super::super::time::parse_release_date;
 use super::super::types::{Limit, ModelInfo, Protocol};
+use super::super::variants::ReasoningSupport;
 use super::fetch::inference_base_url;
 use super::{
     DEFAULT_ANTHROPIC_PACKAGE, DEFAULT_GEMINI_PACKAGE, DEFAULT_OPENROUTER_PACKAGE, DiscoveryTarget,
 };
 use crate::error::LlmError;
+
+struct BareRow {
+    model: ModelInfo,
+    explicit_tools: Option<bool>,
+    explicit_efforts: Option<Vec<String>>,
+}
 
 // ---------------------------------------------------------------------------
 // OpenAI-compatible discovery
@@ -51,14 +58,14 @@ pub(super) fn parse_openai_compatible(
         refresh::parse_provider_models(body, &target.provider_id)?
     };
     let mut seen: BTreeSet<String> = models.iter().map(|model| model.id.clone()).collect();
-    for mut model in parse_bare_rows(body, target)? {
-        if !seen.insert(model.id.clone()) {
+    for mut row in parse_bare_rows(body, target)? {
+        if !seen.insert(row.model.id.clone()) {
             continue;
         }
-        if !routed_ids.contains(&model.id) && target.package.is_some() {
-            synthesize_bare_route(&mut model, target);
+        if !routed_ids.contains(&row.model.id) && target.package.is_some() {
+            synthesize_bare_route(&mut row, target);
         }
-        models.push(model);
+        models.push(row.model);
     }
     if models.is_empty() {
         return Err(LlmError::Catalog {
@@ -100,10 +107,11 @@ fn api_entry_has_package(entry: &Value) -> bool {
         })
 }
 
-fn synthesize_bare_route(model: &mut ModelInfo, target: &DiscoveryTarget) {
+fn synthesize_bare_route(row: &mut BareRow, target: &DiscoveryTarget) {
     let Some(package) = target.package.as_deref() else {
         return;
     };
+    let model = &mut row.model;
     model.package = Some(package.to_owned());
     model.protocol = protocol_for(package);
     if model.name.is_empty() {
@@ -117,8 +125,26 @@ fn synthesize_bare_route(model: &mut ModelInfo, target: &DiscoveryTarget) {
     if model.limit.output == 0 {
         model.limit.output = defaults.output;
     }
-    model.capabilities.tools = true;
-    crate::registry::builtin_registry().infer_and_synthesize_variants(model, Some(package));
+    if let Some(tools) = row.explicit_tools {
+        model.capabilities.tools = tools;
+    } else {
+        model.capabilities.tools = true;
+    }
+    let registry = crate::registry::builtin_registry();
+    if let Some(efforts) = row.explicit_efforts.take() {
+        let support = ReasoningSupport {
+            supported: true,
+            toggle: false,
+            effort: Some(efforts),
+            budget: None,
+        };
+        let variants = registry.synthesize_variants(model, package, model.protocol, &support);
+        if !variants.is_empty() {
+            model.variants = variants;
+        }
+    } else {
+        registry.infer_and_synthesize_variants(model, Some(package));
+    }
 }
 
 fn set_base_url(model: &mut ModelInfo, base_url: &str) {
@@ -126,7 +152,43 @@ fn set_base_url(model: &mut ModelInfo, base_url: &str) {
     Arc::make_mut(settings).insert("baseURL".to_owned(), Value::String(base_url.to_owned()));
 }
 
-fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<ModelInfo>, LlmError> {
+fn positive_u64(
+    caps: Option<&Map<String, Value>>,
+    row: &Map<String, Value>,
+    keys: &[&str],
+) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| {
+            caps.and_then(|map| map.get(*key))
+                .and_then(Value::as_u64)
+                .filter(|&limit| limit > 0)
+        })
+        .or_else(|| {
+            keys.iter().find_map(|key| {
+                row.get(*key)
+                    .and_then(Value::as_u64)
+                    .filter(|&limit| limit > 0)
+            })
+        })
+}
+
+fn parse_explicit_efforts(caps: Option<&Map<String, Value>>) -> Option<Vec<String>> {
+    let items = caps?.get("supported_reasoning_efforts")?.as_array()?;
+    let mut efforts = Vec::new();
+    for effort in items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty() && !effort.eq_ignore_ascii_case("default"))
+    {
+        if !efforts.iter().any(|existing: &String| existing == effort) {
+            efforts.push(effort.to_owned());
+        }
+    }
+    (!efforts.is_empty()).then_some(efforts)
+}
+
+fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<BareRow>, LlmError> {
     let value: Value = serde_json::from_str(body).map_err(|error| LlmError::Catalog {
         message: format!("provider model list is not JSON: {error}"),
     })?;
@@ -139,6 +201,9 @@ fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<ModelInfo
         let Some(object) = row.as_object() else {
             continue;
         };
+        if object.get("available").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
         let Some(id) = object
             .get("id")
             .and_then(Value::as_str)
@@ -170,7 +235,48 @@ fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<ModelInfo
             .get("release_date")
             .and_then(Value::as_str)
             .map_or(0, parse_release_date);
-        models.push(model);
+
+        let caps = object.get("capabilities").and_then(Value::as_object);
+        if let Some(context) = positive_u64(caps, object, &["max_context_tokens", "context_length"])
+        {
+            model.limit.context = context;
+        }
+        if let Some(output) = positive_u64(caps, object, &["max_output_tokens"]) {
+            model.limit.output = output;
+        }
+        let explicit_tools = caps
+            .and_then(|map| map.get("tools"))
+            .and_then(Value::as_bool);
+        if let Some(tools) = explicit_tools {
+            model.capabilities.tools = tools;
+        }
+        if let Some(vision) = caps
+            .and_then(|map| map.get("vision"))
+            .and_then(Value::as_bool)
+        {
+            model.capabilities.input = if vision {
+                vec!["text".to_owned(), "image".to_owned()]
+            } else {
+                vec!["text".to_owned()]
+            };
+        }
+        if let Some(field) = caps
+            .and_then(|map| map.get("reasoning_field"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|field| !field.is_empty())
+        {
+            model
+                .compatibility
+                .get_or_insert_with(Default::default)
+                .reasoning_field = Some(field.to_owned());
+        }
+        let explicit_efforts = parse_explicit_efforts(caps);
+        models.push(BareRow {
+            model,
+            explicit_tools,
+            explicit_efforts,
+        });
     }
     Ok(models)
 }

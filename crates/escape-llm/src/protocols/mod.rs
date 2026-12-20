@@ -23,11 +23,11 @@ pub(crate) struct WireRequest {
 /// Build the native request for a protocol.
 pub(crate) fn build(request: &LlmRequest, protocol: Protocol) -> Result<WireRequest, LlmError> {
     match protocol {
-        Protocol::OpenAiChat => Ok(openai::request(request)),
-        Protocol::OpenAiResponses => Ok(responses::request(request)),
-        Protocol::AnthropicMessages => Ok(anthropic::request(request)),
-        Protocol::Gemini => Ok(gemini::request(request)),
-        Protocol::GeminiInteractions => Ok(interactions::request(request)),
+        Protocol::OpenAiChat => openai::request(request),
+        Protocol::OpenAiResponses => responses::request(request),
+        Protocol::AnthropicMessages => anthropic::request(request),
+        Protocol::Gemini => gemini::request(request),
+        Protocol::GeminiInteractions => interactions::request(request),
         Protocol::Unsupported => Err(LlmError::UnsupportedProtocol {
             provider: request.model.provider.id.clone(),
             model: request.model.model.id.clone(),
@@ -240,6 +240,29 @@ pub(crate) fn data_url(media_type: &str, data: &str) -> String {
     format!("data:{media_type};base64,{data}")
 }
 
+pub(crate) fn normalize_image_part(
+    media_type: &str,
+    data: &str,
+) -> Result<(String, String), LlmError> {
+    let (canonical, clean) = crate::media::normalize_base64_media(media_type, data, None)
+        .map_err(|message| LlmError::InvalidRequest { message })?;
+    if !canonical.starts_with("image/") {
+        return Err(LlmError::InvalidRequest {
+            message: format!("unsupported image media type `{canonical}`"),
+        });
+    }
+    Ok((canonical, clean))
+}
+
+pub(crate) fn normalize_document_part(
+    media_type: &str,
+    data: &str,
+    filename: Option<&str>,
+) -> Result<(String, String), LlmError> {
+    crate::media::normalize_base64_media(media_type, data, filename)
+        .map_err(|message| LlmError::InvalidRequest { message })
+}
+
 pub(crate) fn text_of(content: &[ContentPart]) -> String {
     content
         .iter()
@@ -282,11 +305,24 @@ pub(crate) fn u64_at(value: &Value, path: &[&str]) -> Option<u64> {
 
 pub(crate) fn json_error(value: &Value) -> Option<String> {
     let error = value.get("error")?;
+    let kind = error
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(message) = error.get("message").and_then(Value::as_str) {
+        if let Some(kind) = kind
+            && !message.starts_with(kind)
+        {
+            return Some(format!("{kind}: {message}"));
+        }
         return Some(message.to_string());
     }
     if let Some(message) = error.as_str() {
         return Some(message.to_string());
+    }
+    if let Some(kind) = kind {
+        return Some(kind.to_string());
     }
     Some(error.to_string())
 }
@@ -445,5 +481,22 @@ mod tests {
                 .iter()
                 .any(|ev| matches!(ev, LlmEvent::Finish { reason, .. } if reason == "tool-calls"))
         );
+    }
+
+    #[test]
+    fn json_error_preserves_error_type_for_classification() {
+        let value = serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Could not read request body"
+            }
+        });
+        let msg = json_error(&value).expect("error message");
+        assert_eq!(msg, "invalid_request_error: Could not read request body");
+        assert_eq!(
+            crate::error::classify_provider_message(&msg),
+            crate::error::FailureKind::InvalidRequest
+        );
+        assert!(!crate::error::classify_provider_message(&msg).is_retryable());
     }
 }

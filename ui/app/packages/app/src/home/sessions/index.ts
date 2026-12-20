@@ -25,6 +25,7 @@ export async function loadHomeSessionIndex(
     options: { signal?: AbortSignal },
   ) => Promise<SessionsResponse>,
   signal?: AbortSignal,
+  onPage?: (retained: SessionInfo[]) => void,
 ) {
   const now = Date.now()
   let retained: SessionInfo[] = []
@@ -45,6 +46,7 @@ export async function loadHomeSessionIndex(
     // can only fill directories that still have room. Peak allocation is one
     // page plus the retained subset, not the whole history.
     retained = retainHomeSessions([...retained, ...parseHomeSessionIndex(response.data)], HOME_SESSION_INDEX_LIMIT, now)
+    onPage?.(retained)
 
     if (response.data.length < HOME_V2_SESSION_PAGE_LIMIT || !response.cursor.next) return retained
     cursor = response.cursor.next

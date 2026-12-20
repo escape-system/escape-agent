@@ -29,6 +29,8 @@ use std::sync::LazyLock;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::error::LlmError;
+
 pub use cell::CatalogCell;
 pub use cost::calculate_cost;
 pub use reference::{ModelRef, parse_reference};
@@ -46,6 +48,13 @@ pub const EMBEDDED_SNAPSHOT: &str = include_str!("../data/models-snapshot.json")
 
 static EMBEDDED: LazyLock<Result<Catalog, String>> =
     LazyLock::new(|| Catalog::from_snapshot(EMBEDDED_SNAPSHOT).map_err(|error| error.to_string()));
+
+/// Return a cloned [`Catalog`] parsed from [`EMBEDDED_SNAPSHOT`], reusing the
+/// process-wide `LazyLock` cache so callers (such as hot config reload) do not
+/// re-parse the 7.9 MB snapshot JSON.
+pub fn embedded_catalog() -> Result<Catalog, LlmError> {
+    Catalog::embedded_cached()
+}
 
 /// An ordered JSON object. Models.dev uses object insertion order to pick a
 /// model's default API, so the catalog cannot rely on `serde_json::Map` order.

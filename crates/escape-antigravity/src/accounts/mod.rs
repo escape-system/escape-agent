@@ -111,7 +111,7 @@ pub fn soft_quota_group(family: ModelFamily, style: HeaderStyle, model: &str) ->
         return "gemini-cli";
     }
     let lower = model.to_ascii_lowercase();
-    if lower.contains("flash") || lower.contains("hydrogen") {
+    if lower.contains("flash") || lower.contains("hydrogen") || lower.contains("helium") {
         "gemini-flash"
     } else {
         "gemini-pro"

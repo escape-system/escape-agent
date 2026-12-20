@@ -49,8 +49,9 @@ pub(super) async fn pick_sidecar(
     raw_len: u64,
     req_headers: &HeaderMap,
     compressible: bool,
+    check_sidecars: bool,
 ) -> (PathBuf, Option<&'static str>, u64) {
-    if compressible {
+    if compressible && check_sidecars {
         let br_q = encoding_quality(req_headers, "br").unwrap_or(0.0);
         let gz_q = encoding_quality(req_headers, "gzip").unwrap_or(0.0);
         if br_q > 0.0 && br_q >= gz_q {
@@ -117,7 +118,7 @@ pub(super) fn is_compressible(mime: &str) -> bool {
 }
 
 pub(super) fn compress_gzip(raw: &[u8]) -> Option<Bytes> {
-    let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 3), Compression::default());
+    let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 3), Compression::fast());
     encoder.write_all(raw).ok()?;
     let compressed = encoder.finish().ok()?;
     (compressed.len() < raw.len()).then_some(Bytes::from(compressed))

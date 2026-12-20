@@ -89,7 +89,11 @@ impl McpManager {
         config: &ConfigService,
         directory: impl Into<PathBuf>,
     ) -> Result<Self, McpError> {
-        let document = config.merged().get("mcp").cloned().unwrap_or(Value::Null);
+        let document = config
+            .merged_arc()
+            .get("mcp")
+            .cloned()
+            .unwrap_or(Value::Null);
         let mut manager = Self::new(McpConfig::from_value(&document)?, directory);
         if let Some(dir) = config.global_config_dir() {
             manager.config_dir = dir;
@@ -289,7 +293,11 @@ impl McpManager {
     /// Reconcile configured MCP servers after a live config hot-reload without
     /// restarting the server.
     pub async fn reconcile_config(&self, config: &ConfigService) -> Result<(), McpError> {
-        let document = config.merged().get("mcp").cloned().unwrap_or(Value::Null);
+        let document = config
+            .merged_arc()
+            .get("mcp")
+            .cloned()
+            .unwrap_or(Value::Null);
         let parsed = McpConfig::from_value(&document)?;
         let mut to_disconnect = Vec::new();
         {

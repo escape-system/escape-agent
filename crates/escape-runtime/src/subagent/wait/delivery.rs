@@ -137,6 +137,9 @@ pub(crate) async fn deliver_subagent_result(
     (state, text, reason): (String, String, Option<String>),
 ) {
     persist_child_outcome(runtime, child, &state).await;
+    if escape_types::is_automation_run_session(child) {
+        return;
+    }
     // Operator policy: `0` (the default) replays the full child report.
     let limit = settings_for_session(runtime, parent)
         .await

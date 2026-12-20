@@ -343,3 +343,128 @@ CREATE INDEX deploy_run_phase ON deploy_run(phase);
 CREATE INDEX IF NOT EXISTS job_audit_lane_queued ON job(lane, queued);
 CREATE INDEX IF NOT EXISTS event_session_kind_created ON event(aggregate_id, type, created);
 ";
+
+/// Durable automations and bounded run history (`docs/33-jobs.md`), plus the
+/// partial root-session index for fast Home listing.
+///
+/// `automation.session_id` intentionally carries no foreign key so deleting a
+/// session preserves its automations. Legacy `schedule` remains intact for
+/// `/api/experimental/schedule`; compatible rows (valid JSON triggers/actions
+/// without an active `remaining_runs` cap) are copied with `INSERT OR IGNORE`.
+pub(super) const AUTOMATION: &str = r"
+CREATE TABLE IF NOT EXISTS automation (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  session_id TEXT,
+  directory TEXT NOT NULL,
+  name TEXT NOT NULL,
+  trigger_json TEXT NOT NULL,
+  tz TEXT NOT NULL,
+  action_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'done')),
+  next_due_at INTEGER,
+  expires_at INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0,
+  last_run_at INTEGER,
+  last_message_id TEXT,
+  last_outcome TEXT CHECK (last_outcome IS NULL OR last_outcome IN ('fired', 'late', 'skipped', 'disabled', 'failed', 'expired')),
+  last_output TEXT,
+  retry_at INTEGER,
+  state_json TEXT,
+  event_position_json TEXT,
+  time_created INTEGER NOT NULL,
+  time_updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS automation_project_idx ON automation(project_id);
+CREATE INDEX IF NOT EXISTS automation_session_idx ON automation(session_id);
+CREATE INDEX IF NOT EXISTS automation_active_idx ON automation(next_due_at) WHERE status = 'active';
+
+CREATE TABLE IF NOT EXISTS automation_run (
+  id TEXT PRIMARY KEY,
+  automation_id TEXT NOT NULL REFERENCES automation(id) ON DELETE CASCADE,
+  cause TEXT NOT NULL CHECK (cause IN ('scheduled', 'manual', 'event', 'resume')),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  duration_ms INTEGER,
+  outcome TEXT NOT NULL CHECK (outcome IN ('fired', 'late', 'skipped', 'disabled', 'failed', 'expired')),
+  output TEXT,
+  session_id TEXT,
+  message_id TEXT,
+  job_id TEXT
+);
+CREATE INDEX IF NOT EXISTS automation_run_auto_time_idx ON automation_run(automation_id, started_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS session_root_time_idx ON session_v2(time_updated DESC, id DESC) WHERE parent_id IS NULL;
+
+INSERT OR IGNORE INTO automation (
+  id, project_id, session_id, directory, name, trigger_json, tz, action_json,
+  status, next_due_at, expires_at, run_count, failures, last_run_at,
+  last_message_id, last_outcome, last_output, retry_at, state_json,
+  event_position_json, time_created, time_updated
+)
+SELECT
+  CASE WHEN sc.id LIKE 'sch_%' THEN 'aut_' || substr(sc.id, 5) ELSE 'aut_' || sc.id END,
+  s.project_id,
+  sc.session_id,
+  COALESCE(NULLIF(s.directory, ''), p.directory, ''),
+  COALESCE(sc.name, sc.id),
+  CASE
+    WHEN json_valid(sc.when_json) AND json_extract(sc.when_json, '$.type') = 'in' THEN
+      CASE
+        WHEN sc.next_due_at IS NOT NULL THEN json_object('type', 'at', 'at', CAST(sc.next_due_at AS TEXT), 'tz', sc.tz)
+        ELSE json_object('type', 'at', 'at', 'in ' || json_extract(sc.when_json, '$.in'), 'tz', sc.tz)
+      END
+    WHEN json_valid(sc.when_json) AND json_extract(sc.when_json, '$.type') = 'at' THEN
+      json_object('type', 'at', 'at', json_extract(sc.when_json, '$.at'), 'tz', sc.tz)
+    WHEN json_valid(sc.when_json) AND json_extract(sc.when_json, '$.type') = 'every' THEN
+      json_object('type', 'every', 'every', json_extract(sc.when_json, '$.every'), 'tz', sc.tz)
+    WHEN json_valid(sc.when_json) AND json_extract(sc.when_json, '$.type') = 'cron' THEN
+      json_object('type', 'cron', 'cron', json_extract(sc.when_json, '$.cron'), 'tz', sc.tz)
+  END,
+  sc.tz,
+  CASE
+    WHEN json_valid(sc.action_json) AND json_extract(sc.action_json, '$.type') = 'prompt' THEN
+      json_object(
+        'type', 'prompt',
+        'prompt', json_extract(sc.action_json, '$.prompt'),
+        'to', json_object('session', sc.session_id)
+      )
+  END,
+  sc.status,
+  sc.next_due_at,
+  sc.ends_at,
+  sc.run_count,
+  0,
+  sc.last_fired_at,
+  NULL,
+  CASE
+    WHEN sc.last_outcome IN ('fired', 'late', 'skipped', 'disabled', 'failed', 'expired')
+      THEN sc.last_outcome
+    ELSE NULL
+  END,
+  NULL,
+  NULL,
+  NULL,
+  NULL,
+  sc.time_created,
+  sc.time_updated
+FROM schedule sc
+JOIN session_v2 s ON s.id = sc.session_id
+LEFT JOIN project p ON p.id = s.project_id
+WHERE (sc.remaining_runs IS NULL OR sc.status = 'done')
+  AND CASE
+    WHEN json_valid(sc.when_json) THEN
+      (json_extract(sc.when_json, '$.type') = 'in' AND json_type(sc.when_json, '$.in') = 'text')
+      OR (json_extract(sc.when_json, '$.type') = 'at' AND json_type(sc.when_json, '$.at') = 'text')
+      OR (json_extract(sc.when_json, '$.type') = 'every' AND json_type(sc.when_json, '$.every') = 'text')
+      OR (json_extract(sc.when_json, '$.type') = 'cron' AND json_type(sc.when_json, '$.cron') = 'text')
+    ELSE 0
+  END
+  AND CASE
+    WHEN json_valid(sc.action_json) THEN
+      json_extract(sc.action_json, '$.type') = 'prompt'
+      AND json_type(sc.action_json, '$.prompt') = 'text'
+    ELSE 0
+  END;
+";

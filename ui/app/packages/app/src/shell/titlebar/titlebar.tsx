@@ -388,6 +388,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   return true
                 }
 
+                case "automations":
                 case "settings":
                 case "connect":
                 case "components":
@@ -417,6 +418,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             }
 
             const toggleHome = () => tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
+            const toggleAutomations = () =>
+              tabs.toggleAutomations({ active: layout.route().type === "automations", current: currentTab() })
 
             const homeButton = (vertical = false) => (
               <Show
@@ -464,6 +467,42 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   >
                     <bdi dir="ltr">{command.keybind("home.toggle")}</bdi>
                   </span>
+                </button>
+              </Show>
+            )
+
+            const automationsButton = (vertical = false) => (
+              <Show
+                when={vertical}
+                fallback={
+                  <Tooltip placement="bottom" value={language.t("automations.title")} class="shrink-0">
+                    <IconButton
+                      type="button"
+                      data-action="titlebar-automations"
+                      variant="ghost-muted"
+                      size="large"
+                      class="!w-9 shrink-0"
+                      icon={<Icon name="clock" />}
+                      state={layout.route().type === "automations" ? "pressed" : undefined}
+                      onClick={toggleAutomations}
+                      aria-label={language.t("automations.title")}
+                      aria-pressed={layout.route().type === "automations"}
+                    />
+                  </Tooltip>
+                }
+              >
+                <button
+                  type="button"
+                  data-titlebar-tab-action
+                  data-action="vertical-tabs-automations"
+                  data-state={layout.route().type === "automations" ? "pressed" : undefined}
+                  class="group flex h-7 w-full shrink-0 items-center gap-1.5 rounded-[6px] ps-1.5 pe-2 text-[13px] leading-4 text-v2-text-text-faint hover:text-v2-text-text-base data-[state=pressed]:text-v2-text-text-base"
+                  onClick={toggleAutomations}
+                  aria-label={language.t("automations.title")}
+                  aria-pressed={layout.route().type === "automations"}
+                >
+                  <Icon name="clock" class="shrink-0" />
+                  <span class="min-w-0 truncate">{language.t("automations.title")}</span>
                 </button>
               </Show>
             )
@@ -523,6 +562,14 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 onSelect: () => {
                   if (layout.route().type !== "home") layout.home.searchFocus.request()
                   toggleHome()
+                },
+              },
+              {
+                id: "automations.open",
+                title: language.t("automations.title"),
+                category: language.t("command.category.view"),
+                onSelect: () => {
+                  if (layout.route().type !== "automations") toggleAutomations()
                 },
               },
               {
@@ -634,6 +681,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 <Show when={!mobile() && !props.verticalTabs}>
                   <div class="flex shrink-0 items-center gap-0.5">
                     {homeButton()}
+                    {automationsButton()}
                     {searchButton()}
                   </div>
                   <span class="ea-titlebar-brand" aria-hidden="true">
@@ -854,6 +902,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             </Show>
                             <div class="flex w-full shrink-0 flex-col gap-1">
                               <Show when={!homeInSidebarHeader()}>{homeButton(true)}</Show>
+                              {automationsButton(true)}
                               {searchButton(true)}
                               <RecentlyClosedTabsMenu
                                 vertical

@@ -20,6 +20,11 @@ impl Catalog {
         })
     }
 
+    /// Return an owned clone of the cached embedded snapshot without re-parsing JSON.
+    pub fn embedded_cached() -> Result<Self, LlmError> {
+        Self::embedded().cloned()
+    }
+
     /// Alias for [`Catalog::embedded`].
     pub fn from_embedded() -> Result<&'static Catalog, LlmError> {
         Self::embedded()

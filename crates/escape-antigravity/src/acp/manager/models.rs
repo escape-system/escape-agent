@@ -8,8 +8,9 @@ use escape_llm::{Catalog, ModelInfo, ProviderInfo, ResolvedModel};
 use serde_json::Value;
 
 use super::super::catalog::{
-    acp_catalog_models, acp_provider_info, normalize_acp_model_id, overlay_acp_catalog,
-    parse_acp_config_models, resolve_acp_catalog_model, select_acp_model_configs,
+    acp_catalog_models, acp_provider_info, canonical_acp_model_alias, normalize_acp_model_id,
+    overlay_acp_catalog, parse_acp_config_models, resolve_acp_catalog_model,
+    select_acp_model_configs,
 };
 use super::super::error::{AcpError, Result};
 use super::super::session::DEFAULT_REQUEST_TIMEOUT;
@@ -182,11 +183,17 @@ impl AntigravityAcpManager {
                 opt.get("id").and_then(Value::as_str) == Some("model")
                     || opt.get("category").and_then(Value::as_str) == Some("model")
             });
-            let (clean_id, _) = normalize_acp_model_id(model_id);
+            let (raw_clean_id, _) = normalize_acp_model_id(model_id);
+            let clean_id = canonical_acp_model_alias(raw_clean_id);
             let already_on_model = model_opt.is_some_and(|opt| {
                 opt.get("currentValue")
                     .and_then(Value::as_str)
-                    .is_some_and(|cur| cur == clean_id || cur.starts_with(&format!("{clean_id}-")))
+                    .is_some_and(|cur| {
+                        cur == clean_id
+                            || cur.starts_with(&format!("{clean_id}-"))
+                            || cur == raw_clean_id
+                            || cur.starts_with(&format!("{raw_clean_id}-"))
+                    })
             });
             if !already_on_model {
                 if model_opt.is_some() {
@@ -196,7 +203,7 @@ impl AntigravityAcpManager {
                         "requested ACP model did not match runtime configOptions; falling back to session/set_model"
                     );
                 }
-                if let Err(err) = self.set_session_model(&summary.session_id, clean_id).await {
+                if let Err(err) = self.set_session_model(&summary.session_id, &clean_id).await {
                     tracing::debug!(error = %err, model = %clean_id, "session/set_model skipped");
                 }
             }

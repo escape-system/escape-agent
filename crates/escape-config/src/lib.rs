@@ -187,7 +187,7 @@ pub struct ConfigSnapshot {
     pub(crate) entries: Vec<ConfigEntry>,
     pub(crate) documents: Vec<Value>,
     pub(crate) discovery: Discovery,
-    pub(crate) merged: Value,
+    pub(crate) merged: Arc<Value>,
     pub(crate) agents: Vec<AgentState>,
     pub(crate) default_agent: String,
     pub(crate) permissions: Vec<PermissionRule>,
@@ -195,8 +195,8 @@ pub struct ConfigSnapshot {
     pub(crate) tools: ToolsConfig,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) skills_roots: Vec<PathBuf>,
-    pub(crate) skills: Vec<SkillInfo>,
-    pub(crate) commands: Vec<CommandInfo>,
+    pub(crate) skills: Arc<Vec<SkillInfo>>,
+    pub(crate) commands: Arc<Vec<CommandInfo>>,
     pub(crate) instructions: Arc<Vec<InstructionFile>>,
     pub(crate) mcp_servers: Value,
     pub(crate) shell: String,
@@ -234,6 +234,7 @@ pub struct ConfigService {
     instruction_cache: RwLock<HashMap<String, Arc<Vec<InstructionFile>>>>,
     skill_cache: RwLock<HashMap<String, Arc<Vec<SkillInfo>>>>,
     command_cache: RwLock<HashMap<String, Arc<Vec<CommandInfo>>>>,
+    legacy_cache: RwLock<Option<legacy::LegacyStatus>>,
     /// Owned `models` control-plane section. Seeded from the merged document at
     /// load/reload and replaced by `PUT /api/config/models`.
     models: RwLock<ModelsCell>,

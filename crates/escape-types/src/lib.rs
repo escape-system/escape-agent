@@ -11,6 +11,7 @@
 
 pub mod agent;
 pub mod audit;
+pub mod automation;
 pub mod capability;
 pub mod config;
 pub mod deploy;
@@ -42,6 +43,13 @@ pub use audit::{
     SessionTokensAudit, StepsAudit, TokensAudit, UnverifiedAudit, UsageAudit,
     VerificationRecentAudit, VerifyAudit,
 };
+pub use automation::{
+    AUTOMATION_MAX_OUTPUT_BYTES, AutomationAction, AutomationActionInput, AutomationCreateInput,
+    AutomationEventPosition, AutomationInfo, AutomationOutcome, AutomationPatchInput,
+    AutomationRunCause, AutomationRunRecord, AutomationStatus, AutomationTarget, AutomationTime,
+    AutomationTrigger, SessionTarget, SubagentTarget, automation_run_session_id,
+    bound_automation_output, is_automation_run_session,
+};
 pub use capability::{CapabilityAction, CapabilityGrant, CapabilityProfile};
 pub use config::{ConfigDirectory, ConfigDocument, ConfigEntry, ConfigPatch};
 pub use deploy::DeployPhase;
@@ -49,9 +57,10 @@ pub use error::ApiError;
 pub use event::{Durable, EventEnvelope};
 pub use file::{FileDiff, FileEntry, FileKind, FileStatus};
 pub use id::{
-    CheckpointId, ContextBoxId, EventId, GoalId, LaneId, MemoryId, MessageId, MissionId,
-    ObservationId, PermissionRequestId, PlanNodeId, ProjectId, RepairId, SavedPermissionId,
-    SessionId, VerificationId, WaitId, message_id_from_event, project_id_from_directory,
+    AutomationId, CheckpointId, ContextBoxId, EventId, GoalId, LaneId, MemoryId, MessageId,
+    MissionId, ObservationId, PermissionRequestId, PlanNodeId, ProjectId, RepairId,
+    SavedPermissionId, SessionId, VerificationId, WaitId, message_id_from_event,
+    project_id_from_directory,
 };
 pub use inbox::{Delivery, InboxItem, InboxKind};
 pub use info::{ServerCapabilities, ServerInfo, ServerPaths};
@@ -68,8 +77,8 @@ pub use message::{
 };
 pub use mission::{MissionStatus, PlanNodeStatus};
 pub use payload::{
-    CheckpointCreated, CompactionCommandArgs, CompactionLevel, CompactionTrigger,
-    DeployPhasePayload, EventPayload, InterruptReason, MissionBudgetUpdated,
+    AutomationFired, AutomationUpdated, CheckpointCreated, CompactionCommandArgs, CompactionLevel,
+    CompactionTrigger, DeployPhasePayload, EventPayload, InterruptReason, MissionBudgetUpdated,
     MissionCapabilityDelegated, MissionCapabilityUpdated, MissionConstraintsUpdated,
     MissionCreated, MissionGoalUpdated, MissionStatusChanged, MutationRecorded,
     PlanNodeStatusChanged, PlanNodeUpserted, PolicyDenied, STEP_LIMIT_PREFIX, SessionAgentSelected,

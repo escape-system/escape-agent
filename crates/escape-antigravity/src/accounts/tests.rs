@@ -249,3 +249,15 @@ fn select_for_request_preferred_picks_requested_credential_and_falls_back() {
         .expect("falls back when preferred account is excluded");
     assert_eq!(fallback.index, 0);
 }
+
+#[test]
+fn soft_quota_group_classifies_helium_as_gemini_flash() {
+    assert_eq!(
+        soft_quota_group(
+            ModelFamily::Gemini,
+            HeaderStyle::Antigravity,
+            "antigravity-gemini-4-helium"
+        ),
+        "gemini-flash"
+    );
+}

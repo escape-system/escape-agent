@@ -6,10 +6,14 @@ pub(crate) use decode::Decoder;
 
 use serde_json::{Map, Value, json};
 
-use super::{WireRequest, apply_body_overlays, data_url, text_of};
+use super::{
+    WireRequest, apply_body_overlays, data_url, normalize_document_part, normalize_image_part,
+    text_of,
+};
+use crate::error::LlmError;
 use crate::event::{ContentPart, LlmMessage, LlmRequest, Role};
 
-pub(crate) fn request(request: &LlmRequest) -> WireRequest {
+pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     let model = &request.model;
     let settings = model.settings();
     let mut messages = Vec::new();
@@ -17,7 +21,7 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
         messages.push(json!({"role": "system", "content": system}));
     }
     for message in &request.messages {
-        lower_message(model, message, &mut messages);
+        lower_message(model, message, &mut messages)?;
     }
 
     let mut object = Map::new();
@@ -95,10 +99,10 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
     }
     let mut body = Value::Object(object);
     apply_body_overlays(&mut body, model);
-    WireRequest {
+    Ok(WireRequest {
         path: "/chat/completions".to_string(),
         body,
-    }
+    })
 }
 
 fn tool_choice(choice: &str) -> Value {
@@ -108,47 +112,63 @@ fn tool_choice(choice: &str) -> Value {
     }
 }
 
-fn lower_message(model: &crate::ResolvedModel, message: &LlmMessage, output: &mut Vec<Value>) {
+fn lower_user_content(content: &[ContentPart]) -> Result<Value, LlmError> {
+    let mut parts = Vec::new();
+    let mut only_text = true;
+    for part in content {
+        match part {
+            ContentPart::Text { text } => parts.push(json!({"type": "text", "text": text})),
+            ContentPart::Image { media_type, data } => {
+                only_text = false;
+                let (canonical_mime, clean_data) = normalize_image_part(media_type, data)?;
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {"url": data_url(&canonical_mime, &clean_data)},
+                }));
+            }
+            ContentPart::Document {
+                media_type,
+                data,
+                filename,
+            } => {
+                only_text = false;
+                let (canonical_mime, clean_data) =
+                    normalize_document_part(media_type, data, filename.as_deref())?;
+                let default_name = if canonical_mime == "application/pdf" {
+                    "document.pdf"
+                } else {
+                    "file"
+                };
+                parts.push(json!({
+                    "type": "file",
+                    "file": {
+                        "filename": filename.clone().unwrap_or_else(|| default_name.to_string()),
+                        "file_data": data_url(&canonical_mime, &clean_data),
+                    }
+                }));
+            }
+            ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => {}
+        }
+    }
+    Ok(if only_text {
+        Value::String(text_of(content))
+    } else {
+        Value::Array(parts)
+    })
+}
+
+fn lower_message(
+    model: &crate::ResolvedModel,
+    message: &LlmMessage,
+    output: &mut Vec<Value>,
+) -> Result<(), LlmError> {
     match message.role {
         Role::System => output.push(json!({
             "role": "system",
             "content": text_of(&message.content),
         })),
         Role::User => {
-            let mut parts = Vec::new();
-            let mut only_text = true;
-            for part in &message.content {
-                match part {
-                    ContentPart::Text { text } => parts.push(json!({"type": "text", "text": text})),
-                    ContentPart::Image { media_type, data } => {
-                        only_text = false;
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": {"url": data_url(media_type, data)},
-                        }));
-                    }
-                    ContentPart::Document {
-                        media_type,
-                        data,
-                        filename,
-                    } => {
-                        only_text = false;
-                        parts.push(json!({
-                            "type": "file",
-                            "file": {
-                                "filename": filename.clone().unwrap_or_else(|| "document.pdf".to_string()),
-                                "file_data": data_url(media_type, data),
-                            }
-                        }));
-                    }
-                    ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => {}
-                }
-            }
-            let content = if only_text {
-                Value::String(text_of(&message.content))
-            } else {
-                Value::Array(parts)
-            };
+            let content = lower_user_content(&message.content)?;
             output.push(json!({"role": "user", "content": content}));
         }
         Role::Assistant => {
@@ -157,14 +177,20 @@ fn lower_message(model: &crate::ResolvedModel, message: &LlmMessage, output: &mu
                 .content
                 .iter()
                 .filter_map(|part| match part {
-                    ContentPart::ToolCall { id, name, input } => Some(json!({
-                        "id": id,
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "arguments": input.to_string(),
-                        }
-                    })),
+                    ContentPart::ToolCall { id, name, input } => {
+                        let arguments = match input {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        Some(json!({
+                            "id": id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": arguments,
+                            }
+                        }))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -212,6 +238,7 @@ fn lower_message(model: &crate::ResolvedModel, message: &LlmMessage, output: &mu
             }
         }
     }
+    Ok(())
 }
 
 /// The scalar reasoning field this model's provider accepts back on assistant
@@ -254,4 +281,114 @@ fn is_deepseek_route(model: &crate::ResolvedModel) -> bool {
     model.provider.id == "deepseek"
         || package == "@opencode/ai/providers/deepseek"
         || model.base_url.to_ascii_lowercase().contains("deepseek.com")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request;
+    use crate::Catalog;
+    use crate::error::LlmError;
+    use crate::event::{ContentPart, LlmMessage, LlmOptions, LlmRequest, Role};
+    use crate::registry::{CatalogPipeline, ProviderRegistry};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::Value;
+
+    fn malibu_model() -> crate::ResolvedModel {
+        let reg = ProviderRegistry::builtin();
+        let catalog = CatalogPipeline::new(&reg)
+            .with_base(Catalog::default())
+            .with_builtins(false)
+            .build()
+            .expect("catalog");
+        catalog
+            .resolve("malibu/deepseek-v4.1-flash-1214#high")
+            .expect("malibu model resolves")
+    }
+
+    #[test]
+    fn malibu_reasoning_effort_and_reasoning_content_round_trip() {
+        let wire = request(&LlmRequest {
+            model: malibu_model(),
+            system: Vec::new(),
+            messages: vec![LlmMessage {
+                role: Role::Assistant,
+                content: vec![ContentPart::Text {
+                    text: "done".to_owned(),
+                }],
+                reasoning: Some("chain of thought".to_owned()),
+            }],
+            tools: Vec::new(),
+            options: LlmOptions::default(),
+        })
+        .expect("wire request");
+        assert_eq!(wire.path, "/chat/completions");
+        assert_eq!(
+            wire.body["stream_options"],
+            serde_json::json!({"include_usage": true})
+        );
+        assert_eq!(wire.body["reasoning_effort"], "high");
+        assert_eq!(
+            wire.body["messages"][0]["reasoning_content"],
+            "chain of thought"
+        );
+    }
+
+    #[test]
+    fn tool_call_string_input_is_not_double_encoded() {
+        let raw_args = r#"{"command":"ls"}"#;
+        let wire = request(&LlmRequest {
+            model: malibu_model(),
+            system: Vec::new(),
+            messages: vec![LlmMessage::new(
+                Role::Assistant,
+                vec![ContentPart::tool_call(
+                    "call_1",
+                    "shell",
+                    Value::String(raw_args.to_owned()),
+                )],
+            )],
+            tools: Vec::new(),
+            options: LlmOptions::default(),
+        })
+        .expect("wire request");
+        assert_eq!(
+            wire.body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+            raw_args
+        );
+    }
+
+    #[test]
+    fn rejects_empty_or_invalid_image_data_and_normalizes_valid_media() {
+        let empty_err = request(&LlmRequest {
+            model: malibu_model(),
+            system: Vec::new(),
+            messages: vec![LlmMessage::new(
+                Role::User,
+                vec![ContentPart::image("image/png", "   ")],
+            )],
+            tools: Vec::new(),
+            options: LlmOptions::default(),
+        })
+        .unwrap_err();
+        assert!(matches!(empty_err, LlmError::InvalidRequest { .. }));
+
+        let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\nbody");
+        let wrapped = format!("data:image/jpeg;base64,data:image/png;base64, {png_b64}\n");
+        let wire = request(&LlmRequest {
+            model: malibu_model(),
+            system: Vec::new(),
+            messages: vec![LlmMessage::new(
+                Role::User,
+                vec![ContentPart::image("image/jpeg", wrapped)],
+            )],
+            tools: Vec::new(),
+            options: LlmOptions::default(),
+        })
+        .expect("normalized image");
+        assert_eq!(
+            wire.body["messages"][0]["content"][0]["image_url"]["url"],
+            format!("data:image/png;base64,{png_b64}")
+        );
+    }
 }

@@ -123,6 +123,15 @@ fn classifier_covers_auth_and_unknown_messages() {
         FailureKind::InvalidRequest
     );
     assert_eq!(
+        classify_provider_message("invalid_request_error: Could not read request body"),
+        FailureKind::InvalidRequest
+    );
+    assert_eq!(
+        classify_provider_message("Could not read request body"),
+        FailureKind::InvalidRequest
+    );
+    assert!(!FailureKind::InvalidRequest.is_retryable());
+    assert_eq!(
         classify_provider_message("the server exploded"),
         FailureKind::Unknown
     );

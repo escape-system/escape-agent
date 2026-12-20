@@ -9,9 +9,10 @@ pub(super) const DROPPED_EXPERIMENTAL: [&str; 5] = [
     "continue_loop_on_deny",
 ];
 
-pub(super) const CONSUMED_EXPERIMENTAL: [&str; 3] = ["policies", "mcp_timeout", "subagent_depth"];
+pub(super) const CONSUMED_EXPERIMENTAL: [&str; 4] =
+    ["policies", "mcp_timeout", "subagent_depth", "schedules"];
 
-pub(super) const HANDLED: [&str; 57] = [
+pub(super) const HANDLED: [&str; 58] = [
     "$schema",
     "shell",
     "model",
@@ -21,6 +22,7 @@ pub(super) const HANDLED: [&str; 57] = [
     "enterprise",
     "username",
     "timezone",
+    "automations",
     "permissions",
     "permissions_policy",
     "policies",

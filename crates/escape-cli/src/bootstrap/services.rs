@@ -61,7 +61,6 @@ pub(crate) async fn open_services(
     antigravity_acp.overlay_catalog(&mut catalog);
 
     let catalog = std::sync::Arc::new(escape_llm::CatalogCell::new(catalog));
-    escape_alloc::purge_idle_memory();
     Ok(Services {
         store,
         config,
@@ -74,23 +73,44 @@ pub(crate) async fn open_services(
 async fn load_initial_catalog_isolated(
     config: Arc<escape_config::ConfigService>,
 ) -> anyhow::Result<escape_llm::Catalog> {
-    let handle = std::thread::Builder::new()
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
         .name("catalog-init".to_owned())
-        .spawn(move || load_initial_catalog_sync(&config))
+        .spawn(move || {
+            let _ = tx.send(load_base_catalog_sync());
+        })
         .context("spawn initial catalog loader")?;
-    while !handle.is_finished() {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let mut catalog = rx
+        .await
+        .map_err(|_| anyhow::anyhow!("initial catalog loader panicked"))??;
+
+    let reports = escape_server::data::model::apply_discovery_targets(
+        &mut catalog,
+        &[],
+        Some(config.as_ref()),
+        true,
+    )
+    .await;
+    for report in &reports {
+        tracing::debug!(
+            provider = %report.provider_id,
+            added = report.added,
+            skipped_existing = report.skipped_existing,
+            error = report.error.as_deref().unwrap_or(""),
+            "provider model discovery (cached)"
+        );
     }
-    let result = handle
-        .join()
-        .map_err(|_| anyhow::anyhow!("initial catalog loader panicked"))?;
-    escape_alloc::purge_idle_memory();
-    result
+
+    if let Some(providers) = config.merged().get("providers") {
+        catalog
+            .apply_config(providers)
+            .context("apply providers over discovered models")?;
+    }
+    catalog.shrink_to_fit();
+    Ok(catalog)
 }
 
-pub(super) fn load_initial_catalog_sync(
-    config: &escape_config::ConfigService,
-) -> anyhow::Result<escape_llm::Catalog> {
+fn load_base_catalog_sync() -> anyhow::Result<escape_llm::Catalog> {
     let cached_live =
         match escape_llm::catalog::refresh::read_cache(&escape_llm::catalog::refresh::cache_path())
         {
@@ -117,8 +137,7 @@ pub(super) fn load_initial_catalog_sync(
 
     let base = match cached_live {
         Some(live) => live,
-        None => escape_llm::Catalog::from_snapshot(escape_llm::catalog::EMBEDDED_SNAPSHOT)
-            .context("load embedded model catalog")?,
+        None => escape_llm::Catalog::embedded_cached().context("load embedded model catalog")?,
     };
     let mut catalog =
         escape_llm::registry::CatalogPipeline::new(escape_llm::registry::builtin_registry())
@@ -128,30 +147,14 @@ pub(super) fn load_initial_catalog_sync(
             .context("build model catalog pipeline")?;
     apply_cached_nous_models(&mut catalog);
     apply_cached_opencode_go_models(&mut catalog);
+    Ok(catalog)
+}
 
-    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(1)
-        .build()
-    {
-        let reports = rt.block_on(escape_server::data::model::apply_discovery_targets(
-            &mut catalog,
-            &[],
-            Some(config),
-            true,
-        ));
-        rt.shutdown_timeout(std::time::Duration::from_millis(50));
-        for report in &reports {
-            tracing::debug!(
-                provider = %report.provider_id,
-                added = report.added,
-                skipped_existing = report.skipped_existing,
-                error = report.error.as_deref().unwrap_or(""),
-                "provider model discovery (cached)"
-            );
-        }
-    }
-
+#[cfg(test)]
+pub(super) fn load_initial_catalog_sync(
+    config: &escape_config::ConfigService,
+) -> anyhow::Result<escape_llm::Catalog> {
+    let mut catalog = load_base_catalog_sync()?;
     if let Some(providers) = config.merged().get("providers") {
         catalog
             .apply_config(providers)

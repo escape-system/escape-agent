@@ -43,8 +43,8 @@ pub use event::{
 pub use hook::{HookStreamFuture, LlmTransportHook};
 pub use key_pool::{AuthDetection, ENV_KEY_ID, KeyHealthEntry, KeyPool, PoolKey, detect_auth};
 pub use media::{
-    clean_mime, is_generic_mime, is_supported_raster_image_mime, is_svg_mime, resolve_image_mime,
-    sniff_image_mime, sniff_image_mime_from_base64,
+    clean_mime, is_generic_mime, is_supported_raster_image_mime, is_svg_mime,
+    normalize_base64_media, resolve_image_mime, sniff_image_mime, sniff_image_mime_from_base64,
 };
 pub use model_health::{ModelHealth, Unavailable};
 pub use quota::{

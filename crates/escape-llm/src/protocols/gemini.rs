@@ -3,17 +3,21 @@
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Map, Value, json};
 
-use super::{WireRequest, apply_body_overlays, finish_event, json_error, normalize_finish, u64_at};
+use super::{
+    WireRequest, apply_body_overlays, finish_event, json_error, normalize_document_part,
+    normalize_finish, normalize_image_part, u64_at,
+};
+use crate::error::LlmError;
 use crate::event::{ContentPart, LlmEvent, LlmMessage, LlmRequest, Role, Usage};
 use crate::sse::SseEvent;
 
-pub(crate) fn request(request: &LlmRequest) -> WireRequest {
+pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     let model = &request.model;
     let settings = model.settings();
     let mut contents: Vec<Value> = Vec::new();
     let mut tool_names: Map<String, Value> = Map::new();
     for message in &request.messages {
-        lower_message(message, &mut tool_names, &mut contents);
+        lower_message(message, &mut tool_names, &mut contents)?;
     }
 
     let mut generation = Map::new();
@@ -62,10 +66,10 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
     apply_body_overlays(&mut body, model);
 
     let id = utf8_percent_encode(model.model_id(), NON_ALPHANUMERIC);
-    WireRequest {
+    Ok(WireRequest {
         path: format!("/models/{id}:streamGenerateContent?alt=sse"),
         body,
-    }
+    })
 }
 
 fn tool_config(choice: &str) -> Value {
@@ -79,6 +83,21 @@ fn tool_config(choice: &str) -> Value {
     }
 }
 
+fn push_parts(role: &str, new_parts: Vec<Value>, output: &mut Vec<Value>) {
+    if new_parts.is_empty() {
+        return;
+    }
+    if role == "user"
+        && let Some(last) = output.last_mut()
+        && last.get("role").and_then(Value::as_str) == Some("user")
+        && let Some(parts) = last.get_mut("parts").and_then(Value::as_array_mut)
+    {
+        parts.extend(new_parts);
+        return;
+    }
+    output.push(json!({"role": role, "parts": new_parts}));
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one lowering table maps every role and content part to Gemini contents"
@@ -87,7 +106,7 @@ fn lower_message(
     message: &LlmMessage,
     tool_names: &mut Map<String, Value>,
     output: &mut Vec<Value>,
-) {
+) -> Result<(), LlmError> {
     match message.role {
         Role::System => {
             let text = message
@@ -96,35 +115,47 @@ fn lower_message(
                 .filter_map(ContentPart::as_text)
                 .collect::<Vec<_>>()
                 .join("\n");
-            output.push(json!({"role": "user", "parts": [{"text": text}]}));
+            if !text.is_empty() {
+                push_parts("user", vec![json!({"text": text})], output);
+            }
         }
         Role::User => {
             let mut parts = Vec::new();
             for part in &message.content {
                 match part {
                     ContentPart::Text { text } => parts.push(json!({"text": text})),
-                    ContentPart::Image { media_type, data }
-                    | ContentPart::Document {
-                        media_type, data, ..
-                    } => parts.push(json!({
-                        "inlineData": {"mimeType": media_type, "data": data}
-                    })),
+                    ContentPart::Image { media_type, data } => {
+                        let (canonical_mime, clean_data) = normalize_image_part(media_type, data)?;
+                        parts.push(json!({
+                            "inlineData": {"mimeType": canonical_mime, "data": clean_data}
+                        }));
+                    }
+                    ContentPart::Document {
+                        media_type,
+                        data,
+                        filename,
+                    } => {
+                        let (canonical_mime, clean_data) =
+                            normalize_document_part(media_type, data, filename.as_deref())?;
+                        parts.push(json!({
+                            "inlineData": {"mimeType": canonical_mime, "data": clean_data}
+                        }));
+                    }
                     ContentPart::ToolResult { .. } | ContentPart::ToolCall { .. } => {}
                 }
             }
-            output.push(json!({"role": "user", "parts": parts}));
+            push_parts("user", parts, output);
         }
         Role::Assistant => {
             let mut parts = Vec::new();
             for part in &message.content {
                 match part {
                     ContentPart::Text { text } => parts.push(json!({"text": text})),
-                    ContentPart::Image { media_type, data }
-                    | ContentPart::Document {
-                        media_type, data, ..
-                    } => parts.push(json!({
-                        "inlineData": {"mimeType": media_type, "data": data}
-                    })),
+                    // Omit `inlineData` inside `role: "model"` history; Gemini
+                    // only accepts uploaded/inline user media in request turns.
+                    ContentPart::Image { .. }
+                    | ContentPart::Document { .. }
+                    | ContentPart::ToolResult { .. } => {}
                     ContentPart::ToolCall { name, input, id } => {
                         if !id.is_empty() {
                             tool_names.insert(id.clone(), json!(name));
@@ -137,10 +168,9 @@ fn lower_message(
                         }
                         parts.push(json!({"functionCall": call}));
                     }
-                    ContentPart::ToolResult { .. } => {}
                 }
             }
-            output.push(json!({"role": "model", "parts": parts}));
+            push_parts("model", parts, output);
         }
         Role::Tool => {
             let mut new_parts = Vec::new();
@@ -161,33 +191,23 @@ fn lower_message(
                                 .map(str::to_string)
                         })
                         .unwrap_or_else(|| "tool".to_string());
-                    new_parts.push(json!({
-                        "functionResponse": {
-                            "name": name,
-                            "response": {"name": name, "content": content},
-                        }
-                    }));
+                    let mut fr = Map::new();
+                    if !tool_call_id.is_empty() {
+                        fr.insert("id".to_string(), json!(tool_call_id));
+                    }
+                    fr.insert("name".to_string(), json!(name));
+                    fr.insert(
+                        "response".to_string(),
+                        json!({"name": name, "content": content}),
+                    );
+                    new_parts.push(json!({"functionResponse": Value::Object(fr)}));
                 }
             }
-            // Gemini requires all responses to a parallel batch in one user turn.
-            if let Some(last) = output.last_mut()
-                && last.get("role").and_then(Value::as_str) == Some("user")
-                && last
-                    .get("parts")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts
-                            .iter()
-                            .any(|part| part.get("functionResponse").is_some())
-                    })
-                && let Some(parts) = last.get_mut("parts").and_then(Value::as_array_mut)
-            {
-                parts.extend(new_parts);
-                return;
-            }
-            output.push(json!({"role": "user", "parts": new_parts}));
+            // Gemini requires consecutive user/functionResponse turns to share one user entry.
+            push_parts("user", new_parts, output);
         }
     }
+    Ok(())
 }
 
 /// Gemini streaming state.
@@ -403,7 +423,7 @@ mod tests {
         let mut tool_names = Map::new();
         let mut contents = Vec::new();
         for message in &messages {
-            lower_message(message, &mut tool_names, &mut contents);
+            lower_message(message, &mut tool_names, &mut contents).expect("lower");
         }
         assert_eq!(contents.len(), 4);
         assert_eq!(
@@ -411,8 +431,76 @@ mod tests {
             json!("read")
         );
         assert_eq!(
+            contents[1]["parts"][0]["functionResponse"]["id"],
+            json!("tool_1")
+        );
+        assert_eq!(
             contents[3]["parts"][0]["functionResponse"]["name"],
             json!("shell")
         );
+        assert_eq!(
+            contents[3]["parts"][0]["functionResponse"]["id"],
+            json!("tool_1")
+        );
+    }
+
+    #[test]
+    fn merges_consecutive_user_turns_omits_model_inline_data_and_validates_media() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+
+        let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\npix");
+        let messages = vec![
+            LlmMessage::new(
+                Role::Assistant,
+                vec![
+                    ContentPart::text("calling"),
+                    ContentPart::image("image/png", png_b64.clone()),
+                    ContentPart::tool_call("call_42", "read", json!({"path": "a"})),
+                ],
+            ),
+            LlmMessage::tool_result("call_42", None, "file body", false),
+            LlmMessage::new(
+                Role::User,
+                vec![
+                    ContentPart::text("see image"),
+                    ContentPart::image("image/jpeg", format!("data:image/jpeg;base64, {png_b64}")),
+                ],
+            ),
+            LlmMessage::tool_result("", Some("ping".to_owned()), "pong", false),
+        ];
+        let mut tool_names = Map::new();
+        let mut contents = Vec::new();
+        for message in &messages {
+            lower_message(message, &mut tool_names, &mut contents).expect("lower");
+        }
+        assert_eq!(contents.len(), 2, "{contents:?}");
+        assert_eq!(contents[0]["role"], "model");
+        assert!(
+            contents[0]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|part| part.get("inlineData").is_none()),
+            "model turn must not emit inlineData"
+        );
+        assert_eq!(contents[1]["role"], "user");
+        let user_parts = contents[1]["parts"].as_array().unwrap();
+        assert_eq!(user_parts.len(), 4);
+        assert_eq!(user_parts[0]["functionResponse"]["id"], "call_42");
+        assert_eq!(user_parts[0]["functionResponse"]["name"], "read");
+        assert_eq!(user_parts[1]["text"], "see image");
+        assert_eq!(user_parts[2]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(user_parts[2]["inlineData"]["data"], png_b64);
+        assert!(user_parts[3]["functionResponse"].get("id").is_none());
+        assert_eq!(user_parts[3]["functionResponse"]["name"], "ping");
+
+        let err = lower_message(
+            &LlmMessage::new(Role::User, vec![ContentPart::image("image/png", "")]),
+            &mut tool_names,
+            &mut contents,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LlmError::InvalidRequest { .. }));
     }
 }

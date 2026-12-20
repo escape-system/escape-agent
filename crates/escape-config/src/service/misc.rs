@@ -1,6 +1,7 @@
 //! Scalar accessors, live-state projection, legacy import, and models cell.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -65,10 +66,11 @@ impl ConfigService {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut next = (**snap_guard).clone();
-            if let Some(obj) = next.merged.as_object_mut() {
+            let merged = Arc::make_mut(&mut next.merged);
+            if let Some(obj) = merged.as_object_mut() {
                 obj.insert("models".to_owned(), value.clone());
             }
-            *snap_guard = std::sync::Arc::new(next);
+            *snap_guard = Arc::new(next);
             cell.value = value;
             cell.revision = cell.revision.wrapping_add(1);
         }
@@ -147,7 +149,26 @@ impl ConfigService {
     /// Inspect whether legacy `~/.config/opencode/` artifacts can be imported.
     #[must_use]
     pub fn legacy_status(&self) -> LegacyStatus {
-        legacy::inspect_legacy(&self.load_env())
+        if let Some(cached) = self
+            .legacy_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return cached;
+        }
+        let status = {
+            let options = self
+                .options
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            legacy::inspect_legacy(&options.env)
+        };
+        *self
+            .legacy_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status.clone());
+        status
     }
 
     /// Copy legacy `~/.config/opencode/` files non-destructively into the active
@@ -196,7 +217,7 @@ impl ConfigService {
             "globalDir": snap.discovery.global.to_string_lossy(),
             "globalPath": global_path.to_string_lossy(),
             "effective": effective,
-            "rawMerged": snap.merged,
+            "rawMerged": snap.merged.as_ref(),
             "sources": sources,
             "diagnostics": diagnostics,
             "legacy": legacy,

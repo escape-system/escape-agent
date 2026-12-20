@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use escape_types::ApiError;
+use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
@@ -182,6 +183,23 @@ pub(super) async fn untracked_stat(root: &Path, file: &str) -> (u64, u64) {
 }
 
 const MAX_INLINE_UNTRACKED_PATCHES: usize = 40;
+const MAX_UNTRACKED_STAT_FILES: usize = 128;
+const UNTRACKED_STAT_CONCURRENCY: usize = 8;
+
+/// Concurrent, bounded line-count scan for untracked files.
+pub(super) async fn untracked_stats_batch(
+    root: &Path,
+    files: &[String],
+) -> HashMap<String, (u64, u64)> {
+    stream::iter(files.iter().take(MAX_UNTRACKED_STAT_FILES).cloned())
+        .map(|file| async move {
+            let stat = untracked_stat(root, &file).await;
+            (file, stat)
+        })
+        .buffer_unordered(UNTRACKED_STAT_CONCURRENCY)
+        .collect()
+        .await
+}
 
 async fn resolve_review_refs(
     directory: &Path,
@@ -266,6 +284,13 @@ pub(super) async fn diff_rows(
     items.retain(|item| seen.insert(item.file.clone()));
     items.sort_by(|a, b| a.file.cmp(&b.file));
 
+    let untracked_files: Vec<String> = items
+        .iter()
+        .filter(|item| !stats.contains_key(&item.file) && item.status == "added")
+        .map(|item| item.file.clone())
+        .collect();
+    let untracked_counts = untracked_stats_batch(root, &untracked_files).await;
+
     let mut total = 0_usize;
     let mut inline_untracked = 0_usize;
     let mut capped = false;
@@ -273,7 +298,9 @@ pub(super) async fn diff_rows(
     for item in items {
         let (additions, deletions) = match stats.get(&item.file) {
             Some(stat) => *stat,
-            None if item.status == "added" => untracked_stat(root, &item.file).await,
+            None if item.status == "added" => {
+                untracked_counts.get(&item.file).copied().unwrap_or((0, 0))
+            }
             None => (0, 0),
         };
         let header = header_for(&item.file);

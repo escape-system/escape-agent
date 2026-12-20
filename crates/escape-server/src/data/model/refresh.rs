@@ -78,7 +78,7 @@ async fn prepare_refreshed_catalog(
         tracing::info!(discovered, "provider model discovery added models");
     }
     if let Some(config) = state.config()
-        && let Some(providers) = config.merged().get("providers")
+        && let Some(providers) = config.merged_arc().get("providers")
     {
         catalog.apply_config(providers).map_err(|e| e.to_string())?;
     }

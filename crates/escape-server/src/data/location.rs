@@ -20,7 +20,7 @@ use crate::AppState;
 pub const DIRECTORY_HEADER: &str = "x-escape-directory";
 
 const MAX_CACHED_LOCATIONS: usize = 64;
-const LOCATION_CACHE_TTL: Duration = Duration::from_secs(1);
+const LOCATION_CACHE_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 struct CachedLocation {
@@ -105,26 +105,77 @@ pub fn resolve(
 
     let (resolved, canonicalized) = build_with_status(base, key_raw);
     if canonicalized {
-        let mut guard = state
+        insert_cached(state, base, key_raw, &resolved, now);
+    }
+    resolved
+}
+
+/// Async variant of [`resolve`] that moves filesystem canonicalization off the
+/// Tokio worker thread on cache misses.
+pub async fn resolve_async(
+    state: &AppState,
+    headers: &HeaderMap,
+    explicit: Option<&str>,
+    query: Option<&str>,
+) -> RequestLocation {
+    let raw = explicit
+        .map(str::to_owned)
+        .or_else(|| query.map(str::to_owned))
+        .or_else(|| header_directory(headers));
+    let key_raw = raw.unwrap_or_else(|| ".".to_owned());
+    let base = state.directory().to_path_buf();
+
+    let now = Instant::now();
+    {
+        let guard = state
             .location_cache()
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.len() >= MAX_CACHED_LOCATIONS {
-            guard.retain(|_, v| now.saturating_duration_since(v.cached_at) < LOCATION_CACHE_TTL);
-            if guard.len() >= MAX_CACHED_LOCATIONS {
-                guard.clear();
-            }
+        if let Some(entry) = guard.get(&(base.clone(), key_raw.clone()))
+            && now.saturating_duration_since(entry.cached_at) < LOCATION_CACHE_TTL
+        {
+            return entry.resolved.clone();
         }
-        guard.insert(
-            (base.to_path_buf(), key_raw.to_owned()),
-            CachedLocation {
-                resolved: resolved.clone(),
-                cached_at: now,
-            },
-        );
+    }
+
+    let base_for_task = base.clone();
+    let key_for_task = key_raw.clone();
+    let (resolved, canonicalized) =
+        tokio::task::spawn_blocking(move || build_with_status(&base_for_task, &key_for_task))
+            .await
+            .unwrap_or_else(|_| build_with_status(&base, &key_raw));
+    if canonicalized {
+        insert_cached(state, &base, &key_raw, &resolved, now);
     }
     resolved
+}
+
+fn insert_cached(
+    state: &AppState,
+    base: &Path,
+    key_raw: &str,
+    resolved: &RequestLocation,
+    now: Instant,
+) {
+    let mut guard = state
+        .location_cache()
+        .entries
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= MAX_CACHED_LOCATIONS {
+        guard.retain(|_, v| now.saturating_duration_since(v.cached_at) < LOCATION_CACHE_TTL);
+        if guard.len() >= MAX_CACHED_LOCATIONS {
+            guard.clear();
+        }
+    }
+    guard.insert(
+        (base.to_path_buf(), key_raw.to_owned()),
+        CachedLocation {
+            resolved: resolved.clone(),
+            cached_at: now,
+        },
+    );
 }
 
 fn header_directory(headers: &HeaderMap) -> Option<String> {

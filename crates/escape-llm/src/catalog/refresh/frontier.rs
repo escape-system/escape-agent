@@ -3,6 +3,7 @@ use std::sync::Arc;
 use reqwest::Client;
 use serde_json::{Map, Value};
 
+use super::super::time::parse_release_date;
 use super::super::variants::{ReasoningSupport, variants_for};
 use super::super::{Activation, Cost, CostCache, ModelInfo, Protocol, ProviderInfo};
 use super::{NOUS_BASE_URL, NOUS_PROVIDER_ID, fetch_live, nous_models_url, parse_nous_models};
@@ -195,6 +196,7 @@ pub(super) fn default_google_frontier_models() -> Vec<ModelInfo> {
         "Gemini 4 Neon",
         base_url,
         Protocol::Gemini,
+        262_144,
         &["text", "image", "pdf", "audio", "video"],
         Cost {
             input: 3.0,
@@ -215,6 +217,7 @@ pub(super) fn default_google_frontier_models() -> Vec<ModelInfo> {
         "Gemini 4 Carbon",
         base_url,
         Protocol::Gemini,
+        262_144,
         &["text", "image", "pdf", "audio", "video"],
         Cost {
             input: 4.0,
@@ -233,6 +236,7 @@ pub(super) fn default_google_frontier_models() -> Vec<ModelInfo> {
         "Gemini 4 Hydrogen",
         base_url,
         Protocol::Gemini,
+        262_144,
         &["text", "image", "pdf", "audio", "video"],
         Cost {
             input: 1.50,
@@ -245,12 +249,14 @@ pub(super) fn default_google_frontier_models() -> Vec<ModelInfo> {
         },
         &["low", "medium", "high", "xhigh"],
     );
+    let helium = helium_frontier_model("google", "Gemini 4 Helium", base_url);
     let antigravity_managed = gemini_frontier_model(
         "google",
         "antigravity-preview-09-2026",
         "Antigravity Managed Agent (Interactions API)",
         base_url,
         Protocol::GeminiInteractions,
+        131_072,
         &["text", "image", "pdf"],
         Cost {
             input: 3.0,
@@ -263,7 +269,24 @@ pub(super) fn default_google_frontier_models() -> Vec<ModelInfo> {
         },
         &["low", "medium", "high", "xhigh"],
     );
-    vec![neon, carbon, hydrogen, antigravity_managed]
+    vec![neon, carbon, hydrogen, helium, antigravity_managed]
+}
+
+fn helium_frontier_model(provider_id: &str, name: &str, base_url: &str) -> ModelInfo {
+    let mut helium = gemini_frontier_model(
+        provider_id,
+        "gemini-4-helium",
+        name,
+        base_url,
+        Protocol::Gemini,
+        262_144,
+        &["text", "image", "pdf", "audio", "video"],
+        Cost::default(),
+        &["low", "medium", "high", "xhigh"],
+    );
+    helium.family = Some("gemini".to_owned());
+    helium.time.released = parse_release_date("2026-12-01");
+    helium
 }
 
 pub(super) fn default_vertex_frontier_models() -> Vec<ModelInfo> {
@@ -276,16 +299,9 @@ pub(super) fn default_vertex_frontier_models() -> Vec<ModelInfo> {
             "Vertex: Gemini 4 Neon",
             gemini_base,
             Protocol::Gemini,
+            262_144,
             &["text", "image", "pdf", "audio", "video"],
-            Cost {
-                input: 3.0,
-                output: 15.0,
-                cache: CostCache {
-                    read: 0.15,
-                    write: 0.0,
-                },
-                ..Cost::default()
-            },
+            cost_band(3.0, 15.0, 0.15, 0.0),
             &["low", "medium", "high", "xhigh"],
         ),
         gemini_frontier_model(
@@ -294,16 +310,9 @@ pub(super) fn default_vertex_frontier_models() -> Vec<ModelInfo> {
             "Vertex: Gemini 4 Carbon",
             gemini_base,
             Protocol::Gemini,
+            262_144,
             &["text", "image", "pdf", "audio", "video"],
-            Cost {
-                input: 4.0,
-                output: 20.0,
-                cache: CostCache {
-                    read: 0.20,
-                    write: 0.0,
-                },
-                ..Cost::default()
-            },
+            cost_band(4.0, 20.0, 0.20, 0.0),
             &["low", "medium", "high", "xhigh"],
         ),
         gemini_frontier_model(
@@ -312,34 +321,21 @@ pub(super) fn default_vertex_frontier_models() -> Vec<ModelInfo> {
             "Vertex: Gemini 4 Hydrogen",
             gemini_base,
             Protocol::Gemini,
+            262_144,
             &["text", "image", "pdf", "audio", "video"],
-            Cost {
-                input: 1.50,
-                output: 7.50,
-                cache: CostCache {
-                    read: 0.075,
-                    write: 0.0,
-                },
-                ..Cost::default()
-            },
+            cost_band(1.50, 7.50, 0.075, 0.0),
             &["low", "medium", "high", "xhigh"],
         ),
+        helium_frontier_model("google-vertex", "Vertex: Gemini 4 Helium", gemini_base),
         gemini_frontier_model(
             "google-vertex",
             "claude-opus-5-5@default",
             "Vertex: Claude Opus 5.5",
             anthropic_base,
             Protocol::AnthropicMessages,
+            131_072,
             &["text", "image", "pdf"],
-            Cost {
-                input: 4.0,
-                output: 20.0,
-                cache: CostCache {
-                    read: 0.20,
-                    write: 5.0,
-                },
-                ..Cost::default()
-            },
+            cost_band(4.0, 20.0, 0.20, 5.0),
             &["low", "medium", "high", "xhigh", "max"],
         ),
         gemini_frontier_model(
@@ -348,19 +344,21 @@ pub(super) fn default_vertex_frontier_models() -> Vec<ModelInfo> {
             "Vertex: Claude Sonnet 5.5",
             anthropic_base,
             Protocol::AnthropicMessages,
+            131_072,
             &["text", "image", "pdf"],
-            Cost {
-                input: 2.0,
-                output: 10.0,
-                cache: CostCache {
-                    read: 0.10,
-                    write: 2.5,
-                },
-                ..Cost::default()
-            },
+            cost_band(2.0, 10.0, 0.10, 2.5),
             &["low", "medium", "high", "xhigh", "max"],
         ),
     ]
+}
+
+fn cost_band(input: f64, output: f64, read: f64, write: f64) -> Cost {
+    Cost {
+        input,
+        output,
+        cache: CostCache { read, write },
+        ..Cost::default()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,6 +368,7 @@ fn gemini_frontier_model(
     name: &str,
     base_url: &str,
     protocol: Protocol,
+    output_limit: u64,
     input_modalities: &[&str],
     cost: Cost,
     efforts: &[&str],
@@ -387,7 +386,7 @@ fn gemini_frontier_model(
         _ => "@ai-sdk/google".to_owned(),
     });
     model.limit.context = 1_048_576;
-    model.limit.output = 131_072;
+    model.limit.output = output_limit;
     model.capabilities.tools = true;
     model.capabilities.input = input_modalities.iter().map(|m| (*m).to_owned()).collect();
     model.capabilities.output = vec!["text".to_owned()];

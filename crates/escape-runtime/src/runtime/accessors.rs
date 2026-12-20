@@ -190,4 +190,26 @@ impl Runtime {
     pub fn lanes(&self) -> Option<Arc<escape_jobs::JobService>> {
         self.jobs()
     }
+
+    /// Attach the durable automation scheduler service (`automation_*` tools).
+    #[must_use]
+    pub fn with_automations(self, automations: Arc<crate::automation::AutomationService>) -> Self {
+        self.set_automations(automations);
+        self
+    }
+
+    /// Set or replace the durable automation scheduler service after construction.
+    pub fn set_automations(&self, automations: Arc<crate::automation::AutomationService>) {
+        *self.inner.automations.lock().expect("automations slot") = Some(automations);
+    }
+
+    /// The attached durable automation service, when the host configured one.
+    #[must_use]
+    pub fn automations(&self) -> Option<Arc<crate::automation::AutomationService>> {
+        self.inner
+            .automations
+            .lock()
+            .expect("automations slot")
+            .clone()
+    }
 }

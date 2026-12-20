@@ -24,16 +24,31 @@ use crate::{AppState, auth, data, routes};
 /// Build the model catalog from the embedded models.dev snapshot plus the
 /// merged `providers` configuration object.
 pub fn catalog_from_config(config: &ConfigService) -> Result<Catalog, LlmError> {
-    let base = Catalog::from_snapshot(escape_llm::catalog::EMBEDDED_SNAPSHOT)?;
+    let base = Catalog::embedded_cached()?;
     let mut pipeline =
         escape_llm::registry::CatalogPipeline::new(escape_llm::registry::builtin_registry())
             .with_base(base)
             .with_builtins(true);
-    let merged = config.merged();
+    let merged = config.merged_arc();
     if let Some(providers) = merged.get("providers") {
         pipeline = pipeline.with_user_config(providers);
     }
     pipeline.build()
+}
+
+fn compression_layer() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new()
+        // `Fastest` keeps large JS/wasm assets and JSON payloads from turning a
+        // request into a CPU amplifier.
+        .quality(CompressionLevel::Fastest)
+        .compress_when(
+            SizeAbove::new(1024)
+                .and(NotForContentType::SSE)
+                .and(NotForContentType::IMAGES)
+                .and(NotForContentType::new("font/"))
+                .and(NotForContentType::new("audio/"))
+                .and(NotForContentType::new("video/")),
+        )
 }
 
 /// Build the full router.
@@ -49,13 +64,20 @@ pub fn router(state: AppState) -> Router {
             get(data::pty::connect),
         );
 
-    let protected = Router::new()
+    let protected_sse = Router::new()
+        .route("/api/event", get(routes::events))
+        .route("/api/session/{sid}/log", get(data::log::stream))
+        .route(
+            "/api/experimental/session/{sid}/log",
+            get(data::log::stream),
+        );
+
+    let protected_json = Router::new()
         // Minting a pairing code hands out a session token, so it must not be
         // reachable without the password.
         .route("/api/pair", post(routes::pair))
         .route("/api/info", get(routes::info))
         .route("/api/location", get(routes::location))
-        .route("/api/event", get(routes::events))
         .route("/api/pty", get(data::pty::list).post(data::pty::create))
         .route(
             "/api/pty/{id}",
@@ -139,11 +161,6 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/session/{sid}/inbox/{id}",
             axum::routing::patch(data::inbox::update).delete(data::inbox::delete),
-        )
-        .route("/api/session/{sid}/log", get(data::log::stream))
-        .route(
-            "/api/experimental/session/{sid}/log",
-            get(data::log::stream),
         )
         .route(
             "/api/config",
@@ -287,30 +304,24 @@ pub fn router(state: AppState) -> Router {
         .merge(data::worktree::routes())
         .merge(data::observer::routes())
         .merge(data::schedule::routes())
+        .merge(data::automation::routes())
+        .layer(compression_layer());
+
+    let protected = protected_sse
+        .merge(protected_json)
         .layer(middleware::from_fn_with_state(state.clone(), auth::require));
 
-    // Compression covers the static shell only. `/api` is deliberately outside
-    // this router: SSE must never be compressed or buffered (`docs/13-ui.md`),
-    // and JSON API payloads are not the first-load cost this targets.
+    // SSE (`/api/event`, `/api/session/{sid}/log`) and public WebSocket upgrade
+    // routes stay strictly outside `CompressionLayer` so streams are never
+    // compressed or buffered (`docs/13-ui.md`).
     //
     // The fallback is a custom fallback, so it must live on exactly one router:
     // `axum` panics when two routers with custom fallbacks are merged. The API
     // routers below only add routes (`Router::new()` default fallback), which
     // `Router::merge` adopts without conflict.
-    let statics = Router::new().fallback(routes::fallback).layer(
-        CompressionLayer::new()
-            // `Fastest` keeps the 34 MiB of wasm modules from turning a
-            // static request into a CPU amplifier.
-            .quality(CompressionLevel::Fastest)
-            .compress_when(
-                SizeAbove::new(1024)
-                    .and(NotForContentType::SSE)
-                    .and(NotForContentType::IMAGES)
-                    .and(NotForContentType::new("font/"))
-                    .and(NotForContentType::new("audio/"))
-                    .and(NotForContentType::new("video/")),
-            ),
-    );
+    let statics = Router::new()
+        .fallback(routes::fallback)
+        .layer(compression_layer());
 
     let api = public.merge(protected).layer(TraceLayer::new_for_http());
 

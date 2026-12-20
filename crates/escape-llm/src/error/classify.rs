@@ -162,7 +162,12 @@ const MESSAGE_RULES: [(&[&str], FailureKind); 8] = [
         FailureKind::Auth,
     ),
     (
-        &["context length", "invalid_request", "max tokens"],
+        &[
+            "context length",
+            "invalid_request",
+            "could not read request body",
+            "max tokens",
+        ],
         FailureKind::InvalidRequest,
     ),
 ];

@@ -9,16 +9,18 @@ use serde_json::{Map, Value, json};
 
 use super::gemini::map_usage;
 use super::{
-    WireRequest, apply_body_overlays, finish_event, json_error, normalize_finish, text_of,
+    WireRequest, apply_body_overlays, finish_event, json_error, normalize_document_part,
+    normalize_finish, normalize_image_part, text_of,
 };
+use crate::error::LlmError;
 use crate::event::{ContentPart, LlmEvent, LlmMessage, LlmRequest, Role, Usage};
 use crate::sse::SseEvent;
 
-pub(crate) fn request(request: &LlmRequest) -> WireRequest {
+pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     let model = &request.model;
     let mut input: Vec<Value> = Vec::new();
     for message in &request.messages {
-        lower_interaction_message(message, &mut input);
+        lower_interaction_message(message, &mut input)?;
     }
 
     let mut body = Map::new();
@@ -78,13 +80,13 @@ pub(crate) fn request(request: &LlmRequest) -> WireRequest {
     let mut body = Value::Object(body);
     apply_body_overlays(&mut body, model);
 
-    WireRequest {
+    Ok(WireRequest {
         path: "/interactions".to_owned(),
         body,
-    }
+    })
 }
 
-fn lower_interaction_message(message: &LlmMessage, out: &mut Vec<Value>) {
+fn lower_interaction_message(message: &LlmMessage, out: &mut Vec<Value>) -> Result<(), LlmError> {
     match message.role {
         Role::System => {
             out.push(json!({"role": "user", "content": [{"type": "text", "text": text_of(&message.content)}]}));
@@ -94,18 +96,27 @@ fn lower_interaction_message(message: &LlmMessage, out: &mut Vec<Value>) {
             for part in &message.content {
                 match part {
                     ContentPart::Text { text } => parts.push(json!({"type": "text", "text": text})),
-                    ContentPart::Image { media_type, data } => parts.push(json!({
-                        "type": "image",
-                        "data": data,
-                        "mime_type": media_type,
-                    })),
+                    ContentPart::Image { media_type, data } => {
+                        let (canonical_mime, clean_data) = normalize_image_part(media_type, data)?;
+                        parts.push(json!({
+                            "type": "image",
+                            "data": clean_data,
+                            "mime_type": canonical_mime,
+                        }));
+                    }
                     ContentPart::Document {
-                        media_type, data, ..
-                    } => parts.push(json!({
-                        "type": "document",
-                        "data": data,
-                        "mime_type": media_type,
-                    })),
+                        media_type,
+                        data,
+                        filename,
+                    } => {
+                        let (canonical_mime, clean_data) =
+                            normalize_document_part(media_type, data, filename.as_deref())?;
+                        parts.push(json!({
+                            "type": "document",
+                            "data": clean_data,
+                            "mime_type": canonical_mime,
+                        }));
+                    }
                     ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => {}
                 }
             }
@@ -151,6 +162,7 @@ fn lower_interaction_message(message: &LlmMessage, out: &mut Vec<Value>) {
             out.push(json!({"role": "user", "content": parts}));
         }
     }
+    Ok(())
 }
 
 fn usage_u64(usage: &Value, keys: &[&str]) -> Option<u64> {
@@ -379,5 +391,38 @@ impl Decoder {
             std::mem::take(&mut self.usage),
         ));
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn interactions_normalizes_media_and_rejects_empty_image() {
+        let mut out = Vec::new();
+        let err = lower_interaction_message(
+            &LlmMessage::new(Role::User, vec![ContentPart::image("image/png", " ")]),
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LlmError::InvalidRequest { .. }));
+
+        let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\nint");
+        lower_interaction_message(
+            &LlmMessage::new(
+                Role::User,
+                vec![ContentPart::image(
+                    "image/jpeg",
+                    format!("DATA:image/jpeg;BASE64,\n{png_b64}"),
+                )],
+            ),
+            &mut out,
+        )
+        .expect("normalized");
+        assert_eq!(out[0]["content"][0]["mime_type"], "image/png");
+        assert_eq!(out[0]["content"][0]["data"], png_b64);
     }
 }

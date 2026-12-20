@@ -1,5 +1,5 @@
 import { SessionMessage } from "@escape/schema/session-message"
-import type { SessionMessageUser } from "@escape/client/promise"
+import { ClientError, type SessionMessageUser } from "@escape/client/promise"
 import { createEffect, createRoot, createSignal, getOwner, onCleanup, runWithOwner, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
@@ -655,6 +655,111 @@ async function applySelection(
   }
 }
 
+const nonRetryablePromptErrorTags = new Set([
+  "InvalidRequestError",
+  "UnauthorizedError",
+  "ForbiddenError",
+  "SessionNotFoundError",
+  "LocationNotFoundError",
+  "ProjectNotFoundError",
+  "MessageNotFoundError",
+  "AgentNotFoundError",
+  "ProviderNotFoundError",
+  "ConflictError",
+  "SessionBusyError",
+  "PayloadTooLargeError",
+  "UnprocessableEntityError",
+])
+
+function isRetryableStatus(status: number) {
+  return status === 429 || (status >= 500 && status <= 599)
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- rejected prompt errors are opaque across fetch/client boundaries
+function readHttpStatus(error: unknown): number | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing opaque rejection object
+  if (!error || typeof error !== "object") return undefined
+  const record = error as {
+    status?: unknown
+    statusCode?: unknown
+    cause?: unknown
+    response?: unknown
+  }
+
+  for (const candidate of [record.status, record.statusCode]) {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validating numeric HTTP status
+    if (typeof candidate === "number" && Number.isInteger(candidate)) return candidate
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing nested response object
+  if (record.response && typeof record.response === "object") {
+    const status = (record.response as { status?: unknown }).status
+
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validating numeric HTTP status
+    if (typeof status === "number" && Number.isInteger(status)) return status
+  }
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing Error.cause object
+  if (record.cause && typeof record.cause === "object") {
+    const cause = record.cause as { status?: unknown; statusCode?: unknown }
+
+    for (const candidate of [cause.status, cause.statusCode]) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validating numeric HTTP status
+      if (typeof candidate === "number" && Number.isInteger(candidate)) return candidate
+    }
+  }
+
+  return undefined
+}
+
+/** True only for transient transport/5xx/429 failures that are safe to retry once on /prompt. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- rejected prompt errors are opaque across fetch/client boundaries
+export function isRetryablePromptError(error: unknown): boolean {
+  if (error instanceof ClientError) {
+    if (error.reason === "Transport") return true
+
+    if (error.reason === "UnexpectedStatus") {
+      const match = /^UnexpectedStatus:\s*(\d{3})$/.exec(error.message)
+      const messageStatus = match ? Number(match[1]) : undefined
+      const status = readHttpStatus(error) ?? messageStatus
+
+      return status !== undefined ? isRetryableStatus(status) : false
+    }
+
+    return false
+  }
+
+  const status = readHttpStatus(error)
+
+  if (status !== undefined) return isRetryableStatus(status)
+
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing tagged declared error bodies
+  if (error && typeof error === "object") {
+    const tag =
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validating string tag
+      "_tag" in error && typeof error._tag === "string"
+        ? error._tag
+        : // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validating string error name
+          "name" in error && typeof error.name === "string"
+          ? error.name
+          : undefined
+
+    if (tag === "ServiceUnavailableError") return true
+
+    if (tag && nonRetryablePromptErrorTags.has(tag)) return false
+  }
+
+  if (!(error instanceof Error)) return false
+
+  if (error.name === "AbortError" || error.name === "TimeoutError") return false
+
+  if (error instanceof TypeError) return true
+
+  return /network|fetch|econnreset|econnrefused|enotfound|timedout|timeout|response lost|socket|load failed/i.test(
+    error.message,
+  )
+}
+
 async function sendPrompt(
   session: ComposerSession,
   value: ComposerSubmission,
@@ -707,12 +812,15 @@ async function sendPrompt(
     prepare: staged ? undefined : () => (committed ??= commit()),
   }
 
-  // One duplicate attempt covers a lost response. A stop between the two attempts is terminal for this submission,
-  // so the retry must not start a turn the user already cancelled.
+  // One duplicate attempt covers a transient transport/5xx/429 failure or lost response.
+  // Deterministic 4xx/413 rejections are never retried, and a stop between the two attempts is terminal.
   const generation = stopGeneration(session.id)
 
-  await session.data.session.prompt(admission).catch(() => {
+  await session.data.session.prompt(admission).catch((error) => {
     if (stopGeneration(session.id) !== generation) return
+
+    if (!isRetryablePromptError(error)) throw error
+
     return session.data.session.prompt(admission)
   })
 }

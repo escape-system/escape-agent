@@ -3,7 +3,7 @@ import { useDialog } from "@escape/ui/context/dialog"
 import { Button } from "@escape/ui/button"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@escape/ui/dialog"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
-import { type Accessor, createEffect, createMemo, type JSX, startTransition, untrack } from "solid-js"
+import { type Accessor, createEffect, createMemo, createSignal, type JSX, startTransition, untrack } from "solid-js"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { useCommand } from "@/shell/commands/command"
 import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@/home/sessions/index"
@@ -51,15 +51,49 @@ export function createHomeSessionsController(home: HomeController) {
     return project ? directories(project) : [selected]
   })
 
+  const [partial, setPartial] = createSignal<{ conn: ServerConnection.Any; rows: SessionInfo[] }>()
+
   const sessionLoad = useQuery(() => {
     const ctx = home.server.focusedContext()
     const conn = home.server.focused()
 
     return {
-      ...homeSessionsQuery(conn, ctx),
-      enabled: !!ctx && ctx.sdk.connection.status() === "connected",
+      ...homeSessionsQuery(conn, ctx, (rows) => {
+        if (!conn) return
+        setPartial({ conn, rows })
+      }),
+      enabled: !!ctx && !!conn && !home.server.health(conn)?.unauthorized,
     }
   })
+
+  // Re-sync on SSE reconnect without blocking initial cold-load REST fetches.
+  let previousConn: ServerConnection.Any | undefined
+  let previousStatus: string | undefined
+  createEffect(() => {
+    const ctx = home.server.focusedContext()
+    const conn = home.server.focused()
+    const status = ctx?.sdk.connection.status()
+
+    if (
+      conn &&
+      previousConn === conn &&
+      previousStatus &&
+      previousStatus !== "connected" &&
+      status === "connected"
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ["home-sessions", conn], exact: true })
+    }
+
+    previousConn = conn
+    previousStatus = status
+  })
+
+  const partialRows = () => {
+    const conn = home.server.focused()
+    const current = partial()
+
+    return conn && current?.conn === conn ? current.rows : undefined
+  }
 
   const indexedSessions = createMemo(() => {
     const ctx = home.server.focusedContext()
@@ -67,10 +101,10 @@ export function createHomeSessionsController(home: HomeController) {
 
     if (!ctx || !conn) return []
 
+    const fetched = sessionLoad.isPending ? (partialRows() ?? []) : (sessionLoad.data?.() ?? partialRows() ?? [])
+
     return retainHomeSessions(
-      ctx.data.session.apply(
-        mergeHomeSessionIndex(sessionLoad.isPending ? [] : (sessionLoad.data?.() ?? []), ctx.data.session.list()),
-      ),
+      ctx.data.session.apply(mergeHomeSessionIndex(fetched, ctx.data.session.list())),
       HOME_SESSION_LIMIT,
       Date.now(),
     )
@@ -298,7 +332,7 @@ export function createHomeSessionsController(home: HomeController) {
     data: {
       records,
       groups,
-      loading: () => sessionLoad.isPending,
+      loading: () => sessionLoad.isPending && !(partialRows()?.length),
       searchRecords: allRecords,
     },
     platform: {

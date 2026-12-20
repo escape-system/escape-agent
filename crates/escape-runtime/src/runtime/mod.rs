@@ -104,6 +104,7 @@ pub(crate) struct Inner {
     pub(crate) harness_turn: Mutex<Option<Arc<dyn HarnessTurnHook>>>,
     pub(crate) active_harness_sessions: Mutex<std::collections::HashSet<String>>,
     pub(crate) jobs: Mutex<Option<Arc<escape_jobs::JobService>>>,
+    pub(crate) automations: Mutex<Option<Arc<crate::automation::AutomationService>>>,
     pub(crate) subagents: Mutex<crate::subagent::SubagentState>,
     /// Recent model-level provider failures, shared by the spawn chooser (skips)
     /// and control-plane reporting (`docs/05-subagents.md`, contract §4). Turn

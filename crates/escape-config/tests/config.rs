@@ -4,6 +4,8 @@
 
 #[path = "config/agents.rs"]
 mod agents;
+#[path = "config/automations_and_perf.rs"]
+mod automations_and_perf;
 #[path = "config/builtin_agents.rs"]
 mod builtin_agents;
 #[path = "config/helpers.rs"]

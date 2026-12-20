@@ -8,6 +8,7 @@ mod builtins;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use escape_llm::{Catalog, Cost, Limit, ModelInfo, Protocol, ResolvedModel, Variant};
@@ -25,6 +26,43 @@ const TIER_SUFFIXES: &[&str] = &[
     "max",
 ];
 
+const TIER_ORDER: &[&str] = &[
+    "extra-low",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
+
+const DISPLAY_TIER_LABELS: &[&str] = &[
+    " (Extra Low)",
+    " (Extra-Low)",
+    " (Extra High)",
+    " (Extra-High)",
+    " (XHigh)",
+    " (Extra)",
+    " (Minimal)",
+    " (Medium)",
+    " (High)",
+    " (Low)",
+    " (Max)",
+    " (Thinking)",
+];
+
+pub(crate) fn canonical_acp_model_alias(id: &str) -> Cow<'_, str> {
+    if id == "gemini-helium" {
+        Cow::Borrowed("gemini-4-helium")
+    } else if let Some(rest) = id.strip_prefix("gemini-helium-")
+        && TIER_SUFFIXES.contains(&rest)
+    {
+        Cow::Owned(format!("gemini-4-helium-{rest}"))
+    } else {
+        Cow::Borrowed(id)
+    }
+}
+
 /// Inserts or updates `"antigravity-acp"` provider & models in `catalog`.
 pub fn overlay_acp_catalog(catalog: &mut Catalog, discovered: &[ModelInfo]) {
     catalog.upsert_provider(acp_provider_info());
@@ -32,7 +70,7 @@ pub fn overlay_acp_catalog(catalog: &mut Catalog, discovered: &[ModelInfo]) {
 }
 
 fn split_acp_tier(raw: &str) -> (&str, Option<&str>) {
-    if raw == "gpt-oss-120b-medium" {
+    if raw == "gpt-oss-120b-medium" || raw == "antigravity-gpt-oss-120b-medium" {
         return (raw, None);
     }
     for suffix in TIER_SUFFIXES {
@@ -46,26 +84,26 @@ fn split_acp_tier(raw: &str) -> (&str, Option<&str>) {
 }
 
 fn clean_display_name(raw_name: &str, base_id: &str, has_tier: bool) -> String {
-    let trimmed = raw_name.trim();
+    let mut trimmed = raw_name.trim();
     if trimmed.is_empty() {
         return base_id.to_owned();
     }
     if !has_tier {
         return trimmed.to_owned();
     }
-    for label in [
-        " (Extra Low)",
-        " (XHigh)",
-        " (Minimal)",
-        " (Medium)",
-        " (High)",
-        " (Low)",
-        " (Max)",
-    ] {
-        if let Some(prefix) = trimmed.strip_suffix(label)
-            && !prefix.trim().is_empty()
-        {
-            return prefix.trim().to_owned();
+    loop {
+        let mut changed = false;
+        for label in DISPLAY_TIER_LABELS {
+            if let Some(prefix) = trimmed.strip_suffix(label)
+                && !prefix.trim().is_empty()
+            {
+                trimmed = prefix.trim();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
         }
     }
     trimmed.to_owned()
@@ -135,6 +173,12 @@ pub fn parse_acp_config_models(config_options: &[Value]) -> Vec<ModelInfo> {
             if variants.is_empty() && !thought_variants.is_empty() {
                 variants.clone_from(&thought_variants);
             }
+            variants.sort_by_key(|v| {
+                TIER_ORDER
+                    .iter()
+                    .position(|&t| t == v.as_str())
+                    .unwrap_or(TIER_ORDER.len())
+            });
             let mut info = ModelInfo::default_for(ACP_PROVIDER_ID, &id);
             info.name = name;
             info.canonical = Some(format!("google/{id}"));
@@ -144,7 +188,11 @@ pub fn parse_acp_config_models(config_options: &[Value]) -> Vec<ModelInfo> {
             info.limit = Limit {
                 context: 1_048_576,
                 input: None,
-                output: if id.contains("hydrogen") || id.contains("neon") {
+                output: if id.contains("hydrogen")
+                    || id.contains("neon")
+                    || id.contains("carbon")
+                    || id.contains("helium")
+                {
                     262_144
                 } else {
                     65_536
@@ -202,7 +250,8 @@ pub fn resolve_acp_catalog_model(
 ) -> Option<ResolvedModel> {
     let trimmed = reference.trim();
     let suffix = trimmed.strip_prefix("antigravity-acp/")?;
-    let (clean_id, variant) = normalize_acp_model_id(suffix);
+    let (raw_clean_id, variant) = normalize_acp_model_id(suffix);
+    let clean_id = canonical_acp_model_alias(raw_clean_id);
 
     let mut overlay = Catalog::from_snapshot("{}").ok()?;
     let provider = base_catalog
@@ -219,7 +268,7 @@ pub fn resolve_acp_catalog_model(
     if let Ok(resolved) = overlay.resolve(&normalized_ref) {
         return Some(resolved);
     }
-    let (base_id, tier) = split_acp_tier(clean_id);
+    let (base_id, tier) = split_acp_tier(&clean_id);
     let tiered_ref = match variant.or(tier) {
         Some(v) => format!("{ACP_PROVIDER_ID}/{base_id}#{v}"),
         None => format!("{ACP_PROVIDER_ID}/{base_id}"),
@@ -259,17 +308,25 @@ pub fn select_acp_model_configs(
             })
             .unwrap_or_default();
 
+        let canonical_id = canonical_acp_model_alias(clean_id);
         let mut candidates = Vec::new();
-        if let Some(var) = variant {
-            candidates.push(format!("{clean_id}-{var}"));
+        let push_candidates = |out: &mut Vec<String>, id: &str| {
+            if let Some(var) = variant {
+                out.push(format!("{id}-{var}"));
+            }
+            out.push(id.to_owned());
+            out.push(format!("{id}-high"));
+            out.push(format!("{id}-xhigh"));
+            out.push(format!("{id}-medium"));
+            out.push(format!("{id}-low"));
+        };
+        push_candidates(&mut candidates, &canonical_id);
+        if canonical_id != clean_id {
+            push_candidates(&mut candidates, clean_id);
         }
-        candidates.push(clean_id.to_owned());
-        candidates.push(format!("{clean_id}-high"));
-        candidates.push(format!("{clean_id}-medium"));
-        candidates.push(format!("{clean_id}-low"));
 
         let chosen = if options.is_empty() {
-            Some(clean_id.to_owned())
+            Some(canonical_id.into_owned())
         } else {
             candidates
                 .iter()

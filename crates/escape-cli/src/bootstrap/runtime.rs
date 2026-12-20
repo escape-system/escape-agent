@@ -41,13 +41,15 @@ pub(crate) async fn attach_runtime(
         let hook: Arc<dyn escape_llm::LlmTransportHook> = antigravity;
         client.set_hook(Some(hook));
     }
+    let bus_sink: Arc<dyn escape_runtime::EventSink> =
+        Arc::new(escape_server::BusSink::from_state(&state));
     let mut runtime = escape_runtime::Runtime::new(escape_runtime::RuntimeConfig {
         store: services.store.clone(),
         config: services.config.clone(),
         catalog: services.catalog.clone(),
         client: Arc::clone(&client),
         tools: Arc::new(escape_tools::ToolRegistry::with_defaults()),
-        sink: Arc::new(escape_server::BusSink::from_state(&state)),
+        sink: Arc::clone(&bus_sink),
         permissions: broker.clone(),
     });
     runtime = runtime
@@ -94,12 +96,23 @@ pub(crate) async fn attach_runtime(
         });
     }
     let runtime = Arc::new(runtime);
+    let automations = Arc::new(
+        escape_runtime::AutomationService::new(
+            services.store.as_ref().clone(),
+            Arc::clone(&services.config),
+            runtime.as_ref().clone(),
+        )
+        .with_jobs(Arc::clone(&extensions.jobs))
+        .with_sink(bus_sink),
+    );
+    runtime.set_automations(Arc::clone(&automations));
     extensions.job_events.set_runtime(&runtime);
     runtime.start().await.context("start runtime")?;
     let mut state = state
         .with_runtime(runtime.clone())
         .with_permissions(broker.clone())
         .with_llm(Arc::clone(&client));
+    state.set_automations(automations);
     deliver_restart_wakeups(&state, &extensions.jobs).await;
     if let Some(engine) = observer_engine {
         state = state.with_observer_engine(engine);

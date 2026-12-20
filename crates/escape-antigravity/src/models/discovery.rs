@@ -146,12 +146,15 @@ fn insert_single_discovered_model(
 ) {
     let family = discovered_family(raw_id);
     let display = discovered_display_name(raw_id, info.display_name.as_deref());
-    let context = info.max_tokens.unwrap_or(if family == "claude" {
-        200_000
-    } else {
-        1_048_576
-    });
-    let output = info.max_output_tokens.unwrap_or(64_000);
+    let context = info
+        .max_tokens
+        .filter(|v| *v > 0)
+        .unwrap_or(if family == "claude" {
+            200_000
+        } else {
+            1_048_576
+        });
+    let output = info.max_output_tokens.filter(|v| *v > 0).unwrap_or(64_000);
     let reasoning = if info.supports_thinking {
         if family == "claude" {
             json!({ "supported": true, "effort": ["low", "medium", "high"] })
@@ -183,7 +186,7 @@ fn insert_tiered_discovered_group(
     let family = discovered_family(base);
     let max_ctx = entries
         .iter()
-        .filter_map(|(_, info)| info.max_tokens)
+        .filter_map(|(_, info)| info.max_tokens.filter(|v| *v > 0))
         .max()
         .unwrap_or(if family == "claude" {
             200_000
@@ -192,7 +195,7 @@ fn insert_tiered_discovered_group(
         });
     let max_out = entries
         .iter()
-        .filter_map(|(_, info)| info.max_output_tokens)
+        .filter_map(|(_, info)| info.max_output_tokens.filter(|v| *v > 0))
         .max()
         .unwrap_or(64_000);
     let supports_thinking = entries.iter().any(|(_, info)| info.supports_thinking);

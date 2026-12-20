@@ -221,7 +221,7 @@ fn expand_home_with(
 }
 
 pub(super) fn configured_worktree_directory(state: &AppState) -> Option<PathBuf> {
-    let merged = state.config()?.merged();
+    let merged = state.config()?.merged_arc();
     let configured = merged.get("worktree")?.get("directory")?.as_str()?.trim();
     if configured.is_empty() {
         return None;

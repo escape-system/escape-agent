@@ -14,7 +14,10 @@
 //! - `sandboxes` is empty: no sandboxes exist in this server.
 //! - `vcs` is detected from the `.git`/`.hg` markers in the canonical directory.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -151,11 +154,7 @@ fn icon_from_storage(stored: &str) -> Value {
 }
 
 async fn widen_all(rows: &[Value]) -> Vec<Value> {
-    let mut projects = Vec::with_capacity(rows.len());
-    for row in rows {
-        projects.push(widen(row).await);
-    }
-    projects
+    futures_util::future::join_all(rows.iter().map(widen)).await
 }
 
 async fn widen(row: &Value) -> Value {
@@ -204,14 +203,52 @@ async fn widen(row: &Value) -> Value {
     Value::Object(map)
 }
 
+const VCS_DETECT_TTL: Duration = Duration::from_secs(5);
+const VCS_DETECT_MAX_ENTRIES: usize = 256;
+
+type VcsDetectMap = HashMap<String, (Instant, Option<&'static str>)>;
+
+static VCS_DETECT_CACHE: OnceLock<Mutex<VcsDetectMap>> = OnceLock::new();
+
 /// The VCS provider marker upstream resolves once per project root.
 async fn detect_vcs(canonical: &str) -> Option<&'static str> {
+    let now = Instant::now();
+    let cache = VCS_DETECT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((cached_at, vcs)) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(canonical)
+        .copied()
+        && now.saturating_duration_since(cached_at) < VCS_DETECT_TTL
+    {
+        return vcs;
+    }
     let directory = Path::new(canonical);
-    if tokio::fs::try_exists(directory.join(".git")).await.ok()? {
-        return Some("git");
+    let vcs = if tokio::fs::try_exists(directory.join(".git"))
+        .await
+        .ok()
+        .unwrap_or(false)
+    {
+        Some("git")
+    } else if tokio::fs::try_exists(directory.join(".hg"))
+        .await
+        .ok()
+        .unwrap_or(false)
+    {
+        Some("hg")
+    } else {
+        None
+    };
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= VCS_DETECT_MAX_ENTRIES {
+        guard
+            .retain(|_, (cached_at, _)| now.saturating_duration_since(*cached_at) < VCS_DETECT_TTL);
+        if guard.len() >= VCS_DETECT_MAX_ENTRIES {
+            guard.clear();
+        }
     }
-    if tokio::fs::try_exists(directory.join(".hg")).await.ok()? {
-        return Some("hg");
-    }
-    None
+    guard.insert(canonical.to_owned(), (now, vcs));
+    vcs
 }

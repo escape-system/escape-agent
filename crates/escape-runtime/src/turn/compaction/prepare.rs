@@ -189,6 +189,64 @@ pub(in crate::turn) fn is_context_overflow_message(message: &str) -> bool {
         || lower.contains("exceeds the model's maximum context")
 }
 
+/// True when a compaction open error should retry on the same candidate with
+/// shortened, media-stripped messages (context overflow, payload-size / body
+/// read failures, or modality rejections).
+pub(super) fn is_compaction_retryable_error(message: &str) -> bool {
+    if is_context_overflow_message(message) {
+        return true;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("could not read request body")
+        || lower.contains("request body too large")
+        || lower.contains("payload too large")
+        || lower.contains("entity too large")
+        || lower.contains("request entity too large")
+        || lower.contains("body exceeds")
+        || lower.contains("http 413")
+        || lower.contains("input modalities")
+        || lower.contains("does not support image")
+        || lower.contains("does not support pdf")
+        || lower.contains("image input")
+        || lower.contains("could not process image")
+        || lower.contains("invalid image")
+}
+
+fn omit_media_part_for_compaction(
+    part: &escape_llm::ContentPart,
+) -> Option<escape_llm::ContentPart> {
+    match part {
+        escape_llm::ContentPart::Image { media_type, data } => {
+            Some(escape_llm::ContentPart::text(format!(
+                "[omitted {media_type} attachment ({} chars) during compaction]",
+                data.len()
+            )))
+        }
+        escape_llm::ContentPart::Document {
+            media_type, data, ..
+        } => Some(escape_llm::ContentPart::text(format!(
+            "[omitted {media_type} document ({} chars) during compaction]",
+            data.len()
+        ))),
+        escape_llm::ContentPart::Text { .. }
+        | escape_llm::ContentPart::ToolCall { .. }
+        | escape_llm::ContentPart::ToolResult { .. } => None,
+    }
+}
+
+/// Strip inline image and document payloads before sending context to the
+/// compaction summarizer so raw multi-MB attachments are omitted on the very
+/// first attempt.
+pub(super) fn strip_media_for_compaction(messages: &mut [LlmMessage]) {
+    for message in messages {
+        for part in &mut message.content {
+            if let Some(placeholder) = omit_media_part_for_compaction(part) {
+                *part = placeholder;
+            }
+        }
+    }
+}
+
 /// Mask oversized tool outputs, huge text/tool-call bodies, and inline media
 /// when a compaction request itself exceeds the provider's context window.
 #[cfg(test)]
@@ -265,19 +323,7 @@ pub(in crate::turn) fn shorten_messages_for_compaction_to_limit(
                             }
                         }
                     }
-                    escape_llm::ContentPart::Image { media_type, data } => {
-                        escape_llm::ContentPart::text(format!(
-                            "[omitted {media_type} attachment ({} chars) during compaction]",
-                            data.len()
-                        ))
-                    }
-                    escape_llm::ContentPart::Document {
-                        media_type, data, ..
-                    } => escape_llm::ContentPart::text(format!(
-                        "[omitted {media_type} document ({} chars) during compaction]",
-                        data.len()
-                    )),
-                    other => other.clone(),
+                    other => omit_media_part_for_compaction(other).unwrap_or_else(|| other.clone()),
                 })
                 .collect();
             LlmMessage::new(message.role, content)

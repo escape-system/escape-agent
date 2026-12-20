@@ -13,6 +13,9 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 /// Maximum decoded header bytes required to sniff supported image formats.
 const SNIFF_PREFIX_BYTES: usize = 16;
 
+/// Error returned when a `data:` URL lacks the required `;base64,` marker.
+const INVALID_DATA_URL_ERR: &str = "invalid data URL: expected ;base64,";
+
 /// Generic or misleading OS/browser MIME types that should fall back to extension
 /// or content inspection.
 const GENERIC_MIME_TYPES: &[&str] = &[
@@ -87,14 +90,153 @@ pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// Strip one or more leading `data:...;base64,` prefixes case-insensitively.
+///
+/// Returns `(stripped_payload, last_non_empty_mime, saw_svg_mime)`. Fails when a
+/// `data:` prefix is malformed (missing `,` or missing `;base64`).
+fn strip_data_url_prefixes(raw: &str) -> Result<(&str, Option<String>, bool), String> {
+    let mut current = raw.trim();
+    let mut url_mime = None;
+    let mut saw_svg = false;
+    loop {
+        if current.len() >= 5 && current[..5].eq_ignore_ascii_case("data:") {
+            let Some((prefix, rest)) = current.split_once(',') else {
+                return Err(INVALID_DATA_URL_ERR.to_owned());
+            };
+            let meta = prefix[5..].trim();
+            if meta.len() < 7 || !meta[meta.len() - 7..].eq_ignore_ascii_case(";base64") {
+                return Err(INVALID_DATA_URL_ERR.to_owned());
+            }
+            let candidate_mime = clean_mime(&meta[..meta.len() - 7]);
+            if is_svg_mime(&candidate_mime, None) {
+                saw_svg = true;
+            }
+            if !candidate_mime.is_empty() {
+                url_mime = Some(candidate_mime);
+            }
+            current = rest.trim();
+        } else {
+            break;
+        }
+    }
+    Ok((current, url_mime, saw_svg))
+}
+
+fn compact_base64(raw: &str) -> String {
+    raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect()
+}
+
+fn decode_base64_full(compact: &str) -> Result<Vec<u8>, String> {
+    STANDARD
+        .decode(compact)
+        .or_else(|_| STANDARD_NO_PAD.decode(compact))
+        .or_else(|_| URL_SAFE.decode(compact))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(compact))
+        .map_err(|err| format!("invalid base64 media payload: {err}"))
+}
+
+fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
+    if let Some(img) = sniff_image_mime(bytes) {
+        return Some(img);
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    None
+}
+
+fn mime_from_extension(filename: Option<&str>) -> Option<&'static str> {
+    let ext = std::path::Path::new(filename?.trim())
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "pdf" => Some("application/pdf"),
+        "txt" => Some("text/plain"),
+        "md" | "markdown" => Some("text/markdown"),
+        "json" => Some("application/json"),
+        "csv" => Some("text/csv"),
+        _ => None,
+    }
+}
+
+/// Normalize a raw base64 media payload (or single/nested `data:...;base64,` URL)
+/// into `(canonical_mime, clean_standard_base64)`.
+///
+/// - Trims surrounding whitespace and repeatedly strips `data:...;base64,`
+///   prefixes case-insensitively, rejecting malformed `data:` URLs.
+/// - Removes all ASCII whitespace (`\r`, `\n`, `' '`, `\t`) from the payload.
+/// - Rejects empty payloads and invalid base64 (re-encoding URL-safe or unpadded
+///   base64 into canonical padded standard base64).
+/// - Inspects the **full** decoded bytes for SVG/HTML/XML payloads (including
+///   raster-header + `<svg>` polyglots hidden anywhere in the payload) when a
+///   raster image is expected or SVG MIME/filename is declared.
+/// - Sniffs magic bytes (`png`/`jpeg`/`gif`/`webp`/`pdf`) to determine the
+///   authoritative MIME, falling back to cleaned declared MIME, `data:` URL MIME,
+///   or filename extension only for valid non-empty base64 bytes.
+pub fn normalize_base64_media(
+    declared_mime: &str,
+    raw_data: &str,
+    filename: Option<&str>,
+) -> Result<(String, String), String> {
+    let (stripped, url_mime, saw_svg_in_url) = strip_data_url_prefixes(raw_data)?;
+    if saw_svg_in_url || is_svg_mime(declared_mime, filename) {
+        return Err("SVG media payloads are not supported as raster images".to_owned());
+    }
+    let compact = compact_base64(stripped);
+    if compact.is_empty() {
+        return Err("empty media payload".to_owned());
+    }
+    let decoded = decode_base64_full(&compact)?;
+    if decoded.is_empty() {
+        return Err("empty media payload".to_owned());
+    }
+
+    let cleaned_declared = clean_mime(declared_mime);
+    let effective_declared = if !is_generic_mime(&cleaned_declared) {
+        cleaned_declared.as_str()
+    } else if let Some(ref mime) = url_mime {
+        mime.as_str()
+    } else {
+        cleaned_declared.as_str()
+    };
+
+    if is_svg_mime(effective_declared, filename) {
+        return Err("SVG media payloads are not supported as raster images".to_owned());
+    }
+
+    let sniffed = sniff_media_mime(&decoded);
+    let expects_raster = effective_declared.starts_with("image/")
+        || is_generic_mime(effective_declared)
+        || sniffed.is_some_and(|mime| mime.starts_with("image/"));
+    if expects_raster && looks_like_svg_or_html_payload(&decoded) {
+        return Err("SVG/HTML/XML payload rejected as raster image".to_owned());
+    }
+
+    let canonical_mime = if let Some(mime) = sniffed {
+        mime.to_owned()
+    } else if !is_generic_mime(effective_declared) {
+        effective_declared.to_owned()
+    } else if let Some(ext_mime) = mime_from_extension(filename) {
+        ext_mime.to_owned()
+    } else if !cleaned_declared.is_empty() {
+        cleaned_declared
+    } else {
+        "application/octet-stream".to_owned()
+    };
+
+    Ok((canonical_mime, STANDARD.encode(&decoded)))
+}
+
 /// Decodes only the leading prefix of a base64 string (or `data:` URL) and sniffs
 /// the image signature without allocating or decoding the full payload.
 #[must_use]
 pub fn sniff_image_mime_from_base64(encoded: &str) -> Option<&'static str> {
-    let raw = match encoded.split_once(',') {
-        Some((prefix, rest)) if prefix.starts_with("data:") => rest,
-        _ => encoded,
-    };
+    let (raw, _, _) = strip_data_url_prefixes(encoded).ok()?;
     let mut compact = String::with_capacity(24);
     for ch in raw.chars() {
         if !ch.is_ascii_whitespace() {
@@ -138,76 +280,89 @@ fn decode_base64_slice(slice: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+fn starts_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+}
+
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn contains_svg_open_tag(haystack: &[u8]) -> bool {
+    if haystack.len() < 5 {
+        return false;
+    }
+    haystack.windows(5).any(|window| {
+        window[..4].eq_ignore_ascii_case(b"<svg")
+            && (window[4].is_ascii_whitespace() || matches!(window[4], b'>' | b'/'))
+    })
+}
+
 fn looks_like_svg_or_html_payload(bytes: &[u8]) -> bool {
     let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let trimmed = stripped
         .iter()
         .position(|b| !b.is_ascii_whitespace() && *b != 0)
         .map_or(&[][..], |idx| &stripped[idx..]);
-    let prefix: String = trimmed
-        .iter()
-        .take(512)
-        .map(|b| b.to_ascii_lowercase() as char)
-        .collect();
-    if prefix.starts_with("<svg")
-        || prefix.starts_with("<?xml")
-        || prefix.starts_with("<!doctype svg")
-        || prefix.starts_with("<!doctype html")
-        || prefix.starts_with("<html")
-        || prefix.starts_with("<script")
+    if starts_with_ignore_ascii_case(trimmed, b"<svg")
+        || starts_with_ignore_ascii_case(trimmed, b"<?xml")
+        || starts_with_ignore_ascii_case(trimmed, b"<!doctype svg")
+        || starts_with_ignore_ascii_case(trimmed, b"<!doctype html")
+        || starts_with_ignore_ascii_case(trimmed, b"<html")
+        || starts_with_ignore_ascii_case(trimmed, b"<script")
     {
         return true;
     }
-    let window: String = bytes
-        .iter()
-        .map(|b| b.to_ascii_lowercase() as char)
-        .collect();
-    window.contains("<svg ")
-        || window.contains("<svg>")
-        || window.contains("</svg>")
-        || window.contains("<!doctype svg")
-        || window.contains("http://www.w3.org/2000/svg")
+    contains_svg_open_tag(bytes)
+        || contains_ignore_ascii_case(bytes, b"</svg>")
+        || contains_ignore_ascii_case(bytes, b"<!doctype svg")
+        || contains_ignore_ascii_case(bytes, b"http://www.w3.org/2000/svg")
 }
 
 /// Detect base64 payloads carrying inline SVG / XML / HTML or raster-header + `<svg>` polyglots
-/// using bounded head and tail inspection windows.
+/// across the full decoded payload (falling back to bounded head/tail inspection only when full
+/// decoding fails).
 #[must_use]
 pub fn looks_like_svg_base64(encoded: &str) -> bool {
-    let raw = match encoded.split_once(',') {
-        Some((prefix, rest))
-            if prefix
+    let raw = match strip_data_url_prefixes(encoded) {
+        Ok((_, _, true)) => return true,
+        Ok((rest, _, false)) => rest,
+        Err(_) => {
+            if encoded
                 .trim_start()
                 .to_ascii_lowercase()
-                .starts_with("data:") =>
-        {
-            if prefix.to_ascii_lowercase().contains("svg") {
+                .starts_with("data:")
+                && encoded.to_ascii_lowercase().contains("svg")
+            {
                 return true;
             }
-            rest
+            return false;
         }
-        _ => encoded,
     };
 
-    let head: String = raw
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .take(2048)
-        .collect();
-    if let Some(decoded) = decode_base64_slice(&head)
+    let compact = compact_base64(raw);
+    if compact.is_empty() {
+        return false;
+    }
+    if let Ok(decoded) = decode_base64_full(&compact) {
+        return looks_like_svg_or_html_payload(&decoded);
+    }
+
+    let head = &compact[..compact.len().min(2048)];
+    if let Some(decoded) = decode_base64_slice(head)
         && looks_like_svg_or_html_payload(&decoded)
     {
         return true;
     }
 
-    if raw.len() > 2048 {
-        let mut tail_rev: Vec<char> = raw
-            .chars()
-            .rev()
-            .filter(|ch| !ch.is_ascii_whitespace())
-            .take(2048)
-            .collect();
-        tail_rev.reverse();
-        let tail: String = tail_rev.into_iter().collect();
+    if compact.len() > 2048 {
+        let start = compact.len() - 2048;
+        let tail = &compact[start..];
         for offset in 0..4 {
             if offset >= tail.len() {
                 break;
@@ -224,32 +379,22 @@ pub fn looks_like_svg_base64(encoded: &str) -> bool {
 
 /// Resolve the effective image MIME type from a declared MIME and base64 bytes.
 ///
+/// - Rejects empty/whitespace-only or invalid base64 payloads (`None`).
 /// - Rejects SVG (`None`), including `.svg` filenames paired with raster MIMEs,
-///   base64 `<svg>` payloads, and raster-header + `<svg>` polyglots.
+///   base64 `<svg>` payloads, and raster-header + `<svg>` polyglots anywhere in
+///   the decoded payload.
 /// - Prefers magic bytes when `png`/`jpeg`/`gif`/`webp` is detected, fixing
 ///   extension/content mismatches that cause Anthropic/Gemini HTTP 400 errors.
-/// - Falls back to the cleaned declared `image/*` type if non-SVG bytes do not
-///   match a known raster header (preserving minimal synthetic payloads).
+/// - Falls back to the cleaned declared `image/*` type if non-SVG valid bytes do
+///   not match a known raster header (preserving minimal synthetic payloads).
 #[must_use]
 pub fn resolve_image_mime(
     declared: &str,
     base64_data: &str,
     filename: Option<&str>,
 ) -> Option<String> {
-    if is_svg_mime(declared, filename) || looks_like_svg_base64(base64_data) {
-        return None;
-    }
-    let cleaned = clean_mime(declared);
-    if !cleaned.starts_with("image/") && !is_generic_mime(declared) {
-        return None;
-    }
-    if let Some(sniffed) = sniff_image_mime_from_base64(base64_data) {
-        return Some(sniffed.to_owned());
-    }
-    if cleaned.starts_with("image/") {
-        return Some(cleaned);
-    }
-    None
+    let (canonical, _) = normalize_base64_media(declared, base64_data, filename).ok()?;
+    canonical.starts_with("image/").then_some(canonical)
 }
 
 #[cfg(test)]
@@ -314,5 +459,96 @@ mod tests {
             resolve_image_mime("image/gif", &STANDARD.encode(&polyglot), Some("poly.gif")),
             None
         );
+    }
+
+    #[test]
+    fn normalize_base64_media_handles_valid_prefixes_whitespace_and_rejections() {
+        let png_bytes = b"\x89PNG\r\n\x1a\nvalid-png-body";
+        let png_b64 = STANDARD.encode(png_bytes);
+        let url_safe_no_pad = URL_SAFE_NO_PAD.encode(png_bytes);
+
+        // Valid PNG with newlines/spaces and URL-safe unpadded variant.
+        let with_ws = format!("  \r\n{}\n\t{}  ", &png_b64[..8], &png_b64[8..]);
+        assert_eq!(
+            normalize_base64_media("image/png", &with_ws, None),
+            Ok(("image/png".to_owned(), png_b64.clone()))
+        );
+        assert_eq!(
+            normalize_base64_media("application/octet-stream", &url_safe_no_pad, None),
+            Ok(("image/png".to_owned(), png_b64.clone()))
+        );
+
+        // Double-encoded and uppercase DATA: prefixes are stripped cleanly.
+        let double = format!("DATA:image/jpeg;base64, data:image/png;BASE64, {with_ws}");
+        assert_eq!(
+            normalize_base64_media("image/jpeg", &double, None),
+            Ok(("image/png".to_owned(), png_b64.clone()))
+        );
+
+        // Magic bytes override mismatched declared MIME.
+        let jpg_b64 = STANDARD.encode(b"\xff\xd8\xff\xe0\x00\x10JFIF");
+        assert_eq!(
+            normalize_base64_media("image/png", &jpg_b64, Some("photo.png")),
+            Ok(("image/jpeg".to_owned(), jpg_b64))
+        );
+
+        // Missing `;base64,` or missing comma fails explicitly.
+        assert!(
+            normalize_base64_media("image/png", "data:image/png,abc", None)
+                .unwrap_err()
+                .contains(";base64,")
+        );
+        assert!(
+            normalize_base64_media("image/png", "data:image/png;base64", None)
+                .unwrap_err()
+                .contains(";base64,")
+        );
+
+        // Empty / whitespace-only / prefix-only payloads fail explicitly.
+        assert_eq!(
+            normalize_base64_media("image/png", "", None),
+            Err("empty media payload".to_owned())
+        );
+        assert_eq!(
+            normalize_base64_media("image/png", "   \r\n\t ", None),
+            Err("empty media payload".to_owned())
+        );
+        assert_eq!(
+            normalize_base64_media("image/png", "data:image/png;base64,   ", None),
+            Err("empty media payload".to_owned())
+        );
+
+        // Invalid base64 rejected.
+        assert!(normalize_base64_media("image/png", "not!valid@b64", None).is_err());
+
+        // SVG hidden strictly in the middle (outside old head/tail 2048-char windows).
+        let mut mid_polyglot = b"\x89PNG\r\n\x1a\n".to_vec();
+        mid_polyglot.resize(4096, b'A');
+        mid_polyglot.extend_from_slice(b"<svg/>");
+        mid_polyglot.resize(8192, b'B');
+        let mid_b64 = STANDARD.encode(&mid_polyglot);
+        assert!(normalize_base64_media("image/png", &mid_b64, Some("x.png")).is_err());
+        assert_eq!(
+            resolve_image_mime("image/png", &mid_b64, Some("x.png")),
+            None
+        );
+
+        // Double-encoded inner SVG data URL is rejected even when outer declares PNG.
+        let nested_svg = format!("data:image/png;base64,data:image/svg+xml;base64,{png_b64}");
+        assert!(normalize_base64_media("image/png", &nested_svg, None).is_err());
+    }
+
+    #[test]
+    fn resolve_image_mime_rejects_empty_and_whitespace_payloads() {
+        assert_eq!(resolve_image_mime("image/png", "", Some("a.png")), None);
+        assert_eq!(
+            resolve_image_mime("image/png", "  \r\n\t ", Some("a.png")),
+            None
+        );
+        assert_eq!(
+            resolve_image_mime("image/png", "data:image/png;base64,  ", Some("a.png")),
+            None
+        );
+        assert_eq!(resolve_image_mime("image/png", "!!!", Some("a.png")), None);
     }
 }

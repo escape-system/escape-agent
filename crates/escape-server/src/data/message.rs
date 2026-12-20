@@ -32,7 +32,7 @@ pub async fn list(
     let Query(params) = params.map_err(|error| ErrorResponse::from(query_error(error)))?;
     let store = require_store(&state)?;
     store
-        .get_session(&session_id)
+        .session_node(&session_id)
         .await?
         .ok_or_else(|| session_not_found(&session_id))?;
 

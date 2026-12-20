@@ -19,28 +19,6 @@ type GlobalStore = {
   reload: undefined | "pending" | "complete"
 }
 
-function waitForPaint() {
-  return new Promise<void>((resolve) => {
-    let done = false
-
-    const finish = () => {
-      if (done) return
-      done = true
-      resolve()
-    }
-
-    const timer = setTimeout(finish, 50)
-
-    if (typeof requestAnimationFrame !== "function") return
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        clearTimeout(timer)
-        finish()
-      }, 0)
-    })
-  })
-}
-
 function errors(list: PromiseSettledResult<unknown>[]) {
   return list.filter((item): item is PromiseRejectedResult => item.status === "rejected").map((item) => item.reason)
 }
@@ -182,7 +160,6 @@ export async function bootstrapDirectory(input: {
           ),
   ].filter((task): task is () => Promise<void> => !!task)
 
-  await waitForPaint()
   const slowErrs = errors(await runAll(slow))
 
   if (slowErrs.length > 0) {

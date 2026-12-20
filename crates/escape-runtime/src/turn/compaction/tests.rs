@@ -1,6 +1,9 @@
 use escape_llm::LlmMessage;
 
-use super::prepare::{compaction_summary_instruction, compaction_summary_instruction_with_note};
+use super::prepare::{
+    compaction_summary_instruction, compaction_summary_instruction_with_note,
+    is_compaction_retryable_error, strip_media_for_compaction,
+};
 use super::{
     microcompact_stale_tool_results, shorten_messages_for_compaction,
     shorten_messages_for_compaction_to_limit,
@@ -175,4 +178,53 @@ fn shorten_messages_removes_tool_call_and_result_atomically() {
         call_ids, result_ids,
         "trimming must drop Assistant(ToolCall) and paired ToolResult together without leaving orphans"
     );
+}
+
+#[test]
+fn strip_media_for_compaction_replaces_images_and_documents() {
+    let mut messages = vec![
+        LlmMessage::new(
+            escape_llm::Role::User,
+            vec![
+                escape_llm::ContentPart::text("look at these"),
+                escape_llm::ContentPart::image("image/png", "A".repeat(12_000)),
+                escape_llm::ContentPart::document(
+                    "application/pdf",
+                    "B".repeat(8_000),
+                    Some("spec.pdf".to_owned()),
+                ),
+            ],
+        ),
+        LlmMessage::assistant("noted").with_reasoning("thought"),
+    ];
+    strip_media_for_compaction(&mut messages);
+    assert_eq!(messages[0].content[0].as_text(), Some("look at these"));
+    assert_eq!(
+        messages[0].content[1].as_text(),
+        Some("[omitted image/png attachment (12000 chars) during compaction]")
+    );
+    assert_eq!(
+        messages[0].content[2].as_text(),
+        Some("[omitted application/pdf document (8000 chars) during compaction]")
+    );
+    assert_eq!(messages[1].reasoning.as_deref(), Some("thought"));
+}
+
+#[test]
+fn compaction_retryable_error_matches_overflow_body_size_and_modality_errors() {
+    for msg in [
+        "context_length_exceeded",
+        "could not read request body",
+        "HTTP 413: Payload Too Large",
+        "request entity too large",
+        "model `test/m` supports input modalities [\"text\"], which does not cover every attachment",
+        "provider does not support image input",
+        "does not support pdf documents",
+    ] {
+        assert!(
+            is_compaction_retryable_error(msg),
+            "expected retryable compaction error for: {msg}"
+        );
+    }
+    assert!(!is_compaction_retryable_error("invalid api key"));
 }
