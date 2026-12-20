@@ -31,7 +31,7 @@ pub use interaction::{
 };
 pub use payload::{
     TOOL_TEXT_LIMIT, bound_head_command, bound_tail_text, extract_command,
-    normalize_session_update, normalize_session_update_in_roots,
+    normalize_session_update, normalize_session_update_in_roots, strip_inline_data_uris,
 };
 
 const READ_PATH_KEYS: [&str; 5] = [

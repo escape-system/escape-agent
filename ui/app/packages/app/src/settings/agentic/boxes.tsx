@@ -27,6 +27,7 @@ type BoxItem = {
 type DetailLevel = "compact" | "summary" | "detailed"
 
 const DETAIL_STORAGE_KEY = "oc.settings.boxes.detailLevel"
+const PROJECT_STORAGE_KEY = "oc.settings.boxes.projectID"
 
 function loadInitialDetailLevel(): DetailLevel {
   try {
@@ -38,14 +39,50 @@ function loadInitialDetailLevel(): DetailLevel {
   return "summary"
 }
 
+function loadInitialProjectID(): string | undefined {
+  try {
+    const raw = localStorage.getItem(PROJECT_STORAGE_KEY)?.trim()
+    if (raw) return raw
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return undefined
+}
+
 export const SettingsBoxes: Component = () => {
   const language = useLanguage()
   const request = useAgenticRequest()
   const sdk = useServerSDK()
   const server = useServer()
 
-  const project = createMemo(() => server.ctx.projects.last() ?? server.ctx.projects.unique()[0])
+  const projects = createMemo(() => {
+    const all = server.ctx.projects.list()
+    const source = all.length > 0 ? all : server.ctx.projects.unique()
+    const seen = new Set<string>()
+    return source.filter((item) => {
+      if (!item.id || seen.has(item.id)) return false
+      seen.add(item.id)
+      return true
+    })
+  })
+  const [selectedProjectID, setSelectedProjectID] = createSignal<string | undefined>(loadInitialProjectID())
+  const project = createMemo(() => {
+    const list = projects()
+    const chosen = selectedProjectID()
+    if (chosen) {
+      const match = list.find((item) => item.id === chosen)
+      if (match) return match
+    }
+    return server.ctx.projects.last() ?? server.ctx.projects.unique()[0] ?? list[0]
+  })
   const projectID = () => project()?.id
+
+  const projectOptionLabel = (item: { id: string; name?: string; worktree?: string }) => {
+    const path = item.worktree?.replace(/\/+$/, "") ?? ""
+    const leaf = path.split("/").filter(Boolean).pop() ?? item.id
+    const name = item.name?.trim() || leaf
+    return path && name !== path ? `${name} — ${path}` : name
+  }
 
   const [search, setSearch] = createSignal("")
   const [query, setQuery] = createSignal("")
@@ -55,6 +92,24 @@ export const SettingsBoxes: Component = () => {
   const [copiedId, setCopiedId] = createSignal<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(timer))
+
+  const selectProject = (nextID: string) => {
+    const value = nextID || undefined
+    setSelectedProjectID(value)
+    try {
+      if (value) localStorage.setItem(PROJECT_STORAGE_KEY, value)
+      else localStorage.removeItem(PROJECT_STORAGE_KEY)
+    } catch {
+      // Ignore storage failures.
+    }
+    setExpanded({})
+    setComposerOpen(false)
+    setKey("")
+    setDescription("")
+    setContent("")
+    setTags("")
+    setSubmitError(undefined)
+  }
 
   const updateDetailLevel = (level: DetailLevel) => {
     setDetailLevel(level)
@@ -232,6 +287,33 @@ export const SettingsBoxes: Component = () => {
           }
         >
           <div class="settings-section" data-testid="settings-boxes-list">
+            <div class="mb-3 flex flex-wrap items-center gap-2">
+              <label class="settings-boxes-project-picker" for="settings-boxes-project-select">
+                <Icon name="folder" size="small" class="shrink-0 text-v2-text-text-faint" />
+                <span class="sr-only">{language.t("settings.boxes.project.label")}</span>
+                <select
+                  id="settings-boxes-project-select"
+                  class="settings-boxes-project-select"
+                  data-testid="settings-boxes-project-select"
+                  aria-label={language.t("settings.boxes.project.label")}
+                  value={projectID() ?? ""}
+                  onChange={(event) => selectProject(event.currentTarget.value)}
+                >
+                  <For each={projects()}>
+                    {(item) => <option value={item.id}>{projectOptionLabel(item)}</option>}
+                  </For>
+                </select>
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="small"
+                disabled={boxes.isFetching}
+                onClick={() => void boxes.refetch()}
+              >
+                {language.t("common.refresh")}
+              </Button>
+            </div>
             <div class="mb-3 flex flex-wrap items-center gap-2">
               <TextInput
                 type="search"

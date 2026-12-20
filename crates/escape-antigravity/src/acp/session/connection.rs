@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
-use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot};
 
 use super::super::client::AcpClientHandler;
 use super::super::error::{AcpError, Result};
@@ -36,8 +36,24 @@ struct Shared {
     closed: AtomicBool,
     close_notified: AtomicBool,
     stderr: Mutex<Vec<u8>>,
+    last_session_id: Mutex<Option<String>>,
     auth_url_tx: Option<mpsc::UnboundedSender<String>>,
     dispatch_permits: Arc<Semaphore>,
+    activity_notify: Notify,
+}
+
+struct PendingGuard<'a> {
+    pending: &'a Mutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>,
+    id: RequestId,
+    active: bool,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            lock(self.pending).remove(&self.id);
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -132,8 +148,10 @@ impl AcpConnection {
             closed: AtomicBool::new(false),
             close_notified: AtomicBool::new(false),
             stderr: Mutex::new(Vec::new()),
+            last_session_id: Mutex::new(None),
             auth_url_tx,
             dispatch_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DISPATCH)),
+            activity_notify: Notify::new(),
         });
         tokio::spawn(writer_loop(stdin, rx, Arc::clone(&shared)));
         if let Some(stderr) = stderr {
@@ -181,6 +199,112 @@ impl AcpConnection {
         params: Option<Value>,
         timeout: Duration,
     ) -> Result<Value> {
+        self.request_with_cancel(method, params, None, timeout)
+            .await
+    }
+
+    /// Sends a request and, on timeout, sends `session/cancel` (when
+    /// `cancel_session_id` is provided) followed by `$/cancel_request`.
+    pub async fn request_with_cancel(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        cancel_session_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let (id, mut rx) = self.begin_request(method, params).await?;
+        let mut guard = PendingGuard {
+            pending: &self.shared.pending,
+            id: id.clone(),
+            active: true,
+        };
+        match tokio::time::timeout(timeout, &mut rx).await {
+            Ok(Ok(result)) => {
+                guard.active = false;
+                result
+            }
+            Ok(Err(_)) => {
+                guard.active = false;
+                Err(AcpError::Closed)
+            }
+            Err(_) => {
+                drop(guard);
+                self.send_timeout_cancel(&id, cancel_session_id);
+                Err(AcpError::Timeout(timeout))
+            }
+        }
+    }
+
+    /// Sends a session-scoped request guarded by an idle timeout rather than a
+    /// fixed wall-clock cap.
+    ///
+    /// Progress (`session/update` notifications matching `session_id` or
+    /// agent-initiated requests) resets the deadline. When the deadline fires,
+    /// `is_waiting` is polled so prompts parked on user permission/question
+    /// replies do not time out prematurely.
+    pub async fn request_with_idle_timeout<F, Fut>(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session_id: &str,
+        idle_timeout: Duration,
+        is_waiting: F,
+    ) -> Result<Value>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let mut updates_rx = self.shared.updates.subscribe();
+        let (id, mut rx) = self.begin_request(method, params).await?;
+        let mut guard = PendingGuard {
+            pending: &self.shared.pending,
+            id: id.clone(),
+            active: true,
+        };
+        let mut deadline = tokio::time::Instant::now() + idle_timeout;
+        loop {
+            let sleep = tokio::time::sleep_until(deadline);
+            tokio::pin!(sleep);
+            tokio::select! {
+                res = &mut rx => {
+                    guard.active = false;
+                    break match res {
+                        Ok(result) => result,
+                        Err(_) => Err(AcpError::Closed),
+                    };
+                }
+                update = updates_rx.recv() => {
+                    match update {
+                        Ok(ev) if ev.session_id == session_id => {
+                            deadline = tokio::time::Instant::now() + idle_timeout;
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            deadline = tokio::time::Instant::now() + idle_timeout;
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Closed) => {}
+                    }
+                }
+                () = self.shared.activity_notify.notified() => {
+                    deadline = tokio::time::Instant::now() + idle_timeout;
+                }
+                () = &mut sleep => {
+                    if is_waiting().await {
+                        deadline = tokio::time::Instant::now() + idle_timeout;
+                        continue;
+                    }
+                    drop(guard);
+                    self.send_timeout_cancel(&id, Some(session_id));
+                    break Err(AcpError::Timeout(idle_timeout));
+                }
+            }
+        }
+    }
+
+    async fn begin_request(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<(RequestId, oneshot::Receiver<Result<Value>>)> {
         let id = RequestId::Number(self.shared.next_id.fetch_add(1, Ordering::SeqCst) + 1);
         let (tx, rx) = oneshot::channel();
         lock(&self.shared.pending).insert(id.clone(), tx);
@@ -189,19 +313,22 @@ impl AcpConnection {
             lock(&self.shared.pending).remove(&id);
             return Err(error);
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(AcpError::Closed),
-            Err(_) => {
-                lock(&self.shared.pending).remove(&id);
-                let cancel = Incoming::Notification(Notification::new(
-                    "$/cancel_request",
-                    Some(json!({"requestId": id})),
-                ));
-                let _ = self.shared.try_send(&cancel);
-                Err(AcpError::Timeout(timeout))
-            }
+        Ok((id, rx))
+    }
+
+    fn send_timeout_cancel(&self, id: &RequestId, cancel_session_id: Option<&str>) {
+        if let Some(session_id) = cancel_session_id {
+            let session_cancel = Incoming::Notification(Notification::new(
+                "session/cancel",
+                Some(json!({"sessionId": session_id})),
+            ));
+            let _ = self.shared.try_send(&session_cancel);
         }
+        let cancel = Incoming::Notification(Notification::new(
+            "$/cancel_request",
+            Some(json!({"requestId": id})),
+        ));
+        let _ = self.shared.try_send(&cancel);
     }
 
     /// Sends a notification.
@@ -271,7 +398,18 @@ async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process::ChildStdou
         };
         let (frames, capped) = decoder.feed(&buffer[..read]);
         if let Some(error) = capped {
-            shared.handler.on_error(&error.to_string());
+            let msg = error.to_string();
+            shared.handler.on_error(&msg);
+            if let Some(session_id) = lock(&shared.last_session_id).clone() {
+                let _ = shared.updates.send(SessionUpdateEvent {
+                    session_id,
+                    update: super::super::protocol::SessionUpdate::Notice(json!({
+                        "sessionUpdate": "notice",
+                        "level": "warning",
+                        "message": format!("{msg}; oversized frame was skipped so the session remains active."),
+                    })),
+                });
+            }
         }
         for frame in frames {
             let text = String::from_utf8_lossy(&frame);
@@ -322,6 +460,7 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
                     Some(params) => {
                         match serde_json::from_value::<SessionUpdateNotification>(params) {
                             Ok(parsed) => {
+                                *lock(&shared.last_session_id) = Some(parsed.session_id.clone());
                                 let _ = shared.updates.send(SessionUpdateEvent {
                                     session_id: parsed.session_id,
                                     update: parsed.update,
@@ -349,6 +488,7 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
             });
         }
         Incoming::Request(request) => {
+            shared.activity_notify.notify_waiters();
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
                 let Ok(_permit) = Arc::clone(&shared.dispatch_permits).acquire_owned().await else {

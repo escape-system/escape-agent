@@ -18,7 +18,8 @@ use bytes::Bytes;
 use reqwest::Client;
 
 use self::stream::{StreamState, into_llm_stream};
-use self::transport::{SendTarget, format_error_chain, join_url};
+pub(crate) use self::transport::format_error_chain;
+use self::transport::{SendTarget, join_url};
 use crate::catalog::Protocol;
 use crate::error::LlmError;
 use crate::event::{LlmRequest, LlmStream, Timeouts, model_supports_request_modalities};
@@ -35,6 +36,7 @@ use crate::vertex::{GoogleAdcClient, is_vertex_target, resolve_vertex_base_url};
 #[derive(Debug, Clone)]
 pub struct LlmClient {
     pub(super) http: Client,
+    pub(super) http1: Client,
     pub(super) retry: RetryPolicy,
     timeouts: Timeouts,
     hook: Arc<RwLock<Option<Arc<dyn LlmTransportHook>>>>,
@@ -59,8 +61,22 @@ impl LlmClient {
             .map_err(|error| LlmError::Transport {
                 message: format_error_chain(&error),
             })?;
+        // Fresh HTTP/1.1 fallback client used at most once when a reverse proxy
+        // (e.g. Caddy/Go) returns `invalid_request_error: Could not read request body`
+        // over a pooled HTTP/2 connection.
+        let http1 = Client::builder()
+            .user_agent(concat!("escape-agent/", env!("CARGO_PKG_VERSION")))
+            .http1_only()
+            .connect_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_max_idle_per_host(0)
+            .build()
+            .map_err(|error| LlmError::Transport {
+                message: format_error_chain(&error),
+            })?;
         Ok(Self {
             http,
+            http1,
             retry: RetryPolicy::default(),
             timeouts: Timeouts::default(),
             hook: Arc::new(RwLock::new(None)),

@@ -53,6 +53,7 @@ pub(in super::super) enum PendingQuestionKind {
         tx: oneshot::Sender<RequestPermissionOutcome>,
     },
     Elicitation {
+        session_id: Option<String>,
         form: NormalizedElicitationForm,
         tx: oneshot::Sender<Value>,
     },
@@ -127,6 +128,92 @@ impl SharedRouterState {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    pub(in super::super) async fn has_pending_for_session(&self, session_id: &str) -> bool {
+        let has_perm = self
+            .pending_permission_snapshots
+            .lock()
+            .await
+            .values()
+            .any(|snap| snap.session_id == session_id);
+        if has_perm {
+            return true;
+        }
+        self.pending_question_snapshots
+            .lock()
+            .await
+            .values()
+            .any(|snap| snap.session_id.as_deref() == Some(session_id) || snap.session_id.is_none())
+    }
+
+    pub(in super::super) async fn clear_pending_for_session(&self, session_id: &str) -> usize {
+        let mut cleared = 0_usize;
+        let perms: Vec<(String, PendingPermissionKind)> = {
+            let mut lock = self.pending_permissions.lock().await;
+            let ids: Vec<String> = lock
+                .iter()
+                .filter_map(|(id, entry)| {
+                    let PendingPermissionKind::Approval { params, .. } = entry;
+                    (params.session_id == session_id).then(|| id.clone())
+                })
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| lock.remove(&id).map(|entry| (id, entry)))
+                .collect()
+        };
+        if !perms.is_empty() {
+            let mut snapshots = self.pending_permission_snapshots.lock().await;
+            for (id, _) in &perms {
+                snapshots.remove(id);
+            }
+        }
+        for (id, entry) in perms {
+            let PendingPermissionKind::Approval { tx, .. } = entry;
+            let _ = tx.send(RequestPermissionOutcome::Cancelled);
+            self.emit(AcpManagerEvent::PermissionResolved { request_id: id });
+            cleared += 1;
+        }
+
+        let questions: Vec<(String, PendingQuestionKind)> = {
+            let mut lock = self.pending_questions.lock().await;
+            let ids: Vec<String> = lock
+                .iter()
+                .filter_map(|(id, entry)| {
+                    let matches = match entry {
+                        PendingQuestionKind::Interaction { params, .. } => {
+                            params.session_id == session_id
+                        }
+                        PendingQuestionKind::Elicitation {
+                            session_id: owner, ..
+                        } => owner.as_deref() == Some(session_id) || owner.is_none(),
+                    };
+                    matches.then(|| id.clone())
+                })
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| lock.remove(&id).map(|entry| (id, entry)))
+                .collect()
+        };
+        if !questions.is_empty() {
+            let mut snapshots = self.pending_question_snapshots.lock().await;
+            for (id, _) in &questions {
+                snapshots.remove(id);
+            }
+        }
+        for (id, entry) in questions {
+            match entry {
+                PendingQuestionKind::Interaction { tx, .. } => {
+                    let _ = tx.send(RequestPermissionOutcome::Cancelled);
+                }
+                PendingQuestionKind::Elicitation { tx, .. } => {
+                    let _ = tx.send(json!({ "action": "cancel" }));
+                }
+            }
+            self.emit(AcpManagerEvent::QuestionResolved { request_id: id });
+            cleared += 1;
+        }
+        cleared
     }
 
     pub(in super::super) async fn clear_all_pending(&self) {

@@ -7,12 +7,14 @@ use super::super::super::error::{AcpError, Result};
 use super::super::super::outcome::{
     PromptOutcomeBaseline, SessionDisposition, TurnFailureKind, TurnOutcomeClassification,
 };
-use super::super::super::protocol::PromptResponse;
+use super::super::super::protocol::{ContentBlock, PromptResponse};
+use super::super::super::session::AcpClient;
 use super::super::AntigravityAcpManager;
 use super::super::attachments::prepare_prompt_blocks;
 use super::super::types::{AcpManagerEvent, AcpPromptOutcome, PromptAttachment};
 
-const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_STALE_PROMPT_RECOVERIES: usize = 3;
+const STALE_PROMPT_BASE_SETTLE_MS: u64 = 250;
 
 impl AntigravityAcpManager {
     /// Sends a turn to `session_id` (auto-recovering if the session was previously broken).
@@ -63,34 +65,26 @@ impl AntigravityAcpManager {
             session_id: effective_id.clone(),
             prev: prev_active_turn,
         };
-        let prompt_result = client.prompt(&effective_id, blocks, PROMPT_TIMEOUT).await;
+        if self.config.serialize_prompts {
+            self.shared.clear_pending_for_session(&effective_id).await;
+        }
+        let prompt_result = self
+            .run_prompt_with_stale_recovery(&client, &effective_id, blocks)
+            .await;
         // Drain all buffered session/update notifications (including spawn_blocking
         // diff normalization) before emitting TurnCompleted/TurnFailed or returning.
         self.flush_update_pump().await;
         let resp: PromptResponse = match prompt_result {
             Ok(resp) => resp,
             Err(err) => {
-                if let Some(fail) = classify_prompt_rpc_error(&err) {
-                    self.shared.emit(AcpManagerEvent::TurnFailed {
-                        session_id: effective_id.clone(),
-                        failure: fail.clone(),
-                    });
-                    let rotated_to_profile = self
-                        .handle_turn_failure_rotation(
-                            &turn_profile_id,
-                            fail.kind,
-                            fail.reset_at.as_deref(),
-                        )
-                        .await;
-                    return Ok(AcpPromptOutcome {
-                        session_id: effective_id,
-                        stop_reason: "error".to_owned(),
+                return self
+                    .handle_prompt_error(
+                        &effective_id,
+                        &turn_profile_id,
                         recovered_from_broken,
-                        failure: Some(fail),
-                        rotated_to_profile,
-                    });
-                }
-                return Err(err);
+                        err,
+                    )
+                    .await;
             }
         };
 
@@ -180,8 +174,99 @@ impl AntigravityAcpManager {
         Ok((fresh.session_id, true))
     }
 
-    /// Requests cooperative cancellation of the currently streaming prompt.
+    async fn handle_prompt_error(
+        &self,
+        effective_id: &str,
+        turn_profile_id: &str,
+        recovered_from_broken: bool,
+        err: AcpError,
+    ) -> Result<AcpPromptOutcome> {
+        self.shared.clear_pending_for_session(effective_id).await;
+        if is_stale_running_prompt_error(&err) {
+            if let Some(entry) = self.shared.sessions.write().await.get_mut(effective_id) {
+                entry.broken = true;
+            }
+            let fail = stale_prompt_failure(&err);
+            self.shared.emit(AcpManagerEvent::TurnFailed {
+                session_id: effective_id.to_owned(),
+                failure: fail.clone(),
+            });
+            return Ok(AcpPromptOutcome {
+                session_id: effective_id.to_owned(),
+                stop_reason: "error".to_owned(),
+                recovered_from_broken,
+                failure: Some(fail),
+                rotated_to_profile: None,
+            });
+        }
+        if let Some(fail) = classify_prompt_rpc_error(&err) {
+            self.shared.emit(AcpManagerEvent::TurnFailed {
+                session_id: effective_id.to_owned(),
+                failure: fail.clone(),
+            });
+            let rotated_to_profile = self
+                .handle_turn_failure_rotation(turn_profile_id, fail.kind, fail.reset_at.as_deref())
+                .await;
+            return Ok(AcpPromptOutcome {
+                session_id: effective_id.to_owned(),
+                stop_reason: "error".to_owned(),
+                recovered_from_broken,
+                failure: Some(fail),
+                rotated_to_profile,
+            });
+        }
+        Err(err)
+    }
+
+    async fn run_prompt_with_stale_recovery(
+        &self,
+        client: &AcpClient,
+        session_id: &str,
+        blocks: Vec<ContentBlock>,
+    ) -> Result<PromptResponse> {
+        let idle_timeout = self.config.prompt_idle_timeout;
+        let mut last_err = match client
+            .prompt_with_idle_timeout(session_id, blocks.clone(), idle_timeout, || {
+                self.shared.has_pending_for_session(session_id)
+            })
+            .await
+        {
+            Ok(resp) => return Ok(resp),
+            Err(err) => err,
+        };
+        for attempt in 0..MAX_STALE_PROMPT_RECOVERIES {
+            if !is_stale_running_prompt_error(&last_err) {
+                break;
+            }
+            tracing::warn!(
+                session_id = %session_id,
+                attempt = attempt + 1,
+                error = %last_err,
+                "ACP session rejected prompt due to stale running prompt; clearing pending prompts and sending session/cancel"
+            );
+            self.shared.clear_pending_for_session(session_id).await;
+            let _ = client.cancel(session_id).await;
+            tokio::time::sleep(Duration::from_millis(
+                STALE_PROMPT_BASE_SETTLE_MS * (1_u64 << attempt),
+            ))
+            .await;
+            match client
+                .prompt_with_idle_timeout(session_id, blocks.clone(), idle_timeout, || {
+                    self.shared.has_pending_for_session(session_id)
+                })
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(err) => last_err = err,
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Requests cooperative cancellation of the currently streaming prompt and
+    /// releases any parked permission/question requests for `session_id`.
     pub async fn cancel_prompt(&self, session_id: &str) -> Result<()> {
+        self.shared.clear_pending_for_session(session_id).await;
         let client = self
             .live
             .lock()
@@ -208,6 +293,33 @@ impl Drop for ActiveTurnGuard<'_> {
         if guard.as_deref() == Some(self.session_id.as_str()) {
             *guard = self.prev.take();
         }
+    }
+}
+
+fn is_stale_running_prompt_error(err: &AcpError) -> bool {
+    let AcpError::Agent { code, message, .. } = err else {
+        return false;
+    };
+    if *code != super::super::super::protocol::codes::INTERNAL_ERROR {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("running prompt")
+        && (lower.contains("waiting for a permission")
+            || lower.contains("waiting for a question")
+            || lower.contains("session/cancel"))
+}
+
+fn stale_prompt_failure(err: &AcpError) -> TurnOutcomeClassification {
+    TurnOutcomeClassification {
+        kind: TurnFailureKind::ProviderError,
+        message: err.to_string(),
+        code: Some("STALE_RUNNING_PROMPT".to_owned()),
+        retryable: true,
+        reset_at: None,
+        verification_url: None,
+        disposition: SessionDisposition::Broken,
+        resume_with: Some("continue".to_owned()),
     }
 }
 

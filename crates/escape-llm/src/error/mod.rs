@@ -234,7 +234,7 @@ impl From<reqwest::Error> for LlmError {
             }
         } else {
             LlmError::Transport {
-                message: error.to_string(),
+                message: crate::client::format_error_chain(&error),
             }
         }
     }

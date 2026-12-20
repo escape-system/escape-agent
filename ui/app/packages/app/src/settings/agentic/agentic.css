@@ -3,9 +3,42 @@
   overflow-wrap: anywhere;
 }
 
+.settings-boxes-project-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: 0 10px;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--background-base);
+}
+
+.settings-boxes-project-select {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+}
+
+.settings-boxes-project-select option {
+  background: var(--background-raised-base, var(--background-base));
+  color: var(--text-strong);
+}
+
 .settings-boxes-detail-switch {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 2px;
   padding: 2px;
   border-radius: 6px;
@@ -18,6 +51,8 @@
   border-radius: 4px;
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--text-weak);
   background: transparent;
   border: none;

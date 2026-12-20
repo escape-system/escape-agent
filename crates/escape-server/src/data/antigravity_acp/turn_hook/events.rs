@@ -213,20 +213,35 @@ fn parse_tool_status(raw: Option<&str>) -> Option<HarnessToolStatus> {
     }
 }
 
+const MAX_EXTRACTED_TOOL_OUTPUT_CHARS: usize = 16_000;
+
+fn bound_tool_output(raw: &str) -> String {
+    let redacted = escape_antigravity::acp::strip_inline_data_uris(raw);
+    let count = redacted.chars().count();
+    if count <= MAX_EXTRACTED_TOOL_OUTPUT_CHARS {
+        return redacted;
+    }
+    let tail: String = redacted
+        .chars()
+        .skip(count - MAX_EXTRACTED_TOOL_OUTPUT_CHARS)
+        .collect();
+    format!("[Earlier output truncated]\n\n{tail}")
+}
+
 fn extract_tool_output(update: &Value) -> Option<String> {
     if let Some(raw) = update.get("rawOutput") {
         match raw {
-            Value::String(s) if !s.trim().is_empty() => return Some(s.clone()),
+            Value::String(s) if !s.trim().is_empty() => return Some(bound_tool_output(s)),
             Value::Object(obj) => {
                 for key in ["output", "stdout", "text", "content", "message", "error"] {
                     if let Some(val) = obj.get(key).and_then(Value::as_str)
                         && !val.trim().is_empty()
                     {
-                        return Some(val.to_owned());
+                        return Some(bound_tool_output(val));
                     }
                 }
                 if let Ok(pretty) = serde_json::to_string_pretty(raw) {
-                    return Some(pretty);
+                    return Some(bound_tool_output(&pretty));
                 }
             }
             _ => {}
@@ -241,8 +256,8 @@ fn extract_tool_output(update: &Value) -> Option<String> {
             .or_else(|| item.get("text").and_then(Value::as_str))
             && !text.trim().is_empty()
         {
-            parts.push(text.to_owned());
+            parts.push(escape_antigravity::acp::strip_inline_data_uris(text));
         }
     }
-    (!parts.is_empty()).then(|| parts.join("\n"))
+    (!parts.is_empty()).then(|| bound_tool_output(&parts.join("\n")))
 }

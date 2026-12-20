@@ -7,6 +7,8 @@ use crate::prompt;
 use crate::runtime::HarnessAttachment;
 
 const MAX_SUMMARY_CHARS: usize = 8_000;
+const MAX_ACP_ATTACHMENTS: usize = 6;
+const MAX_ACP_TOTAL_B64_BYTES: usize = 12 * 1024 * 1024;
 
 pub(super) fn extract_harness_prompt(
     rows: &[Value],
@@ -33,6 +35,8 @@ pub(super) fn extract_harness_prompt(
             format_transcript_summary(&llm_messages),
         );
     };
+    let (attachments, omitted_notes) = bound_acp_attachments(attachments);
+    text_parts.extend(omitted_notes);
     let prompt_text = if text_parts.is_empty() {
         "Continue".to_owned()
     } else {
@@ -44,6 +48,53 @@ pub(super) fn extract_harness_prompt(
         None
     };
     (prompt_text, attachments, summary)
+}
+
+fn bound_acp_attachments(
+    attachments: Vec<HarnessAttachment>,
+) -> (Vec<HarnessAttachment>, Vec<String>) {
+    let mut deduped: Vec<HarnessAttachment> = Vec::with_capacity(attachments.len());
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for att in attachments {
+        let key = (att.mime_type.clone(), att.data.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        deduped.push(att);
+    }
+    let mut keep_flags = vec![false; deduped.len()];
+    let mut kept_count = 0usize;
+    let mut kept_b64 = 0usize;
+    for (idx, att) in deduped.iter().enumerate().rev() {
+        let len = att.data.len();
+        if kept_count < MAX_ACP_ATTACHMENTS
+            && kept_b64.saturating_add(len) <= MAX_ACP_TOTAL_B64_BYTES
+        {
+            keep_flags[idx] = true;
+            kept_count += 1;
+            kept_b64 = kept_b64.saturating_add(len);
+        }
+    }
+    let mut kept = Vec::with_capacity(kept_count);
+    let mut notes = Vec::new();
+    for (att, keep) in deduped.into_iter().zip(keep_flags) {
+        if keep {
+            kept.push(att);
+        } else {
+            let approx_bytes = att.data.len() * 3 / 4;
+            let name = att
+                .filename
+                .as_deref()
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default();
+            notes.push(format!(
+                "[omitted {} attachment{name} ({approx_bytes} bytes) to stay within ACP frame limit]",
+                att.mime_type
+            ));
+        }
+    }
+    (kept, notes)
 }
 
 fn collect_user_message(
@@ -260,5 +311,25 @@ mod tests {
         assert_eq!(prompt_text, "Continue");
         assert!(attachments.is_empty());
         assert_eq!(summary.as_deref(), Some("[user]: hello\n[assistant]: hi"));
+    }
+
+    #[test]
+    fn bound_acp_attachments_deduplicates_and_caps_count_and_bytes() {
+        let mut list: Vec<HarnessAttachment> = (0..8)
+            .map(|i| HarnessAttachment {
+                mime_type: "image/png".to_owned(),
+                data: format!("DATA_{i}"),
+                filename: Some(format!("shot_{i}.png")),
+            })
+            .collect();
+        // Add duplicate of the newest item.
+        list.push(list[7].clone());
+        let (kept, notes) = bound_acp_attachments(list);
+        assert_eq!(kept.len(), MAX_ACP_ATTACHMENTS);
+        assert_eq!(kept[0].filename.as_deref(), Some("shot_2.png"));
+        assert_eq!(kept[5].filename.as_deref(), Some("shot_7.png"));
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains("shot_0.png"));
+        assert!(notes[1].contains("shot_1.png"));
     }
 }

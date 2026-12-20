@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
@@ -5,11 +6,15 @@ use serde_json::{Map, Value, json};
 use super::super::edit_location::{
     EditDiffPreview, antigravity_edit_patch, read_pre_edit_file_confined,
 };
-use super::super::protocol::{SessionUpdate, ToolCallLocation, ToolCallStatus};
+use super::super::protocol::{ContentBlock, SessionUpdate, ToolCallLocation, ToolCallStatus};
 use super::{READ_PATH_KEYS, first_non_blank_str};
 
 /// Maximum characters preserved in normalized tool titles, outputs, and completed commands.
 pub const TOOL_TEXT_LIMIT: usize = 8_000;
+const TOOL_CONTENT_MAX_ITEMS: usize = 64;
+const TOOL_JSON_MAX_ENTRIES: usize = 64;
+const TOOL_JSON_MAX_DEPTH: usize = 10;
+const INLINE_DATA_URI_MIN_LEN: usize = 2_048;
 const TOOL_TEXT_TRUNCATED: &str = "[Earlier output truncated]\n\n";
 pub(super) const COMMAND_LINE_TRUNCATED: &str = "\n\n[Command truncated]";
 
@@ -60,6 +65,7 @@ pub fn normalize_session_update_in_roots(
                     Some(&call.status),
                     roots,
                 );
+                normalize_tool_content(content);
             }
             SessionUpdate::ToolCall(call)
         }
@@ -90,8 +96,21 @@ pub fn normalize_session_update_in_roots(
                     upd.status.as_ref(),
                     roots,
                 );
+                normalize_tool_content(content);
             }
             SessionUpdate::ToolCallUpdate(upd)
+        }
+        SessionUpdate::UserMessageChunk(mut chunk) => {
+            sanitize_content_block(&mut chunk.content);
+            SessionUpdate::UserMessageChunk(chunk)
+        }
+        SessionUpdate::AgentMessageChunk(mut chunk) => {
+            sanitize_content_block(&mut chunk.content);
+            SessionUpdate::AgentMessageChunk(chunk)
+        }
+        SessionUpdate::AgentThoughtChunk(mut chunk) => {
+            sanitize_content_block(&mut chunk.content);
+            SessionUpdate::AgentThoughtChunk(chunk)
         }
         other => other,
     }
@@ -128,19 +147,252 @@ fn normalize_raw_input(val: Value, status: Option<&ToolCallStatus>) -> Value {
 }
 
 fn bound_json_strings(val: Value, limit: usize) -> Value {
+    bound_json_value(val, limit, 0)
+}
+
+fn bound_json_value(val: Value, limit: usize, depth: usize) -> Value {
+    if depth >= TOOL_JSON_MAX_DEPTH {
+        return Value::String("[Nested value truncated]".to_owned());
+    }
     match val {
-        Value::String(s) => Value::String(bound_tail_text(&s, limit)),
-        Value::Array(arr) => Value::Array(
-            arr.into_iter()
-                .map(|v| bound_json_strings(v, limit))
-                .collect(),
-        ),
-        Value::Object(obj) => Value::Object(
-            obj.into_iter()
-                .map(|(k, v)| (k, bound_json_strings(v, limit)))
-                .collect(),
-        ),
+        Value::String(s) => Value::String(bound_tail_text(&strip_inline_data_uris(&s), limit)),
+        Value::Array(arr) => {
+            let total = arr.len();
+            let mut out: Vec<Value> = arr
+                .into_iter()
+                .take(TOOL_JSON_MAX_ENTRIES)
+                .map(|v| bound_json_value(v, limit, depth + 1))
+                .collect();
+            if total > TOOL_JSON_MAX_ENTRIES {
+                out.push(Value::String(format!(
+                    "[{} additional array items omitted]",
+                    total - TOOL_JSON_MAX_ENTRIES
+                )));
+            }
+            Value::Array(out)
+        }
+        Value::Object(obj) => {
+            let total = obj.len();
+            let mut out = Map::with_capacity(total.min(TOOL_JSON_MAX_ENTRIES) + 1);
+            for (k, v) in obj.into_iter().take(TOOL_JSON_MAX_ENTRIES) {
+                out.insert(k, bound_json_value(v, limit, depth + 1));
+            }
+            if total > TOOL_JSON_MAX_ENTRIES {
+                out.insert(
+                    "_truncatedKeys".to_owned(),
+                    Value::from(total - TOOL_JSON_MAX_ENTRIES),
+                );
+            }
+            Value::Object(out)
+        }
         other => other,
+    }
+}
+
+/// Replaces oversized inline `data:<mime>;base64,...` URIs inside text strings
+/// with compact placeholders so raw image/PDF blobs never flood SSE or SQLite.
+#[must_use]
+pub fn strip_inline_data_uris(text: &str) -> String {
+    if text.len() < INLINE_DATA_URI_MIN_LEN || !text.contains("data:") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len().min(TOOL_TEXT_LIMIT));
+    let mut rest = text;
+    while let Some(pos) = rest.find("data:") {
+        out.push_str(&rest[..pos]);
+        let candidate = &rest[pos..];
+        let Some((header, after_comma)) = candidate.split_once(',') else {
+            out.push_str(candidate);
+            return out;
+        };
+        if header.len() <= 128 && header.to_ascii_lowercase().contains(";base64") {
+            let payload_end = after_comma
+                .find(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | ']' | '}' | '>' | ',')
+                })
+                .unwrap_or(after_comma.len());
+            if payload_end >= INLINE_DATA_URI_MIN_LEN {
+                let mime = header[5..].split(';').next().unwrap_or("binary").trim();
+                let approx_bytes = payload_end * 3 / 4;
+                let _ = write!(out, "[inline {mime} data omitted: {approx_bytes} bytes]");
+                rest = &after_comma[payload_end..];
+                continue;
+            }
+        }
+        out.push_str("data:");
+        rest = &candidate[5..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn sanitize_content_block(block: &mut ContentBlock) {
+    match block {
+        ContentBlock::Text { text, .. } => {
+            if text.len() >= INLINE_DATA_URI_MIN_LEN && text.contains("data:") {
+                *text = strip_inline_data_uris(text);
+            }
+            if text.chars().count() > TOOL_TEXT_LIMIT {
+                *text = bound_tail_text(text, TOOL_TEXT_LIMIT);
+            }
+        }
+        ContentBlock::Image {
+            mime_type,
+            data,
+            uri,
+        } if data.len() >= INLINE_DATA_URI_MIN_LEN => {
+            let approx_bytes = data.len() * 3 / 4;
+            let suffix = uri
+                .as_deref()
+                .map(|u| format!(" ({u})"))
+                .unwrap_or_default();
+            *block = ContentBlock::text(format!(
+                "[image {mime_type}{suffix}: {approx_bytes} bytes omitted]"
+            ));
+        }
+        ContentBlock::Audio { mime_type, data } if data.len() >= INLINE_DATA_URI_MIN_LEN => {
+            let approx_bytes = data.len() * 3 / 4;
+            *block =
+                ContentBlock::text(format!("[audio {mime_type}: {approx_bytes} bytes omitted]"));
+        }
+        ContentBlock::Resource { resource } => {
+            if let Some(text) = resource.text.as_mut() {
+                if text.len() >= INLINE_DATA_URI_MIN_LEN && text.contains("data:") {
+                    *text = strip_inline_data_uris(text);
+                }
+                if text.chars().count() > TOOL_TEXT_LIMIT {
+                    *text = bound_tail_text(text, TOOL_TEXT_LIMIT);
+                }
+            }
+            if let Some(blob) = resource.blob.as_ref()
+                && blob.len() >= INLINE_DATA_URI_MIN_LEN
+            {
+                let approx_bytes = blob.len() * 3 / 4;
+                let mime = resource.mime_type.as_deref().unwrap_or("binary");
+                resource.text = Some(format!(
+                    "[binary resource {mime}: {approx_bytes} bytes omitted]"
+                ));
+                resource.blob = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_tool_content(content: &mut Vec<Value>) {
+    let original_len = content.len();
+    if original_len > TOOL_CONTENT_MAX_ITEMS {
+        content.truncate(TOOL_CONTENT_MAX_ITEMS);
+    }
+    for entry in content.iter_mut() {
+        sanitize_tool_content_item(entry);
+    }
+    if original_len > TOOL_CONTENT_MAX_ITEMS {
+        content.push(json!({
+            "type": "content",
+            "content": {
+                "type": "text",
+                "text": format!("[{} additional content items omitted]", original_len - TOOL_CONTENT_MAX_ITEMS),
+            }
+        }));
+    }
+}
+
+fn sanitize_tool_content_item(entry: &mut Value) {
+    let Some(obj) = entry.as_object_mut() else {
+        return;
+    };
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or_default();
+    match kind {
+        "content" => {
+            if let Some(inner) = obj.get_mut("content") {
+                sanitize_media_or_text_block(inner);
+            }
+        }
+        "diff" => {
+            let has_patch = obj.contains_key("patch");
+            for key in ["oldText", "newText"] {
+                if let Some(Value::String(text)) = obj.get_mut(key) {
+                    let count = text.chars().count();
+                    if has_patch && count > TOOL_TEXT_LIMIT {
+                        *text = format!("[{key} omitted ({count} chars); see patch]");
+                    } else if count > TOOL_TEXT_LIMIT {
+                        *text = bound_tail_text(&strip_inline_data_uris(text), TOOL_TEXT_LIMIT);
+                    }
+                }
+            }
+        }
+        "text" | "image" | "audio" | "resource" => sanitize_media_or_text_block(entry),
+        _ => {}
+    }
+}
+
+fn sanitize_media_or_text_block(block: &mut Value) {
+    let Some(obj) = block.as_object_mut() else {
+        return;
+    };
+    let kind = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    match kind.as_str() {
+        "text" => {
+            if let Some(Value::String(text)) = obj.get_mut("text") {
+                let stripped = strip_inline_data_uris(text);
+                *text = bound_tail_text(&stripped, TOOL_TEXT_LIMIT);
+            }
+        }
+        "image" | "audio" => {
+            let data_len = obj.get("data").and_then(Value::as_str).map_or(0, str::len);
+            if data_len >= INLINE_DATA_URI_MIN_LEN {
+                let mime = obj
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or(kind.as_str())
+                    .to_owned();
+                let approx_bytes = data_len * 3 / 4;
+                let uri = obj.get("uri").and_then(Value::as_str).map(str::to_owned);
+                let suffix = uri
+                    .as_deref()
+                    .map(|u| format!(" ({u})"))
+                    .unwrap_or_default();
+                obj.clear();
+                obj.insert("type".to_owned(), Value::String("text".to_owned()));
+                obj.insert(
+                    "text".to_owned(),
+                    Value::String(format!(
+                        "[{kind} {mime}{suffix}: {approx_bytes} bytes omitted]"
+                    )),
+                );
+            }
+        }
+        "resource" => {
+            if let Some(res) = obj.get_mut("resource").and_then(Value::as_object_mut) {
+                if let Some(Value::String(text)) = res.get_mut("text") {
+                    let stripped = strip_inline_data_uris(text);
+                    *text = bound_tail_text(&stripped, TOOL_TEXT_LIMIT);
+                }
+                if let Some(blob_len) = res.get("blob").and_then(Value::as_str).map(str::len)
+                    && blob_len >= INLINE_DATA_URI_MIN_LEN
+                {
+                    let mime = res
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("binary")
+                        .to_owned();
+                    let approx_bytes = blob_len * 3 / 4;
+                    res.remove("blob");
+                    res.insert(
+                        "text".to_owned(),
+                        Value::String(format!(
+                            "[binary resource {mime}: {approx_bytes} bytes omitted]"
+                        )),
+                    );
+                }
+            }
+        }
+        _ => {}
     }
 }
 

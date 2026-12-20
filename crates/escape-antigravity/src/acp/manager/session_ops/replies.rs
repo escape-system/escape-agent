@@ -94,6 +94,7 @@ impl AntigravityAcpManager {
 
     /// Closes an active session on the agent (when supported) and removes local state.
     pub async fn close_session(&self, session_id: &str) -> Result<()> {
+        self.shared.clear_pending_for_session(session_id).await;
         let client = self
             .live
             .lock()
@@ -186,7 +187,7 @@ impl AntigravityAcpManager {
                     .unwrap_or(RequestPermissionOutcome::Cancelled);
                 let _ = tx.send(outcome);
             }
-            PendingQuestionKind::Elicitation { form, tx } => {
+            PendingQuestionKind::Elicitation { form, tx, .. } => {
                 let reply = match answers {
                     Some(map) => {
                         let res = resolve_elicitation_answers(&form, &map);

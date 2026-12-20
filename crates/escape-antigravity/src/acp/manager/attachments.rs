@@ -4,15 +4,17 @@ use super::super::error::{AcpError, Result};
 use super::super::protocol::{AgentCapabilities, ContentBlock, EmbeddedResource};
 use super::types::PromptAttachment;
 
-const MAX_PROMPT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
-const MAX_PROMPT_TOTAL_BYTES: usize = 50 * 1024 * 1024;
+const MAX_PROMPT_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Keeps total base64-encoded prompt media safely inside `MAX_FRAME_BYTES` (16 MiB).
+const MAX_PROMPT_TOTAL_BYTES: usize = 11 * 1024 * 1024;
 const MAX_PROMPT_TEXT_FILE_BYTES: usize = 1024 * 1024;
-const MAX_PROMPT_AUDIO_BYTES: usize = 20 * 1024 * 1024;
+const MAX_PROMPT_AUDIO_BYTES: usize = 10 * 1024 * 1024;
+const MAX_PROMPT_JSON_OVERHEAD_MARGIN: usize = 128 * 1024;
 
 /// Converts text + multimodal attachments into ACP [`ContentBlock`] entries,
 /// normalizing and validating payloads via [`escape_llm::normalize_base64_media`],
-/// rejecting SVGs, and enforcing image (10 MiB), text-resource (1 MiB),
-/// audio (20 MiB), and total (50 MiB) caps.
+/// rejecting SVGs, and enforcing image (8 MiB), text-resource (1 MiB),
+/// audio (10 MiB), total binary (11 MiB), and JSON-RPC frame caps.
 pub fn prepare_prompt_blocks(
     caps: &AgentCapabilities,
     text: &str,
@@ -27,6 +29,14 @@ pub fn prepare_prompt_blocks(
     for att in attachments {
         let block = convert_single_attachment(caps, att, &mut total_bytes)?;
         blocks.push(block);
+    }
+    let estimated_frame_bytes = serde_json::to_vec(&blocks).map_or(usize::MAX, |buf| buf.len());
+    let max_frame_payload =
+        super::super::protocol::MAX_FRAME_BYTES.saturating_sub(MAX_PROMPT_JSON_OVERHEAD_MARGIN);
+    if estimated_frame_bytes > max_frame_payload {
+        return Err(AcpError::InvalidParams(format!(
+            "prompt payload ({estimated_frame_bytes} bytes) exceeds ACP frame budget ({max_frame_payload} bytes)"
+        )));
     }
     Ok(blocks)
 }
@@ -357,5 +367,37 @@ mod tests {
             }
             other => panic!("expected audio block, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn prepare_prompt_blocks_rejects_total_payload_above_frame_budget() {
+        let mut caps = AgentCapabilities::default();
+        caps.prompt_capabilities.image = true;
+        // Two 6 MiB PNGs are each <= 8 MiB single limit, but 12 MiB > 11 MiB total.
+        let mut raw = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        raw.resize(6 * 1024 * 1024, 0x41);
+        let b64 = STANDARD.encode(&raw);
+        let err = prepare_prompt_blocks(
+            &caps,
+            "compare",
+            &[
+                PromptAttachment {
+                    mime_type: Some("image/png".to_owned()),
+                    file_name: Some("a.png".to_owned()),
+                    path: None,
+                    base64_data: Some(b64.clone()),
+                    text_utf8: None,
+                },
+                PromptAttachment {
+                    mime_type: Some("image/png".to_owned()),
+                    file_name: Some("b.png".to_owned()),
+                    path: None,
+                    base64_data: Some(b64),
+                    text_utf8: None,
+                },
+            ],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("byte total limit"), "{err}");
     }
 }

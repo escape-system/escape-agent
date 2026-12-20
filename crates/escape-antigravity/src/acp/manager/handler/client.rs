@@ -164,10 +164,16 @@ impl AcpClientHandler for ManagerClientHandler {
         let Some(form) = extract_elicitation_form(params.get("requestedSchema")) else {
             return Ok(json!({ "action": "cancel" }));
         };
+        let session_id = self
+            .shared
+            .active_turn_session_id
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let req_id = self.shared.next_request_id("ques");
         let snapshot = PendingQuestionSnapshot {
             request_id: req_id.clone(),
-            session_id: None,
+            session_id: session_id.clone(),
             questions: form.questions.clone(),
             message: params
                 .get("message")
@@ -177,7 +183,11 @@ impl AcpClientHandler for ManagerClientHandler {
         let (tx, rx) = oneshot::channel();
         self.shared.pending_questions.lock().await.insert(
             req_id.clone(),
-            PendingQuestionKind::Elicitation { form, tx },
+            PendingQuestionKind::Elicitation {
+                session_id,
+                form,
+                tx,
+            },
         );
         self.shared
             .pending_question_snapshots

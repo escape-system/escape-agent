@@ -197,6 +197,7 @@ function createServerController(
 
   const source = createData({
     api: () => sdk.api,
+    listMessagesCompact: (params, options) => sdk.listMessagesCompact(params, options),
     initialMessageLimit: () => (timelinePreset(settings.general.timelineDetail())?.id === "compact" ? 40 : 20),
     event: {
       on: sdk.event.on,

@@ -12,7 +12,14 @@ import { useData } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { showToast } from "@/shell/notifications/toast"
-import { fetchSessionExport, saveSessionExport, sessionExportFilename } from "@/session/commands/export"
+import {
+  fetchSessionExport,
+  formatSessionExport,
+  saveSessionExport,
+  sessionExportFilename,
+  type SessionExportMode,
+} from "@/session/commands/export"
+import { openSessionExportDialog } from "@/session/commands/export-dialog"
 import { usePlatform } from "@/runtime/platform/platform"
 import type { SessionModel } from "@/session/model"
 import type { SessionRevert } from "@/session/revert"
@@ -148,7 +155,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const mcpCommand = withCategory(language.t("command.category.mcp"))
   const permissionsCommand = withCategory(language.t("command.category.permissions"))
 
-  const exportSession = async () => {
+  const exportSessionWithMode = async (mode: SessionExportMode) => {
     const sessionID = actions.session.identity.params.id
 
     if (!sessionID) return
@@ -159,9 +166,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         api: serverSDK.api,
       })
 
-      const filename = sessionExportFilename(data.info)
+      const formatted = formatSessionExport(data, mode)
+      const filename = sessionExportFilename(data.info, mode)
 
-      if (!(await saveSessionExport(filename, data, platform))) return
+      if (!(await saveSessionExport(filename, formatted, platform))) return
       showToast({
         variant: "success",
         icon: "circle-check",
@@ -175,6 +183,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         description: err instanceof Error ? err.message : language.t("toast.session.export.failed.description"),
       })
     }
+  }
+
+  const exportSession = () => {
+    if (!actions.session.identity.params.id) return
+    openSessionExportDialog(dialog, exportSessionWithMode)
   }
 
   const copySessionID = async () => {

@@ -1,6 +1,7 @@
 //! Public types for the ToS-safe Antigravity ACP control-plane manager.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,6 +78,8 @@ pub struct AntigravityAcpConfig {
     pub user_home: Option<PathBuf>,
     /// Serve `fs/read_text_file` directly through the confined client reader.
     pub client_file_reads: bool,
+    /// Idle timeout for `session/prompt` (resets on updates/requests; paused while awaiting user replies).
+    pub prompt_idle_timeout: Duration,
 }
 
 impl AntigravityAcpConfig {
@@ -97,6 +100,7 @@ impl AntigravityAcpConfig {
             profile_id: "default".to_owned(),
             user_home: None,
             client_file_reads: true,
+            prompt_idle_timeout: Duration::from_secs(600),
         }
     }
 }

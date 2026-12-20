@@ -167,7 +167,7 @@ impl Runtime {
             model_ref.variant.as_deref(),
             settings_thinking.as_deref(),
         );
-        let messages = downgrade_unsupported_modalities(model, messages);
+        let messages = cap_replay_media(downgrade_unsupported_modalities(model, messages));
         LlmRequest {
             model: model.clone(),
             system: turn.system.clone(),
@@ -401,6 +401,123 @@ impl Runtime {
     }
 }
 
+/// Maximum serialized bytes allowed for all media base64 payloads replayed in
+/// a single outbound HTTP request. Prevents historical screenshots/documents
+/// from ballooning JSON bodies past gateway limits (e.g. Caddy/Go
+/// `invalid_request_error: Could not read request body`).
+const MAX_REPLAY_MEDIA_B64_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum number of image/document parts replayed in a single HTTP request.
+const MAX_REPLAY_MEDIA_PARTS: usize = 8;
+
+fn omitted_media_marker(part: &ContentPart, is_recent_tail: bool) -> Option<ContentPart> {
+    let (media_type, b64_len, filename) = match part {
+        ContentPart::Image { media_type, data } => (media_type.as_str(), data.len(), None),
+        ContentPart::Document {
+            media_type,
+            data,
+            filename,
+        } => (
+            media_type.as_str(),
+            data.len(),
+            filename
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+        ),
+        _ => return None,
+    };
+    let approx_bytes = b64_len * 3 / 4;
+    let reason = if is_recent_tail && b64_len > MAX_REPLAY_MEDIA_B64_BYTES {
+        "exceeds single-request media budget (8 MiB base64)"
+    } else {
+        "omitted earlier to fit request body limit"
+    };
+    let text = match filename {
+        Some(name) => {
+            format!("[omitted {media_type} attachment ({name}, {approx_bytes} bytes): {reason}]")
+        }
+        None => format!("[omitted {media_type} attachment ({approx_bytes} bytes): {reason}]"),
+    };
+    Some(ContentPart::text(text))
+}
+
+/// Cap historical base64 media replayed in outbound HTTP requests, keeping the
+/// newest attachments that fit within [`MAX_REPLAY_MEDIA_PARTS`] and
+/// [`MAX_REPLAY_MEDIA_B64_BYTES`]. Evicted parts are replaced with a concise
+/// text marker so the conversation stays coherent without losing context.
+pub(in crate::turn) fn cap_replay_media(messages: Vec<LlmMessage>) -> Vec<LlmMessage> {
+    let mut total_parts = 0usize;
+    let mut total_b64 = 0usize;
+    for msg in &messages {
+        for part in &msg.content {
+            match part {
+                ContentPart::Image { data, .. } | ContentPart::Document { data, .. } => {
+                    total_parts += 1;
+                    total_b64 = total_b64.saturating_add(data.len());
+                }
+                _ => {}
+            }
+        }
+    }
+    if total_parts <= MAX_REPLAY_MEDIA_PARTS && total_b64 <= MAX_REPLAY_MEDIA_B64_BYTES {
+        return messages;
+    }
+
+    let mut kept_parts = 0usize;
+    let mut kept_b64 = 0usize;
+    let mut keep_flags: Vec<Vec<bool>> = messages
+        .iter()
+        .map(|msg| vec![true; msg.content.len()])
+        .collect();
+    for (mi, msg) in messages.iter().enumerate().rev() {
+        for (pi, part) in msg.content.iter().enumerate().rev() {
+            let len = match part {
+                ContentPart::Image { data, .. } | ContentPart::Document { data, .. } => data.len(),
+                _ => continue,
+            };
+            if kept_parts < MAX_REPLAY_MEDIA_PARTS
+                && kept_b64.saturating_add(len) <= MAX_REPLAY_MEDIA_B64_BYTES
+            {
+                kept_parts += 1;
+                kept_b64 = kept_b64.saturating_add(len);
+            } else {
+                keep_flags[mi][pi] = false;
+            }
+        }
+    }
+
+    let last_assistant_idx = messages
+        .iter()
+        .rposition(|m| m.role == escape_llm::Role::Assistant);
+    let mut omitted_count = 0usize;
+    let out: Vec<LlmMessage> = messages
+        .into_iter()
+        .enumerate()
+        .zip(keep_flags)
+        .map(|((mi, mut msg), flags)| {
+            let is_recent_tail = last_assistant_idx.is_none_or(|idx| mi > idx);
+            for (part, keep) in msg.content.iter_mut().zip(flags) {
+                if !keep && let Some(replacement) = omitted_media_marker(part, is_recent_tail) {
+                    omitted_count += 1;
+                    *part = replacement;
+                }
+            }
+            msg
+        })
+        .collect();
+    if omitted_count > 0 {
+        tracing::warn!(
+            total_parts,
+            total_b64,
+            kept_parts,
+            kept_b64,
+            omitted_count,
+            "trimmed media attachments to fit outbound HTTP request body budget"
+        );
+    }
+    out
+}
+
 /// Replace media parts whose input modality is unsupported by `model` with a
 /// concise text marker so historical attachments (or lifted tool images after a
 /// model switch) never poison subsequent requests.
@@ -566,5 +683,70 @@ mod tests {
                 "[omitted application/pdf attachment (spec.pdf): model does not support pdf input]"
             )
         );
+    }
+
+    #[test]
+    fn cap_replay_media_keeps_newest_within_count_and_byte_budgets() {
+        // Test count cap: 10 small images -> newest 8 kept, oldest 2 omitted.
+        let many: Vec<LlmMessage> = (0..10)
+            .map(|i| {
+                LlmMessage::new(
+                    Role::User,
+                    vec![
+                        ContentPart::text(format!("msg-{i}")),
+                        ContentPart::image("image/png", "AAAA"),
+                    ],
+                )
+            })
+            .collect();
+        let capped = cap_replay_media(many);
+        assert_eq!(capped.len(), 10);
+        for (i, msg) in capped.iter().enumerate() {
+            if i < 2 {
+                assert!(
+                    msg.content[1]
+                        .as_text()
+                        .is_some_and(|t| t.contains("omitted image/png attachment")),
+                    "expected index {i} to be omitted"
+                );
+            } else {
+                assert!(
+                    matches!(msg.content[1], ContentPart::Image { .. }),
+                    "expected index {i} to be kept"
+                );
+            }
+        }
+
+        // Test byte cap: 3 x 3.5 MiB images -> newest 2 fit (7 MiB <= 8 MiB), oldest omitted.
+        let big = "A".repeat(3 * 1024 * 1024 + 512 * 1024);
+        let heavy = vec![
+            LlmMessage::new(
+                Role::User,
+                vec![ContentPart::image("image/png", big.clone())],
+            ),
+            LlmMessage::new(
+                Role::User,
+                vec![ContentPart::document(
+                    "application/pdf",
+                    big.clone(),
+                    Some("report.pdf".to_owned()),
+                )],
+            ),
+            LlmMessage::new(Role::User, vec![ContentPart::image("image/jpeg", big)]),
+        ];
+        let capped_heavy = cap_replay_media(heavy);
+        assert!(
+            capped_heavy[0].content[0]
+                .as_text()
+                .is_some_and(|t| t.contains("omitted image/png attachment"))
+        );
+        assert!(matches!(
+            capped_heavy[1].content[0],
+            ContentPart::Document { .. }
+        ));
+        assert!(matches!(
+            capped_heavy[2].content[0],
+            ContentPart::Image { .. }
+        ));
     }
 }

@@ -190,16 +190,26 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     }
                     res = &mut prompt_fut => break res,
                     ev = rx.recv() => {
-                        if let Ok(mgr_ev) = ev {
-                            handle_manager_event(
-                                &self.acp,
-                                &request,
-                                &active_sid,
-                                mgr_ev,
-                                &events,
-                                &mut emitted_output,
-                                &mut latest_usage,
-                            );
+                        match ev {
+                            Ok(mgr_ev) => {
+                                handle_manager_event(
+                                    &self.acp,
+                                    &request,
+                                    &active_sid,
+                                    mgr_ev,
+                                    &events,
+                                    &mut emitted_output,
+                                    &mut latest_usage,
+                                );
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::warn!(
+                                    session_id = %active_sid,
+                                    skipped,
+                                    "ACP turn hook lagged behind session update stream"
+                                );
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
                         }
                     }
                 }

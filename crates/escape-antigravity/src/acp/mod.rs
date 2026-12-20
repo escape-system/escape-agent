@@ -51,7 +51,8 @@ pub use normalize::{
     NormalizedElicitationForm, NormalizedQuestion, QuestionChoice, ReadRepair,
     UpdateStepsPlanNormalizer, extract_elicitation_form, extract_security_warning,
     extract_user_input_question, is_user_input_request, normalize_session_update,
-    resolve_elicitation_answers, resolve_user_input_answer, wire_session_mode,
+    resolve_elicitation_answers, resolve_user_input_answer, strip_inline_data_uris,
+    wire_session_mode,
 };
 pub use outcome::{
     PromptOutcomeBaseline, SessionDisposition, TurnFailureKind, TurnOutcomeClassification,

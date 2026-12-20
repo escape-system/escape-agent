@@ -407,6 +407,11 @@ function MessageTimelineView(
     centered: () => props.centered,
     padding: turnPadding,
     anchor: props.anchor,
+    onHydrateMessages: (messageIDs) => {
+      const sid = sessionID()
+      if (!sid) return
+      for (const mid of messageIDs) void data.session.message.hydrateMessage(sid, mid)
+    },
     revealPart: virtualized.revealPart,
   })
 

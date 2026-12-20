@@ -294,7 +294,8 @@ impl AcpClient {
     /// Sends a prompt and waits for the turn to end.
     ///
     /// Progress arrives on [`Self::subscribe`]; the returned response carries
-    /// the open `stopReason` string.
+    /// the open `stopReason` string. On timeout, sends `session/cancel`
+    /// followed by `$/cancel_request`.
     pub async fn prompt(
         &self,
         session_id: &str,
@@ -307,10 +308,42 @@ impl AcpClient {
         };
         let result = self
             .connection
-            .request(
+            .request_with_cancel(
                 "session/prompt",
                 Some(serde_json::to_value(params)?),
+                Some(session_id),
                 timeout,
+            )
+            .await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
+    /// Sends a prompt guarded by an idle timeout that resets on session
+    /// updates/agent requests and pauses while `is_waiting` reports a pending
+    /// interactive permission or question prompt.
+    pub async fn prompt_with_idle_timeout<F, Fut>(
+        &self,
+        session_id: &str,
+        prompt: Vec<ContentBlock>,
+        idle_timeout: Duration,
+        is_waiting: F,
+    ) -> Result<PromptResponse>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let params = PromptParams {
+            session_id: session_id.to_owned(),
+            prompt,
+        };
+        let result = self
+            .connection
+            .request_with_idle_timeout(
+                "session/prompt",
+                Some(serde_json::to_value(params)?),
+                session_id,
+                idle_timeout,
+                is_waiting,
             )
             .await?;
         Ok(serde_json::from_value(result)?)

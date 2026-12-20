@@ -166,6 +166,8 @@ const MESSAGE_RULES: [(&[&str], FailureKind); 8] = [
             "context length",
             "invalid_request",
             "could not read request body",
+            "request body too large",
+            "payload too large",
             "max tokens",
         ],
         FailureKind::InvalidRequest,

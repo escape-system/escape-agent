@@ -17,6 +17,8 @@ import type {
   McpServer,
   ModelInfo,
   ModelRef,
+  MessageListInput,
+  MessageListOutput,
   PermissionSavedInfo,
   PermissionRequest,
   PermissionReplyInput,
@@ -68,6 +70,11 @@ type OpenCodeEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent
 export type CreateDataInput = {
   readonly api: () => OpenCodeClient
   readonly directory: string
+  /** Optional fast transcript reader (`?view=compact`) that omits heavy patch diffs until expanded. */
+  readonly listMessagesCompact?: (
+    input: MessageListInput,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<MessageListOutput>
   /** Raw-message window used for an initial transcript read. Older pages retain their normal size. */
   readonly initialMessageLimit?: () => number
   readonly event: {
@@ -189,6 +196,18 @@ function omitFileData(content: [ToolContent, ...ToolContent[]]): [ToolContent, .
   const omit = (item: ToolContent): ToolContent =>
     item.type === "file" && item.uri.startsWith("data:") ? { ...item, uri: `data:${item.mime};base64,` } : item
   return [omit(content[0]), ...content.slice(1).map(omit)]
+}
+
+function hasOmittedPatch(message: SessionMessageInfo): boolean {
+  if (message.type !== "assistant") return false
+  return message.content.some(
+    (part) =>
+      part.type === "tool" &&
+      "metadata" in part.state &&
+      typeof part.state.metadata === "object" &&
+      part.state.metadata !== null &&
+      part.state.metadata.patchOmitted === true,
+  )
 }
 
 function omitMessageFileData(message: SessionMessageInfo): SessionMessageInfo {
@@ -332,10 +351,12 @@ export function createData(config: CreateDataInput) {
   const messageUpdates = new Map<string, Set<string>>()
   const missingMessageResyncs = new Map<string, Set<string>>()
   const scheduledMessageHydrates = new Set<string>()
+  const messageHydrations = new Map<string, Promise<void>>()
   onCleanup(() => {
     messageUpdates.clear()
     missingMessageResyncs.clear()
     scheduledMessageHydrates.clear()
+    messageHydrations.clear()
   })
   // Live SSE admissions kept until either their session reconnects (`server.connected`) or the
   // durable snapshot/terminal inbox event observes them, so a racing `pending.hydrate` cannot wipe
@@ -2268,7 +2289,8 @@ export function createData(config: CreateDataInput) {
               const isChildSession =
                 knownChildren.has(sessionID) || !!effectiveParentID(store.session.info[sessionID])
               const baseLimit = config.initialMessageLimit?.() ?? messagePageLimit
-              const response = await api().message.list({
+              const listMessages = config.listMessagesCompact ?? ((input) => api().message.list(input))
+              const response = await listMessages({
                 sessionID,
                 limit: isChildSession ? Math.max(baseLimit, 100) : baseLimit,
                 order: "desc",
@@ -2286,11 +2308,14 @@ export function createData(config: CreateDataInput) {
               const existing = store.session.message[sessionID] ?? []
               const existingById = new Map(existing.map((item) => [item.id, item]))
               const fetched = rawFetched.map((item) => {
-                if (item.type !== "assistant" || !touched.has(item.id)) return item
+                if (item.type !== "assistant") return item
                 const prev = existingById.get(item.id)
                 if (!prev || prev.type !== "assistant") return item
-                if (item.time.completed !== undefined && prev.time.completed === undefined) return item
-                return prev
+                if (touched.has(item.id) && (item.time.completed === undefined || prev.time.completed !== undefined))
+                  return prev
+                // Keep already-hydrated full patch diffs when a background compact resync arrives.
+                if (hasOmittedPatch(item) && !hasOmittedPatch(prev)) return prev
+                return item
               })
               const activeSession = store.session.active[sessionID] === "running" || snapshotActive.has(sessionID)
               const local = existing.filter(
@@ -2371,7 +2396,8 @@ export function createData(config: CreateDataInput) {
             const fetched: SessionMessageInfo[] = []
             let next: string | undefined = cursor
             do {
-              const response = await api().message.list(
+              const listMessages = config.listMessagesCompact ?? ((input, opts) => api().message.list(input, opts))
+              const response = await listMessages(
                 {
                   sessionID,
                   limit: options?.all ? 200 : messagePageLimit,
@@ -2409,6 +2435,35 @@ export function createData(config: CreateDataInput) {
         hydrate(sessionID: string) {
           sync.invalidate(`session.message:${sessionID}`)
           return result.session.message.sync(sessionID)
+        },
+        hydrateMessage(sessionID: string, messageID: string) {
+          const current = result.session.message.get(sessionID, messageID)
+          if (!current || !hasOmittedPatch(current)) return Promise.resolve()
+          const key = `${sessionID}:${messageID}`
+          const inflight = messageHydrations.get(key)
+          if (inflight) return inflight
+          const request = api()
+            .session.message.get({ sessionID, messageID })
+            .then((full) => {
+              const latest = result.session.message.get(sessionID, messageID)
+              if (!latest) return
+              if (
+                latest.type === "assistant" &&
+                full.type === "assistant" &&
+                latest.time.completed === undefined &&
+                full.time.completed === undefined
+              )
+                return
+              const position = messageIndex.get(sessionID)?.get(messageID)
+              if (position === undefined) return
+              setStore("session", "message", sessionID, position, stored(full))
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              messageHydrations.delete(key)
+            })
+          messageHydrations.set(key, request)
+          return request
         },
       },
       permission: {

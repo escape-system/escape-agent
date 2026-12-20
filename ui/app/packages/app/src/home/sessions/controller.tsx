@@ -15,7 +15,14 @@ import { errorMessage } from "@/shell/layout/helpers"
 import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { pathKey } from "@/workspaces/path-key"
-import { fetchSessionExport, saveSessionExport, sessionExportFilename } from "@/session/commands/export"
+import {
+  fetchSessionExport,
+  formatSessionExport,
+  saveSessionExport,
+  sessionExportFilename,
+  type SessionExportMode,
+} from "@/session/commands/export"
+import { openSessionExportDialog } from "@/session/commands/export-dialog"
 import { usePlatform } from "@/runtime/platform/platform"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
@@ -233,7 +240,7 @@ export function createHomeSessionsController(home: HomeController) {
       })
   }
 
-  const exportSession = async (server: ServerConnection.Key, session: SessionInfo) => {
+  const exportSessionWithMode = async (server: ServerConnection.Key, session: SessionInfo, mode: SessionExportMode) => {
     const conn = home.server.list().find((item) => ServerConnection.key(item) === server)
     const ctx = conn ? home.server.context(conn) : undefined
 
@@ -241,9 +248,10 @@ export function createHomeSessionsController(home: HomeController) {
 
     try {
       const data = await fetchSessionExport({ sessionID: session.id, api: ctx.sdk.api })
-      const filename = sessionExportFilename(data.info)
+      const formatted = formatSessionExport(data, mode)
+      const filename = sessionExportFilename(data.info, mode)
 
-      if (!(await saveSessionExport(filename, data, platform))) return
+      if (!(await saveSessionExport(filename, formatted, platform))) return
       showToast({
         variant: "success",
         icon: "circle-check",
@@ -257,6 +265,10 @@ export function createHomeSessionsController(home: HomeController) {
         description: cause instanceof Error ? cause.message : language.t("toast.session.export.failed.description"),
       })
     }
+  }
+
+  const exportSession = (server: ServerConnection.Key, session: SessionInfo) => {
+    openSessionExportDialog(dialog, (mode) => exportSessionWithMode(server, session, mode))
   }
 
   const remove = async (server: ServerConnection.Key, session: SessionInfo) => {

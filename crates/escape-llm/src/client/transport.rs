@@ -162,6 +162,8 @@ impl LlmClient {
     ) -> Result<Response, LlmError> {
         let parsed_headers = parse_headers(headers)?;
         let mut state = RetryState::new(self.retry.clone());
+        let prefer_http1 = should_prefer_http1(url);
+        let mut retried_body_read_h1 = false;
         loop {
             let permit = if let Some(target) = target {
                 Some(
@@ -184,6 +186,7 @@ impl LlmClient {
                     &parsed_headers,
                     timeouts.header,
                     deadline,
+                    prefer_http1 || retried_body_read_h1,
                     target.map(|t| AttemptMeta {
                         provider_id: t.provider_id,
                         model_id: t.model_id,
@@ -201,8 +204,21 @@ impl LlmClient {
                 Ok(response) => return Ok(response),
                 Err(error) => error,
             };
+            if !retried_body_read_h1 && is_body_read_error(&error, body.len()) {
+                retried_body_read_h1 = true;
+                tracing::warn!(
+                    provider = target.map_or("", |t| t.provider_id),
+                    model = target.map_or("", |t| t.model_id),
+                    body_bytes = body.len(),
+                    media_parts = target.map_or(0, |t| t.media_parts),
+                    prefer_http1,
+                    error = %error,
+                    "provider failed with body-read/transport error; retrying once over fresh HTTP/1.1 connection"
+                );
+                continue;
+            }
             let Some(delay) = state.next_delay(&error) else {
-                return Err(error);
+                return Err(enrich_body_read_error(error, body.len(), target));
             };
             if let Some(deadline) = deadline {
                 let wake = Instant::now() + delay;
@@ -218,6 +234,10 @@ impl LlmClient {
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal single-call HTTP attempt helper"
+    )]
     async fn attempt(
         &self,
         url: &str,
@@ -225,10 +245,11 @@ impl LlmClient {
         headers: &[(HeaderName, HeaderValue)],
         header_timeout: Duration,
         deadline: Option<Instant>,
+        use_http1: bool,
         target: Option<AttemptMeta<'_>>,
     ) -> Result<Response, LlmError> {
-        let mut builder = self
-            .http
+        let client = if use_http1 { &self.http1 } else { &self.http };
+        let mut builder = client
             .post(url)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "text/event-stream")
@@ -387,7 +408,7 @@ async fn classify_http_error(response: Response) -> LlmError {
     }
 }
 
-pub(super) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     let mut out = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
@@ -407,6 +428,60 @@ pub(super) fn join_url(base: &str, path: &str) -> String {
         format!("{base}{path}")
     } else {
         format!("{base}/{path}")
+    }
+}
+
+pub(super) fn should_prefer_http1(url: &str) -> bool {
+    url_host(url).is_some_and(|host| {
+        let lower = host.to_ascii_lowercase();
+        lower == "api.malibu.tech" || lower.ends_with(".malibu.tech")
+    })
+}
+
+fn is_body_read_error(error: &LlmError, body_bytes: usize) -> bool {
+    // Only retry reasonably sized JSON bodies over a fresh HTTP/1.1 connection;
+    // truly oversized bodies (> 16 MiB) are rejected deterministically by gateways.
+    if body_bytes > 16 * 1024 * 1024 {
+        return false;
+    }
+    matches!(
+        error,
+        LlmError::Http { status: 400 | 408 | 422, message, .. }
+            if message.to_ascii_lowercase().contains("could not read request body")
+    ) || matches!(error, LlmError::Transport { .. })
+}
+
+fn enrich_body_read_error(
+    error: LlmError,
+    body_bytes: usize,
+    target: Option<SendTarget<'_>>,
+) -> LlmError {
+    match error {
+        LlmError::Http {
+            status,
+            message,
+            retry_after_ms,
+        } if status == 413
+            || (matches!(status, 400 | 408 | 422) && {
+                let lower = message.to_ascii_lowercase();
+                lower.contains("could not read request body")
+                    || lower.contains("request body too large")
+                    || lower.contains("payload too large")
+            }) =>
+        {
+            let media_parts = target.map_or(0, |t| t.media_parts);
+            let mib_x100 = body_bytes.saturating_mul(100) / (1024 * 1024);
+            let whole = mib_x100 / 100;
+            let frac = mib_x100 % 100;
+            LlmError::Http {
+                status,
+                message: format!(
+                    "{message} (request body: {whole}.{frac:02} MiB, media parts: {media_parts})"
+                ),
+                retry_after_ms,
+            }
+        }
+        other => other,
     }
 }
 

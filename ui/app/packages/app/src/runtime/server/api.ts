@@ -1,6 +1,7 @@
 import {
   OpenCode,
   type MessageListInput,
+  type MessageListOutput,
   type OpenCodeClient,
   type SessionInboxListInput,
   type SessionMessageGetInput,
@@ -99,6 +100,40 @@ export function fileStreamUrl(server: ServerConnection.HttpBase, input: { path: 
   url.searchParams.set("location[directory]", input.directory)
 
   return url.href
+}
+
+export function createCompactMessageLister(input: {
+  server: ServerConnection.HttpBase
+  fetch?: typeof globalThis.fetch
+}) {
+  const fetcher = input.fetch ?? globalThis.fetch
+  const base = input.server.url.endsWith("/") ? input.server.url : `${input.server.url}/`
+  return async (
+    params: MessageListInput,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<MessageListOutput> => {
+    const url = new URL(`api/session/${encodeURIComponent(params.sessionID)}/message`, base)
+    url.searchParams.set("view", "compact")
+    if (params.limit !== undefined) url.searchParams.set("limit", String(params.limit))
+    if (params.order !== undefined) url.searchParams.set("order", params.order)
+    if (params.cursor !== undefined) url.searchParams.set("cursor", params.cursor)
+    if (params.type !== undefined) url.searchParams.set("type", params.type)
+    const headers = new Headers()
+    headers.set(CAPABILITIES_HEADER, MEDIA_URI_CAPABILITY)
+    if (input.server.password) {
+      headers.set("Authorization", `Basic ${authTokenFromCredentials({ password: input.server.password })}`)
+    }
+    const response = await fetcher(url.toString(), {
+      method: "GET",
+      headers,
+      signal: options?.signal,
+    })
+    if (!response.ok) {
+      const body = await response.text().catch(() => "")
+      throw new Error(body || `HTTP ${response.status} loading compact messages`)
+    }
+    return (await response.json()) as MessageListOutput
+  }
 }
 
 export type ServerApi = ReturnType<typeof createApiForServer>

@@ -82,6 +82,7 @@ async fn run() {
     let mut stdout = tokio::io::stdout();
     let mut next_agent_id = 100_i64;
     let mut next_session_seq = 0_u64;
+    let mut saw_session_cancel = false;
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -91,6 +92,7 @@ async fn run() {
             &mut stdout,
             &mut next_agent_id,
             &mut next_session_seq,
+            &mut saw_session_cancel,
             message,
         )
         .await;
@@ -105,6 +107,7 @@ async fn handle(
     stdout: &mut tokio::io::Stdout,
     next_agent_id: &mut i64,
     next_session_seq: &mut u64,
+    saw_session_cancel: &mut bool,
     message: Value,
 ) -> bool {
     let method = message
@@ -170,7 +173,17 @@ async fn handle(
         ("session/set_mode" | "session/close" | "authenticate" | "logout", Some(id)) => {
             send(stdout, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await;
         }
+        ("session/cancel", None) => {
+            *saw_session_cancel = true;
+            if let Ok(path) = std::env::var("FAKE_RECORD_CANCEL_FILE") {
+                let _ = std::fs::write(path, b"session/cancel");
+            }
+        }
         ("session/prompt", Some(id)) => {
+            if handlers::maybe_reject_stale_prompt(stdout, &id, &params, *saw_session_cancel).await
+            {
+                return false;
+            }
             prompt(lines, stdout, next_agent_id, id, &params).await;
             if let Ok(marker) = std::env::var("FAKE_EXIT_ONCE_FILE")
                 && !std::path::Path::new(&marker).exists()

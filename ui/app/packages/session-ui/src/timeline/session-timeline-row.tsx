@@ -134,12 +134,31 @@ export function createSessionTimelineRowRenderer(input: {
   centered?: Accessor<boolean>
   padding?: Accessor<string>
   anchor?: (messageID: string) => string | undefined
+  /** Lazily hydrates full patch metadata for messages loaded via `?view=compact`. */
+  onHydrateMessages?: (messageIDs: readonly string[]) => void
   /** Scrolls to and expands the tool call named by its ID or by the shell ID a backgrounded shell call reports. */
   revealPart?: (target: string) => boolean
 }) {
   const i18n = useI18n()
   const data = useData()
   const sourcesHost = useSources()
+  const messageHasOmittedPatch = (messageID: string) => {
+    const message = input.projection.messageByID().get(messageID)
+    if (message?.type !== "assistant") return false
+    return message.content.some(
+      (part) =>
+        part.type === "tool" &&
+        "metadata" in part.state &&
+        typeof part.state.metadata === "object" &&
+        part.state.metadata !== null &&
+        part.state.metadata.patchOmitted === true,
+    )
+  }
+  const hydrateRefs = (refs: readonly PartRef[]) => {
+    if (!input.onHydrateMessages) return
+    const ids = [...new Set(refs.map((ref) => ref.messageID).filter(messageHasOmittedPatch))]
+    if (ids.length > 0) input.onHydrateMessages(ids)
+  }
   // Cached timelines retain file-change subgroup identities alongside their disclosure choices.
   const patchGroupKeys = input.disclosure.patchGroupKeys ?? new Map<string, string>()
   const patchPartKeys = new WeakMap<SessionMessageAssistant["content"][number], string>()
@@ -339,6 +358,12 @@ export function createSessionTimelineRowRenderer(input: {
 
       const key = () => `context:${row().group.key}`
 
+      createEffect(() => {
+        const group = row().group
+        if (group.type !== "context") return
+        if (input.disclosure.value(key()) === true) hydrateRefs(group.refs)
+      })
+
       return (
         <div class="contents" data-notices-only={parts().every((part) => part.type === "notice") ? "" : undefined}>
           <SessionContextToolGroup
@@ -367,17 +392,26 @@ export function createSessionTimelineRowRenderer(input: {
               input.timelineDetail || tool.name === "execute" ? contentDefaultOpen(tool) : false
             }
             toolOpen={(id) => input.disclosure.value(`${row().group.key}:tool:${id}`)}
-            onToolOpenChange={(id, open) => input.disclosure.set(`${row().group.key}:tool:${id}`, open)}
+            onToolOpenChange={(id, open) => {
+              if (open && row().group.type === "context") hydrateRefs(row().group.refs)
+              input.disclosure.set(`${row().group.key}:tool:${id}`, open)
+            }}
             fileOpen={(path) =>
               input.disclosure.value(`patch:${path}`) ?? input.timelineDetail?.().edit.details === "expanded"
             }
-            onFileOpenChange={(path, open) => input.disclosure.set(`patch:${path}`, open)}
+            onFileOpenChange={(path, open) => {
+              if (open && row().group.type === "context") hydrateRefs(row().group.refs)
+              input.disclosure.set(`patch:${path}`, open)
+            }}
             open={input.disclosure.value(key()) === true}
             busy={
               workingTurn(row().userMessageID) &&
               input.projection.lastAssistantGroupKey().get(row().userMessageID) === row().group.key
             }
-            onOpenChange={(open) => input.disclosure.set(key(), open)}
+            onOpenChange={(open) => {
+              if (open && row().group.type === "context") hydrateRefs(row().group.refs)
+              input.disclosure.set(key(), open)
+            }}
             onSizeChange={onSizeChange}
           />
         </div>
@@ -433,21 +467,41 @@ export function createSessionTimelineRowRenderer(input: {
         return Option.getOrUndefined(decodeMetadataFile(files[0]))?.file
       })
 
+      const isFileExpanded = (path: string) => {
+        const open = input.disclosure.value(`${row().group.key}:file:${path}`)
+
+        if (open !== undefined) return open
+
+        if (input.timelineDetail) return input.timelineDetail().edit.details === "expanded"
+
+        if (tools()[0]?.name !== "edit" || path !== firstPath()) return false
+
+        return input.disclosure.value(row().group.key) ?? input.editToolDefaultOpen()
+      }
+
+      createEffect(() => {
+        const group = row().group
+        if (group.type !== "file") return
+        const anyOpen = tools().some((tool) => {
+          if (!("metadata" in tool.state)) return false
+          const files = tool.state.metadata?.files
+          if (!Array.isArray(files)) return false
+          return files.some((entry) => {
+            const file = Option.getOrUndefined(decodeMetadataFile(entry))?.file
+            return file !== undefined && isFileExpanded(file)
+          })
+        })
+        if (anyOpen) hydrateRefs(group.refs)
+      })
+
       return (
         <SessionFileToolGroup
           tools={tools()}
-          fileOpen={(path) => {
-            const open = input.disclosure.value(`${row().group.key}:file:${path}`)
-
-            if (open !== undefined) return open
-
-            if (input.timelineDetail) return input.timelineDetail().edit.details === "expanded"
-
-            if (tools()[0]?.name !== "edit" || path !== firstPath()) return false
-
-            return input.disclosure.value(row().group.key) ?? input.editToolDefaultOpen()
+          fileOpen={isFileExpanded}
+          onFileOpenChange={(path, open) => {
+            if (open && row().group.type === "file") hydrateRefs(row().group.refs)
+            input.disclosure.set(`${row().group.key}:file:${path}`, open)
           }}
-          onFileOpenChange={(path, open) => input.disclosure.set(`${row().group.key}:file:${path}`, open)}
           onSizeChange={onSizeChange}
         />
       )
@@ -493,6 +547,14 @@ export function createSessionTimelineRowRenderer(input: {
 
     const disclosureKey = () => (content()?.type === "reasoning" ? ref()!.partID : row().group.key)
 
+    createEffect(() => {
+      const current = ref()
+      const item = content()
+      if (!current || item?.type !== "tool" || !["edit", "write", "patch"].includes(item.name)) return
+      const open = input.disclosure.value(disclosureKey()) ?? defaultOpen()
+      if (open) hydrateRefs([current])
+    })
+
     return (
       <Show when={message()}>
         {(message) => (
@@ -513,7 +575,11 @@ export function createSessionTimelineRowRenderer(input: {
                 onOpenSources={() => sourcesHost?.open(row().userMessageID)}
                 defaultOpen={defaultOpen()}
                 toolOpen={input.disclosure.value(disclosureKey()) ?? defaultOpen()}
-                onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
+                onToolOpenChange={(open) => {
+                  const current = ref()
+                  if (open && current) hydrateRefs([current])
+                  input.disclosure.set(disclosureKey(), open)
+                }}
                 onContentRendered={onSizeChange}
               />
             )}

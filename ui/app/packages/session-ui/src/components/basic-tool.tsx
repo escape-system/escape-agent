@@ -189,8 +189,28 @@ export function BasicTool(props: BasicToolProps) {
     if (pending() && !props.allowOpenWhilePending) return
 
     if (props.locked && !value) return
+    if (!value && rootEl) {
+      const triggerEl = rootEl.querySelector(":scope > [data-slot=\"collapsible-trigger\"]")
+      const stuck =
+        triggerEl instanceof HTMLElement
+          ? triggerEl.getBoundingClientRect().top - rootEl.getBoundingClientRect().top
+          : 0
+      if (stuck > 0) {
+        let node: HTMLElement | null = rootEl.parentElement
+        while (node) {
+          const style = getComputedStyle(node)
+          if (/(auto|scroll)/.test(style.overflowY)) {
+            node.scrollBy({ top: -stuck, behavior: "instant" })
+            break
+          }
+          node = node.parentElement
+        }
+      }
+    }
     setOpen(value)
   }
+
+  let rootEl: HTMLDivElement | undefined
 
   const trigger = () => (
     <div
@@ -265,6 +285,7 @@ export function BasicTool(props: BasicToolProps) {
 
   return (
     <Collapsible
+      ref={rootEl}
       open={open()}
       onOpenChange={props.locked ? undefined : handleOpenChange}
       class="tool-collapsible"

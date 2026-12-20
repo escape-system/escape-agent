@@ -21,6 +21,7 @@ pub struct MessageParams {
     cursor: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
+    view: Option<String>,
 }
 
 /// `GET /api/session/:sid/message`
@@ -49,7 +50,20 @@ pub async fn list(
         }
     };
 
-    let page = store
+    let compact = match params.view.as_deref() {
+        None | Some("full") => false,
+        Some("compact") => true,
+        Some(other) => {
+            return Err(ApiError::new(
+                400,
+                "BadRequestError",
+                format!("Invalid view {other:?}; expected full or compact"),
+            )
+            .into());
+        }
+    };
+
+    let mut page = store
         .list_messages(MessageQuery {
             session_id: session_id.clone(),
             limit: params.limit.unwrap_or(0),
@@ -59,10 +73,133 @@ pub async fn list(
         })
         .await?;
 
+    if compact {
+        for message in &mut page.items {
+            compact_message(message);
+        }
+    }
+
     Ok(Json(json!({
         "data": page.items,
         "cursor": cursor_value(page.cursor),
     })))
+}
+
+const COMPACT_INLINE_DATA_MIN_BYTES: usize = 256;
+
+fn compact_message(message: &mut Value) {
+    let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for part in parts {
+        if part.get("type").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(state) = part.get_mut("state").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if let Some(metadata) = state.get_mut("metadata").and_then(Value::as_object_mut) {
+            let mut stripped_patch = false;
+            if let Some(files) = metadata.get_mut("files").and_then(Value::as_array_mut) {
+                for file in files {
+                    if let Some(obj) = file.as_object_mut()
+                        && obj
+                            .get("patch")
+                            .and_then(Value::as_str)
+                            .is_some_and(|patch| !patch.is_empty())
+                    {
+                        obj.insert("patch".to_owned(), Value::String(String::new()));
+                        stripped_patch = true;
+                    }
+                }
+            }
+            if stripped_patch {
+                metadata.insert("patchOmitted".to_owned(), Value::Bool(true));
+            }
+        }
+        if let Some(content) = state.get_mut("content").and_then(Value::as_array_mut) {
+            for item in content {
+                let Some(obj) = item.as_object_mut() else {
+                    continue;
+                };
+                match obj.get("type").and_then(Value::as_str) {
+                    Some("file") => {
+                        if let Some(url) = obj.get("url").and_then(Value::as_str)
+                            && let Some(marker) = compact_data_uri(url)
+                        {
+                            obj.insert("url".to_owned(), Value::String(marker));
+                        }
+                    }
+                    Some("text") => {
+                        if let Some(text) = obj.get("text").and_then(Value::as_str)
+                            && let Some(cleaned) = strip_embedded_data_uris(text)
+                        {
+                            obj.insert("text".to_owned(), Value::String(cleaned));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn compact_data_uri(value: &str) -> Option<String> {
+    let rest = value.strip_prefix("data:")?;
+    let (header, payload) = rest.split_once(',')?;
+    if !header.ends_with(";base64") || payload.len() < COMPACT_INLINE_DATA_MIN_BYTES {
+        return None;
+    }
+    let mime = header.strip_suffix(";base64").unwrap_or("binary");
+    let approx_bytes = payload.len() * 3 / 4;
+    Some(format!("[omitted {mime} data: {approx_bytes} bytes]"))
+}
+
+fn strip_embedded_data_uris(text: &str) -> Option<String> {
+    if !text.contains(";base64,") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+    while let Some(rel) = text[cursor..].find("data:") {
+        let start = cursor + rel;
+        let tail = &text[start + 5..];
+        let Some((header, rest)) = tail.split_once(";base64,") else {
+            out.push_str(&text[cursor..start + 5]);
+            cursor = start + 5;
+            continue;
+        };
+        if header.len() > 80 || header.contains(char::is_whitespace) {
+            out.push_str(&text[cursor..start + 5]);
+            cursor = start + 5;
+            continue;
+        }
+        let b64_len = rest
+            .bytes()
+            .take_while(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
+            })
+            .count();
+        if b64_len < COMPACT_INLINE_DATA_MIN_BYTES {
+            out.push_str(&text[cursor..start + 5]);
+            cursor = start + 5;
+            continue;
+        }
+        out.push_str(&text[cursor..start]);
+        let approx_bytes = b64_len * 3 / 4;
+        let _ = std::fmt::Write::write_fmt(
+            &mut out,
+            format_args!("[omitted {header} data: {approx_bytes} bytes]"),
+        );
+        cursor = start + 5 + header.len() + ";base64,".len() + b64_len;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&text[cursor..]);
+    Some(out)
 }
 
 /// `GET /api/session/:sid/message/:mid`

@@ -566,6 +566,13 @@ export function CurrentContextToolGroup(props: {
     const stuck = !open && root && trigger ? trigger.getBoundingClientRect().top - root.getBoundingClientRect().top : 0
 
     if (stuck > 0 && root) scrollParent(root)?.scrollBy({ top: -stuck, behavior: "instant" })
+    if (!open && !props.reasoningDefaultOpen && props.onReasoningOpenChange) {
+      for (const part of props.parts) {
+        if (part.type === "reasoning" && props.reasoningOpen?.(part.id)) {
+          props.onReasoningOpenChange(part.id, false)
+        }
+      }
+    }
     props.onOpenChange(open)
     props.onSizeChange?.()
   }
@@ -1278,15 +1285,27 @@ function FileAccordionItem(props: {
   children: JSX.Element
 }) {
   const id = createUniqueId()
+  let itemEl: HTMLDivElement | undefined
+  let headerEl: HTMLHeadingElement | undefined
+
+  const toggle = () => {
+    if (props.open && itemEl && headerEl) {
+      const stuck = headerEl.getBoundingClientRect().top - itemEl.getBoundingClientRect().top
+      if (stuck > 0) scrollParent(itemEl)?.scrollBy({ top: -stuck, behavior: "instant" })
+    }
+    batch(() => props.onOpenChange(!props.open))
+  }
 
   return (
     <div
+      ref={itemEl}
       data-slot="accordion-item"
       data-type={props.type}
       data-expanded={props.open ? "" : undefined}
       data-closed={!props.open ? "" : undefined}
     >
       <h3
+        ref={headerEl}
         data-slot="accordion-header"
         data-component="sticky-accordion-header"
         data-expanded={props.open ? "" : undefined}
@@ -1300,7 +1319,7 @@ function FileAccordionItem(props: {
           data-closed={!props.open ? "" : undefined}
           aria-expanded={props.open}
           aria-controls={props.open ? `${id}-content` : undefined}
-          onClick={() => batch(() => props.onOpenChange(!props.open))}
+          onClick={toggle}
         >
           {props.header}
         </button>
@@ -1666,6 +1685,7 @@ ToolRegistry.register({
         {...props}
         icon="magnifying-glass-menu"
         hasContent={!!props.output}
+        defer
         trigger={{
           title: i18n.t("ui.tool.glob"),
           subtitle: displayDirectory(input().path ?? "/"),
@@ -1704,6 +1724,7 @@ ToolRegistry.register({
         {...props}
         icon="magnifying-glass-menu"
         hasContent={!!props.output}
+        defer
         trigger={{
           title: i18n.t("ui.tool.grep"),
           subtitle: displayDirectory(input().path ?? "/"),

@@ -615,6 +615,31 @@
   color: var(--v2-text-text-muted);
   line-height: var(--line-height-normal);
 
+  > [data-component="collapsible"].tool-collapsible {
+    --tool-content-gap: 6px;
+    gap: 0px;
+
+    > [data-slot="collapsible-trigger"][aria-expanded="true"] {
+      position: sticky;
+      top: var(--sticky-accordion-top, 0px);
+      /* Sit cleanly below an enclosing collapsed-tool-group header (z-index: 21). */
+      z-index: 20;
+      height: calc(28px + var(--tool-content-gap));
+      padding-bottom: var(--tool-content-gap);
+      background-color: var(--v2-background-bg-base);
+      content-visibility: visible;
+
+      [data-component="tool-trigger"] {
+        content-visibility: visible;
+      }
+    }
+
+    > [data-slot="collapsible-content"] {
+      padding-top: 2px;
+      --sticky-code-offset: calc(28px + var(--tool-content-gap));
+    }
+  }
+
   [data-component="markdown"] {
     margin-top: 0;
     font-style: normal;
@@ -1411,6 +1436,26 @@
   width: 100%;
   /* Revealing a tool lands its title just below the headers that stick above it. */
   scroll-margin-top: var(--sticky-accordion-top, 0px);
+
+  > [data-component="collapsible"].tool-collapsible {
+    > [data-slot="collapsible-trigger"][aria-expanded="true"] {
+      position: sticky;
+      top: var(--sticky-accordion-top, 0px);
+      /* Stay below an enclosing collapsed-tool-group header (z-index: 21). */
+      z-index: 20;
+      min-height: 28px;
+      background-color: var(--v2-background-bg-base);
+      content-visibility: visible;
+
+      [data-component="tool-trigger"] {
+        content-visibility: visible;
+      }
+    }
+
+    > [data-slot="collapsible-content"] {
+      --sticky-code-offset: calc(28px + var(--tool-content-gap, 0px));
+    }
+  }
 }
 
 [data-component="dock-prompt"][data-kind="permission"],
@@ -1563,7 +1608,6 @@
 }
 
 [data-component="edit-tool"],
-[data-component="write-tool"],
 [data-component="apply-patch-tool"] {
   > [data-component="collapsible"].tool-collapsible {
     /* Only file lists with a tool title reserve space for its sticky row. */
@@ -1592,13 +1636,21 @@
     height: var(--sticky-accordion-offset);
     padding-bottom: var(--tool-content-gap);
     background-color: var(--v2-background-bg-base);
+    content-visibility: visible;
   }
+}
+
+[data-component="write-tool"],
+[data-component="apply-patch-tool"] > [data-component="accordion"][data-scope="apply-patch"] {
+  --sticky-accordion-offset: 0px;
 }
 
 [data-component="accordion"][data-scope="apply-patch"] {
   /* Keep the sticky header square so its page-colored corners hide the diff scrolling under the rounded trigger. */
   [data-slot="accordion-header"] {
+    z-index: 19;
     background-color: var(--v2-background-bg-base);
+    content-visibility: visible;
   }
 
   [data-slot="apply-patch-trigger-content"] {

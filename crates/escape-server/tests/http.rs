@@ -16,6 +16,8 @@ mod deploy_auth;
 mod deploy_routes;
 #[path = "http/info.rs"]
 mod info;
+#[path = "http/messages.rs"]
+mod messages;
 #[path = "http/mission_errors.rs"]
 mod mission_errors;
 #[path = "http/mission_routes.rs"]

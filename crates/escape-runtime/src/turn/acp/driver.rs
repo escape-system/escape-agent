@@ -262,8 +262,7 @@ impl Runtime {
                     )
                     .await;
             }
-        } else if outcome.error.is_none()
-            && !outcome.interrupted
+        } else if !outcome.interrupted
             && (raw_acp_session_id.is_some() || stored_acp_policy_sig.is_some())
         {
             let mut meta = info.metadata.clone().unwrap_or_default();

@@ -336,10 +336,101 @@ function clearMermaid(wrapper: HTMLElement) {
   wrapper.querySelector('[data-component="markdown-mermaid"]')?.remove()
 }
 
+const COLLAPSIBLE_CODE_MIN_LINES = 18
+
+function countCodeLines(text: string) {
+  if (!text) return 0
+  let lines = 1
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) lines++
+  }
+  return text.endsWith("\n") ? lines - 1 : lines
+}
+
+function decorateCollapsibleCode(wrapper: HTMLElement, code: HTMLElement) {
+  if (code.classList.contains("language-mermaid") || code.classList.contains("language-pele")) {
+    const copyBtn = wrapper.querySelector('[data-slot="markdown-copy-button"]')
+    if (copyBtn && copyBtn.parentElement !== wrapper) wrapper.appendChild(copyBtn)
+    delete wrapper.dataset.collapsibleCode
+    delete wrapper.dataset.collapsed
+    wrapper.querySelector('[data-slot="markdown-code-header"]')?.remove()
+    return
+  }
+  const lines = countCodeLines(code.textContent ?? "")
+  if (lines < COLLAPSIBLE_CODE_MIN_LINES) {
+    const copyBtn = wrapper.querySelector('[data-slot="markdown-copy-button"]')
+    if (copyBtn && copyBtn.parentElement !== wrapper) wrapper.appendChild(copyBtn)
+    delete wrapper.dataset.collapsibleCode
+    delete wrapper.dataset.collapsed
+    wrapper.querySelector('[data-slot="markdown-code-header"]')?.remove()
+    return
+  }
+  wrapper.dataset.collapsibleCode = "true"
+  let header = wrapper.querySelector<HTMLElement>('[data-slot="markdown-code-header"]')
+  const lang = wrapper.dataset.language || "code"
+  const metaText = `${lines} lines`
+  if (!header) {
+    header = document.createElement("div")
+    header.dataset.slot = "markdown-code-header"
+    const toggle = document.createElement("button")
+    toggle.type = "button"
+    toggle.dataset.codeToggle = ""
+    toggle.setAttribute("aria-expanded", "true")
+    const chevron = document.createElement("span")
+    chevron.dataset.slot = "markdown-code-chevron"
+    chevron.textContent = "▾"
+    const langSpan = document.createElement("span")
+    langSpan.dataset.slot = "markdown-code-lang"
+    langSpan.textContent = lang
+    const metaSpan = document.createElement("span")
+    metaSpan.dataset.slot = "markdown-code-meta"
+    metaSpan.textContent = metaText
+    toggle.append(chevron, langSpan, metaSpan)
+    header.appendChild(toggle)
+    wrapper.prepend(header)
+  } else {
+    const langSpan = header.querySelector('[data-slot="markdown-code-lang"]')
+    const metaSpan = header.querySelector('[data-slot="markdown-code-meta"]')
+    if (langSpan && langSpan.textContent !== lang) langSpan.textContent = lang
+    if (metaSpan && metaSpan.textContent !== metaText) metaSpan.textContent = metaText
+  }
+  const copyBtn = wrapper.querySelector('[data-slot="markdown-copy-button"]')
+  if (copyBtn && copyBtn.parentElement !== header) header.appendChild(copyBtn)
+}
+
 function setupDiagramInteractions(root: HTMLDivElement): () => void {
   const onClick = (event: MouseEvent) => {
     const target = event.target as Element | null
     if (!target) return
+
+    const codeToggle = target.closest<HTMLButtonElement>("[data-code-toggle]")
+    if (codeToggle && root.contains(codeToggle)) {
+      const wrapper = codeToggle.closest<HTMLElement>('[data-component="markdown-code"]')
+      const header = codeToggle.closest<HTMLElement>('[data-slot="markdown-code-header"]')
+      if (wrapper && header) {
+        const collapsing = wrapper.dataset.collapsed !== "true"
+        if (collapsing) {
+          const stuck = header.getBoundingClientRect().top - wrapper.getBoundingClientRect().top
+          if (stuck > 0) {
+            let node: HTMLElement | null = wrapper.parentElement
+            while (node) {
+              const style = getComputedStyle(node)
+              if (/(auto|scroll)/.test(style.overflowY)) {
+                node.scrollBy({ top: -stuck, behavior: "instant" })
+                break
+              }
+              node = node.parentElement
+            }
+          }
+          wrapper.dataset.collapsed = "true"
+          codeToggle.setAttribute("aria-expanded", "false")
+        } else {
+          delete wrapper.dataset.collapsed
+          codeToggle.setAttribute("aria-expanded", "true")
+        }
+      }
+      return
+    }
 
     const actionBtn = target.closest<HTMLButtonElement>("[data-mermaid-action]")
     if (actionBtn && root.contains(actionBtn)) {
@@ -1142,6 +1233,7 @@ function updateBlock(
       wrapper.appendChild(pre)
       wrapper.appendChild(createCopyButton(labels))
       decorateMermaid(wrapper, code, true)
+      decorateCollapsibleCode(wrapper, code)
     })
   }
 
@@ -1213,7 +1305,10 @@ function updateCodeBlock(
       raw: block.raw,
     })
 
-    if (wrapper instanceof HTMLElement) decorateMermaid(wrapper, code, block.complete)
+    if (wrapper instanceof HTMLElement) {
+      decorateMermaid(wrapper, code, block.complete)
+      decorateCollapsibleCode(wrapper, code)
+    }
 
     return
   }
@@ -1230,6 +1325,7 @@ function updateCodeBlock(
   wrapper.appendChild(pre)
   wrapper.appendChild(createCopyButton(labels))
   decorateMermaid(wrapper, codeElement, block.complete)
+  decorateCollapsibleCode(wrapper, codeElement)
   next.appendChild(wrapper)
   renderedCodeTokens.set(next, {
     language: block.language,

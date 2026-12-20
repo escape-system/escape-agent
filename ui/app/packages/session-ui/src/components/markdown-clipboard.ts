@@ -13,6 +13,7 @@ const removedSelector = [
   '[aria-hidden="true"]',
   ".sr-only",
   '[data-slot="markdown-copy-button"]',
+  '[data-slot="markdown-code-header"]',
   '[data-slot="markdown-table-toolbar"]',
   '[data-slot="mermaid-toolbar"]',
   '[data-slot="mermaid-error-badge"]',

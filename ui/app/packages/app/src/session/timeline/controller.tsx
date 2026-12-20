@@ -16,7 +16,14 @@ import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { useServerSDK } from "@/runtime/server/client"
 import { sessionHref, sessionParentID } from "@/shell/routes/session"
 import { sessionTitle } from "@/session/title"
-import { fetchSessionExport, saveSessionExport, sessionExportFilename } from "@/session/commands/export"
+import {
+  fetchSessionExport,
+  formatSessionExport,
+  saveSessionExport,
+  sessionExportFilename,
+  type SessionExportMode,
+} from "@/session/commands/export"
+import { openSessionExportDialog } from "@/session/commands/export-dialog"
 import { showToast } from "@/shell/notifications/toast"
 import { usePlatform } from "@/runtime/platform/platform"
 import { applyTimelineMessageHandoff, timelineChildTitle, visibleTimelineMessages } from "./controller-projection"
@@ -272,12 +279,13 @@ export function createTimelineController(input: { session: TimelineSessionSource
     return tabs.newDraft({ server: server.key, directory: sdk().directory })
   }
 
-  const exportSession = async (id: string) => {
+  const exportSessionWithMode = async (id: string, mode: SessionExportMode) => {
     try {
       const data = await fetchSessionExport({ sessionID: id, api: serverSDK.api })
-      const filename = sessionExportFilename(data.info)
+      const formatted = formatSessionExport(data, mode)
+      const filename = sessionExportFilename(data.info, mode)
 
-      if (!(await saveSessionExport(filename, data, platform))) return
+      if (!(await saveSessionExport(filename, formatted, platform))) return
       showToast({
         variant: "success",
         icon: "circle-check",
@@ -291,6 +299,10 @@ export function createTimelineController(input: { session: TimelineSessionSource
         description: error instanceof Error ? error.message : language.t("toast.session.export.failed.description"),
       })
     }
+  }
+
+  const exportSession = (id: string) => {
+    openSessionExportDialog(dialog, (mode) => exportSessionWithMode(id, mode))
   }
 
   const remove = async (id: string) => {

@@ -548,9 +548,14 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     SIGKILL).
   - `AcpClient::{connect, connect_with_options, capabilities, auth_methods,
     subscribe, authenticate, logout, new_session, load_session, resume_session,
-    list_sessions, set_mode, prompt, cancel, close_session, set_config_option,
-    shutdown}` returning typed responses (`write_text_file: false` default for
-    Antigravity so `agy` preserves diff edits).
+    list_sessions, set_mode, prompt, prompt_with_idle_timeout, cancel,
+    close_session, set_config_option, shutdown}` returning typed responses
+    (`write_text_file: false` default for Antigravity so `agy` preserves diff
+    edits; `prompt` sends `session/cancel` + `$/cancel_request` on timeout, and
+    `prompt_with_idle_timeout` resets on matching `session/update`/agent
+    requests and pauses while interactive prompts await replies;
+    `AcpConnection::{request_with_cancel, request_with_idle_timeout}` remove
+    dropped requests via `PendingGuard`).
   - `AcpClientHandler` trait with `DenyAllClient` (fail-closed default) and
     `AutoApproveClient`; symlink-aware `confine_path` canonicalizes deepest
     existing ancestor under session roots; 8 MiB regular-file read cap.
@@ -569,12 +574,18 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     safe extract, Unix-only read-only locking, Windows profile junction/copy
     links), `normalize` &
     `edit_location` (`ReadRepair`, `update_steps` → plan, non-zero `run_command`
-    → `failed`, `interaction_*`/`ask_question`, pre-edit hunk placement),
+    → `failed`, `interaction_*`/`ask_question`, pre-edit hunk placement,
+    `strip_inline_data_uris` + `ToolCall.content` media/blob/diff/array bounding,
+    `raw_input`/`raw_output` JSON depth/entry caps),
     `outcome` & `usage` (read-only `conversations/<id>.db` error classification,
     `agy usage --json`), and `AntigravityAcpManager` (multi-session reuse,
     persisted `session/load`/`session/resume` continuity with replay suppression,
     `acpPolicySignature` matching, broadcast lag recovery, permission/question
-    round-trips, `escape-agent mcp` bridge).
+    round-trips with per-session cleanup on timeout/cancel/close, configurable
+    `AntigravityAcpConfig.prompt_idle_timeout` defaulting to 600s idle rather
+    than wall-clock, stale-running-prompt `-32603` recovery via `session/cancel`
+    and `STALE_RUNNING_PROMPT` `Broken` fallback, frame-safe attachment caps
+    aligned to `MAX_FRAME_BYTES`, `escape-agent mcp` bridge).
   - Installer public API additions (Windows compatibility): `InstallerConfig.registry_url`
     (default `ACP_REGISTRY_URL`), re-exported `registry_target`, and exported
     `ANTIGRAVITY_CLI_MANIFEST_BASE_ENV` / `ANTIGRAVITY_CLI_STORAGE_BASE_ENV`

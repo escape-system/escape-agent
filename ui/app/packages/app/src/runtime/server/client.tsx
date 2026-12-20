@@ -2,7 +2,7 @@ import type { OpenCodeEvent } from "@escape/client/promise"
 import { createClientConnection, createPtyClient, type ClientConnectionStatus } from "@escape/client/solid"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import { type Accessor, createEffect, on, onCleanup } from "solid-js"
-import { createApiForServer, type ServerApi } from "@/runtime/server/api"
+import { createApiForServer, createCompactMessageLister, type ServerApi } from "@/runtime/server/api"
 import { createMediaCache, type MediaCache } from "@/runtime/server/media"
 import { setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -67,6 +67,7 @@ type ServerSDKBase = {
   /** The connection the API currently uses, which a managed server's reconnect may replace. */
   http: ServerConnection.HttpBase
   api: ServerApi
+  listMessagesCompact: ReturnType<typeof createCompactMessageLister>
   media: MediaCache
   pty: ReturnType<typeof createPtyClient>
   connection: {
@@ -135,6 +136,9 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     get api() {
       return transport.api
     },
+    get listMessagesCompact() {
+      return transport.listMessagesCompact
+    },
     media,
     get pty() {
       return transport.pty
@@ -173,6 +177,8 @@ export interface ServerTransport {
   readonly http: ServerConnection.HttpBase
   /** The current API client. */
   readonly api: ServerApi
+  /** Fast compact transcript reader (`?view=compact`). */
+  readonly listMessagesCompact: ReturnType<typeof createCompactMessageLister>
   /** The current PTY client. */
   readonly pty: ReturnType<typeof createPtyClient>
 }
@@ -188,8 +194,9 @@ export function createServerTransport(input: {
   const build = (input: ServerConnection.HttpBase) => {
     const http = { url: input.url, password: input.password }
     const api = createApiForServer({ server: http, fetch: queue.fetch })
+    const listMessagesCompact = createCompactMessageLister({ server: http, fetch: queue.fetch })
 
-    return { http, api, pty: createPtyClient(api, { url: http.url }) }
+    return { http, api, listMessagesCompact, pty: createPtyClient(api, { url: http.url }) }
   }
 
   const state = { current: build(input.http) }
@@ -209,6 +216,9 @@ export function createServerTransport(input: {
     },
     get api() {
       return state.current.api
+    },
+    get listMessagesCompact() {
+      return state.current.listMessagesCompact
     },
     get pty() {
       return state.current.pty

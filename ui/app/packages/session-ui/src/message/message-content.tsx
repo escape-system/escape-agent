@@ -1468,6 +1468,14 @@ export function AssistantTextContent(props: {
   }
 }
 
+const REASONING_PREVIEW_CHARS = 4_000
+
+function reasoningPreviewText(text: string): string {
+  if (text.length <= REASONING_PREVIEW_CHARS) return text
+  const cut = text.lastIndexOf("\n", REASONING_PREVIEW_CHARS)
+  return cut >= Math.floor(REASONING_PREVIEW_CHARS * 0.6) ? text.slice(0, cut) : text.slice(0, REASONING_PREVIEW_CHARS)
+}
+
 export function AssistantReasoningContent(props: {
   id: string
   content: SessionMessageAssistantReasoning
@@ -1478,8 +1486,13 @@ export function AssistantReasoningContent(props: {
   onContentRendered?: () => void
 }) {
   const i18n = useI18n()
-  const [state, setState] = createStore<{ open?: boolean }>({})
+  const [state, setState] = createStore<{ open?: boolean; full?: boolean }>({})
   const open = () => props.open ?? state.open ?? props.defaultOpen ?? false
+  const truncated = () => !props.streaming && !state.full && props.content.text.length > REASONING_PREVIEW_CHARS
+  const visibleText = createMemo(() => (truncated() ? reasoningPreviewText(props.content.text) : props.content.text))
+  const remainingKb = createMemo(() =>
+    Math.max(1, Math.round((props.content.text.length - visibleText().length) / 1024)),
+  )
   const heading = createMemo(() => (props.streaming ? reasoningHeading(props.content.text) : ""))
 
   const duration = createMemo(() => {
@@ -1497,21 +1510,24 @@ export function AssistantReasoningContent(props: {
     })
   })
 
+  const change = (value: boolean) => {
+    setState("open", value)
+    props.onOpenChange?.(value)
+    props.onContentRendered?.()
+  }
+
   return (
     <div data-component="reasoning-part" data-timeline-part-id={props.id}>
       <BasicTool
         icon="mcp"
         status={props.streaming ? "running" : "completed"}
         compact
+        defer={!props.streaming}
         hasContent
         allowOpenWhilePending
         hideDetails={!props.content.text.trim()}
         open={open()}
-        onOpenChange={(value) => {
-          setState("open", value)
-          props.onOpenChange?.(value)
-          props.onContentRendered?.()
-        }}
+        onOpenChange={change}
         trigger={
           <div data-slot="basic-tool-tool-info-structured">
             <div data-slot="basic-tool-tool-info-main">
@@ -1537,7 +1553,21 @@ export function AssistantReasoningContent(props: {
           </div>
         }
       >
-        <PacedMarkdown text={props.content.text} cacheKey={props.id} streaming={props.streaming} />
+        <PacedMarkdown text={visibleText()} cacheKey={truncated() ? `${props.id}:preview` : props.id} streaming={props.streaming} />
+        <Show when={truncated()}>
+          <div class="pt-1">
+            <Button
+              size="small"
+              variant="ghost-muted"
+              onClick={() => {
+                setState("full", true)
+                props.onContentRendered?.()
+              }}
+            >
+              {`${i18n.t("ui.common.showMore")} (+${remainingKb()} KB)`}
+            </Button>
+          </div>
+        </Show>
       </BasicTool>
     </div>
   )

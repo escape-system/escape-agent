@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { SessionInfo, SessionMessageInfo } from "@escape/client/promise"
 import type { ServerApi, ServerRequestOptions } from "@/runtime/server/api"
 import type { Platform } from "@/runtime/platform/platform"
-import { fetchSessionExport, saveSessionExport, sessionExportFilename } from "./export"
+import { fetchSessionExport, formatSessionExport, saveSessionExport, sessionExportFilename } from "./export"
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-chained-type-assertions -- partial fixtures stand in for API records the export only passes through */
 
@@ -63,5 +63,64 @@ describe("saveSessionExport", () => {
 
     expect(await saveSessionExport("session.json", data, platform)).toBe(saved)
     expect(writes).toEqual([["session.json", '{\n  "info": {\n    "id": "ses_1"\n  },\n  "messages": []\n}']])
+  })
+})
+
+describe("formatSessionExport", () => {
+  const sample = {
+    info: { id: "ses_exp", title: "Demo", directory: "/repo" } as SessionInfo,
+    messages: [
+      { id: "m_sys", type: "system", time: { created: 1 }, text: "sys" } as SessionMessageInfo,
+      {
+        id: "m_u1",
+        type: "user",
+        time: { created: 2 },
+        text: "look",
+        files: [{ name: "a.png", mime: "image/png", data: "A".repeat(400), source: { type: "inline" } }],
+      } as SessionMessageInfo,
+      {
+        id: "m_a1",
+        type: "assistant",
+        time: { created: 3 },
+        tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 0, write: 0 } },
+        cost: 0.01,
+        content: [
+          { type: "reasoning", text: "think" },
+          { type: "text", text: "done" },
+          {
+            type: "tool",
+            id: "t1",
+            name: "shell",
+            time: { created: 3 },
+            state: { status: "completed", input: { command: "ls" }, content: [{ type: "text", text: "x".repeat(2000) }] },
+          },
+        ],
+      } as SessionMessageInfo,
+    ],
+  }
+
+  test("supports raw, clean, mid, and low modes with suffixed filenames", () => {
+    expect(sessionExportFilename(sample.info, "raw")).toBe("demo.json")
+    expect(sessionExportFilename(sample.info, "clean")).toBe("demo-clean.json")
+    expect(sessionExportFilename(sample.info, "mid")).toBe("demo-mid.json")
+    expect(sessionExportFilename(sample.info, "low")).toBe("demo-low.json")
+
+    expect(formatSessionExport(sample, "raw")).toBe(sample)
+    const clean = formatSessionExport(sample, "clean") as { messages: Array<Record<string, unknown>> }
+    expect(JSON.stringify(clean)).not.toContain("\"tokens\"")
+    expect(clean.messages.find((m) => m.role === "assistant")?.reasoning).toBe("think")
+
+    const mid = formatSessionExport(sample, "mid") as { messages: Array<Record<string, unknown>> }
+    expect(mid.messages.find((m) => m.role === "assistant")?.reasoning).toBeUndefined()
+    expect(mid.messages.find((m) => m.role === "assistant")?.reasoningChars).toBe(5)
+    expect(JSON.stringify(mid)).toContain("chars omitted")
+
+    const low = formatSessionExport(sample, "low") as { messages: Array<Record<string, unknown>> }
+    expect(low.messages.find((m) => m.role === "system")).toBeUndefined()
+    expect((low.messages.find((m) => m.role === "assistant")?.tools as Array<Record<string, unknown>>)[0]).toEqual({
+      tool: "shell",
+      status: "completed",
+      target: "ls",
+    })
   })
 })
