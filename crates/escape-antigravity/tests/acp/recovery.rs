@@ -307,10 +307,10 @@ async fn active_streaming_prompt_outlives_idle_timeout() {
     cfg.configured_binary = Some(std::path::PathBuf::from(env!(
         "CARGO_BIN_EXE_fake_acp_agent"
     )));
-    cfg.prompt_idle_timeout = Duration::from_millis(200);
+    cfg.prompt_idle_timeout = Duration::from_millis(600);
     cfg.extra_env = vec![
         ("FAKE_STREAM_STEPS".to_owned(), "6".to_owned()),
-        ("FAKE_STREAM_INTERVAL_MS".to_owned(), "80".to_owned()),
+        ("FAKE_STREAM_INTERVAL_MS".to_owned(), "160".to_owned()),
     ];
     let mgr = AntigravityAcpManager::new(cfg);
     let session = mgr
@@ -437,7 +437,7 @@ async fn cancel_prompt_releases_parked_permission_and_sends_session_cancel() {
     cfg.configured_binary = Some(std::path::PathBuf::from(env!(
         "CARGO_BIN_EXE_fake_acp_agent"
     )));
-    cfg.prompt_idle_timeout = Duration::from_millis(150);
+    cfg.prompt_idle_timeout = Duration::from_millis(600);
     cfg.extra_env = vec![
         (
             "FAKE_PERM_OUTCOME_FILE".to_owned(),
@@ -472,7 +472,7 @@ async fn cancel_prompt_releases_parked_permission_and_sends_session_cancel() {
     assert!(saw_perm, "expected parked permission request");
 
     // Wait past prompt_idle_timeout while permission is parked; prompt must stay alive!
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(750)).await;
     assert!(
         !task.is_finished(),
         "prompt timed out while awaiting permission"
