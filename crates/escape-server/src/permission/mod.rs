@@ -192,6 +192,45 @@ impl PermissionBroker {
     pub fn reject_all(&self, message: &str) {
         self.inner.state.reject_all(&self.inner.tx, message);
     }
+
+    /// Snapshot all currently unanswered permission asks so a planned
+    /// self-update restart can restore them verbatim without denying them.
+    #[must_use]
+    pub fn snapshot_pending(&self) -> Vec<PendingPermissionSnapshot> {
+        self.inner.state.snapshot_pending()
+    }
+
+    /// Restore previously snapshotted permission asks and re-publish
+    /// `permission.asked` events after an update restart.
+    #[must_use]
+    pub fn restore_pending(&self, items: Vec<PendingPermissionSnapshot>) -> usize {
+        self.inner.state.restore_pending(&self.inner.tx, items)
+    }
+
+    /// Release pending entries silently during a planned self-update restart
+    /// after [`Self::snapshot_pending`] has durably persisted them.
+    pub fn clear_for_update(&self) {
+        self.inner.state.clear_for_update();
+    }
+
+    /// Whether `(session_id, request_id)` was restored across a self-update
+    /// restart without a live in-memory `oneshot` waiter.
+    #[must_use]
+    pub fn is_restored(&self, session_id: &str, request_id: &str) -> bool {
+        self.inner.state.is_restored(session_id, request_id)
+    }
+}
+
+/// Serializable snapshot of an unanswered human permission prompt preserved
+/// across a planned self-update restart.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPermissionSnapshot {
+    pub id: String,
+    pub session_id: String,
+    pub action: String,
+    pub resources: Vec<String>,
+    pub request: Value,
 }
 
 impl PermissionHandler for PermissionBroker {
@@ -203,6 +242,10 @@ impl PermissionHandler for PermissionBroker {
                 .ask(&inner.tx, inner.store.as_deref(), request)
                 .await
         })
+    }
+
+    fn is_waiting_permission(&self, session_id: &str) -> bool {
+        self.inner.state.is_waiting(session_id)
     }
 }
 

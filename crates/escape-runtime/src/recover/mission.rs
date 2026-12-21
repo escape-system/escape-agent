@@ -121,6 +121,7 @@ impl Runtime {
             return;
         }
         let mut interrupted_roots: HashSet<String> = HashSet::new();
+        let mut update_roots: HashSet<String> = HashSet::new();
         for (session_id, idle_reason) in interrupted {
             if matches!(
                 idle_reason.as_deref(),
@@ -129,6 +130,9 @@ impl Runtime {
                 continue;
             }
             let root = self.session_root_id(session_id).await;
+            if idle_reason.as_deref() == Some("update") {
+                update_roots.insert(root.clone());
+            }
             interrupted_roots.insert(root);
         }
         if interrupted_roots.is_empty() {
@@ -164,6 +168,8 @@ impl Runtime {
             {
                 continue;
             }
+            let is_planned_update = update_roots.contains(root)
+                || root_row.get("idleReason").and_then(Value::as_str) == Some("update");
             let prefix = format!("resume:{}:", mission.id);
             let count = match store.count_delivery_prefix(&prefix).await {
                 Ok(count) => count,
@@ -172,7 +178,7 @@ impl Runtime {
                     continue;
                 }
             };
-            if count >= MAX_MISSION_RECOVERY_RESUMES {
+            if !is_planned_update && count >= MAX_MISSION_RECOVERY_RESUMES {
                 tracing::warn!(
                     mission = %mission.id,
                     count,
@@ -194,18 +200,17 @@ impl Runtime {
                 .checkpoint
                 .as_ref()
                 .map_or("none", |checkpoint| checkpoint.id.as_str());
-            let key = format!("resume:{}:{anchor}", mission.id);
-            let claimed = match store
-                .claim_delivery(&key, &mission.id, "out", Some(root), anchor, now_millis())
-                .await
-            {
-                Ok(claimed) => claimed,
-                Err(error) => {
-                    tracing::warn!(mission = %mission.id, %error, "recovery delivery claim failed");
-                    continue;
-                }
+            let key = if is_planned_update {
+                format!("update_resume:{}:{}:{anchor}", mission.id, now_millis())
+            } else {
+                format!("resume:{}:{anchor}", mission.id)
             };
-            if !claimed {
+            if !is_planned_update
+                && store
+                    .count_delivery_prefix(&key)
+                    .await
+                    .is_ok_and(|existing| existing > 0)
+            {
                 continue;
             }
             let directory = self.resolve_session_directory(root).await;
@@ -243,6 +248,12 @@ impl Runtime {
                     "failed to schedule mission recovery continuation"
                 );
                 continue;
+            }
+            if let Err(error) = store
+                .claim_delivery(&key, &mission.id, "out", Some(root), anchor, now_millis())
+                .await
+            {
+                tracing::warn!(mission = %mission.id, key = %key, %error, "recovery delivery claim failed after enqueue");
             }
             let step = target
                 .checkpoint

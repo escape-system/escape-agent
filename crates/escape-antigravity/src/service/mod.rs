@@ -88,7 +88,8 @@ impl AntigravityService {
 
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(300))
+            // Match `escape-llm` `#max`/`#xhigh` TTFT header budgets (600 s) with headroom.
+            .read_timeout(Duration::from_secs(660))
             .tcp_keepalive(Duration::from_secs(30))
             .http2_keep_alive_interval(Some(Duration::from_secs(30)))
             .http2_keep_alive_timeout(Duration::from_secs(15))

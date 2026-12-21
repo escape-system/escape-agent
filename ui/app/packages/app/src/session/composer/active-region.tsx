@@ -18,7 +18,7 @@ import { VoiceComposer } from "@/voice/composer"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { createPeerFeed } from "../agent-panels/agent-events"
 import { SessionGoalChip } from "../agent-panels/goal-chip"
-import { SessionJobPill } from "../agent-panels/lane-pill"
+import { SessionDeployPill, SessionJobPill } from "../agent-panels/lane-pill"
 import { SessionPeerDrawer } from "../agent-panels/peer-drawer"
 import type { SessionModel } from "../model"
 import { useOpenSessionRoute } from "../session-identity-header"
@@ -232,26 +232,29 @@ export function ActiveSessionComposerRegion(props: {
           <>
             <Show when={!missing() && !props.session.data.isChild()}>
               <SessionComposerLane>
-                <SessionFlagsControl sessionID={sessionID} />
-                <Show when={sessionID()} keyed>
-                  {(id) => (
-                    <>
-                      <SessionGoalChip sessionID={id} />
-                      <SessionJobPill sessionID={id} />
-                    </>
-                  )}
-                </Show>
-                <SessionActivityChips
-                  subagents={subagents()}
-                  shells={shells()}
-                  shell={shell}
-                  onOpen={open}
-                  onStop={stop}
-                  onEmpty={props.model.region.focusPrompt}
-                />
-                <Show when={todosVisible()}>
-                  <SessionTodoPill todos={todos()} />
-                </Show>
+                <div data-slot="composer-status-rail" class="pointer-events-auto">
+                  <SessionFlagsControl sessionID={sessionID} />
+                  <Show when={sessionID()} keyed>
+                    {(id) => (
+                      <>
+                        <SessionGoalChip sessionID={id} />
+                        <SessionJobPill sessionID={id} />
+                        <SessionDeployPill sessionID={id} />
+                      </>
+                    )}
+                  </Show>
+                  <SessionActivityChips
+                    subagents={subagents()}
+                    shells={shells()}
+                    shell={shell}
+                    onOpen={open}
+                    onStop={stop}
+                    onEmpty={props.model.region.focusPrompt}
+                  />
+                  <Show when={todosVisible()}>
+                    <SessionTodoPill todos={todos()} />
+                  </Show>
+                </div>
                 <SessionPluginPills session={props.view()} screen={props.screen} alignment={alignment} />
               </SessionComposerLane>
               <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />

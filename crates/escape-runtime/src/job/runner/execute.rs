@@ -30,12 +30,12 @@ impl Drop for ProgressMonitor {
 /// the owning session. The runtime throttles heartbeats to <= 1/s per source.
 fn output_progress_monitor(
     store: &std::sync::Arc<escape_store::Store>,
-    session: Option<String>,
+    sessions: Vec<String>,
     path: PathBuf,
 ) -> ProgressMonitor {
-    let Some(session) = session else {
+    if sessions.is_empty() {
         return ProgressMonitor(None);
-    };
+    }
     let store = std::sync::Arc::clone(store);
     let task = tokio::spawn(async move {
         let mut last_len = 0_u64;
@@ -49,7 +49,9 @@ fn output_progress_monitor(
             let len = metadata.len();
             if len > last_len {
                 last_len = len;
-                crate::runtime::liveness::note_progress_for_store(&store, &session, None, "job");
+                for session in &sessions {
+                    crate::runtime::liveness::note_progress_for_store(&store, session, None, "job");
+                }
             }
         }
     });
@@ -161,13 +163,18 @@ impl JobRunner for ProcessJobRunner {
             let _progress_monitor = self.store_handle().map_or_else(
                 || ProgressMonitor(None),
                 |store| {
-                    output_progress_monitor(
-                        &store,
-                        job.owner_session
-                            .clone()
-                            .or_else(|| job.notify_session_id.clone()),
-                        output_path.clone(),
-                    )
+                    let mut sessions = Vec::new();
+                    for candidate in job
+                        .owner_session
+                        .iter()
+                        .chain(job.notify_session_id.iter())
+                        .chain(job.subscribers.iter())
+                    {
+                        if !candidate.is_empty() && !sessions.contains(candidate) {
+                            sessions.push(candidate.clone());
+                        }
+                    }
+                    output_progress_monitor(&store, sessions, output_path.clone())
                 },
             );
 

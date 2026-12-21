@@ -132,6 +132,8 @@ pub fn remove_if_owned(path: &Path, id: &str) {
 }
 
 /// Cancel `shutdown` if the registration disappears or is replaced.
+/// Retries transient read errors briefly so an atomic rewrite cannot abort a
+/// healthy managed server.
 pub async fn watch(path: PathBuf, id: String, shutdown: CancellationToken) {
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -139,10 +141,23 @@ pub async fn watch(path: PathBuf, id: String, shutdown: CancellationToken) {
         tokio::select! {
             () = shutdown.cancelled() => return,
             _ = interval.tick() => {
-                let owned = read(&path)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|registration| registration.id == id);
+                let mut owned = false;
+                for attempt in 0..3 {
+                    match read(&path) {
+                        Ok(Some(registration)) if registration.id == id => {
+                            owned = true;
+                            break;
+                        }
+                        Ok(Some(_)) => {
+                            // Explicitly replaced by another service instance.
+                            break;
+                        }
+                        Ok(None) | Err(_) if attempt < 2 => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
                 if !owned {
                     tracing::warn!(path = %path.display(), "service registration lost; shutting down");
                     shutdown.cancel();

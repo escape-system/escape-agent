@@ -186,6 +186,13 @@ pub(super) fn kill_tree(child: &mut Child) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
+        while std::time::Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
     #[cfg(windows)]
     if let Some(pid) = pid {

@@ -10,7 +10,7 @@ use crate::types::{Job, JobKind, JobState, LaneStatus};
 use super::{lane_status_snapshot, timeout_error};
 
 /// Maximum terminal job entries retained in memory between cleanups.
-pub(super) const IN_MEMORY_TERMINAL_CAP: usize = 20;
+pub(super) const IN_MEMORY_TERMINAL_CAP: usize = 200;
 
 fn active_dep_targets(state: &super::State) -> HashSet<String> {
     let mut deps = HashSet::new();
@@ -207,8 +207,11 @@ impl super::JobService {
     }
 
     /// Waits for a job to finish; transparently follows `Merged { target_id }`.
+    /// Execution timeout starts once the job transitions to `Running` so time
+    /// spent queued behind another job in a serialized lane never kills a
+    /// freshly started build.
     pub async fn wait(&self, id: &str, timeout: Duration) -> Result<Job, JobError> {
-        let started = tokio::time::Instant::now();
+        let mut running_started: Option<tokio::time::Instant> = None;
         let mut target_id = id.to_owned();
         loop {
             let mut receiver = {
@@ -230,16 +233,26 @@ impl super::JobService {
                 if job.state.is_terminal() {
                     return Ok(job);
                 }
-                let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
-                    return Err(timeout_error(&target_id, timeout));
-                };
-                if remaining.is_zero() {
-                    return Err(timeout_error(&target_id, timeout));
+                if matches!(job.state, JobState::Running) && running_started.is_none() {
+                    running_started = Some(tokio::time::Instant::now());
                 }
-                match tokio::time::timeout(remaining, receiver.changed()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) => return Ok(receiver.borrow().clone()),
-                    Err(_) => return Err(timeout_error(&target_id, timeout)),
+                let wait_future = match running_started {
+                    Some(started) => {
+                        let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
+                            return Err(timeout_error(&target_id, timeout));
+                        };
+                        if remaining.is_zero() {
+                            return Err(timeout_error(&target_id, timeout));
+                        }
+                        match tokio::time::timeout(remaining, receiver.changed()).await {
+                            Ok(res) => res,
+                            Err(_) => return Err(timeout_error(&target_id, timeout)),
+                        }
+                    }
+                    None => receiver.changed().await,
+                };
+                if wait_future.is_err() {
+                    return Ok(receiver.borrow().clone());
                 }
             }
         }

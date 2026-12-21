@@ -2536,6 +2536,25 @@ Landed surfaces for direct Fireworks AI / Nexus Auto and compatible LLM gateways
 - **UI**: `/handoff [low|mid|max]` registered in `use-session-commands.tsx` opening `DialogHandoff` (`handoff-dialog.tsx`), styled alongside `Çalışma Bayrakları`. `SubagentTreePanel` also splits `interrupted` into its own status badge and filter pill.
 - **Reasoning-effort downgrade (`escape-llm`)**: `LlmClient::send_with_effort_fallback` retries once on the exact same model and credential with `thinking_cap: Some("high")` when a provider rejects `"max"` or `"xhigh"` with HTTP `400`/`422` (or `InvalidRequest`) naming an unsupported reasoning/effort parameter. Unrelated `400` errors never trigger a retry. Built-in `opendesign` starter models (`deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash`) stay honestly scoped to `["low", "medium", "high"]`.
 
+## Self-Update, Auto-Update & Verbatim Exact Resume (`docs/36-self-update.md`)
+
+- **`escape-config`**: `UpdatesConfig`, `UpdateChannel` (`stable` | `prerelease`), `UpdateApplyPolicy` (`idle_or_checkpoint` | `idle_only` | `notify_only`) + `updates.*` schema fields (hot-reloadable via `ConfigService`).
+- **`escape-store`**: `Store::user_version()`, `Store::backup_into(&Path)` (`VACUUM INTO`), `peek_user_version(&Path)`, and `Store::delete_terminal_jobs_older_than(i64)` (24h retention in `escape-cli` bootstrap).
+- **`escape-runtime`**:
+  - `PermissionHandler::is_waiting_permission(&str) -> bool` (default `false`); `wait_child` freezes `effective_idle` while waiting on human permission approval; `timeout_failure` reports `wall_cap after <elapsed>s`.
+  - ACP stream/tool events and compaction stream/harness deltas call `note_progress_from`.
+  - `turn/stream/step.rs` keeps eagerly spawned healthy children alive across transient parent stream errors/EOF; `turn/compaction/keep.rs` excludes peer and active/retrying/waiting-permission children from temporary box expiry.
+  - `partition.rs` applies `effective_child_timeout`; `deploy/health.rs` uses exponential backoff (`250ms..5s`); `recover/mission.rs` claims delivery after `enqueue` succeeds and exempts `idle_reason == "update"`; `recover/child.rs` reports `update` interruptions as `"cancelled"`; `reliability/goal.rs` exempts `update` from crash-loop cap and emits `goal.updated`; `automation/shell.rs` reattaches in-flight shell automations on boot.
+  - `Runtime::pause_admission_for_update`, `resume_admission_after_update`, `is_update_draining`, `is_idle_for_update`, `wait_for_update_drain`, `snapshot_for_update`, `mark_sessions_updating`, `resume_from_update_snapshot`, `is_idempotent_command`.
+- **`escape-server`**:
+  - `PermissionBroker::{snapshot_pending, restore_pending, clear_for_update, is_restored}` + `PendingPermissionSnapshot`; replying to a restored ask enqueues a synthetic `<permission-reply>` note and wakes the session.
+  - `UpdateController` trait on `AppState` (`with_update_controller`), routes `/api/update/{status,check,apply,rollback,unquarantine}`, SSE `update.{available,phase,completed,rolled_back,failed}`.
+  - `data/job_deploy.rs` stops silently falling back from an invalid `session_dir` manifest to `state.directory()`.
+- **`escape-cli`**:
+  - `net::bind_exact_with_retry` (`300 × 50ms`), `service::watch` retry on transient read glitch, `mcp_server/bridge.rs` timeout raised `600s → 1200s`, `RestartCoordinator::request_update_restart`.
+  - `src/update/` (`github`, `download` with idle-chunk timeout + `Range` resume, `swap` reusing `escape_antigravity::acp::archive`, `watchdog`, `state`, `mod`), CLI `escape-agent update {status,check,apply,rollback,unquarantine}` and hidden `escape-agent update-watchdog --state <path>`.
+- **UI**: `SettingsAbout` renders live update status, Check/Apply/Rollback actions, and quarantine list.
+
 ## Handoff format (every agent)
 
 Return ≤ 80 lines:

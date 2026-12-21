@@ -21,6 +21,7 @@ impl Runtime {
         event: HarnessStreamEvent,
         usage_recorded: &mut bool,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, None, "acp");
         let id = state.id.clone();
         match event {
             HarnessStreamEvent::TextDelta(delta) => {

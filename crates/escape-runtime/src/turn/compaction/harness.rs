@@ -37,6 +37,7 @@ impl Runtime {
                     let Some(event) = maybe_event else {
                         break;
                     };
+                    self.note_progress_from(attempt.session, None, "compaction");
                     apply_harness_compaction_event(event, &mut summary, &mut event_usage);
                 }
             }

@@ -307,16 +307,35 @@ pub fn parse_verdict(text: &str, cfg: &ObserverConfig) -> Result<ObserverVerdict
     })
 }
 
-/// Remove one surrounding Markdown code fence, if present.
+/// Strip optional `<think>...</think>` reasoning blocks and surrounding Markdown
+/// code fences, falling back to the first balanced JSON object inside prose.
 pub(crate) fn unwrap_fence(text: &str) -> &str {
-    let trimmed = text.trim();
+    let mut trimmed = text.trim();
+    if let Some(after_think) = trimmed
+        .strip_prefix("<think>")
+        .and_then(|s| s.split_once("</think>"))
+        .map(|(_, rest)| rest.trim())
+    {
+        trimmed = after_think;
+    }
     if let Some(start) = trimmed.find("```") {
         let after_start = &trimmed[start + 3..];
-        let after_tag = after_start.strip_prefix("json").unwrap_or(after_start);
+        let after_tag = if after_start.len() >= 4 && after_start[..4].eq_ignore_ascii_case("json") {
+            &after_start[4..]
+        } else {
+            after_start
+        };
         let after_tag = after_tag.trim_start_matches(['\r', '\n', ' ']);
-        if let Some(end) = after_tag.rfind("```") {
+        if let Some(end) = after_tag.find("```") {
             return after_tag[..end].trim();
         }
+    }
+    if !trimmed.starts_with('{')
+        && let Some(obj_start) = trimmed.find('{')
+        && let Some(obj_end) = trimmed.rfind('}')
+        && obj_end > obj_start
+    {
+        return trimmed[obj_start..=obj_end].trim();
     }
     trimmed
 }

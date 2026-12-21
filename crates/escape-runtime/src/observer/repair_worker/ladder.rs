@@ -31,18 +31,6 @@ impl Runtime {
         extra: Option<Map<String, Value>>,
     ) -> Result<bool, RuntimeError> {
         let pending = self.inner.config.store.list_inbox(session).await?;
-        let recent = self
-            .inner
-            .config
-            .store
-            .list_messages(MessageQuery {
-                session_id: session.to_owned(),
-                limit: 100,
-                order: Order::Desc,
-                cursor: None,
-                kind: None,
-            })
-            .await?;
         let is_duplicate = |item: &Value| -> bool {
             if let Some(item_type) = item.get("type").and_then(Value::as_str)
                 && !matches!(item_type, "observer" | "synthetic")
@@ -64,7 +52,27 @@ impl Runtime {
             });
             same_text && same_repair && same_observer && same_extra
         };
-        let duplicate = pending.iter().any(&is_duplicate) || recent.items.iter().any(&is_duplicate);
+        // Free-text ladder steps (`notify`, `steer`) only deduplicate against
+        // still-pending inbox items so legitimate repeat nudges in later epochs
+        // are not refused. Keyed `requeue` rows also check recent materialized
+        // messages so repeating `retry_tool`/`requeue` for the same tool call
+        // stays idempotent after inbox promotion.
+        let mut duplicate = pending.iter().any(&is_duplicate);
+        if !duplicate && repair == "requeue" {
+            let recent = self
+                .inner
+                .config
+                .store
+                .list_messages(MessageQuery {
+                    session_id: session.to_owned(),
+                    limit: 100,
+                    order: Order::Desc,
+                    cursor: None,
+                    kind: None,
+                })
+                .await?;
+            duplicate = recent.items.iter().any(is_duplicate);
+        }
         if duplicate {
             return Ok(false);
         }

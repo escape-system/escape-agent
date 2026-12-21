@@ -26,7 +26,7 @@ export function SessionComposerLane(props: ParentProps) {
     <div
       data-component="session-composer-lane"
       data-alignment={alignment()}
-      class="pointer-events-none absolute inset-x-0 bottom-full flex flex-wrap items-end gap-1.5 pb-2.5 sm:gap-2"
+      class="pointer-events-none absolute inset-x-0 bottom-full flex flex-wrap items-center gap-1.5 pb-2"
       classList={{
         "justify-start": alignment() === "start",
         "justify-center": alignment() === "center",

@@ -374,6 +374,32 @@
       background: var(--v2-background-bg-layer-02);
     }
 
+    [data-slot="task-tool-provider"] {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      border-radius: 5px;
+      border: 0.5px solid var(--v2-border-border-muted);
+      background: var(--v2-background-bg-base);
+      color: var(--v2-text-text-base);
+    }
+
+    [data-slot="task-tool-provider-dot"] {
+      position: absolute;
+      inset-inline-end: -2px;
+      bottom: -2px;
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      border: 1.5px solid var(--v2-background-bg-layer-02);
+      background: var(--v2-state-fg-success, #34d399);
+      animation: task-tool-dot-pulse 1.6s ease-in-out infinite;
+    }
+
     [data-component="task-tool-title"] {
       height: 20px;
       font-family: var(--v2-font-family-sans, "Inter", sans-serif);
@@ -571,5 +597,23 @@
     .webfetch-link-icon {
       display: inline-flex;
     }
+  }
+}
+
+@keyframes task-tool-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="task-tool-provider-dot"] {
+    animation: none;
   }
 }

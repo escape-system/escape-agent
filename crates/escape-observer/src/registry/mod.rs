@@ -126,7 +126,7 @@ mod tests {
         clock.set(11_000);
         assert!(registry.active("ses_root")[0].is_overdue(clock.now_ms()));
 
-        let long_outcome = "x".repeat(200);
+        let long_outcome = "x".repeat(MAX_OUTCOME_CHARS + 50);
         assert!(registry.settle("tc_1", StripState::Ok, Some(&long_outcome)));
         let settled = &registry.recent("ses_root", 1)[0];
         assert_eq!(settled.state, StripState::Ok);

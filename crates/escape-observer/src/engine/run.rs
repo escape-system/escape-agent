@@ -315,9 +315,11 @@ impl ObserverEngine {
             state.error_streak = 0;
             state.last_call_ms = Some(now.mono_ms);
             state.calls.push(now.mono_ms);
-            state.last_activity_ms = Some(now.mono_ms);
             for (id, intervene_s) in &overdue_ids {
-                let backoff = (i64::from(*intervene_s) * MS_PER_SECOND).max(MIN_OVERDUE_BACKOFF_MS);
+                // Cap overdue snooze to 120 s so long-expectation tools do not
+                // stay muted for 10–60 min after a single check.
+                let backoff = (i64::from(*intervene_s) * MS_PER_SECOND)
+                    .clamp(MIN_OVERDUE_BACKOFF_MS, 120_000);
                 state
                     .snoozed
                     .insert(id.clone(), now.mono_ms.saturating_add(backoff));

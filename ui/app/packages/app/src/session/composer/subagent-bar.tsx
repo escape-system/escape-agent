@@ -51,7 +51,7 @@ export function SubagentBar(props: {
           class="shrink-0"
         />
       </Show>
-      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         <For each={parts()}>
           {(part, index) => (
             <>
@@ -70,7 +70,7 @@ export function SubagentBar(props: {
                 </Match>
                 <Match when={part === "model" && props.model}>
                   {(model) => (
-                    <span data-slot="subagent-model" class="flex min-w-0">
+                    <span data-slot="subagent-model" class="flex min-w-0 overflow-hidden">
                       <Show when={model().provider}>
                         <span class="shrink-0">{model().provider}</span>
                         <Slash gap={4} />

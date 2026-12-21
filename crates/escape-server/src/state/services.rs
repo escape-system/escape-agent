@@ -31,6 +31,21 @@ impl AppState {
         self.observer.as_ref()
     }
 
+    /// Attach the self-update controller serving `/api/update/*`.
+    #[must_use]
+    pub fn with_update_controller(
+        mut self,
+        controller: Arc<dyn crate::data::update::UpdateController>,
+    ) -> Self {
+        self.update_controller = Some(controller);
+        self
+    }
+
+    #[must_use]
+    pub fn update_controller(&self) -> Option<Arc<dyn crate::data::update::UpdateController>> {
+        self.update_controller.clone()
+    }
+
     /// Attach the broker the runtime uses to resolve `ask` permissions.
     #[must_use]
     pub fn with_permissions(mut self, broker: Arc<PermissionBroker>) -> Self {

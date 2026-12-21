@@ -269,7 +269,7 @@ pub(super) async fn wait_child(
         if detach.is_some_and(WaitHandle::is_detached) {
             return Ok(("detached".to_owned(), String::new()));
         }
-        let Some((durable, retrying, restarting, settled_idle)) =
+        let Some((durable, retrying, restarting, waiting_permission, settled_idle)) =
             poll_child_state(runtime, store, child).await?
         else {
             return Ok(("failed".to_owned(), "session deleted".to_owned()));
@@ -299,7 +299,7 @@ pub(super) async fn wait_child(
         let raw_idle = runtime
             .last_progress_age(child)
             .map_or(elapsed, |age| age.min(elapsed));
-        let effective_idle = if retrying || restarting {
+        let effective_idle = if retrying || restarting || waiting_permission {
             Duration::ZERO
         } else {
             raw_idle
@@ -311,6 +311,7 @@ pub(super) async fn wait_child(
             wall_cap,
             elapsed,
             effective_idle,
+            waiting_permission,
             detach,
             &mut checkpoint_warned,
         )
@@ -338,7 +339,7 @@ async fn poll_child_state(
     runtime: &Runtime,
     store: &escape_store::Store,
     child: &str,
-) -> Result<Option<(Option<String>, bool, bool, bool)>, ToolError> {
+) -> Result<Option<(Option<String>, bool, bool, bool, bool)>, ToolError> {
     let Some(session) = store
         .get_session(child)
         .await
@@ -358,8 +359,9 @@ async fn poll_child_state(
             .await
             .map_err(|error| runtime_error(&error))?
     };
-    // A child waiting out a scheduled transient auto-retry timer or an atomic
-    // observer restart handoff has not settled: keep watching until it finishes.
+    // A child waiting out a scheduled transient auto-retry timer, an atomic
+    // observer restart handoff, or an unanswered human permission prompt has
+    // not stalled or settled.
     let retrying = idle && runtime.has_pending_retry(child).await;
     let restarting = runtime
         .inner
@@ -368,8 +370,15 @@ async fn poll_child_state(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .restarting
         .contains(child);
-    let settled_idle = idle && !retrying && !restarting;
-    Ok(Some((durable, retrying, restarting, settled_idle)))
+    let waiting_permission = runtime.is_waiting_permission(child);
+    let settled_idle = idle && !retrying && !restarting && !waiting_permission;
+    Ok(Some((
+        durable,
+        retrying,
+        restarting,
+        waiting_permission,
+        settled_idle,
+    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -380,22 +389,27 @@ async fn check_wait_timeout(
     wall_cap: Option<Duration>,
     elapsed: Duration,
     effective_idle: Duration,
+    waiting_permission: bool,
     detach: Option<&WaitHandle>,
     checkpoint_warned: &mut bool,
 ) -> Option<(String, String)> {
     let (Some(idle_limit), Some(cap)) = (timeout, wall_cap) else {
         return None;
     };
-    if !*checkpoint_warned
-        && idle_limit >= MINUTE_SCALE_THRESHOLD
-        && effective_idle >= idle_limit.mul_f64(0.8)
-    {
+    let minute_scale = idle_limit >= MINUTE_SCALE_THRESHOLD;
+    if !*checkpoint_warned && minute_scale && effective_idle >= idle_limit.mul_f64(0.8) {
         *checkpoint_warned = true;
         send_pre_timeout_checkpoint(runtime, child, effective_idle.as_secs()).await;
     }
-    let kind = if elapsed >= cap {
-        "wall_cap"
-    } else if effective_idle >= idle_limit {
+    let kind = if minute_scale {
+        if !waiting_permission && elapsed >= cap {
+            "wall_cap"
+        } else if effective_idle >= idle_limit {
+            "inactivity"
+        } else {
+            return None;
+        }
+    } else if elapsed >= cap || effective_idle >= idle_limit {
         "inactivity"
     } else {
         return None;

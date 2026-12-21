@@ -31,8 +31,10 @@ async fn an_overdue_strip_wakes_the_observer_once_per_backoff() {
         Some(ObserverRun::Verdict { .. })
     ));
     // Before the fix every tick after `min_interval_ms` called the model again
-    // for as long as the subagent ran (hundreds of calls).
-    for second in 1..600 {
+    // for as long as the subagent ran (hundreds of calls). After Wave 2 the
+    // overdue snooze is capped at 120 s so long-expectation tools still get
+    // re-checked instead of staying muted for 10–60 min.
+    for second in 1..120 {
         h.clock.set(602_000 + second * 1_000);
         assert!(
             h.engine.tick("ses_root", tree(), None).await.is_none(),
@@ -40,7 +42,7 @@ async fn an_overdue_strip_wakes_the_observer_once_per_backoff() {
         );
     }
     assert_eq!(h.model.calls(), 1);
-    h.clock.set(602_000 + 602_000);
+    h.clock.set(602_000 + 120_000);
     assert!(matches!(
         h.engine.tick("ses_root", tree(), None).await,
         Some(ObserverRun::Verdict { .. })
@@ -48,7 +50,7 @@ async fn an_overdue_strip_wakes_the_observer_once_per_backoff() {
     assert_eq!(
         h.model.calls(),
         2,
-        "the strip is re-checked after its backoff"
+        "the strip is re-checked after its capped backoff"
     );
 }
 

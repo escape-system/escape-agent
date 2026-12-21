@@ -15,10 +15,12 @@ use crate::bootstrap::{
 };
 use crate::cli::ServeOptions;
 use crate::job::RestartCoordinator;
-use crate::net::bind_with_fallback;
-use crate::serve_restart::finish_or_exec_restart;
+use crate::net::{bind_exact_with_retry, bind_with_fallback};
+use crate::serve_restart::{finish_or_exec_restart, supervised_restart};
 use crate::service;
+use crate::update::UpdateService;
 
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
     let ServeOptions {
         hostname,
@@ -41,7 +43,31 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
     let directory = std::path::absolute(&directory)
         .with_context(|| format!("resolve directory {}", directory.display()))?;
 
-    let listener = bind_with_fallback(&hostname, port).await?;
+    let data_dir = crate::paths::data_dir_with(
+        |k| std::env::var_os(k),
+        &std::env::temp_dir(),
+        cfg!(windows),
+    );
+    let update_state_on_boot = {
+        let path = data_dir.join("update-state.json");
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|v| {
+                v.get("phase")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+    };
+    let exact_port_handoff = matches!(
+        update_state_on_boot.as_deref(),
+        Some("restarting" | "health_checking" | "rolling_back")
+    );
+    let listener = if exact_port_handoff {
+        bind_exact_with_retry(&hostname, port).await?
+    } else {
+        bind_with_fallback(&hostname, port).await?
+    };
     let local = listener.local_addr().context("read bound address")?;
     let url = format!("http://{hostname}:{}", local.port());
 
@@ -70,6 +96,7 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
         capabilities: None,
     };
 
+    let resolved_db_path = db.clone().or_else(|| Some(crate::paths::default_db_path()));
     let services = open_services(&directory, db).await?;
     let state = AppState::new(info, password.clone(), directory.clone())
         .with_port(local.port())
@@ -78,6 +105,7 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
         .with_config(services.config.clone())
         .with_catalog_cell(services.catalog.clone());
     let mut state = state;
+    let explicit_web_dist = web_dist.clone();
     if let Some(web_dist) = web_dist.or_else(crate::paths::discover_web_dist) {
         state = state.with_web_dist(web_dist);
     }
@@ -104,6 +132,32 @@ pub(crate) async fn serve(options: ServeOptions) -> anyhow::Result<()> {
     let shutdown = CancellationToken::new();
     let restart = RestartCoordinator::new(shutdown.clone());
     extensions.jobs.set_restart_hook(restart.clone());
+
+    let raw_args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let updater = UpdateService::new(
+        data_dir,
+        resolved_db_path,
+        explicit_web_dist,
+        &state,
+        Arc::clone(&runtime),
+        Arc::clone(&broker),
+        Arc::clone(&restart),
+        hostname,
+        local.port(),
+        raw_args,
+        supervised_restart(|k| std::env::var_os(k)),
+    );
+    let state = state.with_update_controller(Arc::new(updater.clone()));
+    let boot_updater = updater.clone();
+    tokio::spawn(async move {
+        // Give axum::serve a moment to begin accepting requests on the listener.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        boot_updater.complete_boot_verification().await;
+    });
+    updater.spawn_background_loop(shutdown.clone());
 
     let result = serve_until_shutdown(
         listener,

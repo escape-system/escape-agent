@@ -45,6 +45,7 @@ pub mod session;
 pub mod session_ext;
 pub mod shells;
 pub mod subagent;
+pub mod update;
 pub mod usage_models;
 pub mod vcs;
 pub mod workspace;

@@ -259,7 +259,8 @@ pub async fn probe_usage(
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         command.creation_flags(CREATE_NO_WINDOW);

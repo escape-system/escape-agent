@@ -674,6 +674,7 @@ impl AutomationService {
     /// referenced by `automation.last_message_id` (including `done` one-shots).
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
         self.rewake_pending_sessions().await;
+        super::shell::recover_inflight_shell_automations(&self).await;
         loop {
             if shutdown.is_cancelled() {
                 break;

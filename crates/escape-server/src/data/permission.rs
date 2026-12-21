@@ -86,7 +86,16 @@ pub async fn reply(
     let Json(body) = body.map_err(|error| ErrorResponse::from(schema_error(error)))?;
     require_session(&state, &session_id).await?;
     let broker = require_broker(&state)?;
+    let wake_restored = broker.is_restored(&session_id, &request_id);
     broker.reply(&session_id, &request_id, body.decision, body.message)?;
+    if wake_restored && let Some(runtime) = state.runtime().cloned() {
+        let sid = session_id.clone();
+        tokio::spawn(async move {
+            // Brief yield so the synthetic permission-reply inbox write commits.
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let _ = runtime.notify(&sid).await;
+        });
+    }
     Ok(crate::data::no_content())
 }
 

@@ -19,6 +19,7 @@ pub(crate) mod liveness;
 pub(crate) mod reliability;
 mod state;
 mod traits;
+pub mod update_resume;
 pub(crate) mod waits;
 
 pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
@@ -128,6 +129,7 @@ pub(crate) struct Inner {
     pub(crate) idle: Notify,
     pub(crate) roster_wake: Notify,
     pub(crate) started: AtomicBool,
+    pub(crate) update_draining: AtomicBool,
     /// Verification ids with a live async pipeline watcher task.
     pub(crate) verification_watchers: Mutex<std::collections::HashSet<String>>,
 }

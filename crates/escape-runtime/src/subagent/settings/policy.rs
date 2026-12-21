@@ -41,6 +41,18 @@ impl ModelsPolicy {
             .map_or(self.chain.as_slice(), Vec::as_slice)
     }
 
+    /// Explicit per-role chain (`models.chains.<agent>`), empty if unset.
+    #[must_use]
+    pub fn explicit_chain_for(&self, agent: &str) -> &[String] {
+        self.chains.get(agent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Global fallback chain (`models.chain`), empty if unset.
+    #[must_use]
+    pub fn global_chain(&self) -> &[String] {
+        self.chain.as_slice()
+    }
+
     /// Curated models allowed when a coordinator spawns `agent`, or `None`
     /// when neither `chain_for(agent)` nor `favorites` is configured.
     #[must_use]

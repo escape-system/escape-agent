@@ -29,7 +29,7 @@ pub(super) async fn run_health_gate(
             Err(error) => last_error = error,
         }
         if attempt + 1 < attempts {
-            let backoff = (u64::from(attempt + 1) * 50).min(500);
+            let backoff = (250_u64.saturating_mul(1_u64 << attempt.min(5))).min(5_000);
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(backoff)) => {}
                 () = cancel.cancelled() => return Err("deploy cancelled".to_owned()),

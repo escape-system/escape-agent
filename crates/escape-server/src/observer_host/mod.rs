@@ -151,14 +151,12 @@ fn resolve_model(
         .and_then(|subagents| subagents.get("digest_model"))
         .and_then(Value::as_str);
     let root_model = config.model();
-    // The role chain is consulted first: `models.chains.observer` when the user
-    // set one, otherwise `models.chain`. This is the same resolver the runtime
-    // uses for every other role (`escape_runtime::models_policy`), so the Models tab
-    // is the one place the observer's model is chosen.
-    let role_chain = escape_runtime::models_policy(config)
-        .chain_for("observer")
-        .to_vec();
-    let reference = role_chain
+    // Explicit `models.chains.observer` wins over `observer.model`, which wins
+    // over the global `models.chain` fallback.
+    let models_policy = escape_runtime::models_policy(config);
+    let explicit_role_chain: Vec<String> = models_policy.explicit_chain_for("observer").to_vec();
+    let global_chain: Vec<String> = models_policy.global_chain().to_vec();
+    let reference = explicit_role_chain
         .iter()
         .map(String::as_str)
         .chain(
@@ -166,11 +164,12 @@ fn resolve_model(
                 observer.model.as_deref(),
                 observer.digest_model.as_deref(),
                 subagents_digest,
-                root_model.as_deref(),
             ]
             .into_iter()
             .flatten(),
         )
+        .chain(global_chain.iter().map(String::as_str))
+        .chain(root_model.as_deref())
         .map(str::trim)
         .find(|candidate| !candidate.is_empty())
         .map(str::to_owned);

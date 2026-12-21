@@ -153,19 +153,20 @@ body {
   color: var(--ea-cream);
 }
 
-:focus-visible {
-  outline: 2px solid var(--ea-gold);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-:focus:not(:focus-visible) { outline: none; }
-
-/* Layer base defaults so utility classes (.no-scrollbar, .scroll-view__viewport) and
-   themed .scrollbar-styled containers take precedence cleanly without forcing native bars. */
+/* Layer base defaults so utility classes (.no-scrollbar, .scroll-view__viewport,
+   focus:outline-none) and component-scoped focus rings take precedence cleanly. */
 @layer base {
   * {
     scrollbar-width: thin;
     scrollbar-color: rgb(var(--ea-gold-rgb) / 0.26) transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ea-gold);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  :focus:not(:focus-visible) {
+    outline: none;
   }
 }
 *:not(.no-scrollbar):not(.scroll-view__viewport)::-webkit-scrollbar { width: 9px; height: 9px; }
@@ -466,6 +467,9 @@ body {
   border: 0;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
 }
+[data-component="subagent-bar"] > [data-component="session-job-pill"] {
+  max-width: min(360px, 42%);
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    Glass panels
@@ -603,6 +607,58 @@ body {
 /* ═══════════════════════════════════════════════════════════════════
    Composer
    ═══════════════════════════════════════════════════════════════════ */
+[data-slot="composer-status-rail"] {
+  display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  border-radius: 10px;
+  border: 0.5px solid var(--v2-border-border-muted);
+  background: color-mix(in srgb, var(--v2-background-bg-base) 94%, transparent);
+  box-shadow: var(--v2-elevation-raised);
+  overflow: hidden;
+}
+[data-slot="composer-status-rail"] :is(
+  [data-testid="session-flags-trigger"],
+  [data-component="session-goal-chip"],
+  [data-component="session-job-pill"],
+  [data-component="session-deploy-pill"],
+  [data-slot="session-activity-chip"],
+  [data-slot="session-todo-pill"],
+  [data-slot="session-plugin-pill"]
+) {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+[data-slot="composer-status-rail"] :is(
+  [data-testid="session-flags-trigger"],
+  [data-component="session-goal-chip"],
+  [data-slot="session-activity-chip"],
+  [data-slot="session-todo-pill"],
+  [data-slot="session-plugin-pill"],
+  [data-component="session-deploy-pill"]
+):hover {
+  background: var(--v2-overlay-simple-overlay-hover) !important;
+}
+[data-slot="composer-status-rail"] > [data-component="session-todo-pill"] {
+  order: 0;
+}
+[data-slot="composer-status-rail"] > :not(:empty) + :not(:empty) {
+  position: relative;
+}
+[data-slot="composer-status-rail"] > :not(:empty) + :not(:empty)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: color-mix(in srgb, var(--v2-border-border-muted) 75%, transparent);
+  pointer-events: none;
+}
+
 form[data-component="composer"],
 [data-component="composer"] {
   border: 0;
@@ -629,14 +685,20 @@ form[data-component="composer"],
 form[data-component="composer"]:focus-within,
 [data-component="composer"]:focus-within {
   box-shadow:
-    0 0 0 1px rgb(var(--ea-gold-rgb) / 0.12),
-    0 30px 90px rgb(0 0 0 / 0.44),
-    0 0 64px rgb(var(--ea-gold-rgb) / 0.10),
-    inset 0 1px 0 rgb(255 255 255 / 0.12);
+    0 0 0 1px rgb(var(--ea-gold-rgb) / 0.22),
+    0 24px 64px rgb(0 0 0 / 0.42),
+    0 0 36px rgb(var(--ea-gold-rgb) / 0.06),
+    inset 0 1px 0 rgb(255 255 255 / 0.11);
 }
 
 [data-component="composer-editor"] {
   caret-color: var(--ea-gold);
+}
+[data-component="composer-editor"]:focus,
+[data-component="composer-editor"]:focus-visible {
+  outline: none !important;
+  outline-offset: 0;
+  border-radius: 0;
 }
 
 [data-component="composer"] [data-component="icon-button-v2"][data-variant="submit"] {

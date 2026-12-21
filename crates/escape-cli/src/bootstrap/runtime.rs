@@ -121,6 +121,7 @@ pub(crate) async fn attach_runtime(
 }
 
 /// Builds the MCP/LSP/plugin/lane extensions and attaches them to the state.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn attach_extensions(
     mut state: AppState,
     services: &Services,
@@ -211,7 +212,13 @@ pub(crate) async fn attach_extensions(
     {
         jobs.set_budgets(manifest.budgets);
     }
-    if let Ok(cleaned) = services.store.delete_terminal_jobs(None).await
+    // Retain the last 24h of terminal jobs so post-restart/update forensics and
+    // Session Audit remain accurate.
+    let job_retention_cutoff = escape_types::now_millis().saturating_sub(24 * 3_600 * 1_000);
+    if let Ok(cleaned) = services
+        .store
+        .delete_terminal_jobs_older_than(job_retention_cutoff)
+        .await
         && cleaned > 0
     {
         tracing::debug!(removed = cleaned, "cleaned finished job history");

@@ -68,6 +68,12 @@ impl Inner {
         match outcome {
             Err(_) => {
                 self.pending.lock().remove(&id);
+                let cancel = json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/cancelRequest",
+                    "params": { "id": id },
+                });
+                let _ = self.write(&cancel).await;
                 Err(LspError::Timeout {
                     method: method.to_owned(),
                     millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),

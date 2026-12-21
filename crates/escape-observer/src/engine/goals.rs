@@ -56,7 +56,7 @@ impl ObserverEngine {
             snapshot.known_ids.push(root_id.to_owned());
         }
         let prompt = goal::judge_prompt(&snapshot, recent);
-        let text = match self.model.judge(&prompt, &cfg).await {
+        let text = match self.model.judge_goal(&prompt, &cfg).await {
             Ok(text) => text,
             Err(error) => {
                 self.notify_unavailable(root_id, &error.to_string());

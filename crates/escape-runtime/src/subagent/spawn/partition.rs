@@ -157,7 +157,9 @@ async fn wait_partitioned_foreground(
         let runtime = ctx_spawn.runtime.clone();
         let report_target = ctx_spawn.reports_to().to_owned();
         let agent = ctx_spawn.agent.clone();
-        let settings = ctx_spawn.settings.clone();
+        let mut settings = ctx_spawn.settings.clone();
+        settings.timeout =
+            super::super::wait::effective_child_timeout(settings.timeout, ctx_spawn.role);
         let cancel_cloned = cancel.cloned();
         join_set.spawn(async move {
             let res = finish_foreground(

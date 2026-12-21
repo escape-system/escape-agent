@@ -402,7 +402,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
         <Show when={!mobile() && alternateAction()}>
           <div
             data-slot="composer-delivery-bar"
-            class="flex h-8 shrink-0 items-center justify-end gap-2 border-t border-v2-border-border-muted/60 px-2.5"
+            class="flex h-7 shrink-0 items-center justify-end gap-2 border-t border-v2-border-border-muted/50 px-2.5"
           >
             <ComposerEditorAlternateDelivery
               controller={props.controller}
@@ -462,6 +462,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 <Show when={view.variant} keyed>
                   {(control) => (
                     <Show when={control.options().length > 1}>
+                      <Show when={control.current() !== "default"}>
+                        <span class="mx-1 h-3.5 w-px shrink-0 bg-v2-border-border-muted/70" aria-hidden="true" />
+                      </Show>
                       <ComposerEditorConfiguredSelect
                         mobileDrawer
                         title={i18n.t("ui.promptInput.chooseVariant")}
@@ -473,7 +476,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   )}
                 </Show>
                 <Show when={props.tps} keyed>
-                  {(tps) => <ComposerTpsControl summary={tps} />}
+                  {(tps) => (
+                    <div class="ms-auto flex shrink-0 items-center ps-2">
+                      <ComposerTpsControl summary={tps} />
+                    </div>
+                  )}
                 </Show>
               </Show>
             </div>
@@ -1173,7 +1180,7 @@ function ComposerTpsControl(props: { summary: Accessor<RequestSpeedSummary | und
             variant="ghost-muted"
             size="normal"
             style={{ height: "28px" }}
-            class="min-w-[84px] shrink-0 justify-center tabular-nums !font-[440] sm:min-w-[108px]"
+            class="min-w-[78px] shrink-0 justify-end text-[11.5px] text-v2-text-text-faint tabular-nums !font-[440] hover:text-v2-text-text-muted sm:min-w-[96px]"
             aria-label={aria()}
           >
             {content()}
@@ -1195,7 +1202,7 @@ function ComposerTpsControl(props: { summary: Accessor<RequestSpeedSummary | und
         variant="ghost-muted"
         size="normal"
         style={{ height: "28px" }}
-        class="min-w-[84px] shrink-0 justify-center tabular-nums !font-[440] sm:min-w-[108px]"
+        class="min-w-[78px] shrink-0 justify-end text-[11.5px] text-v2-text-text-faint tabular-nums !font-[440] hover:text-v2-text-text-muted sm:min-w-[96px]"
         aria-label={aria()}
         aria-haspopup="dialog"
         aria-expanded={store.open}

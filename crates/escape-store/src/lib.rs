@@ -87,7 +87,7 @@ pub use db::Store;
 pub use deploy::{DeployPhaseUpdate, DeployRunRow};
 pub use doctor::{
     DbStats, EventTypeStat, MessageSearchHit, ReindexReport, SlimOptions, SlimReport,
-    inspect_db_file,
+    inspect_db_file, peek_user_version,
 };
 pub use error::StoreError;
 pub use event::{NewEvent, StoredEvent};

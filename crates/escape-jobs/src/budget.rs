@@ -343,6 +343,15 @@ fn run_windows_powershell(script: &str) -> Option<String> {
 }
 
 fn wait_for_stdout(mut child: std::process::Child, timeout: Duration) -> Option<String> {
+    // Drain stdout concurrently on a helper thread so verbose probe output can
+    // never fill the pipe buffer and deadlock `try_wait()`.
+    let stdout_pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        let mut pipe = stdout_pipe;
+        let _ = pipe.read_to_string(&mut buf);
+        buf
+    });
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -365,9 +374,7 @@ fn wait_for_stdout(mut child: std::process::Child, timeout: Duration) -> Option<
     if !status.success() {
         return None;
     }
-    let mut stdout = String::new();
-    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
-    Some(stdout)
+    reader.join().ok()
 }
 
 #[cfg(test)]

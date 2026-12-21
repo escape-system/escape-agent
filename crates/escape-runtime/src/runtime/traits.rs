@@ -39,6 +39,13 @@ pub enum PermissionDecision {
 /// `Allow`/`Deny` config rules never reach it.
 pub trait PermissionHandler: Send + Sync {
     fn resolve(&self, request: PermissionAsk) -> BoxFuture<'static, PermissionDecision>;
+
+    /// Whether `session_id` currently has an unanswered permission prompt
+    /// waiting on a human reply. Used by `wait_child` so human wait time is
+    /// never charged as child inactivity.
+    fn is_waiting_permission(&self, _session_id: &str) -> bool {
+        false
+    }
 }
 
 /// Provider call surface used by the turn loop. The production implementation

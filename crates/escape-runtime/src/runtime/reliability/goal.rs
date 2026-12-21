@@ -134,6 +134,7 @@ impl Runtime {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn enqueue_boot_resume_for_root(
         &self,
         jobs: &escape_jobs::JobService,
@@ -185,6 +186,8 @@ impl Runtime {
         {
             return;
         }
+        let is_planned_update =
+            root_row.get("idleReason").and_then(Value::as_str) == Some("update");
         let recent_resumes = existing_jobs
             .iter()
             .filter(|j| {
@@ -193,8 +196,8 @@ impl Runtime {
                     && j.reason.as_deref().is_some_and(|r| r.contains(&goal_id))
             })
             .count();
-        if recent_resumes >= MAX_BOOT_RECOVERY_RESUMES {
-            let _ = store
+        if !is_planned_update && recent_resumes >= MAX_BOOT_RECOVERY_RESUMES {
+            if let Ok(Some(updated)) = store
                 .update_goal(
                     &goal_id,
                     GoalPatch {
@@ -202,7 +205,17 @@ impl Runtime {
                         ..GoalPatch::default()
                     },
                 )
+                .await
+            {
+                self.publish_goal_updated(
+                    root_id,
+                    &goal_id,
+                    "blocked",
+                    "boot_recovery_cap",
+                    updated,
+                )
                 .await;
+            }
             return;
         }
         let directory = self.resolve_session_directory(root_id).await;

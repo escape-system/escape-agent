@@ -33,11 +33,12 @@ pub(super) async fn dispatch_pool_stream(
     let cfg = svc.config();
     let family = ModelFamily::from_model(&request.model.model.id);
     let started = Instant::now();
-    // Cache-first trades latency for prompt-cache affinity, so it never waits longer
-    // than `max_cache_first_wait_seconds` even when the global budget is larger.
+    // Cache-first prefers prompt-cache affinity while still honoring at least
+    // one bounded retry window (60 s + 5 s grace) so a 60 s cooldown does not
+    // immediately fail after 1 ms of HTTP elapsed time.
     let wait_budget_secs = if cfg.scheduling_mode == SchedulingMode::CacheFirst {
         cfg.max_rate_limit_wait_seconds
-            .min(cfg.max_cache_first_wait_seconds)
+            .min(cfg.max_cache_first_wait_seconds.saturating_add(5))
     } else {
         cfg.max_rate_limit_wait_seconds
     };

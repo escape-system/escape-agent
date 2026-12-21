@@ -136,11 +136,22 @@ fn load_manifest_for(
     state: &AppState,
     session_dir: Option<&std::path::Path>,
 ) -> Result<escape_config::WorkspaceManifest, ErrorResponse> {
-    if let Some(dir) = session_dir
-        && let Ok(manifest) = escape_config::load_workspace_manifest(dir)
-        && manifest.present()
-    {
-        return Ok(manifest);
+    if let Some(dir) = session_dir {
+        let manifest = escape_config::load_workspace_manifest(dir).map_err(|error| {
+            tracing::warn!(
+                directory = %dir.display(),
+                %error,
+                "session workspace manifest is invalid for deploy"
+            );
+            ErrorResponse::from(ApiError::new(
+                500,
+                "WorkspaceManifestError",
+                format!("invalid workspace manifest: {error}"),
+            ))
+        })?;
+        if manifest.present() {
+            return Ok(manifest);
+        }
     }
     escape_config::load_workspace_manifest(state.directory()).map_err(|error| {
         tracing::warn!(

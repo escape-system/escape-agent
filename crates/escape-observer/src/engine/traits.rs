@@ -14,13 +14,24 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The observer's model call.
 pub trait ObserverModel: Send + Sync {
-    /// Judge one rendered input document. The returned text is strict JSON
-    /// parsed by [`crate::parse_verdict`].
+    /// Judge one rendered supervision input document. The returned text is
+    /// strict JSON parsed by [`crate::parse_verdict`].
     fn judge<'a>(
         &'a self,
         input: &'a str,
         cfg: &'a ObserverConfig,
     ) -> BoxFuture<'a, Result<String, ObserverError>>;
+
+    /// Judge one goal-completion prompt (`goal::judge_prompt`). Defaults to
+    /// [`Self::judge`] for test doubles; production hosts override this with a
+    /// goal-specific system prompt so the JSON schemas never conflict.
+    fn judge_goal<'a>(
+        &'a self,
+        input: &'a str,
+        cfg: &'a ObserverConfig,
+    ) -> BoxFuture<'a, Result<String, ObserverError>> {
+        self.judge(input, cfg)
+    }
 }
 
 /// Host-side execution of a validated repair command.

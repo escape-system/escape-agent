@@ -406,7 +406,11 @@ pub(super) fn timeout_failure(
     detail: &str,
 ) -> (String, String, Option<String>) {
     let (kind, elapsed, idle) = parse_timeout_detail(detail);
-    let reason = format!("timeout after {}s", timeout.as_secs());
+    let reason = if kind == "wall_cap" {
+        format!("wall_cap after {}s", elapsed.unwrap_or(timeout.as_secs()))
+    } else {
+        format!("timeout after {}s", timeout.as_secs())
+    };
     let timing = match (elapsed, idle) {
         (Some(elapsed), Some(idle)) => format!("; elapsed {elapsed}s, last progress {idle}s ago"),
         _ => String::new(),

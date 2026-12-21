@@ -22,6 +22,7 @@ import { Effect, Option, Schema } from "effect"
 import { createTwoFilesPatch, diffLines } from "diff"
 import { Dynamic } from "solid-js/web"
 import { type SessionSummary, useData } from "../context"
+import { ProviderIcon, resolveProviderIconId } from "@escape/ui/provider-icon"
 import { useFileComponent } from "@escape/ui/context/file"
 import { type UiI18n, useI18n } from "@escape/ui/context/i18n"
 import { BasicTool, GenericTool } from "../components/basic-tool"
@@ -127,6 +128,7 @@ const toolInput = Schema.decodeUnknownSync(
     url: optional(Schema.String),
     query: optional(Schema.String),
     agent: optional(Schema.String),
+    model: optional(Schema.String),
     description: optional(Schema.String),
     command: optional(Schema.String),
     code: optional(Schema.String),
@@ -1817,6 +1819,7 @@ export { selectCoordinatedWorkers }
 export function SubagentTaskCard(props: {
   id?: string
   agent?: string
+  model?: string
   description?: string
   sessionID?: string
   status: string | undefined
@@ -1834,10 +1837,26 @@ export function SubagentTaskCard(props: {
     () => props.sessionID || (props.error ? undefined : taskSession(props.description, data.sessionID, data.store.session)),
   )
 
+  const childSession = createMemo(() => {
+    const id = childSessionId()
+    if (!id) return undefined
+    return data.store.session.find((item) => item.id === id)
+  })
+
+  const providerIcon = createMemo(() => {
+    const model = childSession()?.model
+    if (model) return resolveProviderIconId(model.providerID, model.id)
+    if (props.model) return resolveProviderIconId(undefined, props.model)
+    return undefined
+  })
+
   const title = createMemo(() => taskAgentName(props.agent, data.store.agent) ?? i18n.t("ui.tool.agent.default"))
 
   const subtitle = createMemo(() => {
-    const value = props.description || childSessionId()
+    const childTitle = childSession()?.title?.trim()
+    const id = childSessionId()
+    const fallback = childTitle && childTitle !== id ? childTitle : id
+    const value = props.description || fallback
 
     if (!value) return value
 
@@ -1886,12 +1905,32 @@ export function SubagentTaskCard(props: {
       <div data-component="task-tool-surface">
         <div data-slot="basic-tool-tool-info-structured">
           <div data-slot="basic-tool-tool-info-main">
-            <Show when={running()}>
-              <SessionProgressIndicatorV2 />
+            <Show
+              when={providerIcon()}
+              fallback={
+                <Show when={running()}>
+                  <SessionProgressIndicatorV2 />
+                </Show>
+              }
+            >
+              {(id) => (
+                <span
+                  data-slot="task-tool-provider"
+                  data-running={running() ? "true" : undefined}
+                  aria-hidden="true"
+                >
+                  <ProviderIcon id={id()} class="size-3.5 shrink-0" />
+                  <Show when={running()}>
+                    <span data-slot="task-tool-provider-dot" />
+                  </Show>
+                </span>
+              )}
             </Show>
             <span data-component="task-tool-title">{title()}</span>
             <Show when={subtitle()}>
-              <span data-slot="basic-tool-tool-subtitle">{subtitle()}</span>
+              <span data-slot="basic-tool-tool-subtitle" title={childSessionId() || undefined}>
+                {subtitle()}
+              </span>
             </Show>
           </div>
           <Show when={clickable()}>
@@ -1963,6 +2002,7 @@ ToolRegistry.register({
     return (
       <SubagentTaskCard
         agent={input().agent}
+        model={input().model}
         description={input().description}
         sessionID={metadata().sessionID}
         status={props.status}

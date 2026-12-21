@@ -15,6 +15,7 @@ mod scribe;
 mod serve;
 mod serve_restart;
 mod service;
+mod update;
 
 use clap::Parser;
 use escape_alloc::Yimalloc;
@@ -51,7 +52,9 @@ async fn async_main() -> anyhow::Result<()> {
             | Command::Auth(_)
             | Command::Mcp { .. }
             | Command::Config { .. }
-            | Command::Db { .. },
+            | Command::Db { .. }
+            | Command::Update { .. }
+            | Command::UpdateWatchdog { .. },
         )
         | None => "warn",
     };
@@ -147,5 +150,7 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
         Some(Command::Mcp(opts)) => run_mcp(opts).await,
         Some(Command::Config { command }) => config_cmd::run_config(command),
         Some(Command::Db { command }) => db_cmd::run_db(command).await,
+        Some(Command::Update { command }) => update::run_cli(command).await,
+        Some(Command::UpdateWatchdog { state }) => update::run_watchdog_cli(&state),
     }
 }

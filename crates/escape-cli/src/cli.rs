@@ -111,6 +111,48 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: DbCommand,
     },
+    /// Check, apply, or roll back self-updates from public GitHub Releases.
+    Update {
+        #[command(subcommand)]
+        command: UpdateCommand,
+    },
+    /// Internal detached helper monitoring a newly swapped server binary.
+    #[command(hide = true)]
+    UpdateWatchdog {
+        /// Path to `<data_dir>/update-state.json`.
+        #[arg(long)]
+        state: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum UpdateCommand {
+    /// Show current version, update phase, backups, and quarantined releases.
+    Status,
+    /// Check public GitHub Releases (`escape-system/escape-agent`) using `ETag`.
+    Check,
+    /// Trigger an update via a running `escape-agent serve` instance.
+    Apply {
+        /// Optional release tag or version (defaults to latest release).
+        #[arg(long)]
+        version: Option<String>,
+        /// Force reinstall or bypass quarantine.
+        #[arg(long)]
+        force: bool,
+        /// Server base URL (overrides `--port`).
+        #[arg(long)]
+        url: Option<String>,
+        /// Local server port.
+        #[arg(long, default_value_t = 4096)]
+        port: u16,
+    },
+    /// Restore the most recent binary and `web/dist` backup manually.
+    Rollback,
+    /// Remove a release version from the failed-health quarantine list.
+    Unquarantine {
+        /// Version string (e.g. `0.10.0` or `v0.10.0`).
+        version: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

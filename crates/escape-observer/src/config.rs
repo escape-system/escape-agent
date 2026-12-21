@@ -76,7 +76,7 @@ impl Default for ObserverConfig {
             tick_ms: 1_000,
             min_interval_ms: 2_000,
             max_calls_per_min: 12,
-            max_input_tokens: 600,
+            max_input_tokens: 2_500,
             stall_seconds: 120,
             max_repairs_per_10min: 5,
             max_repairs_per_target_10min: 2,
@@ -88,7 +88,7 @@ impl Default for ObserverConfig {
             unavailable_notice_interval_ms: 300_000,
             hard_no_progress_s: 0,
             hard_deadline_s: 0,
-            repair_ack_timeout_ms: 5_000,
+            repair_ack_timeout_ms: 20_000,
         }
     }
 }

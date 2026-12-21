@@ -96,6 +96,9 @@ pub struct RootContext {
 /// One running strip in priority order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveStrip {
+    /// Tool call id (`tc_…` / `call_…`), omitted when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Session id.
     pub sid: String,
     /// Agent id.
@@ -104,8 +107,11 @@ pub struct ActiveStrip {
     pub tool: String,
     /// The only free text.
     pub why: String,
-    /// Elapsed seconds.
+    /// Elapsed seconds since start.
     pub age_s: i64,
+    /// Seconds since the most recent progress heartbeat (0 = active right now).
+    #[serde(default)]
+    pub last_progress_age_s: i64,
     /// Agent estimate.
     pub expect_s: u32,
     /// Intervention deadline.
@@ -244,11 +250,13 @@ mod tests {
 
     fn active(index: usize) -> ActiveStrip {
         ActiveStrip {
+            id: None,
             sid: format!("ses_{index:03}"),
             agent: "general".to_owned(),
             tool: "shell".to_owned(),
             why: "run the focused test suite for the parser".to_owned(),
             age_s: 5,
+            last_progress_age_s: 0,
             expect_s: 90,
             intervene_s: 150,
             state: StripState::Running,

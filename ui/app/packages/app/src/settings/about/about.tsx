@@ -1,14 +1,124 @@
+import { createSignal, For, onMount, Show } from "solid-js"
 import { useDialog } from "@escape/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
+import { useAgenticRequest } from "@/settings/agentic/config"
 import DialogThirdPartyNotices from "./notices/dialog"
 import { BRAND, EscapeMark } from "@/escape/brand"
+
+type UpdateStatus = {
+  currentVersion: string
+  phase: string
+  latestAvailable?: string
+  releaseUrl?: string
+  lastCheckedAt?: number
+  downloadedBytes?: number
+  totalBytes?: number
+  lastError?: string
+  rollbackReason?: string
+  quarantinedVersions?: Array<{ version: string; reason: string; at: number }>
+  config?: {
+    enabled: boolean
+    auto_update: boolean
+    channel: string
+    apply_policy: string
+  }
+}
 
 export function SettingsAbout() {
   const language = useLanguage()
   const platform = usePlatform()
   const dialog = useDialog()
+  const request = useAgenticRequest()
+  const [status, setStatus] = createSignal<UpdateStatus | undefined>()
+  const [busy, setBusy] = createSignal(false)
+  const [message, setMessage] = createSignal<string | undefined>()
+
+  const loadStatus = async () => {
+    try {
+      const response = await request("/api/update/status")
+      if (!response.ok) return
+      const res = (await response.json()) as { data?: UpdateStatus }
+      if (res.data) setStatus(res.data)
+    } catch {
+      // Server may be an older build without `/api/update/status`.
+    }
+  }
+
+  onMount(() => {
+    void loadStatus()
+  })
+
+  const checkNow = async () => {
+    setBusy(true)
+    setMessage(undefined)
+    try {
+      const response = await request("/api/update/check", { method: "POST" })
+      if (!response.ok) {
+        const text = await response.text()
+        setMessage(text || `${response.status} ${response.statusText}`)
+        return
+      }
+      const res = (await response.json()) as {
+        data?: { updateAvailable?: boolean; latestVersion?: string }
+      }
+      setMessage(
+        res.data?.updateAvailable
+          ? `Yeni sürüm bulundu: v${res.data.latestVersion ?? ""}`
+          : "Güncel sürüm çalışıyor.",
+      )
+      await loadStatus()
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const applyNow = async () => {
+    setBusy(true)
+    setMessage(undefined)
+    try {
+      const response = await request("/api/update/apply", {
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+      if (!response.ok) {
+        const text = await response.text()
+        setMessage(text || `${response.status} ${response.statusText}`)
+        return
+      }
+      setMessage("Güncelleme başlatıldı — durum korunarak yeniden başlatılacak.")
+      await loadStatus()
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rollbackNow = async () => {
+    setBusy(true)
+    setMessage(undefined)
+    try {
+      const response = await request("/api/update/rollback", {
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+      if (!response.ok) {
+        const text = await response.text()
+        setMessage(text || `${response.status} ${response.statusText}`)
+        return
+      }
+      setMessage("Önceki sürüme geri dönülüyor.")
+      await loadStatus()
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const showNotices = () => {
     void dialog.show(() => <DialogThirdPartyNotices />)
@@ -30,6 +140,69 @@ export function SettingsAbout() {
             <span class="ea-about-pill">{language.t("settings.about.license")}</span>
           </div>
         </div>
+
+        <Show when={status()}>
+          {(st) => (
+            <div class="ea-about-rows" style={{ "margin-bottom": "16px" }}>
+              <div class="ea-about-row">
+                <dt>Otomatik Güncelleme</dt>
+                <dd>
+                  {st().config?.auto_update ? "Açık" : "Kapalı"} ·{" "}
+                  {st().config?.apply_policy ?? "idle_or_checkpoint"} · durum: {st().phase}
+                </dd>
+              </div>
+              <Show when={st().latestAvailable}>
+                <div class="ea-about-row">
+                  <dt>Son GitHub Sürümü</dt>
+                  <dd>
+                    v{st().latestAvailable}
+                    <Show when={st().releaseUrl}>
+                      {(url) => (
+                        <>
+                          {" "}
+                          ·{" "}
+                          <ExternalLink href={url()} class="ea-about-link">
+                            Sürüm notları
+                          </ExternalLink>
+                        </>
+                      )}
+                    </Show>
+                  </dd>
+                </div>
+              </Show>
+              <div class="ea-about-row">
+                <dt>İşlemler</dt>
+                <dd style={{ display: "flex", gap: "10px", "flex-wrap": "wrap" }}>
+                  <button type="button" class="ea-about-link" disabled={busy()} onClick={() => void checkNow()}>
+                    Kontrol et
+                  </button>
+                  <button type="button" class="ea-about-link" disabled={busy()} onClick={() => void applyNow()}>
+                    Şimdi güncelle
+                  </button>
+                  <button type="button" class="ea-about-link" disabled={busy()} onClick={() => void rollbackNow()}>
+                    Geri al (Rollback)
+                  </button>
+                </dd>
+              </div>
+              <Show when={message() || st().lastError}>
+                <div class="ea-about-row">
+                  <dt>Bilgi</dt>
+                  <dd>{message() ?? st().lastError}</dd>
+                </div>
+              </Show>
+              <Show when={(st().quarantinedVersions?.length ?? 0) > 0}>
+                <div class="ea-about-row">
+                  <dt>Karantinadaki Sürümler</dt>
+                  <dd>
+                    <For each={st().quarantinedVersions ?? []}>
+                      {(item) => <div>v{item.version}: {item.reason}</div>}
+                    </For>
+                  </dd>
+                </div>
+              </Show>
+            </div>
+          )}
+        </Show>
 
         <div class="ea-about-copy">
           <p>{language.t("settings.about.description")}</p>

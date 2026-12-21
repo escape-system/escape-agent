@@ -181,9 +181,15 @@ impl Runtime {
         {
             tracing::debug!(session = %session_id, "observer restart found no running execution");
         }
-        let _ = self
+        if let Err(err) = self
             .wait_idle(session_id, std::time::Duration::from_secs(5))
-            .await;
+            .await
+        {
+            tracing::warn!(session = %session_id, %err, "restart_subagent aborted: child did not settle idle in time");
+            return Ok(refused(format!(
+                "restart_subagent deferred: {session_id} did not settle idle within 5s"
+            )));
+        }
         if self.observer_synthetic(session_id, &text, &root).await? {
             self.mark_destructive("restart_subagent", session_id, None, &keys);
             Ok(applied(format!(

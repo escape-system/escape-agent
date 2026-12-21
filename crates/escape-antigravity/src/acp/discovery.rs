@@ -208,7 +208,8 @@ async fn probe_version(program: &Path) -> Result<RuntimeVersion> {
     command
         .arg("--version")
         .stdin(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         command.creation_flags(CREATE_NO_WINDOW);

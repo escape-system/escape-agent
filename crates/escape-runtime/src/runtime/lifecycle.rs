@@ -65,6 +65,11 @@ impl Runtime {
         {
             return Err(RuntimeError::SessionNotFound(session_id.to_owned()));
         }
+        // Hold actor wakeups while a planned self-update snapshots state; the
+        // inbox row is already durable and will drain automatically post-boot.
+        if self.inner.update_draining.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.ensure_actor(session_id);
         Ok(())
     }

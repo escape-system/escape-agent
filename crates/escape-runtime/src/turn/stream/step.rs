@@ -296,11 +296,8 @@ impl Runtime {
         self.close_reasoning(session, turn, &mut state).await?;
         self.close_text(session, turn, &mut state).await?;
         if let Some(message) = provider_error {
-            if let Some(mut batch) = eager.take() {
-                batch
-                    .abort_only(self, &calls, escape_types::InterruptReason::Shutdown)
-                    .await;
-            }
+            // Do not kill eagerly spawned healthy children on a transient parent
+            // stream error; the step retries on the same model/next key.
             self.clear_subagent_prewarm(session);
             // A classifiable in-band provider/transport error advances the model
             // chain instead of killing the step. If zero output was streamed
@@ -334,11 +331,9 @@ impl Runtime {
             return Err(RuntimeError::Cancelled);
         }
         if state.finish.is_none() {
-            if let Some(mut batch) = eager.take() {
-                batch
-                    .abort_only(self, &calls, escape_types::InterruptReason::Shutdown)
-                    .await;
-            }
+            // Premature EOF is transient; keep eagerly spawned healthy children
+            // alive while the parent retries instead of tearing them down with
+            // `Shutdown`.
             self.clear_subagent_prewarm(session);
             let message = "stream closed before finish event";
             let error = classified_provider_error(message);

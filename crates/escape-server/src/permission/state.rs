@@ -261,6 +261,7 @@ impl State {
         };
         let mut entry = pending.remove(index);
         let sender = entry.sender.take();
+        let restored_without_live_waiter = sender.is_none();
         drop(pending);
 
         match reply {
@@ -274,6 +275,16 @@ impl State {
                     let _ = sender.send(PermissionDecision::Deny {
                         message: message.clone(),
                     });
+                } else if restored_without_live_waiter && let Some(store) = store {
+                    enqueue_restored_permission_note(
+                        store,
+                        &entry.session_id,
+                        &entry.id,
+                        &entry.action,
+                        &entry.resources,
+                        "reject",
+                        (!message.is_empty()).then_some(message.as_str()),
+                    );
                 }
                 // A reject leaves no saved state, so it is durable as soon as
                 // the asker was failed.
@@ -306,6 +317,16 @@ impl State {
             PermissionReply::Once => {
                 if let Some(sender) = sender {
                     let _ = sender.send(PermissionDecision::Allow);
+                } else if restored_without_live_waiter && let Some(store) = store {
+                    enqueue_restored_permission_note(
+                        store,
+                        &entry.session_id,
+                        &entry.id,
+                        &entry.action,
+                        &entry.resources,
+                        "once",
+                        None,
+                    );
                 }
                 // A one-shot allow persists nothing.
                 Self::publish(tx, "permission.replied", replied(&entry, reply, true));
@@ -313,6 +334,16 @@ impl State {
             PermissionReply::Always => {
                 if let Some(sender) = sender {
                     let _ = sender.send(PermissionDecision::Allow);
+                } else if restored_without_live_waiter && let Some(store) = store {
+                    enqueue_restored_permission_note(
+                        store,
+                        &entry.session_id,
+                        &entry.id,
+                        &entry.action,
+                        &entry.resources,
+                        "always",
+                        None,
+                    );
                 }
                 self.always(tx, store, entry);
             }
@@ -447,6 +478,71 @@ impl State {
             .map(|entry| entry.request.clone())
     }
 
+    pub(super) fn is_waiting(&self, session_id: &str) -> bool {
+        self.pending
+            .lock()
+            .expect("permission pending")
+            .iter()
+            .any(|entry| entry.session_id == session_id)
+    }
+
+    pub(super) fn is_restored(&self, session_id: &str, request_id: &str) -> bool {
+        self.pending
+            .lock()
+            .expect("permission pending")
+            .iter()
+            .any(|entry| {
+                entry.id == request_id && entry.session_id == session_id && entry.sender.is_none()
+            })
+    }
+
+    pub(super) fn snapshot_pending(&self) -> Vec<super::PendingPermissionSnapshot> {
+        self.pending
+            .lock()
+            .expect("permission pending")
+            .iter()
+            .map(|entry| super::PendingPermissionSnapshot {
+                id: entry.id.clone(),
+                session_id: entry.session_id.clone(),
+                action: entry.action.clone(),
+                resources: entry.resources.clone(),
+                request: entry.request.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn restore_pending(
+        &self,
+        tx: &broadcast::Sender<Arc<EventEnvelope>>,
+        items: Vec<super::PendingPermissionSnapshot>,
+    ) -> usize {
+        let mut pending = self.pending.lock().expect("permission pending");
+        let mut restored = 0;
+        for item in items {
+            if pending.iter().any(|entry| entry.id == item.id) {
+                continue;
+            }
+            let wire = item.request.clone();
+            pending.push(Pending {
+                id: item.id,
+                session_id: item.session_id,
+                action: item.action,
+                resources: item.resources,
+                request: item.request,
+                sender: None,
+            });
+            Self::publish(tx, "permission.asked", wire);
+            restored += 1;
+        }
+        restored
+    }
+
+    /// Clear in-memory pending prompts without rejecting them on the wire
+    /// (used right after snapshotting them for a planned self-update restart).
+    pub(super) fn clear_for_update(&self) {
+        self.pending.lock().expect("permission pending").clear();
+    }
+
     pub(super) fn reject_all(&self, tx: &broadcast::Sender<Arc<EventEnvelope>>, message: &str) {
         let drained: Vec<Pending> =
             std::mem::take(&mut *self.pending.lock().expect("permission pending"));
@@ -469,4 +565,47 @@ impl State {
             );
         }
     }
+}
+
+fn enqueue_restored_permission_note(
+    store: &Arc<Store>,
+    session_id: &str,
+    request_id: &str,
+    action: &str,
+    resources: &[String],
+    reply: &str,
+    message: Option<&str>,
+) {
+    let store = Arc::clone(store);
+    let session_id = session_id.to_owned();
+    let request_id = request_id.to_owned();
+    let action = action.to_owned();
+    let resources_text = resources.join(", ");
+    let reply = reply.to_owned();
+    let detail = message.map(|m| format!(" (note: {m})")).unwrap_or_default();
+    let text = format!(
+        "<permission-reply requestID=\"{request_id}\" action=\"{action}\" resources=\"{resources_text}\" reply=\"{reply}\">\n\
+         Your permission prompt restored across a self-update restart has been answered: {reply}{detail}.\n\
+         Continue accordingly.\n\
+         </permission-reply>"
+    );
+    let id = format!("msg_perm_resume_{request_id}");
+    tokio::spawn(async move {
+        let _ = store
+            .enqueue(escape_store::NewInbox {
+                id,
+                session_id,
+                kind: "synthetic".to_owned(),
+                payload: json!({
+                    "text": text,
+                    "metadata": {
+                        "source": "permission_resume",
+                        "requestID": request_id,
+                        "reply": reply,
+                    }
+                }),
+                delivery: escape_store::Delivery::Steer,
+            })
+            .await;
+    });
 }

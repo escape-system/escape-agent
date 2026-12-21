@@ -235,4 +235,61 @@ impl Store {
         })
         .await
     }
+
+    /// Removes terminal job rows older than `older_than_ms` (preserving recent
+    /// forensics for Session Audit and self-update restarts, and never deleting
+    /// ids still referenced by an active `waiting_dep` job).
+    pub async fn delete_terminal_jobs_older_than(
+        &self,
+        older_than_ms: i64,
+    ) -> Result<usize, StoreError> {
+        self.write(move |connection| {
+            in_tx(connection, |tx| {
+                let mut protected = HashSet::new();
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT payload_json FROM job WHERE state_kind = 'waiting_dep'",
+                    )?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                    for raw in rows {
+                        let raw = raw?;
+                        if let Ok(val) = serde_json::from_str::<Value>(&raw)
+                            && let Some(deps) = val
+                                .pointer("/state/dependsOn")
+                                .or_else(|| val.get("dependsOn"))
+                                .and_then(Value::as_array)
+                        {
+                            for dep in deps.iter().filter_map(Value::as_str) {
+                                protected.insert(dep.to_owned());
+                            }
+                        }
+                    }
+                }
+                let mut deleted = 0usize;
+                let collect_old = |table: &str, state_col: &str| -> Result<Vec<String>, rusqlite::Error> {
+                    let sql = format!(
+                        "SELECT id FROM {table} WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged') AND queued < ?1"
+                    );
+                    let mut stmt = tx.prepare(&sql)?;
+                    let rows = stmt.query_map(params![older_than_ms], |r| r.get::<_, String>(0))?;
+                    let mut ids = Vec::new();
+                    for id in rows {
+                        let id = id?;
+                        if !protected.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    Ok(ids)
+                };
+                for id in collect_old("job", "state_kind")? {
+                    deleted += tx.execute("DELETE FROM job WHERE id = ?1", params![id])?;
+                }
+                for id in collect_old("lane_ticket", "state")? {
+                    deleted += tx.execute("DELETE FROM lane_ticket WHERE id = ?1", params![id])?;
+                }
+                Ok(deleted)
+            })
+        })
+        .await
+    }
 }

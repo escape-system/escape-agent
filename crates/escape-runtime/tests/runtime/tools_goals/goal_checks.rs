@@ -82,7 +82,7 @@ impl escape_observer::ObserverModel for GoalThenCheckObserver {
 }
 
 #[tokio::test]
-async fn request_goal_check_passes_transitioned_done_goal_to_check_now() {
+async fn request_goal_check_skips_redundant_check_now_after_terminal_transition() {
     let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
     harness
         .store
@@ -122,13 +122,18 @@ async fn request_goal_check_passes_transitioned_done_goal_to_check_now() {
         .await
         .expect("request_goal_check succeeds");
 
-    let prompts = model.prompts.lock().expect("prompts");
-    assert_eq!(prompts.len(), 2, "check_goal + check_now both ran");
-    assert!(
-        prompts[1].contains("\"status\":\"done\"") && prompts[1].contains("\"done\":1"),
-        "check_now must see transitioned done goal rather than stale 0/1 active snapshot: {}",
-        prompts[1]
+    let prompt_count = model.prompts.lock().expect("prompts").len();
+    assert_eq!(
+        prompt_count, 1,
+        "redundant check_now must be skipped after check_goal transitions the goal to terminal"
     );
+    let stored = harness
+        .store
+        .get_goal(&harness.session)
+        .await
+        .expect("get_goal")
+        .expect("stored goal");
+    assert_eq!(stored["status"], "done");
 }
 
 #[tokio::test]

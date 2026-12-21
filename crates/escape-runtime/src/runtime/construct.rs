@@ -47,6 +47,7 @@ impl Runtime {
             idle: Notify::new(),
             roster_wake: Notify::new(),
             started: AtomicBool::new(false),
+            update_draining: AtomicBool::new(false),
             verification_watchers: Mutex::new(std::collections::HashSet::new()),
         });
         super::liveness::register_runtime(&inner);

@@ -114,6 +114,10 @@ pub use prompt::{
     InstructionAssembly, InstructionContext, MAX_STEPS_PROMPT, assemble_instructions,
     default_system_prompt, instruction_sources,
 };
+pub use runtime::update_resume::{
+    RuntimeUpdateSnapshot, UpdateJobSnapshot, UpdateResumeContext, UpdateResumeSummary,
+    UpdateSessionSnapshot, is_idempotent_command,
+};
 pub use runtime::{
     CheckpointInfo, EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken,
     HarnessStreamEvent, HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest,

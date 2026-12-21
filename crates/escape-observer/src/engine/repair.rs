@@ -550,7 +550,9 @@ impl ObserverEngine {
         };
         let cfg = self.config();
         let hard_ms = cfg.hard_no_progress_ms(intervene_s);
-        if silence_ms < hard_ms {
+        // `compact_context` is useful precisely while an active session nears
+        // its context limit; requiring 120 s of silence defeats it.
+        if kind != RepairKind::CompactContext && silence_ms < hard_ms {
             return Err(format!(
                 "destructive repair {} rejected: target {target} progressed within the hard no-progress window ({silence_ms} ms < {hard_ms} ms)",
                 kind.as_str()

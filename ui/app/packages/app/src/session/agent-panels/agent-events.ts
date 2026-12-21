@@ -18,6 +18,41 @@ import {
 
 type RawEvent = { type?: string; created?: number; data?: unknown }
 
+export type DeployPhase =
+  | "pending"
+  | "staging"
+  | "staged"
+  | "swapping"
+  | "restarting"
+  | "verifying"
+  | "succeeded"
+  | "failed"
+  | "rolling_back"
+  | "rolled_back"
+  | "rollback_failed"
+
+export type DeployPhaseEvent = {
+  jobID: string
+  serviceID: string
+  phase: DeployPhase
+  error?: string
+  updatedAt: number
+}
+
+const DEPLOY_PHASES = new Set<string>([
+  "pending",
+  "staging",
+  "staged",
+  "swapping",
+  "restarting",
+  "verifying",
+  "succeeded",
+  "failed",
+  "rolling_back",
+  "rolled_back",
+  "rollback_failed",
+])
+
 /** Live extension state for one session tree, merged into the fetched rows. */
 export interface AgentEvents {
   /** `observer.repaired` rows, newest first. */
@@ -28,6 +63,10 @@ export interface AgentEvents {
   goal: Accessor<Goal | undefined>
   /** Queued or running lane tickets owned by this session. */
   activeTickets: Accessor<LaneTicket[]>
+  /** Latest ephemeral `job.deploy.phase` transition. */
+  deploy: Accessor<DeployPhaseEvent | undefined>
+  /** Clear a finished deploy banner. */
+  clearDeploy(): void
 }
 
 /** A peer message plus its place in the inbox/transcript lifecycle. */
@@ -77,6 +116,7 @@ export function createAgentEvents(input: {
   const [escalation, setEscalation] = createSignal<{ reason: string; budget?: number }>()
   const [goal, setGoal] = createSignal<Goal>()
   const [tickets, setTickets] = createStore<Record<string, LaneTicket>>({})
+  const [deploy, setDeploy] = createSignal<DeployPhaseEvent>()
 
   const ours = (rootID: string | undefined) => !!rootID && (rootID === input.sessionID() || rootID === input.root())
 
@@ -105,6 +145,22 @@ export function createAgentEvents(input: {
         if (!isConfigObject(data) || !ours(asText(data.rootID))) return
         const next = parseGoal(data.goal)
         if (next) setGoal(next)
+
+        return
+      }
+      case "job.deploy.phase": {
+        if (!isConfigObject(data)) return
+        const jobID = asText(data.jobID)
+        const serviceID = asText(data.serviceID)
+        const phase = asText(data.phase)
+        if (!jobID || !serviceID || !phase || !DEPLOY_PHASES.has(phase)) return
+        setDeploy({
+          jobID,
+          serviceID,
+          phase: phase as DeployPhase,
+          error: asText(data.error),
+          updatedAt: Date.now(),
+        })
 
         return
       }
@@ -144,7 +200,7 @@ export function createAgentEvents(input: {
     ),
   )
 
-  return { repairs, escalation, goal, activeTickets }
+  return { repairs, escalation, goal, activeTickets, deploy, clearDeploy: () => setDeploy(undefined) }
 }
 
 /**

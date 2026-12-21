@@ -38,24 +38,22 @@ export function SessionGoalChip(props: { sessionID: string }) {
           type="button"
           data-component="session-goal-chip"
           data-status={current().status}
-          class="pointer-events-auto flex h-6 max-w-[min(320px,50vw)] items-center gap-1.5 rounded-full border border-v2-border-border-weak bg-v2-background-bg-layer-01 px-2.5 text-11-regular text-v2-text-text-muted transition-colors hover:border-v2-border-border-base hover:bg-v2-background-bg-layer-02"
+          class="pointer-events-auto flex h-7 max-w-[min(340px,48vw)] items-center gap-1.5 rounded-[10px] border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-base px-2.5 text-[12px] font-[450] leading-none text-v2-text-text-muted shadow-[var(--v2-elevation-raised)] transition-colors hover:border-v2-border-border-base hover:bg-v2-background-bg-layer-01"
           title={current().objective}
           aria-label={language.t("session.goal.open", { objective: current().objective })}
           onClick={() => surface.replace({ type: "root", tab: "goals", server: server.key })}
         >
-          <Icon name="status-active" size="small" class="shrink-0 text-v2-icon-icon-faint" />
-          <span
-            class="min-w-0 overflow-hidden whitespace-nowrap"
-            style={{
-              "-webkit-mask-image": "linear-gradient(to right, #000 calc(100% - 20px), transparent)",
-              "mask-image": "linear-gradient(to right, #000 calc(100% - 20px), transparent)",
-            }}
-            dir="auto"
-          >
+          <Icon
+            name="status-active"
+            size="small"
+            class={current().status === "done" ? "shrink-0 text-v2-state-fg-success" : "shrink-0 text-v2-icon-icon-faint"}
+          />
+          <span class="min-w-0 truncate text-v2-text-text-base" dir="auto">
             {current().objective}
           </span>
           <Show when={current().criteria.length > 0}>
-            <span class="shrink-0 tabular-nums text-v2-text-text-faint">
+            <span class="h-3 w-px shrink-0 bg-v2-border-border-muted/80" aria-hidden="true" />
+            <span class="shrink-0 whitespace-nowrap tabular-nums text-[11px] text-v2-text-text-faint">
               {language.t("session.goal.criteria", progress(current()))}
             </span>
           </Show>

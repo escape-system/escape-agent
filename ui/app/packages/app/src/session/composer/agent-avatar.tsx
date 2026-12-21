@@ -1,8 +1,9 @@
 import { Icon } from "@escape/ui/icon"
-import { ProviderIcon } from "@escape/ui/provider-icon"
-import { iconNames as providerIconNames } from "@escape/ui/icons/provider"
+import { ProviderIcon, resolveProviderIconId } from "@escape/ui/provider-icon"
 import { createMemo, Show, type ComponentProps } from "solid-js"
 import "./agent-avatar.css"
+
+export { resolveProviderIconId }
 
 type RoleIconName = ComponentProps<typeof Icon>["name"]
 
@@ -17,38 +18,6 @@ export type AgentAvatarStatus =
   | "suspended"
   | "archived"
   | "idle"
-
-const PROVIDER_ICON_SET = new Set<string>(providerIconNames)
-
-/** Resolves the sharpest available provider logo (checking model family first so proxy providers like opencode-go still show DeepSeek/Claude/Gemini/GPT logos). */
-export function resolveProviderIconId(provider?: string, model?: string): string | undefined {
-  const combined = `${model ?? ""} ${provider ?? ""}`.toLowerCase()
-  const modelText = (model ?? "").toLowerCase()
-
-  if (modelText.includes("deepseek")) return "deepseek"
-  if (modelText.includes("claude")) return "anthropic"
-  if (modelText.includes("gemini")) return "google"
-  if (/(^|[/:_\-\s])(gpt|o[134](?:$|-)|codex)/.test(modelText)) return "openai"
-  if (modelText.includes("qwen")) return "alibaba"
-  if (modelText.includes("mistral") || modelText.includes("devstral")) return "mistral"
-  if (modelText.includes("kimi") || modelText.includes("moonshot")) return "moonshotai"
-  if (modelText.includes("glm") || modelText.includes("zhipu")) return "zhipuai"
-  if (modelText.includes("minimax")) return "minimax"
-  if (modelText.includes("llama")) return "meta"
-  if (modelText.includes("grok")) return "xai"
-
-  const rawProvider = provider?.trim().toLowerCase()
-  if (rawProvider && PROVIDER_ICON_SET.has(rawProvider)) return rawProvider
-
-  const slashPrefix = model?.includes("/") ? model.split("/", 1)[0]?.trim().toLowerCase() : undefined
-  if (slashPrefix && PROVIDER_ICON_SET.has(slashPrefix)) return slashPrefix
-
-  if (combined.includes("deepseek")) return "deepseek"
-  if (combined.includes("anthropic")) return "anthropic"
-  if (combined.includes("openai")) return "openai"
-  if (combined.includes("google")) return "google"
-  return undefined
-}
 
 export function resolveAgentRoleIcon(agent?: string): RoleIconName {
   switch ((agent ?? "").trim().toLowerCase()) {

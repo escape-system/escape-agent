@@ -271,10 +271,19 @@ pub fn calculate_backoff_ms(
     default_retry_ms: i64,
     max_backoff_ms: i64,
 ) -> i64 {
-    let base = reason.min_delay_ms().max(default_retry_ms.max(1000));
+    let hinted = retry_after_ms.unwrap_or(0).max(0);
+    // Respect explicit upstream `Retry-After` hints (even short ones like 2 s)
+    // and reason-specific minimums instead of flattening everything to 60 s.
+    let base = if hinted > 0 {
+        hinted.max(1000)
+    } else {
+        reason
+            .min_delay_ms()
+            .max(1000)
+            .min(default_retry_ms.max(1000))
+    };
     let shift = consecutive_failures.saturating_sub(1).min(10);
     let exp = base.saturating_mul(1_i64 << shift);
-    let hinted = retry_after_ms.unwrap_or(0).max(0);
     let max_cap = max_backoff_ms.max(base).max(hinted);
     exp.max(hinted).min(max_cap)
 }

@@ -26,6 +26,7 @@ impl Runtime {
         error: Option<String>,
         metadata: Option<Value>,
     ) -> Result<(), RuntimeError> {
+        self.note_progress_from(session, Some(call_id), "acp");
         let created_tool = state.tool_index(call_id).is_none();
         let tool_name = name.clone().unwrap_or_else(|| "tool".to_owned());
         let index = state.ensure_tool(call_id, &tool_name);

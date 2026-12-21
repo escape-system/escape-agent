@@ -310,7 +310,7 @@ impl Tool for ShellTool {
         }
 
         let mut metadata = json!({
-            "status": "completed",
+            "status": if timed_out { "timeout" } else { "completed" },
             "truncated": truncated,
             "sandboxed": sandboxed,
             "shellID": shell_id,

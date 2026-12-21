@@ -10,11 +10,42 @@ use tokio::net::TcpListener;
 /// port. During a restart the previous server process may hold the listener
 /// briefly after shutdown begins; 20 × 50 ms gives it a one-second window.
 pub(crate) const BIND_RETRY_ATTEMPTS: u32 = 20;
+/// Extended exact-port retry budget used during planned self-restart / update
+/// hand-overs (300 × 50 ms = 15 s) so clients never drift to `port + 1`.
+pub(crate) const EXACT_BIND_RETRY_ATTEMPTS: u32 = 300;
 /// Delay between `AddrInUse` retries of the requested port.
 pub(crate) const BIND_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 pub(crate) async fn bind_with_fallback(hostname: &str, port: u16) -> io::Result<TcpListener> {
     bind_with_fallback_tuned(hostname, port, BIND_RETRY_ATTEMPTS, BIND_RETRY_DELAY).await
+}
+
+/// Bind the exact requested port (retrying up to `EXACT_BIND_RETRY_ATTEMPTS`),
+/// returning `AddrInUse` instead of silently drifting to `port + 1`.
+pub(crate) async fn bind_exact_with_retry(hostname: &str, port: u16) -> io::Result<TcpListener> {
+    bind_exact_tuned(hostname, port, EXACT_BIND_RETRY_ATTEMPTS, BIND_RETRY_DELAY).await
+}
+
+pub(crate) async fn bind_exact_tuned(
+    hostname: &str,
+    port: u16,
+    retries: u32,
+    retry_delay: Duration,
+) -> io::Result<TcpListener> {
+    if port == 0 {
+        return TcpListener::bind((hostname, 0)).await;
+    }
+    let mut attempt = 0;
+    loop {
+        match TcpListener::bind((hostname, port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse && attempt < retries => {
+                attempt += 1;
+                tokio::time::sleep(retry_delay).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// [`bind_with_fallback`] with explicit retry bounds (tests use a short delay).

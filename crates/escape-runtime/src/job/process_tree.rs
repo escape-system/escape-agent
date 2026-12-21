@@ -41,18 +41,39 @@ pub(crate) async fn kill_tree(pid: u32) {
     }
     #[cfg(unix)]
     {
-        for signal in ["-TERM", "-KILL"] {
+        let _ = tokio::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(format!("-{pid}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut alive = true;
+        while tokio::time::Instant::now() < deadline {
+            let status = tokio::process::Command::new("kill")
+                .args(["-0", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            if status.is_ok_and(|s| !s.success()) {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if alive {
             let _ = tokio::process::Command::new("kill")
-                .arg(signal)
+                .arg("-KILL")
                 .arg(format!("-{pid}"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .await;
-            if signal == "-TERM" {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
         }
     }
     #[cfg(not(any(unix, windows)))]

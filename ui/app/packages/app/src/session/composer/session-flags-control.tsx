@@ -436,26 +436,30 @@ export function SessionFlagsControl(props: {
 
   const triggerContent = () => (
     <>
-      <Icon name="sliders" size="small" class="shrink-0 text-v2-text-text-muted" />
-      <span class="font-semibold">{levelBadge(currentLevel())}</span>
-      <span class="h-3 w-px bg-v2-border-border-muted" aria-hidden="true" />
-      <span class="text-[11px] text-v2-text-text-muted">{rootToolsShort(eff().rootTools)}</span>
+      <Icon name="sliders" size="small" class="shrink-0 text-v2-text-text-faint" />
+      <span class="font-medium text-v2-text-text-base">{levelBadge(currentLevel())}</span>
+      <span class="h-3 w-px bg-v2-border-border-muted/80" aria-hidden="true" />
+      <span class="text-v2-text-text-muted">{rootToolsShort(eff().rootTools)}</span>
       <Show when={eff().foremanEnabled}>
         <span
-          class="rounded bg-v2-state-fg-info/15 px-1 py-px text-[10px] font-semibold leading-none text-v2-state-fg-info"
+          class="rounded-[5px] bg-v2-state-fg-info/15 px-1 py-px text-[10px] font-semibold leading-none text-v2-state-fg-info"
           aria-hidden="true"
         >
           {ext("flags.foreman.short")}
         </span>
       </Show>
-      <Show when={heavySubagent()}>
-        <span class="size-1.5 shrink-0 rounded-full bg-v2-state-fg-success" aria-hidden="true" />
-      </Show>
-      <Show when={heavyPrimary()}>
-        <span class="size-1.5 shrink-0 rounded-full bg-v2-state-fg-warning" aria-hidden="true" />
-      </Show>
       <Show when={heavyCount() > 0}>
-        <span class="text-[11px] text-v2-text-text-muted">H{heavyCount()}</span>
+        <span class="inline-flex items-center gap-1 text-v2-text-text-muted">
+          <span
+            class="size-1.5 shrink-0 rounded-full"
+            classList={{
+              "bg-v2-state-fg-warning": heavyPrimary(),
+              "bg-v2-state-fg-success": !heavyPrimary() && heavySubagent(),
+            }}
+            aria-hidden="true"
+          />
+          <span class="tabular-nums">H{heavyCount()}</span>
+        </span>
       </Show>
     </>
   )
@@ -532,7 +536,7 @@ export function SessionFlagsControl(props: {
             aria-haspopup="dialog"
             aria-expanded={open()}
             aria-label={`${ext("flags.title")}: ${summaryLine()}`}
-            class="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-full border border-v2-border-border-base bg-v2-background-bg-base px-2.5 py-1 text-[12px] font-medium leading-none text-v2-text-text-base shadow-sm transition-colors active:scale-[0.98]"
+            class="inline-flex h-8 min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-base px-2.5 text-[12px] font-[450] leading-none text-v2-text-text-base shadow-[var(--v2-elevation-raised)] transition-colors hover:bg-v2-overlay-simple-overlay-hover active:scale-[0.98]"
             onClick={() => setOpen(true)}
           >
             {triggerContent()}
@@ -562,7 +566,7 @@ export function SessionFlagsControl(props: {
           aria-haspopup="dialog"
           aria-expanded={open()}
           aria-label={`${ext("flags.title")}: ${summaryLine()}`}
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-v2-border-border-base bg-v2-background-bg-layer-01/95 px-2.5 py-1 text-[12px] font-medium leading-none text-v2-text-text-base shadow-sm transition-colors duration-150 hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-50"
+          class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[10px] border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-base px-2.5 text-[12px] font-[450] leading-none text-v2-text-text-base shadow-[var(--v2-elevation-raised)] transition-colors duration-150 hover:border-v2-border-border-base hover:bg-v2-background-bg-layer-01 disabled:opacity-50"
           onClick={openDesktopDialog}
         >
           {triggerContent()}

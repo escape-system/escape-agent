@@ -19,11 +19,13 @@ pub(super) fn is_strip_overdue(strip: &FlightStrip, tree: &[TreeRow], now: Engin
     if !strip.is_overdue(now.mono_ms) {
         return false;
     }
-    // Waiting on live work is not a hang: when a direct child of the strip's
-    // session is busy, the call is blocked on the child regardless of which
-    // tool is waiting (`subagent`, `roster` with `wait_seconds`, `lane wait`).
-    // Any other strip shape keeps the monotonic deadline untouched.
-    if tree.iter().any(|row| {
+    // Waiting on live child work is not a hang for orchestration/wait tools.
+    // Unrelated local tool strips (e.g. a hung `shell` call on the parent)
+    // keep their monotonic overdue deadline.
+    if matches!(
+        strip.tool.as_str(),
+        "subagent" | "roster" | "talk" | "job" | "lane"
+    ) && tree.iter().any(|row| {
         row.parent.as_deref() == Some(strip.session_id.as_str())
             && matches!(row.state.as_str(), "busy" | "waiting_permission")
     }) {

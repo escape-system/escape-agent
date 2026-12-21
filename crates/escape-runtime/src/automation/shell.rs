@@ -114,6 +114,61 @@ pub(super) async fn execute_shell(
     Ok(())
 }
 
+/// Reattaches watchers for shell automations whose `"Running job job_..."`
+/// status was left active across a server restart or self-update so one-shot
+/// `at` automations never strand permanently.
+pub(super) async fn recover_inflight_shell_automations(service: &AutomationService) {
+    let Some(jobs) = service.job_service() else {
+        return;
+    };
+    let Ok(rows) = service.inner.store.list_automations(None, None, None).await else {
+        return;
+    };
+    for row in rows {
+        if row.status != AutomationStatus::Active {
+            continue;
+        }
+        let Some(job_id) = row
+            .last_output
+            .as_deref()
+            .and_then(|text| text.strip_prefix("Running job "))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let target_status = if row.next_due_at.is_none() {
+            AutomationStatus::Done
+        } else {
+            row.status
+        };
+        let started_ms = row.last_run_at.unwrap_or(row.time_updated);
+        let launch_out = row.last_outcome.unwrap_or(AutomationOutcome::Fired);
+        let watch = jobs.watch(&job_id).await.ok();
+        let inflight_guard = service.begin_inflight(&row.id);
+        let service_bg = service.clone();
+        let jobs_bg = jobs.clone();
+        let row_bg = row.clone();
+        tokio::spawn(async move {
+            let _guard = inflight_guard;
+            let terminal = wait_terminal_job(&jobs_bg, &job_id, watch).await;
+            finalize_shell_job(
+                &service_bg,
+                &row_bg,
+                row_bg.run_count,
+                target_status,
+                AutomationRunCause::Scheduled,
+                started_ms,
+                &job_id,
+                terminal,
+                launch_out,
+            )
+            .await;
+        });
+    }
+}
+
 async fn enqueue_shell_job(
     jobs: &JobService,
     row: &AutomationRow,

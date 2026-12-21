@@ -65,7 +65,9 @@ impl RuntimeBridgeClient {
             )?;
 
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(600))
+            // Exceeds `roster(wait_seconds=900)` so long coordinator waits never
+            // self-timeout at the MCP bridge boundary.
+            .timeout(std::time::Duration::from_secs(1_200))
             .build()
             .context("build MCP bridge HTTP client")?;
         Ok(Some(Self {

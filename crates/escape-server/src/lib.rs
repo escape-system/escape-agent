@@ -23,5 +23,9 @@ mod state;
 
 pub use bus::BusSink;
 pub use config_sync::{apply_search_defaults, spawn_config_sync};
-pub use permission::PermissionBroker;
+pub use data::update::{
+    UpdateAccepted, UpdateApplyRequest, UpdateController, UpdateRollbackRequest,
+    UpdateUnquarantineRequest,
+};
+pub use permission::{PendingPermissionSnapshot, PermissionBroker};
 pub use state::AppState;

@@ -3,7 +3,7 @@
 use super::strip::FlightStrip;
 
 /// Maximum characters retained from an `outcome` one-liner.
-pub const MAX_OUTCOME_CHARS: usize = 60;
+pub const MAX_OUTCOME_CHARS: usize = 240;
 /// Maximum characters retained from `why`.
 pub const MAX_WHY_CHARS: usize = 160;
 /// Settled strips are pruned after 24 hours.

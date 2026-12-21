@@ -16,12 +16,11 @@ impl Runtime {
         crate::compaction::CompactionConfig::from_merged(&self.inner.config.config.merged())
     }
 
-    /// The compacting session plus every descendant, breadth-first.
+    /// The compacting session plus idle non-peer descendant sessions.
     ///
-    /// A compaction expires only the temporary boxes owned by this subtree
-    /// (R3). The session itself is always included, even when the tree lookup
-    /// fails, so the box expiry still covers the caller; a lookup error is
-    /// logged and never fails the compaction.
+    /// Active, retrying, waiting-permission, and peer sessions keep their own
+    /// live temporary context boxes intact so a parent compaction never wipes
+    /// scratch state out from under concurrent work.
     pub(super) async fn compaction_owner_sessions(&self, session: &str) -> Vec<String> {
         let mut owners = vec![session.to_owned()];
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -45,17 +44,14 @@ impl Runtime {
                 if !seen.insert(child.id.clone()) {
                     continue;
                 }
+                if self.is_actor_running(&child.id)
+                    || self.is_waiting_permission(&child.id)
+                    || self.has_pending_retry(&child.id).await
+                {
+                    continue;
+                }
                 queue.push_back(child.id.clone());
                 owners.push(child.id);
-            }
-            if let Ok(peers) = self.inner.config.store.peers(&parent).await {
-                for peer in peers {
-                    if !seen.insert(peer.id.clone()) {
-                        continue;
-                    }
-                    queue.push_back(peer.id.clone());
-                    owners.push(peer.id);
-                }
             }
         }
         owners

@@ -140,17 +140,25 @@ impl Runtime {
                     Some("subagent failed before server restart".to_owned()),
                 )
             }
-            Some(settled) if settled.state == "cancelled" && child_idle_reason == Some("user") => {
-                let text = if settled.text.trim().is_empty() {
-                    "The subagent was cancelled by user.".to_owned()
+            Some(settled)
+                if settled.state == "cancelled"
+                    && matches!(child_idle_reason, Some("user" | "update")) =>
+            {
+                let (text, reason) = if child_idle_reason == Some("update") {
+                    (
+                        "The server restarted for an update before this subagent completed."
+                            .to_owned(),
+                        "interrupted by planned update".to_owned(),
+                    )
+                } else if settled.text.trim().is_empty() {
+                    (
+                        "The subagent was cancelled by user.".to_owned(),
+                        "cancelled by user".to_owned(),
+                    )
                 } else {
-                    settled.text
+                    (settled.text, "cancelled by user".to_owned())
                 };
-                (
-                    "cancelled".to_owned(),
-                    text,
-                    Some("cancelled by user".to_owned()),
-                )
+                ("cancelled".to_owned(), text, Some(reason))
             }
             _ => (
                 "failed".to_owned(),

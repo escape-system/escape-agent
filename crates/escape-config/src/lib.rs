@@ -28,6 +28,7 @@ mod service;
 mod skills;
 mod substitute;
 pub mod tools_config;
+pub mod updates;
 pub mod watcher;
 mod workspace;
 mod workspace_manifest;
@@ -60,6 +61,11 @@ pub use permissions::{
 };
 pub use skills::{SkillInfo, SkillSource};
 pub use tools_config::{OutputToolsConfig, ReadToolsConfig, SearchToolsConfig, ToolsConfig};
+pub use updates::{
+    DEFAULT_CHECK_INTERVAL_SECONDS, DEFAULT_DRAIN_GRACE_SECONDS, DEFAULT_HEALTH_TIMEOUT_SECONDS,
+    DEFAULT_KEEP_BACKUPS, DEFAULT_UPDATE_REPO, MIN_CHECK_INTERVAL_SECONDS, UpdateApplyPolicy,
+    UpdateChannel, UpdatesConfig,
+};
 pub use workspace::{
     WorkspaceError, WorkspaceRecipes, WorkspaceRepoRecipes, load_workspace_manifest,
     load_workspace_recipes,

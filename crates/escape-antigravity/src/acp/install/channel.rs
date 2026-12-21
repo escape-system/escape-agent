@@ -373,7 +373,8 @@ pub async fn available_disk_bytes(dir: &Path) -> Option<u64> {
             .env("ESCAPE_DISK_PROBE_PATH", &probe)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
         command.creation_flags(super::CREATE_NO_WINDOW);
         let out = tokio::time::timeout(super::DISK_PROBE_TIMEOUT, command.output())
             .await

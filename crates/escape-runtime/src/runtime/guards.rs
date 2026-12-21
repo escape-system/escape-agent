@@ -81,13 +81,20 @@ impl Runtime {
     }
 
     pub(crate) fn is_waiting_permission(&self, session_id: &str) -> bool {
-        self.inner
+        let local = self
+            .inner
             .pending_permissions
             .lock()
             .expect("pending permissions")
             .get(session_id)
             .copied()
             .unwrap_or(0)
-            > 0
+            > 0;
+        local
+            || self
+                .inner
+                .config
+                .permissions
+                .is_waiting_permission(session_id)
     }
 }

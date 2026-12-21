@@ -31,6 +31,17 @@ impl RestartCoordinator {
     pub(crate) fn was_requested(&self) -> bool {
         self.restart_requested.load(Ordering::Acquire)
     }
+
+    /// Trigger a graceful self-restart after a staged self-update swap.
+    pub(crate) fn request_update_restart(&self, delay: Duration) {
+        self.restart_requested.store(true, Ordering::Release);
+        let shutdown = self.shutdown.clone();
+        tracing::info!("self-update restart requested; draining HTTP listeners");
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            shutdown.cancel();
+        });
+    }
 }
 
 impl escape_jobs::RestartHook for RestartCoordinator {
@@ -40,8 +51,8 @@ impl escape_jobs::RestartHook for RestartCoordinator {
         let job_id = job.id.clone();
         tracing::info!(job = %job_id, "self-restart requested; draining HTTP listeners");
         tokio::spawn(async move {
-            // Yield long enough for the tool/HTTP JSON response to flush cleanly.
-            tokio::time::sleep(Duration::from_millis(180)).await;
+            // Give the in-flight HTTP/tool response time to flush cleanly.
+            tokio::time::sleep(Duration::from_millis(500)).await;
             shutdown.cancel();
         });
         Box::pin(async { Ok(()) })

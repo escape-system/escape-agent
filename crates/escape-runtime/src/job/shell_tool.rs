@@ -281,6 +281,7 @@ impl ShellJobTool {
                     .settle_if_foreground(WaitStatus::Cancelled, Some("cancelled"))
                     .is_some()
                 {
+                    let _ = jobs.unsubscribe(job_id, &ctx.session_id).await;
                     return Err(ToolError::new("Tool execution cancelled"));
                 }
                 if wait.is_detached() {
@@ -303,7 +304,8 @@ impl ShellJobTool {
                     // background handoff rather than suppressing it.
                     return Ok(detached_result(job_id, lane, &wait_id));
                 }
-                jobs.suppress_notification(&job.id).await;
+                jobs.suppress_notification_for(&job.id, &ctx.session_id)
+                    .await;
                 format_terminal_job(&job, subscribed)
             }
             Err(JobError::Timeout { .. }) => {

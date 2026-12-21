@@ -68,8 +68,12 @@ impl Runtime {
                 goal = Some(transition.goal);
             }
         }
-        let run = host.engine.check_now(root_id, tree, goal).await;
-        self.apply_observer_run(root_id, run).await;
+        let transitioned_terminal =
+            transition_outcome.is_some() && goal.as_ref().is_some_and(|g| g.status.is_terminal());
+        if !transitioned_terminal {
+            let run = host.engine.check_now(root_id, tree, goal).await;
+            self.apply_observer_run(root_id, run).await;
+        }
         Ok(transition_outcome)
     }
 

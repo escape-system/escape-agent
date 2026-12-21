@@ -22,13 +22,17 @@ impl ObserverEngine {
             .into_iter()
             .map(|strip| {
                 let age_s = strip.elapsed_s(now.mono_ms);
+                let last_progress_age_s = strip.progress_elapsed_mono_ms(now.mono_ms) / 1_000;
                 let overdue = is_strip_overdue(&strip, tree, now);
+                let id = (!strip.tool_call_id.is_empty()).then_some(strip.tool_call_id);
                 ActiveStrip {
+                    id,
                     sid: strip.session_id,
                     agent: strip.agent,
                     tool: strip.tool,
                     why: strip.why,
                     age_s,
+                    last_progress_age_s,
                     expect_s: strip.expect_s,
                     intervene_s: strip.intervene_s,
                     state: strip.state,

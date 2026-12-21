@@ -417,6 +417,30 @@ impl Store {
         .await
     }
 
+    /// Reads the current SQLite `PRAGMA user_version` (schema generation).
+    pub async fn user_version(&self) -> Result<i64, StoreError> {
+        self.read(|connection| {
+            let version = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            Ok(version)
+        })
+        .await
+    }
+
+    /// Writes a consistent online backup using `VACUUM INTO` and returns the
+    /// source database's `PRAGMA user_version`. Safe against live WAL activity.
+    pub async fn backup_into(&self, dest: &Path) -> Result<i64, StoreError> {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let target = dest.to_string_lossy().replace('\'', "''");
+        self.write(move |connection| {
+            let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            connection.execute_batch(&format!("VACUUM INTO '{target}';"))?;
+            Ok(version)
+        })
+        .await
+    }
+
     /// Slims oversized redundant `session.tool.success.2` and
     /// `session.reasoning.ended.1` rows in `event` while keeping typed wire
     /// fields valid and leaving `session_message` untouched.
@@ -555,6 +579,19 @@ impl Store {
         })
         .await
     }
+}
+
+/// Reads `PRAGMA user_version` from a database file on disk without running
+/// migrations (used by the self-update watchdog to restore DB backups only
+/// when a failed release actually altered schema version or corrupted the DB).
+pub fn peek_user_version(path: &Path) -> Result<i64, StoreError> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(2_000));
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok(version)
 }
 
 #[cfg(test)]

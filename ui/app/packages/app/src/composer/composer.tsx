@@ -6,6 +6,7 @@ import { useDialog } from "@escape/ui/context/dialog"
 import { Icon } from "@escape/ui/icon"
 import { Keybind } from "@escape/ui/keybind"
 import { Menu } from "@escape/ui/menu"
+import { ProviderIcon, resolveProviderIconId } from "@escape/ui/provider-icon"
 import { Slash } from "@escape/ui/slash"
 import { Tooltip } from "@escape/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
@@ -109,8 +110,7 @@ export function Composer(props: {
                 props.model.model.selection.credential
               }
             >
-              <Slash />
-              <span class="sr-only">{" / "}</span>
+              <span class="mx-1 h-3.5 w-px shrink-0 bg-v2-border-border-muted/70" aria-hidden="true" />
               <ComposerKeyControl
                 keys={props.model.model.keys!}
                 selected={props.model.model.selection.credential!.current()}
@@ -160,8 +160,20 @@ function ComposerModelControl(props: {
     open(detail)
   })
 
+  const providerIcon = createMemo(() => {
+    const selected = props.model.current()
+    const key = props.model.key()
+    return resolveProviderIconId(
+      selected?.provider.id ?? key?.providerID ?? props.label.provider,
+      selected?.id ?? key?.modelID ?? props.label.model,
+    )
+  })
+
   const content = () => (
     <>
+      <Show when={providerIcon()}>
+        {(id) => <ProviderIcon id={id()} class="size-3.5 shrink-0 opacity-80" aria-hidden="true" />}
+      </Show>
       <span class="flex min-w-0 whitespace-nowrap leading-4">
         <Show when={props.label.provider}>
           {(name) => (

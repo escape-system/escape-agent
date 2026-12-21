@@ -351,19 +351,24 @@ pub(super) async fn read_compaction_summary_with_deltas(
         };
         match event {
             escape_llm::LlmEvent::TextDelta { delta } => {
+                runtime.note_progress_from(session, None, "compaction");
                 summary.push_str(&delta);
                 if emit_deltas {
                     emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
                 }
             }
             escape_llm::LlmEvent::ReasoningDelta { delta } => {
+                runtime.note_progress_from(session, None, "compaction");
                 // Reasoning streams are progress too: forward them as ephemeral deltas so
                 // slow reasoning compactions are visibly alive instead of appearing stalled.
                 if emit_deltas {
                     emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
                 }
             }
-            escape_llm::LlmEvent::TextEnd { text } => summary = text,
+            escape_llm::LlmEvent::TextEnd { text } => {
+                runtime.note_progress_from(session, None, "compaction");
+                summary = text;
+            }
             escape_llm::LlmEvent::Finish { usage: finish, .. } => usage = Some(finish),
             escape_llm::LlmEvent::ProviderError { message } => {
                 failure = Some(message);
