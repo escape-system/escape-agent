@@ -28,7 +28,7 @@ pub use bodies::{
 };
 pub(crate) use crud::project_session;
 pub use crud::{active, create, delete, get, list, patch};
-pub(crate) use events::{notify, publish_enqueued};
+pub(crate) use events::{created_event_data, notify, publish_enqueued};
 pub use flags::{FlagsBody, get_flags, put_flags};
 pub use mission::{mission, mission_checkpoint};
 pub use prompt::{command, compact, prompt, synthetic};

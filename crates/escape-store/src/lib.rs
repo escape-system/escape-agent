@@ -107,8 +107,8 @@ pub use secret::{SecretRule, detect_secret, ensure_no_secret};
 pub use session::{NewSession, NewSessionTree, SessionPage, SessionPatch, SessionQuery};
 pub use snapshot::{NewSnapshot, SnapshotRow};
 pub use usage::{
-    LocalKeyUsageRow, LocalModelUsageRow, MAX_USAGE_ROWS, ModelUsageRow, WindowSum,
-    local_key_usage, model_usage,
+    LocalKeyUsageRow, LocalModelUsageRow, MAX_USAGE_ROWS, ModelUsageRow, ServedModelUsageRow,
+    WindowSum, local_key_usage, model_usage, served_model_usage,
 };
 pub use usage_keys::{LocalKeyWindowUsageRow, local_key_usage_windows};
 pub use verification::{MutationRecordRow, StoredCheckpoint, VerificationRecordRow};

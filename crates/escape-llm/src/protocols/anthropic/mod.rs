@@ -121,6 +121,10 @@ fn apply_vertex_or_messages_route(
         object.remove("model");
         object.insert("anthropic_version".to_string(), json!("vertex-2023-10-16"));
         format!("/{}:streamRawPredict", model.model_id())
+    } else if crate::fireworks::is_fireworks_route(&model.provider.id, &model.base_url)
+        && model.base_url.trim_end_matches('/').ends_with("/inference")
+    {
+        "/v1/messages".to_string()
     } else {
         "/messages".to_string()
     }

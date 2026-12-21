@@ -20,6 +20,9 @@ pub(super) struct AssistantState {
     pub(super) raw_finish: Option<String>,
     pub(super) tokens: Option<Tokens>,
     pub(super) cost: Option<f64>,
+    pub(super) cost_details: Option<Map<String, Value>>,
+    pub(super) served_model: Option<String>,
+    pub(super) trace_id: Option<String>,
     pub(super) error: Option<StructuredError>,
     pub(super) open_text: Option<usize>,
     pub(super) open_reasoning: Option<usize>,
@@ -40,10 +43,62 @@ impl AssistantState {
             raw_finish: None,
             tokens: None,
             cost: None,
+            cost_details: None,
+            served_model: None,
+            trace_id: None,
             error: None,
             open_text: None,
             open_reasoning: None,
         }
+    }
+
+    pub(super) fn has_visible_output(&self) -> bool {
+        self.content
+            .iter()
+            .any(|part| matches!(part, AssistantPart::Text(_) | AssistantPart::Tool(_)))
+    }
+
+    pub(super) fn reset_for_retry(&mut self) {
+        self.content.clear();
+        self.streamed = None;
+        self.stream_ended = None;
+        self.completed = None;
+        self.finish = None;
+        self.raw_finish = None;
+        self.tokens = None;
+        self.cost = None;
+        self.cost_details = None;
+        self.served_model = None;
+        self.trace_id = None;
+        self.error = None;
+        self.open_text = None;
+        self.open_reasoning = None;
+    }
+
+    pub(super) fn native(&self) -> Option<escape_types::message::Native> {
+        let mut routing = Map::new();
+        if let Some(served_model) = self
+            .served_model
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            routing.insert(
+                "servedModel".to_owned(),
+                Value::String(served_model.to_owned()),
+            );
+        }
+        if let Some(trace_id) = self.trace_id.as_deref().filter(|value| !value.is_empty()) {
+            routing.insert("traceId".to_owned(), Value::String(trace_id.to_owned()));
+        }
+        if let Some(details) = self.cost_details.as_ref().filter(|map| !map.is_empty()) {
+            routing.insert("costDetails".to_owned(), Value::Object(details.clone()));
+        }
+        if routing.is_empty() {
+            return None;
+        }
+        let mut native = Map::new();
+        native.insert("routing".to_owned(), Value::Object(routing));
+        Some(native)
     }
 
     pub(super) fn data(&self) -> Value {
@@ -86,6 +141,9 @@ impl AssistantState {
         }
         if let Some(cost) = self.cost {
             map.insert("cost".to_owned(), Value::from(cost));
+        }
+        if let Some(native) = self.native() {
+            map.insert("native".to_owned(), Value::Object(native));
         }
         if let Some(error) = &self.error {
             map.insert(
@@ -229,4 +287,57 @@ pub(super) fn assistant_text(state: &AssistantState) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_state_persists_routing_native_only_when_present() {
+        let model = ModelRef {
+            provider_id: "fireworks-ai".to_owned(),
+            id: "auto".to_owned(),
+            variant: Some("high".to_owned()),
+            credential_id: None,
+        };
+        let mut state = AssistantState::new(MessageId::new(), "engineer".to_owned(), model, 1_000);
+        assert!(state.native().is_none());
+        assert!(state.data().get("native").is_none());
+
+        state.served_model = Some("glm-5p3-flash".to_owned());
+        state.trace_id = Some("tr_123".to_owned());
+        let mut details = Map::new();
+        details.insert("input".to_owned(), Value::from(0.001));
+        state.cost_details = Some(details);
+
+        let native = state.native().expect("native routing");
+        assert_eq!(native["routing"]["servedModel"], "glm-5p3-flash");
+        assert_eq!(native["routing"]["traceId"], "tr_123");
+        assert_eq!(native["routing"]["costDetails"]["input"], 0.001);
+        assert_eq!(state.data()["native"], Value::Object(native));
+    }
+
+    #[test]
+    fn reasoning_only_draft_counts_as_reusable_and_resets_cleanly() {
+        let model = ModelRef {
+            provider_id: "test".to_owned(),
+            id: "alpha".to_owned(),
+            variant: None,
+            credential_id: None,
+        };
+        let mut state = AssistantState::new(MessageId::new(), "engineer".to_owned(), model, 1);
+        state.append_reasoning("partial thought");
+        state.streamed = Some(2);
+        state.served_model = Some("served-alpha".to_owned());
+        assert!(!state.has_visible_output());
+
+        state.reset_for_retry();
+        assert!(state.content.is_empty());
+        assert!(state.streamed.is_none());
+        assert!(state.served_model.is_none());
+
+        state.append_text("visible");
+        assert!(state.has_visible_output());
+    }
 }

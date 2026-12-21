@@ -305,6 +305,7 @@ pub fn router(state: AppState) -> Router {
         .merge(data::antigravity::routes())
         .merge(data::antigravity_acp::routes())
         .merge(data::quotas::routes())
+        .merge(data::fireworks::routes())
         .merge(data::workspace::routes())
         .merge(data::worktree::routes())
         .merge(data::observer::routes())

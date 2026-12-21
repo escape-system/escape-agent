@@ -95,7 +95,11 @@ impl Runtime {
         _transport_retryable: bool,
     ) -> Result<Option<AssistantState>, RuntimeError> {
         if failure.reusable {
-            return Ok(Some(failure.state));
+            let mut state = failure.state;
+            if !state.content.is_empty() || state.streamed.is_some() {
+                state.reset_for_retry();
+            }
+            return Ok(Some(state));
         }
         let original = RuntimeError::Llm(failure.error);
         let tokens = failure.state.tokens.clone();
@@ -191,6 +195,53 @@ impl Runtime {
         }
     }
 
+    /// Opt-in BYOK closed-model key forwarding for Fireworks / Nexus Auto or
+    /// gateways with `fireworksGateway: true`. Secrets stay strictly in-memory
+    /// on the outbound request headers and never enter config or logs.
+    async fn attach_forwarded_provider_keys(
+        &self,
+        request: &mut LlmRequest,
+        model: &escape_llm::ResolvedModel,
+        now_ms: i64,
+    ) {
+        let settings = model.settings();
+        let is_target = escape_llm::is_fireworks_route(&model.provider.id, &model.base_url)
+            || settings
+                .get("fireworksGateway")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+        if !is_target {
+            return;
+        }
+        let targets = forwarded_provider_targets(settings.get("forwardProviderKeys"));
+        if targets.is_empty() {
+            return;
+        }
+        let model_headers = model.headers();
+        for (upstream, header_name) in targets {
+            let already_set = model_headers
+                .keys()
+                .chain(request.options.headers.keys())
+                .any(|name| name.eq_ignore_ascii_case(header_name));
+            if already_set {
+                continue;
+            }
+            if let super::super::session::CredentialPoolStatus::Ready(keys) = self
+                .credential_pool_status_for(upstream, None, now_ms)
+                .await
+                && let Some(first) = keys.first()
+            {
+                let secret = first.secret().trim();
+                if !secret.is_empty() {
+                    request
+                        .options
+                        .headers
+                        .insert(header_name.to_owned(), secret.to_owned());
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn stream_model_attempts(
         &self,
@@ -208,8 +259,10 @@ impl Runtime {
         let now_ms = escape_types::now_millis();
         // The request is built once, here, so the transport-hook probe below and
         // the dispatch in `stream_once` cannot disagree about it.
-        let base_request =
+        let mut base_request =
             self.build_step_request(turn, session, model, model_ref, messages, final_call);
+        self.attach_forwarded_provider_keys(&mut base_request, model, now_ms)
+            .await;
         let hook_owns_pool = self
             .inner
             .config
@@ -410,6 +463,39 @@ impl Runtime {
 const MAX_REPLAY_MEDIA_B64_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum number of image/document parts replayed in a single HTTP request.
 const MAX_REPLAY_MEDIA_PARTS: usize = 8;
+
+fn forwarded_provider_targets(
+    setting: Option<&serde_json::Value>,
+) -> Vec<(&'static str, &'static str)> {
+    let Some(setting) = setting else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push_name = |name: &str| match name.trim().to_ascii_lowercase().as_str() {
+        "anthropic" if !out.iter().any(|(p, _)| *p == "anthropic") => {
+            out.push(("anthropic", "x-anthropic-api-key"));
+        }
+        "openai" if !out.iter().any(|(p, _)| *p == "openai") => {
+            out.push(("openai", "x-openai-api-key"));
+        }
+        _ => {}
+    };
+    match setting {
+        serde_json::Value::Bool(true) => {
+            push_name("anthropic");
+            push_name("openai");
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(name) = item.as_str() {
+                    push_name(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
 
 fn omitted_media_marker(part: &ContentPart, is_recent_tail: bool) -> Option<ContentPart> {
     let (media_type, b64_len, filename) = match part {
@@ -912,5 +998,22 @@ mod tests {
             ContentPart::ToolResult { content, .. } => assert_eq!(content, &body_c),
             other => panic!("expected tool result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn forwarded_provider_targets_is_strictly_opt_in() {
+        assert!(forwarded_provider_targets(None).is_empty());
+        assert!(forwarded_provider_targets(Some(&serde_json::json!(false))).is_empty());
+        assert_eq!(
+            forwarded_provider_targets(Some(&serde_json::json!(true))),
+            vec![
+                ("anthropic", "x-anthropic-api-key"),
+                ("openai", "x-openai-api-key")
+            ]
+        );
+        assert_eq!(
+            forwarded_provider_targets(Some(&serde_json::json!(["OpenAI", "unknown", "openai"]))),
+            vec![("openai", "x-openai-api-key")]
+        );
     }
 }

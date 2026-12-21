@@ -214,6 +214,8 @@ impl Tool for WriteSessionTool {
             let description = to_info
                 .and_then(|info| info.title)
                 .unwrap_or_else(|| to.clone());
+            let child_timeout =
+                super::wait::effective_child_timeout(settings.timeout, to_node.role);
             if to_node.role == escape_subagents::Role::Coordinator {
                 super::wait::spawn_talk_reply_watcher(
                     runtime.clone(),
@@ -223,7 +225,7 @@ impl Tool for WriteSessionTool {
                     description,
                     item_id,
                     escape_types::now_millis(),
-                    settings.timeout,
+                    child_timeout,
                 );
             } else {
                 super::wait::spawn_watcher(
@@ -233,7 +235,7 @@ impl Tool for WriteSessionTool {
                     to_node.agent,
                     description,
                     item_id,
-                    settings.timeout,
+                    child_timeout,
                 );
             }
         }

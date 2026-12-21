@@ -18,10 +18,56 @@ const WAIT_SAFETY_WAKE: Duration = Duration::from_millis(400);
 
 /// Grace allowed for an interrupted child to settle before a timeout report is
 /// delivered to the parent.
-pub(super) const TIMEOUT_SETTLE_GRACE: Duration = Duration::from_millis(500);
+pub(super) const TIMEOUT_SETTLE_GRACE: Duration = Duration::from_millis(2_500);
 
 /// Duration a queued prompt may stay unpromoted before the child is considered dead.
-const CHILD_START_GRACE: Duration = Duration::from_secs(2);
+const CHILD_START_GRACE: Duration = Duration::from_secs(5);
+
+/// Minimum wall-clock ceiling applied when minute-scale inactivity timeouts are active.
+const MIN_WALL_CAP: Duration = Duration::from_secs(4 * 3_600);
+const WALL_CAP_MULTIPLIER: u32 = 6;
+const MINUTE_SCALE_THRESHOLD: Duration = Duration::from_secs(60);
+
+fn wall_cap_for(idle_timeout: Duration) -> Duration {
+    if idle_timeout < MINUTE_SCALE_THRESHOLD {
+        // Preserve exact strict deadlines for sub-minute deterministic tests.
+        idle_timeout
+    } else {
+        idle_timeout
+            .saturating_mul(WALL_CAP_MULTIPLIER)
+            .max(MIN_WALL_CAP)
+    }
+}
+
+pub(super) fn parse_timeout_detail(raw: &str) -> (&str, Option<u64>, Option<u64>) {
+    let mut parts = raw.split(':');
+    let kind = parts
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("inactivity");
+    let elapsed = parts.next().and_then(|s| s.parse::<u64>().ok());
+    let idle = parts.next().and_then(|s| s.parse::<u64>().ok());
+    (kind, elapsed, idle)
+}
+
+async fn send_pre_timeout_checkpoint(runtime: &Runtime, child: &str, idle_secs: u64) {
+    let mins = idle_secs.div_ceil(60).max(1);
+    let item = escape_store::NewInbox {
+        id: escape_types::MessageId::new().into_inner(),
+        session_id: child.to_owned(),
+        kind: "synthetic".to_owned(),
+        payload: serde_json::json!({
+            "text": format!(
+                "[Checkpoint Notice] No forward progress has been recorded for ~{mins}m. \
+                 If you are finishing or blocked, write key findings and partial edits to a \
+                 `scope=\"tree\"` context box (`box_write`) and return a concise checkpoint summary now."
+            ),
+            "metadata": { "source": "timeout_warning" }
+        }),
+        delivery: escape_store::Delivery::Steer,
+    };
+    let _ = runtime.enqueue_and_emit(item).await;
+}
 
 /// Wait on the child until this prompt's turn has produced a final answer.
 ///
@@ -195,12 +241,14 @@ pub(super) async fn wait_child(
     timeout: Option<Duration>,
     detach: Option<&WaitHandle>,
 ) -> Result<(String, String), ToolError> {
-    let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+    let started_at = tokio::time::Instant::now();
+    let wall_cap = timeout.map(wall_cap_for);
     let store = &runtime.inner.config.store;
     let mut started_observed = false;
     let mut observed_activity = false;
     let mut unstarted_since: Option<tokio::time::Instant> = None;
     let mut yield_state = (None::<usize>, None::<tokio::time::Instant>);
+    let mut checkpoint_warned = false;
     let detach_future = async {
         match detach {
             Some(handle) => handle.detached().await,
@@ -221,38 +269,11 @@ pub(super) async fn wait_child(
         if detach.is_some_and(WaitHandle::is_detached) {
             return Ok(("detached".to_owned(), String::new()));
         }
-        let Some(session) = store
-            .get_session(child)
-            .await
-            .map_err(|error| store_error(&error))?
+        let Some((durable, retrying, restarting, settled_idle)) =
+            poll_child_state(runtime, store, child).await?
         else {
             return Ok(("failed".to_owned(), "session deleted".to_owned()));
         };
-        // The durable terminal outcome of the child's last settled turn. It is
-        // written before the idle message, so it is the first source to trust.
-        let durable = session
-            .get("outcome")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let idle = if runtime.is_actor_running(child) {
-            false
-        } else {
-            runtime
-                .is_idle(child)
-                .await
-                .map_err(|error| runtime_error(&error))?
-        };
-        // A child waiting out a scheduled transient auto-retry timer or an atomic
-        // observer restart handoff has not settled: keep watching until it finishes.
-        let retrying = idle && runtime.has_pending_retry(child).await;
-        let restarting = runtime
-            .inner
-            .subagents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .restarting
-            .contains(child);
-        let settled_idle = idle && !retrying && !restarting;
         let idle_eval = if started_observed && !settled_idle {
             unstarted_since = None;
             None
@@ -274,43 +295,139 @@ pub(super) async fn wait_child(
         if let Some(outcome) = idle_eval {
             return Ok(outcome);
         }
-        if let Some(next_wake) = wait_timeout_step(deadline, unstarted_since) {
-            tokio::select! {
-                biased;
-                () = runtime.inner.shutdown.cancelled() => {
-                    return Err(runtime_error(&crate::RuntimeError::Shutdown));
-                }
-                () = &mut detach_future => {
-                    return Ok(("detached".to_owned(), String::new()));
-                }
-                () = &mut wake => {}
-                () = tokio::time::sleep(next_wake) => {}
-            }
-        } else if detach.is_some_and(WaitHandle::is_detached) {
-            return Ok(("detached".to_owned(), String::new()));
+        let elapsed = started_at.elapsed();
+        let raw_idle = runtime
+            .last_progress_age(child)
+            .map_or(elapsed, |age| age.min(elapsed));
+        let effective_idle = if retrying || restarting {
+            Duration::ZERO
         } else {
-            return Ok(("running".to_owned(), String::new()));
+            raw_idle
+        };
+        if let Some(outcome) = check_wait_timeout(
+            runtime,
+            child,
+            timeout,
+            wall_cap,
+            elapsed,
+            effective_idle,
+            detach,
+            &mut checkpoint_warned,
+        )
+        .await
+        {
+            return Ok(outcome);
+        }
+        let next_wake =
+            wait_timeout_step(timeout, wall_cap, elapsed, effective_idle, unstarted_since);
+        tokio::select! {
+            biased;
+            () = runtime.inner.shutdown.cancelled() => {
+                return Err(runtime_error(&crate::RuntimeError::Shutdown));
+            }
+            () = &mut detach_future => {
+                return Ok(("detached".to_owned(), String::new()));
+            }
+            () = &mut wake => {}
+            () = tokio::time::sleep(next_wake) => {}
         }
     }
 }
 
-fn wait_timeout_step(
-    deadline: Option<tokio::time::Instant>,
-    unstarted_since: Option<tokio::time::Instant>,
-) -> Option<Duration> {
-    let now = tokio::time::Instant::now();
-    if let Some(deadline) = deadline
-        && now >= deadline
-    {
+async fn poll_child_state(
+    runtime: &Runtime,
+    store: &escape_store::Store,
+    child: &str,
+) -> Result<Option<(Option<String>, bool, bool, bool)>, ToolError> {
+    let Some(session) = store
+        .get_session(child)
+        .await
+        .map_err(|error| store_error(&error))?
+    else {
+        return Ok(None);
+    };
+    let durable = session
+        .get("outcome")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let idle = if runtime.is_actor_running(child) {
+        false
+    } else {
+        runtime
+            .is_idle(child)
+            .await
+            .map_err(|error| runtime_error(&error))?
+    };
+    // A child waiting out a scheduled transient auto-retry timer or an atomic
+    // observer restart handoff has not settled: keep watching until it finishes.
+    let retrying = idle && runtime.has_pending_retry(child).await;
+    let restarting = runtime
+        .inner
+        .subagents
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .restarting
+        .contains(child);
+    let settled_idle = idle && !retrying && !restarting;
+    Ok(Some((durable, retrying, restarting, settled_idle)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn check_wait_timeout(
+    runtime: &Runtime,
+    child: &str,
+    timeout: Option<Duration>,
+    wall_cap: Option<Duration>,
+    elapsed: Duration,
+    effective_idle: Duration,
+    detach: Option<&WaitHandle>,
+    checkpoint_warned: &mut bool,
+) -> Option<(String, String)> {
+    let (Some(idle_limit), Some(cap)) = (timeout, wall_cap) else {
         return None;
+    };
+    if !*checkpoint_warned
+        && idle_limit >= MINUTE_SCALE_THRESHOLD
+        && effective_idle >= idle_limit.mul_f64(0.8)
+    {
+        *checkpoint_warned = true;
+        send_pre_timeout_checkpoint(runtime, child, effective_idle.as_secs()).await;
     }
+    let kind = if elapsed >= cap {
+        "wall_cap"
+    } else if effective_idle >= idle_limit {
+        "inactivity"
+    } else {
+        return None;
+    };
+    if detach.is_some_and(WaitHandle::is_detached) {
+        return Some(("detached".to_owned(), String::new()));
+    }
+    Some((
+        "running".to_owned(),
+        format!("{kind}:{}:{}", elapsed.as_secs(), effective_idle.as_secs()),
+    ))
+}
+
+fn wait_timeout_step(
+    idle_limit: Option<Duration>,
+    wall_cap: Option<Duration>,
+    elapsed: Duration,
+    effective_idle: Duration,
+    unstarted_since: Option<tokio::time::Instant>,
+) -> Duration {
     let mut next_wake = WAIT_SAFETY_WAKE;
-    if let Some(deadline) = deadline {
-        next_wake = next_wake.min(deadline.saturating_duration_since(now));
+    if let Some(limit) = idle_limit {
+        let rem = limit.saturating_sub(effective_idle);
+        next_wake = next_wake.min(rem.max(Duration::from_millis(10)));
+    }
+    if let Some(cap) = wall_cap {
+        let rem = cap.saturating_sub(elapsed);
+        next_wake = next_wake.min(rem.max(Duration::from_millis(10)));
     }
     if let Some(start) = unstarted_since {
         let remaining_grace = CHILD_START_GRACE.saturating_sub(start.elapsed());
         next_wake = next_wake.min(remaining_grace.max(Duration::from_millis(20)));
     }
-    Some(next_wake)
+    next_wake
 }

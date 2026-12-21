@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::super::{ToolAcc, finish_event, json_error, normalize_finish, u64_at};
+use super::super::{
+    ToolAcc, finish_event, json_error, normalize_finish, parse_cost_details, parse_finite_cost,
+    u64_at,
+};
 use crate::event::{LlmEvent, Usage};
 use crate::sse::SseEvent;
 
@@ -15,6 +18,7 @@ pub(crate) struct Decoder {
     tool_order: Vec<u64>,
     had_tools: bool,
     finish_reason: Option<String>,
+    response_model: Option<String>,
     usage: Usage,
     pub(crate) done: bool,
 }
@@ -76,6 +80,14 @@ impl Decoder {
         };
         if let Some(message) = json_error(&value) {
             return vec![LlmEvent::ProviderError { message }];
+        }
+        if let Some(model) = value
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(crate::fireworks::sanitize_header_value)
+            && !model.eq_ignore_ascii_case("auto")
+        {
+            self.response_model = Some(model);
         }
         if let Some(usage) = value.get("usage") {
             self.usage = map_usage(usage);
@@ -180,6 +192,10 @@ impl Decoder {
         self.done || self.finish_reason.is_some()
     }
 
+    pub(crate) fn response_model(&self) -> Option<&str> {
+        self.response_model.as_deref()
+    }
+
     pub(crate) fn finish(&mut self) -> Vec<LlmEvent> {
         if self.done {
             return Vec::new();
@@ -230,7 +246,8 @@ pub(crate) fn map_usage(usage: &Value) -> Usage {
         reasoning_tokens: reasoning,
         total_tokens: u64_at(usage, &["total_tokens"])
             .or_else(|| input.zip(output).map(|(input, output)| input + output)),
-        cost: usage.get("cost").and_then(Value::as_f64),
+        cost: parse_finite_cost(usage.get("cost")),
+        cost_details: parse_cost_details(usage),
         requests: Some(1),
     }
 }

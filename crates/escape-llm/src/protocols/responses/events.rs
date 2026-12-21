@@ -43,6 +43,17 @@ impl Decoder {
 
         let mut events = Vec::new();
         match event_type {
+            "response.created" => {
+                if let Some(model) = value
+                    .get("response")
+                    .and_then(|r| r.get("model"))
+                    .and_then(Value::as_str)
+                    .and_then(crate::fireworks::sanitize_header_value)
+                    && !model.eq_ignore_ascii_case("auto")
+                {
+                    self.response_model = Some(model);
+                }
+            }
             "response.output_text.delta" => {
                 if let Some(delta) = value.get("delta").and_then(Value::as_str)
                     && !delta.is_empty()

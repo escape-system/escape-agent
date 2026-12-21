@@ -203,6 +203,7 @@ fn map_interactions_usage(usage: &Value) -> Usage {
         reasoning_tokens: reasoning,
         total_tokens: total,
         cost: None,
+        cost_details: None,
         requests: Some(1),
     }
 }

@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::super::{finish_event, normalize_finish, parse_tool_input, u64_at};
+use super::super::{
+    finish_event, normalize_finish, parse_cost_details, parse_finite_cost, parse_tool_input, u64_at,
+};
 use crate::event::{LlmEvent, Usage};
 
 #[derive(Debug, Default)]
@@ -68,6 +70,7 @@ pub(crate) struct Decoder {
     pub(super) had_tools: bool,
     pub(super) reasoning_delta_seen: BTreeSet<String>,
     pub(super) finish_reason: Option<String>,
+    pub(super) response_model: Option<String>,
     pub(super) usage: Usage,
     pub(crate) done: bool,
 }
@@ -75,6 +78,10 @@ pub(crate) struct Decoder {
 impl Decoder {
     pub(crate) fn had_completion(&self) -> bool {
         self.done || self.finish_reason.is_some()
+    }
+
+    pub(crate) fn response_model(&self) -> Option<&str> {
+        self.response_model.as_deref()
     }
 
     pub(super) fn item_key(&self, value: &Value) -> String {
@@ -157,6 +164,14 @@ impl Decoder {
         events: &mut Vec<LlmEvent>,
     ) {
         if let Some(response) = value.get("response") {
+            if let Some(model) = response
+                .get("model")
+                .and_then(Value::as_str)
+                .and_then(crate::fireworks::sanitize_header_value)
+                && !model.eq_ignore_ascii_case("auto")
+            {
+                self.response_model = Some(model);
+            }
             if let Some(output) = response.get("output").and_then(Value::as_array) {
                 for (index, item) in output.iter().enumerate() {
                     if item.get("type").and_then(Value::as_str) == Some("function_call") {
@@ -234,7 +249,8 @@ pub(super) fn map_usage(usage: &Value) -> Usage {
         reasoning_tokens: reasoning,
         total_tokens: u64_at(usage, &["total_tokens"])
             .or_else(|| input.zip(output).map(|(i, o)| i + o)),
-        cost: usage.get("cost").and_then(Value::as_f64),
+        cost: parse_finite_cost(usage.get("cost")),
+        cost_details: parse_cost_details(usage),
         requests: Some(1),
     }
 }

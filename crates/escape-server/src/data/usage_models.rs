@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 use crate::data::models_registry::model_usage_since;
-use crate::data::query_error;
+use crate::data::{query_error, require_store};
 use crate::error::ErrorResponse;
 
 const DEFAULT_DAYS: i64 = 7;
@@ -33,6 +33,22 @@ pub struct UsageQuery {
 pub struct UsageModelsBody {
     window_days: i64,
     models: Vec<UsageModelRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    served_models: Vec<UsageServedModelRow>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageServedModelRow {
+    #[serde(rename = "providerID")]
+    provider_id: String,
+    model_group: String,
+    served_model: String,
+    requests: i64,
+    tokens_input: i64,
+    tokens_output: i64,
+    tokens_reasoning: i64,
+    cost_usd: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,8 +95,28 @@ pub async fn usage_models(
             .then_with(|| a.id.cmp(&b.id))
     });
     models.truncate(MAX_ROWS);
+    let served_models = match require_store(&state) {
+        Ok(store) => store
+            .served_model_usage(since)
+            .await?
+            .into_iter()
+            .take(MAX_ROWS)
+            .map(|row| UsageServedModelRow {
+                provider_id: row.provider_id,
+                model_group: row.model_group,
+                served_model: row.served_model,
+                requests: row.requests,
+                tokens_input: row.tokens_in,
+                tokens_output: row.tokens_out,
+                tokens_reasoning: row.tokens_reasoning,
+                cost_usd: (row.cost * 1_000_000.0).round() / 1_000_000.0,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
     Ok(Json(DataEnvelope::new(UsageModelsBody {
         window_days: days,
         models,
+        served_models,
     })))
 }

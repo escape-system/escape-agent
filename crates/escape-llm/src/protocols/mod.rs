@@ -100,6 +100,15 @@ impl Decoder {
             Decoder::GeminiInteractions(decoder) => decoder.had_completion(),
         }
     }
+
+    pub(crate) fn response_model(&self) -> Option<&str> {
+        match self {
+            Decoder::OpenAi(decoder) => decoder.response_model(),
+            Decoder::OpenAiResponses(decoder) => decoder.response_model(),
+            Decoder::Anthropic(decoder) => decoder.response_model(),
+            Decoder::Gemini(_) | Decoder::GeminiInteractions(_) => None,
+        }
+    }
 }
 
 /// Clamp `thinkingConfig.thinkingLevel` to at most `cap` (`low < medium < high < xhigh`).
@@ -301,6 +310,18 @@ pub(crate) fn u64_at(value: &Value, path: &[&str]) -> Option<u64> {
         current = current.get(*key)?;
     }
     current.as_u64()
+}
+
+pub(crate) fn parse_finite_cost(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|v| v.is_finite())
+}
+
+pub(crate) fn parse_cost_details(usage: &Value) -> Option<Map<String, Value>> {
+    usage
+        .get("cost_details")
+        .and_then(Value::as_object)
+        .filter(|obj| !obj.is_empty())
+        .cloned()
 }
 
 pub(crate) fn json_error(value: &Value) -> Option<String> {

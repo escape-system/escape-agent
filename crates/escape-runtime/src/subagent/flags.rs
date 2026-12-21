@@ -199,7 +199,8 @@ fn complex_root_full_block(flags: SessionFlags, level: u8, max_depth: u32) -> St
     format!(
         "[Execution Flags: Complex Level {level}/4 (Full Root Tools) — max_depth = {max_depth}]\n\
          - Multi-level orchestration is enabled up to depth {max_depth} (`max_depth = {max_depth}`), while direct root tools remain available.\n\
-         - Delegate parallel or multi-module work via worker subagents (`background: true` / `partitions`). `explore` handles fast searches; {}; {organizer_note}",
+         - Delegate parallel or multi-module work via worker subagents (`background: true` / `partitions`). `explore` handles fast searches; {}; {organizer_note}\n\
+         - Subagent continuation discipline: when any worker fails, hits a stream/cooldown error, or times out, resume that SAME session with `subagent(sessionID=\"<existing_id>\", prompt=\"...\", background=true)` to preserve its context and file reads — never spawn a fresh `(retry)` duplicate. To re-read or forward a completed child's report, call `digest(session_id=\"<existing_id>\")` or ask that same child via `subagent(sessionID=...)` / `talk(to=..., kind=\"question\", request_reply=true)` instead of spawning a forwarding agent.",
         extras.join("; ")
     )
 }
@@ -286,6 +287,7 @@ fn complex_root_block(ctx: ModePromptContext<'_>, max_depth: u32) -> String {
          - {direct_rule}\n\
          - Once `organizer` (or background workers) is running, FINISH YOUR STEP cleanly so completion wakes you automatically — do NOT sit in repeated `roster` polling loops from root.\n\
          - Strict file ownership: Assign disjoint file paths to concurrent subagents. Never spawn a second writer for a file while an earlier writer is still `busy`.\n\
+         - Subagent continuation discipline: resume failed, timed-out, or incomplete workers/organizers via `subagent(sessionID=\"<existing_id>\", ...)` instead of spawning fresh `(retry)` duplicates, and use `digest(session_id=\"<existing_id>\")` (or `subagent(sessionID=...)` / `talk(kind=\"question\", request_reply=true)`) to retrieve completed reports instead of spawning a forwarding agent.\n\
          - Context boxes (`box_write`) are for concise shared architecture specs, API contracts, and class handoff notes — do NOT write full source code files into context boxes only to spawn subagents to copy them to disk.{heavy_note}"
     )
 }

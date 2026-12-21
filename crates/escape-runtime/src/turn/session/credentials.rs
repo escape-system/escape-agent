@@ -297,11 +297,7 @@ impl Runtime {
                         has_env,
                         now_ms,
                     )
-                    .ok_or_else(|| {
-                        format!(
-                            "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
-                        )
-                    })?;
+                    .ok_or_else(|| key_cooldown_error(self.key_pool(), provider, now_ms))?;
                     return Ok(Some(picked));
                 }
                 return Ok(None);
@@ -339,20 +335,14 @@ impl Runtime {
             {
                 return Ok(Some(alt));
             }
-            return Err(format!(
-                "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
-            ));
+            return Err(key_cooldown_error(self.key_pool(), provider, now_ms));
         }
 
         let total_candidates = pool_rows.len() + usize::from(has_env);
         if total_candidates > 0 {
             let picked =
                 balanced_healthy_key(self.key_pool(), provider, &pool_rows, has_env, now_ms)
-                    .ok_or_else(|| {
-                        format!(
-                            "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; pick a different provider or retry later"
-                        )
-                    })?;
+                    .ok_or_else(|| key_cooldown_error(self.key_pool(), provider, now_ms))?;
             return Ok(Some(picked));
         }
         Ok(None)
@@ -363,14 +353,33 @@ impl Runtime {
         kind: escape_llm::FailureKind,
         retry_after_ms: u64,
     ) -> escape_llm::LlmError {
-        let secs = retry_after_ms.div_ceil(1_000).max(1);
-        escape_llm::LlmError::Failure {
+        escape_llm::LlmError::AllCooling {
+            provider: provider.to_owned(),
             kind,
-            message: format!(
-                "provider failure ({}): all configured credentials for `{provider}` are currently cooling down (retry in {secs}s)",
-                kind.as_str()
-            ),
+            retry_after_ms,
         }
+    }
+}
+
+fn key_cooldown_error(pool: &escape_llm::KeyPool, provider: &str, now_ms: i64) -> String {
+    let wait_secs = pool
+        .entries(now_ms)
+        .into_iter()
+        .filter(|entry| entry.provider.eq_ignore_ascii_case(provider))
+        .map(|entry| entry.until_ms.saturating_sub(now_ms))
+        .min()
+        .map(|ms| {
+            u64::try_from(ms.max(1_000))
+                .unwrap_or(1_000)
+                .div_ceil(1_000)
+        });
+    match wait_secs {
+        Some(secs) => format!(
+            "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down (retry in {secs}s); wait and continue the existing session, or choose another connected provider only if requested"
+        ),
+        None => format!(
+            "KeyCooldownError: all credentials for provider `{provider}` are currently cooling down; wait and continue the existing session, or choose another connected provider only if requested"
+        ),
     }
 }
 

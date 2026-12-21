@@ -280,6 +280,76 @@ fn apply_opendesign_builtin(catalog: &mut Catalog) {
     }
 }
 
+fn apply_fireworks_builtin(catalog: &mut Catalog) {
+    use crate::fireworks::{
+        FIREWORKS_AUTO_MODEL_ID, FIREWORKS_INFERENCE_BASE, FIREWORKS_PROVIDER_ID,
+    };
+    const FIREWORKS_PACKAGE: &str = "@ai-sdk/fireworks";
+    if catalog.provider(FIREWORKS_PROVIDER_ID).is_none() {
+        let mut settings = Map::new();
+        settings.insert(
+            "baseURL".to_owned(),
+            Value::String(FIREWORKS_INFERENCE_BASE.to_owned()),
+        );
+        catalog.upsert_provider(ProviderInfo {
+            id: FIREWORKS_PROVIDER_ID.to_owned(),
+            canonical: Some(FIREWORKS_PROVIDER_ID.to_owned()),
+            name: "Fireworks AI".to_owned(),
+            activation: Activation::Auto,
+            package: FIREWORKS_PACKAGE.to_owned(),
+            compatibility: None,
+            settings: Some(Arc::new(settings)),
+            headers: None,
+            body: None,
+            env: vec!["FIREWORKS_API_KEY".to_owned()],
+        });
+    }
+    if catalog
+        .model(FIREWORKS_PROVIDER_ID, FIREWORKS_AUTO_MODEL_ID)
+        .is_none()
+    {
+        let mut settings = Map::new();
+        settings.insert(
+            "baseURL".to_owned(),
+            Value::String(FIREWORKS_INFERENCE_BASE.to_owned()),
+        );
+        let mut model = ModelInfo::default_for(FIREWORKS_PROVIDER_ID, FIREWORKS_AUTO_MODEL_ID);
+        "Nexus Auto".clone_into(&mut model.name);
+        model.family = Some("fireworks-router".to_owned());
+        model.kind = Some("chat".to_owned());
+        model.package = Some(FIREWORKS_PACKAGE.to_owned());
+        model.protocol = Protocol::OpenAiChat;
+        model.settings = Some(Arc::new(settings));
+        model.limit = Limit {
+            context: 200_000,
+            input: None,
+            output: 32_768,
+        };
+        model.capabilities = Capabilities {
+            tools: true,
+            input: vec!["text".to_owned(), "image".to_owned()],
+            output: vec!["text".to_owned()],
+            temperature: Some(true),
+        };
+        model.cost = vec![Cost::default()];
+        model.status = ModelStatus::Active;
+        model.enabled = true;
+        let support = ReasoningSupport {
+            supported: true,
+            toggle: false,
+            effort: Some(vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+                "xhigh".to_owned(),
+            ]),
+            budget: None,
+        };
+        model.variants = variants_for(&model, FIREWORKS_PACKAGE, Protocol::OpenAiChat, &support);
+        catalog.upsert_provider_models(vec![model]);
+    }
+}
+
 /// Construct the default list of built-in [`ProviderPlugin`] registrations.
 #[must_use]
 pub fn builtin_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
@@ -303,6 +373,11 @@ pub fn builtin_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
                 plugin = plugin.with_overlay(Arc::new(super::traits::FnCatalogOverlay::new(
                     "builtin-opendesign",
                     apply_opendesign_builtin,
+                )));
+            } else if entry.id == crate::fireworks::FIREWORKS_PROVIDER_ID {
+                plugin = plugin.with_overlay(Arc::new(super::traits::FnCatalogOverlay::new(
+                    "builtin-fireworks-nexus",
+                    apply_fireworks_builtin,
                 )));
             }
             Arc::new(plugin)

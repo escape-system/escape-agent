@@ -224,7 +224,18 @@ impl Runtime {
                     .min(AUTO_RETRY_BACKOFF_MS.len() - 1);
                 AUTO_RETRY_BACKOFF_MS[idx]
             },
-            |ms| u64::try_from(ms.clamp(2_000, 180_000)).unwrap_or(10_000),
+            |ms| {
+                let max_wait = u64::try_from(MAX_AUTO_RETRY_AFTER_MS).unwrap_or(600_000);
+                // Add a small 1s cushion for cooldown expiry so the resumed turn
+                // does not wake up a millisecond before the key pool clears.
+                let padded = if error.kind.eq_ignore_ascii_case("cooldownerror") {
+                    ms.saturating_add(1_000)
+                } else {
+                    ms
+                };
+                u64::try_from(padded.clamp(2_000, i64::try_from(max_wait).unwrap_or(600_000)))
+                    .unwrap_or(10_000)
+            },
         );
         let at_ms = now.saturating_add(i64::try_from(delay_ms).unwrap_or(10_000));
         let short_err: String = error.message.trim().chars().take(160).collect();
@@ -802,6 +813,11 @@ async fn live_retry_jobs(jobs: &escape_jobs::JobService, session_id: &str) -> Ve
 
 fn is_recoverable_transient_error(error: &StructuredError) -> bool {
     let kind = error.kind.to_ascii_lowercase();
+    if kind == "cooldownerror" {
+        return error
+            .retry_after_ms
+            .is_none_or(|ms| ms <= MAX_AUTO_RETRY_AFTER_MS);
+    }
     if matches!(
         kind.as_str(),
         "autherror"
@@ -857,6 +873,11 @@ fn is_recoverable_transient_error(error: &StructuredError) -> bool {
         || msg.contains("rate limit")
         || msg.contains("rate_limit")
         || msg.contains("stream closed")
+        || msg.contains("routed stream failed")
+        || msg.contains("stream failed")
+        || msg.contains("upstream stream")
+        || msg.contains("upstream error")
+        || msg.contains("upstream request failed")
         || msg.contains("connection reset")
         || msg.contains("timed out")
         || msg.contains("empty response")
@@ -913,5 +934,32 @@ mod tests {
             response: None,
         };
         assert!(!is_recoverable_transient_error(&err));
+    }
+
+    #[test]
+    fn cooldown_and_routed_stream_errors_are_auto_retried_within_cap() {
+        let cooling = StructuredError {
+            kind: "CooldownError".to_owned(),
+            message: "all configured credentials for `malibu` are currently cooling down (quota; retry in 277s)".to_owned(),
+            status: None,
+            response: None,
+            retry_after_ms: Some(277_000),
+        };
+        assert!(is_recoverable_transient_error(&cooling));
+
+        let too_long = StructuredError {
+            retry_after_ms: Some(900_000),
+            ..cooling
+        };
+        assert!(!is_recoverable_transient_error(&too_long));
+
+        let routed = StructuredError {
+            kind: "ProviderError".to_owned(),
+            message: "api_error: Routed stream failed".to_owned(),
+            status: None,
+            response: None,
+            retry_after_ms: None,
+        };
+        assert!(is_recoverable_transient_error(&routed));
     }
 }

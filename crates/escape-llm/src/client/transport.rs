@@ -43,7 +43,7 @@ fn is_reserved_framing_header(name: &str) -> bool {
         || name.eq_ignore_ascii_case("accept-encoding")
 }
 
-fn url_host(url: &str) -> Option<&str> {
+pub(crate) fn url_host(url: &str) -> Option<&str> {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = after_scheme
         .split(['/', '?', '#'])
@@ -71,6 +71,38 @@ fn is_opencode_route(provider_id: &str, base_url: &str) -> bool {
     })
 }
 
+fn apply_session_affinity_headers(
+    headers: &mut BTreeMap<String, String>,
+    cache_key: &str,
+    model: &ResolvedModel,
+    is_fireworks: bool,
+) {
+    if is_opencode_route(&model.provider.id, &model.base_url) {
+        headers.insert("x-session-affinity".to_string(), cache_key.to_owned());
+        headers.insert("x-opencode-session-id".to_string(), cache_key.to_owned());
+        headers.insert("x-opencode-session".to_string(), cache_key.to_owned());
+        return;
+    }
+    let Some(sanitized) = crate::fireworks::sanitize_header_value(cache_key) else {
+        return;
+    };
+    let settings = model.settings();
+    let is_fireworks_gateway = settings
+        .get("fireworksGateway")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let send_affinity = settings
+        .get("sendSessionAffinityHeaders")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    if is_fireworks || is_fireworks_gateway {
+        headers.insert("x-fireworks-session-id".to_string(), sanitized.clone());
+        headers.insert("x-session-affinity".to_string(), sanitized);
+    } else if send_affinity {
+        headers.insert("x-session-affinity".to_string(), sanitized);
+    }
+}
+
 impl LlmClient {
     pub(super) async fn resolve_headers(
         &self,
@@ -79,6 +111,13 @@ impl LlmClient {
     ) -> Result<Vec<(String, String)>, LlmError> {
         let mut headers = BTreeMap::new();
         let is_vertex = is_vertex_target(&model.provider.id, &model.base_url);
+        let is_fireworks =
+            crate::fireworks::is_fireworks_route(&model.provider.id, &model.base_url);
+        let model_headers = model.headers();
+        let has_fireworks_api_key_header = model_headers
+            .keys()
+            .chain(request.options.headers.keys())
+            .any(|name| name.eq_ignore_ascii_case("x-fireworks-api-key"));
         let key = request
             .options
             .api_key
@@ -98,13 +137,22 @@ impl LlmClient {
         } else {
             match model.protocol {
                 Protocol::OpenAiChat | Protocol::OpenAiResponses => {
-                    if let Some(key) = &key {
+                    if let Some(key) = &key
+                        && !(is_fireworks && has_fireworks_api_key_header)
+                    {
                         headers.insert("Authorization".to_string(), format!("Bearer {key}"));
                     }
                 }
                 Protocol::AnthropicMessages => {
                     if let Some(key) = &key {
-                        headers.insert("x-api-key".to_string(), key.clone());
+                        if is_fireworks {
+                            if !has_fireworks_api_key_header {
+                                headers
+                                    .insert("Authorization".to_string(), format!("Bearer {key}"));
+                            }
+                        } else {
+                            headers.insert("x-api-key".to_string(), key.clone());
+                        }
                     }
                     headers.insert("anthropic-version".to_string(), "2023-06-01".to_string());
                 }
@@ -116,7 +164,7 @@ impl LlmClient {
                 Protocol::Unsupported => {}
             }
         }
-        for (name, value) in model.headers() {
+        for (name, value) in model_headers {
             if is_reserved_framing_header(&name) {
                 tracing::warn!(
                     header = %name,
@@ -130,11 +178,8 @@ impl LlmClient {
         }
         if let Some(cache_key) = &request.options.cache_key
             && !cache_key.is_empty()
-            && is_opencode_route(&model.provider.id, &model.base_url)
         {
-            headers.insert("x-session-affinity".to_string(), cache_key.clone());
-            headers.insert("x-opencode-session-id".to_string(), cache_key.clone());
-            headers.insert("x-opencode-session".to_string(), cache_key.clone());
+            apply_session_affinity_headers(&mut headers, cache_key, model, is_fireworks);
         }
         for (name, value) in &request.options.headers {
             if is_reserved_framing_header(name) {

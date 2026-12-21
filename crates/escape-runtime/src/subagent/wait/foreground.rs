@@ -11,7 +11,9 @@ use crate::subagent::tree::runtime_error;
 
 use super::child::wait_child;
 use super::delivery::persist_child_outcome;
-use super::watcher::{spawn_cancel_guard, spawn_timeout_watcher, spawn_watcher_tracked};
+use super::watcher::{
+    spawn_cancel_guard, spawn_timeout_watcher, spawn_watcher_tracked, timeout_failure,
+};
 
 pub(in crate::subagent) async fn enqueue_prompt(
     runtime: &Runtime,
@@ -94,7 +96,9 @@ pub(in crate::subagent) async fn finish_foreground(
         return Ok(ToolResult::text(running.to_string()).with_metadata(running));
     }
     if state == "running" {
-        let timeout_reason = format!("timeout after {}s", settings.timeout.as_secs());
+        let (_, message, reason) = timeout_failure(child, settings.timeout, &text);
+        let timeout_reason =
+            reason.unwrap_or_else(|| format!("timeout after {}s", settings.timeout.as_secs()));
         if wait
             .settle_if_foreground(WaitStatus::Timeout, Some(&timeout_reason))
             .is_none()
@@ -137,19 +141,17 @@ pub(in crate::subagent) async fn finish_foreground(
             description.to_owned(),
             prompt_id.to_owned(),
             settings.timeout,
+            text,
         );
         // The timeout is a FAILURE for the caller: returning `Ok` here would be
         // reported as `session.tool.success`, and the parent model would plan on
         // a child that was just cancelled. The child id is in both the message
-        // and the metadata so the model can still tell which child timed out.
-        let error = ToolError::new(format!(
-            "subagent {child} timed out after {}s",
-            settings.timeout.as_secs()
-        ))
-        .with_metadata(json!({
+        // and the metadata so the model can resume it directly.
+        let error = ToolError::new(message).with_metadata(json!({
             "sessionID": child,
             "status": "failed",
             "reason": timeout_reason,
+            "resumable": true,
         }));
         return Err(error);
     }
@@ -182,11 +184,22 @@ pub(in crate::subagent) async fn finish_foreground(
         // `session.tool.success` even though the child never produced one. The
         // envelope (with the child id and its final text) is the message, so the
         // model still sees what the child said before it failed.
-        let error = ToolError::new(body).with_metadata(json!({
+        let resumable_body = append_resume_hint(&body, child);
+        let error = ToolError::new(resumable_body).with_metadata(json!({
             "sessionID": child,
             "status": state,
+            "resumable": true,
         }));
         return Err(error);
     }
     Ok(ToolResult::text(body).with_metadata(json!({ "sessionID": child, "status": state })))
+}
+
+fn append_resume_hint(body: &str, child: &str) -> String {
+    if body.contains("subagent(sessionID=") {
+        return body.to_owned();
+    }
+    format!(
+        "{body}\n[resumable: session {child} retains all prior context and file reads. Continue it with subagent(sessionID=\"{child}\", prompt=\"...\") or inspect via digest(session_id=\"{child}\") — do NOT spawn a fresh duplicate (retry) session.]"
+    )
 }

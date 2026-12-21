@@ -24,6 +24,9 @@ fn collect_stream(chunks: Vec<&'static str>, protocol: Protocol) -> LlmStream {
         chunk_timeout: Duration::from_secs(5),
         deadline: None,
         finished: false,
+        capture_body_model: false,
+        requested_model: String::new(),
+        served_model_emitted: false,
     })
 }
 

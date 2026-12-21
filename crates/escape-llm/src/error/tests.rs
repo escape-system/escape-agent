@@ -315,3 +315,29 @@ fn google_error_details_extracts_retry_info_and_terminal_quota_failure() {
         .is_retryable()
     );
 }
+
+#[test]
+fn all_cooling_formats_without_double_prefix_and_routed_stream_is_transport() {
+    let cooling = LlmError::AllCooling {
+        provider: "malibu".to_owned(),
+        kind: FailureKind::Quota,
+        retry_after_ms: 277_000,
+    };
+    let text = cooling.to_string();
+    assert!(
+        !text.contains("provider failure (quota): provider failure"),
+        "{text}"
+    );
+    assert!(text.contains("malibu") && text.contains("277s"), "{text}");
+    assert_eq!(cooling.retry_after_ms(), Some(277_000));
+    assert!(!cooling.is_retryable());
+
+    assert_eq!(
+        classify_provider_message("api_error: Routed stream failed"),
+        FailureKind::Transport
+    );
+    assert_eq!(
+        classify_provider_message("400 api_error: malformed tool schema"),
+        FailureKind::Unknown
+    );
+}

@@ -16,6 +16,7 @@ pub mod config;
 pub mod config_patch;
 pub mod events;
 pub mod experimental;
+pub mod fireworks;
 pub mod fs;
 pub mod git;
 pub mod goal;

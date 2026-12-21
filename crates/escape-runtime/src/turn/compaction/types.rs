@@ -209,7 +209,8 @@ pub(super) fn compaction_failure(
 fn failure_kind(error: &escape_llm::LlmError) -> escape_llm::FailureKind {
     use escape_llm::FailureKind;
     match error {
-        escape_llm::LlmError::Failure { kind, .. } => *kind,
+        escape_llm::LlmError::Failure { kind, .. }
+        | escape_llm::LlmError::AllCooling { kind, .. } => *kind,
         escape_llm::LlmError::Http { status, .. } => match status {
             401..=403 => FailureKind::Auth,
             429 => FailureKind::RateLimit,

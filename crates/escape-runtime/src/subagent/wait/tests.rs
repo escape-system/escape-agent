@@ -177,3 +177,26 @@ fn coordinator_timeout_floor_preserves_short_test_budgets() {
         Duration::from_secs(3600)
     );
 }
+
+#[test]
+fn timeout_detail_parsing_and_progress_aware_wall_cap() {
+    use super::child::parse_timeout_detail;
+    use super::watcher::timeout_failure;
+    use std::time::Duration;
+
+    assert_eq!(
+        parse_timeout_detail("inactivity:1805:1800"),
+        ("inactivity", Some(1805), Some(1800))
+    );
+    assert_eq!(
+        parse_timeout_detail("wall_cap:14400:12"),
+        ("wall_cap", Some(14400), Some(12))
+    );
+    let (state, msg, reason) =
+        timeout_failure("ses_abc", Duration::from_secs(1800), "inactivity:1805:1800");
+    assert_eq!(state, "failed");
+    assert!(msg.contains("timed out after 1800s"));
+    assert!(msg.contains("subagent(sessionID=\"ses_abc\""));
+    assert!(msg.contains("inactivity; elapsed 1805s, last progress 1800s ago"));
+    assert_eq!(reason.as_deref(), Some("timeout after 1800s"));
+}

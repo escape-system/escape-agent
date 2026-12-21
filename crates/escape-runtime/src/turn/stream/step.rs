@@ -136,6 +136,7 @@ impl Runtime {
             () = cancel.cancelled() => None,
             result = self.inner.model.stream(request) => Some(result),
         };
+        self.note_progress_from(session, None, "step");
         let Some(stream_result) = stream_result else {
             self.schedule_finalizer(session.to_owned(), turn.directory.clone(), state)
                 .await;
@@ -270,6 +271,17 @@ impl Runtime {
                     )
                     .await?;
                 }
+                escape_llm::LlmEvent::ResponseMeta {
+                    served_model,
+                    trace_id,
+                } => {
+                    if let Some(model) = served_model.filter(|s| !s.is_empty()) {
+                        state.served_model = Some(model);
+                    }
+                    if let Some(trace) = trace_id.filter(|s| !s.is_empty()) {
+                        state.trace_id = Some(trace);
+                    }
+                }
                 escape_llm::LlmEvent::Finish { reason, usage } => {
                     self.handle_finish(session, turn, &mut state, base_request, reason, &usage)
                         .await?;
@@ -296,7 +308,7 @@ impl Runtime {
             let error = classified_provider_error(&message);
             if let escape_llm::LlmError::Failure { kind, .. } = &error {
                 let kind = *kind;
-                let reusable = state.streamed.is_none();
+                let reusable = !state.has_visible_output();
                 return Ok(StepAttempt::Retry(StreamFailure {
                     error,
                     state,
@@ -332,7 +344,7 @@ impl Runtime {
             let error = classified_provider_error(message);
             if let escape_llm::LlmError::Failure { kind, .. } = &error {
                 let kind = *kind;
-                let reusable = state.streamed.is_none();
+                let reusable = !state.has_visible_output();
                 return Ok(StepAttempt::Retry(StreamFailure {
                     error,
                     state,

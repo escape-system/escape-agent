@@ -128,6 +128,9 @@ pub use tokens::{
     IMAGE_TOKENS, PDF_TOKENS, PromptEstimate, compaction_ceiling, estimate_after_anchor,
     estimate_text, precompute_threshold, reserve, should_compact,
 };
+pub use turn::compaction::{
+    HandoffBoxDraft, HandoffLevel, HandoffSummary, sanitize_box_key, unique_box_key,
+};
 pub use turn::verify::QueuedVerification;
 pub use turn::{
     is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,

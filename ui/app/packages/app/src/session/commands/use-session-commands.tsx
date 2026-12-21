@@ -20,6 +20,7 @@ import {
   type SessionExportMode,
 } from "@/session/commands/export"
 import { openSessionExportDialog } from "@/session/commands/export-dialog"
+import { useExtText } from "@/runtime/i18n/extensions"
 import { usePlatform } from "@/runtime/platform/platform"
 import type { SessionModel } from "@/session/model"
 import type { SessionRevert } from "@/session/revert"
@@ -61,6 +62,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const dialog = useDialog()
   const file = useFile()
   const language = useLanguage()
+  const ext = useExtText()
   const prompt = useComposerState()
   const serverSDK = useServerSDK()
   const data = useData()
@@ -365,6 +367,23 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     )
   }
 
+  const handoff = (_source?: unknown, rawInput?: string) => {
+    const sessionID = actions.session.identity.params.id
+
+    if (!sessionID) return
+    void openDialog(
+      () => import("@/session/commands/handoff-dialog"),
+      (x) =>
+        dialog.show(() => (
+          <x.DialogHandoff
+            sessionID={sessionID}
+            model={actions.model()}
+            initialLevel={x.parseHandoffLevel(rawInput)}
+          />
+        )),
+    )
+  }
+
   const audit = () => {
     const sessionID = actions.session.identity.params.id
 
@@ -420,6 +439,15 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       slash: "fork",
       disabled: !actions.session.identity.params.id || actions.session.history.visibleUserMessages().length === 0,
       onSelect: fork,
+    }),
+    sessionCommand({
+      id: "session.handoff",
+      title: ext("handoff.command.title"),
+      description: ext("handoff.command.description"),
+      slash: "handoff",
+      slashArguments: true,
+      disabled: !actions.session.identity.params.id || actions.session.history.visibleUserMessages().length === 0,
+      onSelect: handoff,
     }),
     sessionCommand({
       id: "session.audit",

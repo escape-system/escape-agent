@@ -7,6 +7,7 @@ mod candidates;
 mod entry;
 mod execute;
 mod failure;
+mod handoff;
 mod harness;
 mod inbox;
 mod keep;
@@ -18,6 +19,9 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub use handoff::{
+    HandoffBoxDraft, HandoffLevel, HandoffSummary, sanitize_box_key, unique_box_key,
+};
 #[cfg(test)]
 pub(in crate::turn) use prepare::shorten_messages_for_compaction;
 pub(in crate::turn) use prepare::{

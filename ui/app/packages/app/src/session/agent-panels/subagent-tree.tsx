@@ -19,7 +19,7 @@ import {
   writeSubagentTreeCollapsed,
 } from "./subagent-tree-state"
 
-type FilterMode = "all" | "busy" | "failed" | "completed"
+type FilterMode = "all" | "busy" | "failed" | "interrupted" | "completed"
 
 export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }) {
   const language = useLanguage()
@@ -139,7 +139,8 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
 
   const elapsedLabel = (ms: number) => formatElapsed(ms, (key, params) => language.t(key, params) ?? key)
   const busyCount = createMemo(() => subagentCountIn(nodes(), ["busy"], rootID()))
-  const failedCount = createMemo(() => subagentCountIn(nodes(), ["failed", "interrupted"], rootID()))
+  const failedCount = createMemo(() => subagentCountIn(nodes(), ["failed"], rootID()))
+  const interruptedCount = createMemo(() => subagentCountIn(nodes(), ["interrupted"], rootID()))
   const completedCount = createMemo(() => subagentCountIn(nodes(), ["completed", "idle"], rootID()))
 
   const filteredNodes = createMemo(() => {
@@ -149,7 +150,8 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
     return nodes().filter((node) => {
       if (!filtering && !isVisibleInTree(node)) return false
       if (mode === "busy" && node.state !== "busy") return false
-      if (mode === "failed" && node.state !== "failed" && node.state !== "interrupted") return false
+      if (mode === "failed" && node.state !== "failed") return false
+      if (mode === "interrupted" && node.state !== "interrupted") return false
       if (mode === "completed" && node.state !== "completed" && node.state !== "idle") return false
       if (!q) return true
       const t = title(node).toLowerCase()
@@ -240,6 +242,12 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                 {failedCount()} {language.t("session.agentPanels.state.failed")}
               </span>
             </Show>
+            <Show when={interruptedCount() > 0}>
+              <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-v2-surface-surface-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-v2-state-fg-warning">
+                <span class="size-1.5 rounded-full bg-current" />
+                {interruptedCount()} {language.t("session.agentPanels.state.interrupted")}
+              </span>
+            </Show>
             <Show when={busyCount() === 0 && completedCount() > 0}>
               <span class="hidden shrink-0 tabular-nums text-11-regular text-v2-text-text-faint sm:inline">
                 · {completedCount()} {language.t("session.agentPanels.state.completed")}
@@ -305,6 +313,21 @@ export function SubagentTreePanel(props: { sessionID: string; inline?: boolean }
                         onClick={() => setFilter(filter() === "failed" ? "all" : "failed")}
                       >
                         {language.t("session.agentPanels.state.failed")} ({failedCount()})
+                      </button>
+                    </Show>
+                    <Show when={interruptedCount() > 0 || filter() === "interrupted"}>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-11-regular tabular-nums transition-colors"
+                        classList={{
+                          "bg-v2-overlay-simple-overlay-active font-medium text-v2-state-fg-warning":
+                            filter() === "interrupted",
+                          "text-v2-state-fg-warning/80 hover:bg-v2-overlay-simple-overlay-hover":
+                            filter() !== "interrupted",
+                        }}
+                        onClick={() => setFilter(filter() === "interrupted" ? "all" : "interrupted")}
+                      >
+                        {language.t("session.agentPanels.state.interrupted")} ({interruptedCount()})
                       </button>
                     </Show>
                     <Show when={completedCount() > 0 || filter() === "completed"}>

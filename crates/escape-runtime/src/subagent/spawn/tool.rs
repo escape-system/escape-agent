@@ -87,7 +87,7 @@ impl Tool for SubagentTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a child session for a subagent, or continue an existing child. Call this before your own exploration when the user asks you to spawn subagents. Depending on `background` (default from configuration) it waits for the final text or returns immediately and delivers the result as a synthetic message. Use it to delegate self-contained work that can run in parallel; `agent` may be omitted to use the configured default. The parent receives the complete final text directly; use `digest` only to drill down into intermediate steps or specific `tool_call_id` calls."
+        "Continue an existing subagent (`sessionID`) or create a new child session. ALWAYS pass `sessionID` to resume a failed, timed-out, cooled-down, or incomplete child so its cached reads and context are preserved — NEVER spawn a duplicate `(retry)` session or a new agent just to re-forward a completed child's report (use `digest` or `sessionID` instead). Depending on `background` (default from configuration) it waits for the final text or returns immediately and delivers the result as a synthetic message. Omit `agent` to use the configured default."
     }
 
     fn schema(&self) -> Value {
@@ -95,11 +95,12 @@ impl Tool for SubagentTool {
             "type": "object",
             "properties": {
                 "agent": { "type": "string", "description": self.agent_description() },
-                "description": { "type": "string", "description": "Short label shown in the session tree." },
+                "description": { "type": "string", "description": "Short label shown in the session tree. Optional when continuing an existing `sessionID` (reuses its title); required for clarity when spawning a brand-new session." },
                 "prompt": { "type": "string", "description": "Task text delivered to the child." },
                 "model": { "type": "string", "description": "Optional model override: provider/id or provider/id#variant. Omit to inherit the agent or parent model." },
                 "key": { "type": "string", "description": "Optional credential id, exact/normalized label, 'env', or 'auto' for balanced healthy-key rotation. Omit to automatically load-balance across multiple healthy keys or keep a healthy pinned parent key." },
-                "sessionID": { "type": "string", "description": "Continue an existing direct child, descendant, or peer coordinator (`organizer`). Preferred over `talk` for dispatching another wave of work so completion wakes you automatically. Omit when spawning a new session." },
+                "sessionID": { "type": "string", "description": "Continue an existing direct child, descendant, or peer coordinator (`organizer`). REQUIRED when retrying/resuming a failed, timed-out, or interrupted child or asking an existing child to resend/finish its report — preserves all prior context and file reads. Omit only when starting a genuinely new task." },
+                "force_new": { "type": "boolean", "description": "Bypass duplicate/(retry) protection when you intentionally want a brand-new blank-slate session despite a matching failed or interrupted child." },
                 "background": { "type": "boolean", "description": self.background_description() },
                 "role": { "type": "string", "enum": ["worker", "coordinator"], "description": "Child policy role." },
                 "spawn": {
@@ -156,7 +157,7 @@ impl Tool for SubagentTool {
                     "description": "Optional mission capability grants delegated to this child (intersected with the mission profile; only actions the caller holds are allowed and recorded as mission.capability.delegated)."
                 }
             },
-            "required": ["description", "prompt"],
+            "required": ["prompt"],
             "additionalProperties": false
         })
     }
@@ -224,6 +225,10 @@ impl Tool for SubagentTool {
         };
 
         let ctx_spawn = prepare_spawn_context(runtime, &caller, &agent, &input, &warm).await?;
+        let force_new = optional_bool(&input, "force_new").unwrap_or(false);
+        if !force_new && partitions.is_none() && manual_slice.is_none() {
+            check_duplicate_retry_spawn(runtime, ctx_spawn.reports_to(), &description).await?;
+        }
 
         let caller_in_harness = runtime.is_harness_session_active(&caller);
         let child_in_harness = ctx_spawn
@@ -386,5 +391,130 @@ async fn resolve_fallback_description(
         format!("{agent}: {summary}...")
     } else {
         format!("{agent}: {summary}")
+    }
+}
+
+async fn check_duplicate_retry_spawn(
+    runtime: &Runtime,
+    owner: &str,
+    description: &str,
+) -> Result<(), ToolError> {
+    let store = &runtime.inner.config.store;
+    let Ok(children) = store.children(owner).await else {
+        return Ok(());
+    };
+    let (base_desc, is_retry_label) = normalize_retry_title(description);
+    if base_desc.is_empty() {
+        return Ok(());
+    }
+    for child in children.into_iter().rev() {
+        if matches!(child.status.as_str(), "archived" | "busy") {
+            continue;
+        }
+        let Ok(Some(session)) = store.get_session(&child.id).await else {
+            continue;
+        };
+        let Some(title) = session
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        else {
+            continue;
+        };
+        let (child_base, _) = normalize_retry_title(title);
+        if child_base.is_empty() {
+            continue;
+        }
+        let is_failed_or_interrupted = matches!(child.status.as_str(), "failed" | "interrupted");
+        let exact_match = child_base == base_desc;
+        let retry_match =
+            is_retry_label && (exact_match || titles_overlap(&child_base, &base_desc));
+        if (is_failed_or_interrupted && exact_match) || retry_match {
+            let status = child.status;
+            return Err(ToolError::new(format!(
+                "DuplicateSpawnError: found existing {status} subagent `{}` (\"{title}\") matching \"{description}\". Resume it with `subagent(sessionID=\"{}\", prompt=\"...\", background=true)` to preserve prior context and file reads, or inspect its report via `digest(session_id=\"{}\")`. Pass `force_new: true` only if you intentionally need a blank-slate session.",
+                child.id, child.id, child.id
+            ))
+            .with_metadata(json!({
+                "reason": "duplicate_subagent_spawn",
+                "resumableSessionID": child.id,
+                "status": status,
+            })));
+        }
+    }
+    Ok(())
+}
+
+fn normalize_retry_title(raw: &str) -> (String, bool) {
+    let mut text = raw.trim().to_ascii_lowercase();
+    let mut retry_marker = false;
+    for suffix in [
+        "(retry)",
+        "[retry]",
+        "- retry",
+        ": retry",
+        " retry",
+        "(resume)",
+        "[resume]",
+        "(devam)",
+        "(tekrar)",
+        "yeniden dene",
+        "yeniden ilet",
+        "raporunu yeniden ilet",
+        "resend report",
+    ] {
+        if let Some(stripped) = text.strip_suffix(suffix) {
+            retry_marker = true;
+            text = stripped.trim_end().to_owned();
+        }
+    }
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (normalized, retry_marker)
+}
+
+fn titles_overlap(existing: &str, requested: &str) -> bool {
+    let prefix = requested
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if prefix.len() < 4 {
+        return false;
+    }
+    if existing == requested || existing.contains(requested) {
+        return true;
+    }
+    existing.strip_prefix(&prefix).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .chars()
+                .next()
+                .is_some_and(|ch| !ch.is_ascii_alphanumeric())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_retry_title, titles_overlap};
+
+    #[test]
+    fn retry_title_normalization_catches_retry_and_resend_variants() {
+        let (base, marked) = normalize_retry_title("Faz 0: ince ayar + düzeltmeler (retry)");
+        assert!(marked);
+        assert_eq!(base, "faz 0: ince ayar + düzeltmeler");
+
+        let (plain, plain_marked) = normalize_retry_title("Faz 0: ince ayar + düzeltmeler");
+        assert!(!plain_marked);
+        assert_eq!(plain, base);
+
+        let (resend, resend_marked) = normalize_retry_title("Dalga 4 raporunu yeniden ilet");
+        assert!(resend_marked);
+        assert!(titles_overlap(
+            "dalga 4: directx3.0/enb derin analiz",
+            &resend
+        ));
+        assert!(!titles_overlap("dalga 40: unrelated", &resend));
+        assert!(!titles_overlap("dalga 3: nextgen effects analiz", &resend));
     }
 }

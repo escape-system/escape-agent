@@ -189,7 +189,9 @@ files that did not exist at capture time; skipped paths stay untouched.
 | GET `/api/experimental/usage/limits` | loc | L | signed out: `data` is `null`, and it stays `null` by design: there is no Console workspace credential, so any other answer would be invented (see "Model control plane" below) |
 | GET `/api/models/registry` | `sessionID?` | D | Models tab payload: models (incl. per-model `unavailable`), chain, chains, fallback, agentNotes, quota, usage, `modelHealth`; optional fields omitted |
 | PUT `/api/config/models` | `models` config subset | D | deep-merge into the `models` key, applied to the next spawn/turn; unknown ref → 400 `InvalidRequestError` (`invalid_model: <ref>`); answers the registry body + `x-opencode-config-reloaded: models` (no restart header) |
-| GET `/api/experimental/usage/models` | `days?` 1..=90, default 7 | D | `{windowDays,models[]}` rollup over `session_message.data` |
+| GET `/api/provider/fireworks/account` | — | `data::fireworks`; verifies the active `fireworks-ai` key via `/verifyApiKey` and returns `{accountID,region,baseURL}` (cached per key fingerprint, strips `accounts/` prefix, never returns key material); 400 when no Fireworks key is configured, upstream status/message forwarded on 401/403/404 |
+| POST `/api/provider/fireworks/signals` | `{signals:[...]}` or single signal (`session_id`/`trace_id`, `external_event_id`, `signal_name`, `value:{bool_value\|int_value\|double_value}`) | `data::fireworks`; validates 1..=100 atomic signals (no text values, finite floats) and posts to Fireworks `POST /v1/accounts/{account_id}/signals:batch`; resolves `accountID` from `providers.fireworks-ai.settings.accountId` or cached `/verifyApiKey`; answers `{accepted:true,accountID,count}` or forwards upstream status (e.g., 403 custom-role service account, 404 wrong account). Signals cannot be read back through the Fireworks API |
+| GET `/api/experimental/usage/models` | `days?` 1..=90, default 7 | D | `{windowDays,models[],servedModels?}` rollup over `session_message.data`; `servedModels` is omitted when no routed `native.routing.servedModel` rows exist |
 | GET `/api/command`, `/api/skill`, `/api/reference` | loc | L | `/api/command` appends the builtin `compress` (`{name,description}` only) when no markdown command shadows it |
 | GET `/api/config` | — | B | `Config.Entry[]`; process snapshot, ignores `location` |
 | GET `/api/config/shell` | — | B | `ConfigShell.Option[]` |
@@ -334,8 +336,13 @@ clamped to `1..=90`, default `7`.
 
 ```jsonc
 {"data":{"windowDays":7,"models":[{"providerID":"google","id":"gemini-3-pro","requests":12,
- "tokensInput":1000,"tokensOutput":200,"tokensReasoning":50,"costUsd":0.42}]}}
+ "tokensInput":1000,"tokensOutput":200,"tokensReasoning":50,"costUsd":0.42}],
+ "servedModels":[{"providerID":"fireworks-ai","modelGroup":"auto","servedModel":"glm-5p3-flash",
+  "requests":4,"tokensInput":500,"tokensOutput":120,"tokensReasoning":0,"costUsd":0.04}]}}
 ```
+`servedModels` is omitted when no routed assistant messages carry `native.routing.servedModel`.
+
+**Fireworks AI / Nexus integration scope.** `escape-agent` speaks directly to Fireworks (`api.fireworks.ai` / `us.api.fireworks.ai`) and OpenAI/Anthropic-compatible LLM gateways (LiteLLM, Portkey, Helicone, etc.): it registers `fireworks-ai/auto` ("Nexus Auto") with effort variants (`low`/`medium`/`high`/`xhigh`), sends `x-fireworks-session-id` + `x-session-affinity` on Fireworks/`fireworksGateway:true` routes (and `x-session-affinity` when `sendSessionAffinityHeaders:true`), uses `Authorization: Bearer` + `/v1/messages` on Fireworks Anthropic Messages, supports explicit opt-in `forwardProviderKeys` (`x-anthropic-api-key`/`x-openai-api-key`, never logged or persisted in config), captures `x-firerouter-served-model` / `x-firerouter-trace-id` (and LiteLLM's `llm_provider-` prefixed copies), body `model`, `usage.cost`, and `usage.cost_details` into `native.routing`, and exposes the Signals API routes above. Out of scope (external or undocumented): bundling/running LiteLLM Proxy or third-party gateway servers, Nexus CLI wrappers, Fireworks web dashboard/billing/Savings API (`Query Usage Savings` schema is external), Signals read-back (unsupported by Fireworks), and client-side automatic model fallback (disabled by policy; `auto` routing happens server-side inside Fireworks).
 
 **`GET /api/experimental/usage/limits` stays `null`.** That row did not change:
 the upstream shape requires a Console workspace identity we do not have, so a

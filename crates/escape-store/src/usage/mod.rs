@@ -41,6 +41,28 @@ pub struct ModelUsageRow {
     pub cost: f64,
 }
 
+/// One `(provider, model_group, served_model)` usage rollup over routed turns
+/// carrying `$.native.routing.servedModel`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServedModelUsageRow {
+    /// Provider id from `data.model.providerID`.
+    pub provider_id: String,
+    /// Requested model or router alias from `data.model.id` (e.g. `auto`).
+    pub model_group: String,
+    /// Serving model reported via `FireRouter` headers or routed body.
+    pub served_model: String,
+    /// Number of assistant messages.
+    pub requests: i64,
+    /// Summed `data.tokens.input`.
+    pub tokens_in: i64,
+    /// Summed `data.tokens.output`.
+    pub tokens_out: i64,
+    /// Summed `data.tokens.reasoning`.
+    pub tokens_reasoning: i64,
+    /// Summed `data.cost` in USD.
+    pub cost: f64,
+}
+
 /// Token, step and spend totals for one time window.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WindowSum {
@@ -281,10 +303,63 @@ pub fn local_key_usage(connection: &Connection) -> Result<Vec<LocalKeyUsageRow>,
     Ok(out)
 }
 
+const SERVED_MODEL_SQL: &str = "
+SELECT json_extract(m.data,'$.model.providerID') provider_id,
+       COALESCE(json_extract(m.data,'$.model.id'), '') model_group,
+       json_extract(m.data,'$.native.routing.servedModel') served_model,
+       CAST(COUNT(*) AS INTEGER) requests,
+       CAST(SUM(COALESCE(json_extract(m.data,'$.tokens.input'),0)) AS INTEGER) tokens_in,
+       CAST(SUM(COALESCE(json_extract(m.data,'$.tokens.output'),0)) AS INTEGER) tokens_out,
+       CAST(SUM(COALESCE(json_extract(m.data,'$.tokens.reasoning'),0)) AS INTEGER) tokens_reasoning,
+       CAST(SUM(COALESCE(json_extract(m.data,'$.cost'),0.0)) AS REAL) cost
+FROM session_message m
+WHERE m.type='assistant'
+  AND m.time_created >= ?1
+  AND (CASE
+         WHEN json_type(m.data,'$.time') IS NULL THEN m.time_created
+         WHEN json_type(m.data,'$.time.created') IN ('integer','real') THEN CAST(json_extract(m.data,'$.time.created') AS INTEGER)
+         ELSE 0
+       END) >= ?1
+  AND json_type(m.data,'$.native.routing.servedModel') = 'text'
+  AND json_extract(m.data,'$.native.routing.servedModel') != ''
+GROUP BY 1,2,3 ORDER BY cost DESC, requests DESC LIMIT ?2";
+
+pub fn served_model_usage(
+    connection: &Connection,
+    since_ms: i64,
+) -> Result<Vec<ServedModelUsageRow>, StoreError> {
+    let mut statement = connection.prepare(SERVED_MODEL_SQL)?;
+    let mut rows =
+        statement.query([since_ms, i64::try_from(MAX_USAGE_ROWS).unwrap_or(i64::MAX)])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(ServedModelUsageRow {
+            provider_id: row.get(0)?,
+            model_group: row.get(1)?,
+            served_model: row.get(2)?,
+            requests: row.get(3)?,
+            tokens_in: row.get(4)?,
+            tokens_out: row.get(5)?,
+            tokens_reasoning: row.get(6)?,
+            cost: row.get(7)?,
+        });
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Per-model usage since `since_ms` (epoch ms), highest cost first.
     pub async fn model_usage(&self, since_ms: i64) -> Result<Vec<ModelUsageRow>, StoreError> {
         self.read(move |connection| model_usage(connection, since_ms))
+            .await
+    }
+
+    /// Routed served-model usage since `since_ms` (epoch ms), highest cost first.
+    pub async fn served_model_usage(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<ServedModelUsageRow>, StoreError> {
+        self.read(move |connection| served_model_usage(connection, since_ms))
             .await
     }
 

@@ -43,7 +43,7 @@ pub(crate) async fn publish_enqueued(
     Ok(())
 }
 
-pub(super) fn created_event_data(session: &Value, version: &str) -> Value {
+pub(crate) fn created_event_data(session: &Value, version: &str) -> Value {
     // Identity is guaranteed by the schema, not by this function:
     // `session_v2.id` is a primary key, `session_v2.project_id` is
     // `TEXT NOT NULL REFERENCES project(id)` (schema.rs:41), and

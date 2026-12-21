@@ -83,7 +83,7 @@ impl Runtime {
             options: LlmOptions {
                 api_key: None,
                 credential_id: preferred_key.map(ToOwned::to_owned),
-                tool_choice: Some("none".to_owned()),
+                tool_choice: (!turn.tools.is_empty()).then(|| "none".to_owned()),
                 cache_key: Some(session.to_owned()),
                 ..LlmOptions::default()
             },
@@ -236,7 +236,7 @@ impl Runtime {
                     .as_ref()
                     .and_then(|entry| entry.credential_id.clone())
                     .or(preferred_key),
-                tool_choice: Some("none".to_owned()),
+                tool_choice: (!turn.tools.is_empty()).then(|| "none".to_owned()),
                 cache_key: Some(session.to_owned()),
                 ..LlmOptions::default()
             },
@@ -313,12 +313,29 @@ impl Runtime {
 /// request was accepted and the model itself may still be fine.
 pub(super) async fn read_compaction_summary(
     runtime: &Runtime,
+    stream: escape_llm::LlmStream,
+    session: &str,
+    directory: &str,
+    input_id: &MessageId,
+    cancel: &Arc<CancelToken>,
+    credential: Option<escape_llm::PoolKey>,
+) -> CompactionOutcome {
+    read_compaction_summary_with_deltas(
+        runtime, stream, session, directory, input_id, cancel, credential, true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn read_compaction_summary_with_deltas(
+    runtime: &Runtime,
     mut stream: escape_llm::LlmStream,
     session: &str,
     directory: &str,
     input_id: &MessageId,
     cancel: &Arc<CancelToken>,
     credential: Option<escape_llm::PoolKey>,
+    emit_deltas: bool,
 ) -> CompactionOutcome {
     let mut summary = String::new();
     let mut usage = None;
@@ -335,12 +352,16 @@ pub(super) async fn read_compaction_summary(
         match event {
             escape_llm::LlmEvent::TextDelta { delta } => {
                 summary.push_str(&delta);
-                emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+                if emit_deltas {
+                    emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+                }
             }
             escape_llm::LlmEvent::ReasoningDelta { delta } => {
                 // Reasoning streams are progress too: forward them as ephemeral deltas so
                 // slow reasoning compactions are visibly alive instead of appearing stalled.
-                emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+                if emit_deltas {
+                    emit_compaction_delta(runtime, session, directory, input_id, &delta).await;
+                }
             }
             escape_llm::LlmEvent::TextEnd { text } => summary = text,
             escape_llm::LlmEvent::Finish { usage: finish, .. } => usage = Some(finish),

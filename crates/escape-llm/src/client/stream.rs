@@ -17,6 +17,9 @@ pub(super) struct StreamState {
     pub(super) chunk_timeout: Duration,
     pub(super) deadline: Option<Instant>,
     pub(super) finished: bool,
+    pub(super) capture_body_model: bool,
+    pub(super) requested_model: String,
+    pub(super) served_model_emitted: bool,
 }
 
 pub(super) fn into_llm_stream(state: StreamState) -> LlmStream {
@@ -48,14 +51,38 @@ pub(super) fn into_llm_stream(state: StreamState) -> LlmStream {
                 Some(bytes) => {
                     let events = state.parser.push_reusing(&bytes);
                     for event in events {
-                        state.pending.extend(state.decoder.event(event));
+                        let decoded = state.decoder.event(event);
+                        extend_with_routing_meta(
+                            &mut state.pending,
+                            &state.decoder,
+                            decoded,
+                            state.capture_body_model,
+                            &state.requested_model,
+                            &mut state.served_model_emitted,
+                        );
                     }
                     if state.decoder.is_finished() {
                         let events = state.parser.finish_reusing();
                         for event in events {
-                            state.pending.extend(state.decoder.event(event));
+                            let decoded = state.decoder.event(event);
+                            extend_with_routing_meta(
+                                &mut state.pending,
+                                &state.decoder,
+                                decoded,
+                                state.capture_body_model,
+                                &state.requested_model,
+                                &mut state.served_model_emitted,
+                            );
                         }
-                        state.pending.extend(state.decoder.finish());
+                        let tail = state.decoder.finish();
+                        extend_with_routing_meta(
+                            &mut state.pending,
+                            &state.decoder,
+                            tail,
+                            state.capture_body_model,
+                            &state.requested_model,
+                            &mut state.served_model_emitted,
+                        );
                     }
                 }
             }
@@ -63,14 +90,79 @@ pub(super) fn into_llm_stream(state: StreamState) -> LlmStream {
     }))
 }
 
+fn extend_with_routing_meta(
+    pending: &mut VecDeque<LlmEvent>,
+    decoder: &Decoder,
+    events: Vec<LlmEvent>,
+    capture_body_model: bool,
+    requested_model: &str,
+    served_model_emitted: &mut bool,
+) {
+    for event in events {
+        if matches!(event, LlmEvent::Finish { .. }) {
+            emit_body_model_meta(
+                pending,
+                decoder,
+                capture_body_model,
+                requested_model,
+                served_model_emitted,
+            );
+        }
+        pending.push_back(event);
+    }
+}
+
+fn emit_body_model_meta(
+    pending: &mut VecDeque<LlmEvent>,
+    decoder: &Decoder,
+    capture_body_model: bool,
+    requested_model: &str,
+    served_model_emitted: &mut bool,
+) {
+    if *served_model_emitted || !capture_body_model {
+        return;
+    }
+    let Some(model) = decoder.response_model() else {
+        return;
+    };
+    let is_auto_request =
+        requested_model.eq_ignore_ascii_case(crate::fireworks::FIREWORKS_AUTO_MODEL_ID);
+    if model.eq_ignore_ascii_case(crate::fireworks::FIREWORKS_AUTO_MODEL_ID)
+        || (!is_auto_request && model == requested_model)
+    {
+        return;
+    }
+    *served_model_emitted = true;
+    pending.push_back(LlmEvent::ResponseMeta {
+        served_model: Some(model.to_owned()),
+        trace_id: None,
+    });
+}
+
 impl StreamState {
     fn close(&mut self) {
         let events = self.parser.finish_reusing();
         for event in events {
-            self.pending.extend(self.decoder.event(event));
+            let decoded = self.decoder.event(event);
+            extend_with_routing_meta(
+                &mut self.pending,
+                &self.decoder,
+                decoded,
+                self.capture_body_model,
+                &self.requested_model,
+                &mut self.served_model_emitted,
+            );
         }
         if self.decoder.had_completion() {
-            self.pending.extend(self.decoder.finish());
+            let tail = self.decoder.finish();
+            extend_with_routing_meta(
+                &mut self.pending,
+                &self.decoder,
+                tail,
+                self.capture_body_model,
+                &self.requested_model,
+                &mut self.served_model_emitted,
+            );
         } else {
             let mut tail = self.decoder.finish();
             tail.retain(|event| !matches!(event, LlmEvent::Finish { .. }));

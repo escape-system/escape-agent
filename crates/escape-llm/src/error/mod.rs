@@ -75,6 +75,14 @@ pub enum LlmError {
     QuotaTerminal {
         message: String,
     },
+    /// Every configured credential for `provider` is temporarily cooling down
+    /// in the in-memory [`crate::KeyPool`]. Distinct from permanent billing
+    /// exhaustion so callers can schedule a delayed retry after `retry_after_ms`.
+    AllCooling {
+        provider: String,
+        kind: FailureKind,
+        retry_after_ms: u64,
+    },
     Config {
         message: String,
     },
@@ -161,6 +169,17 @@ impl fmt::Display for LlmError {
             LlmError::QuotaTerminal { message } => {
                 write!(f, "terminal quota limit reached: {message}")
             }
+            LlmError::AllCooling {
+                provider,
+                kind,
+                retry_after_ms,
+            } => {
+                let secs = retry_after_ms.div_ceil(1_000).max(1);
+                write!(
+                    f,
+                    "all configured credentials for `{provider}` are currently cooling down ({kind}; retry in {secs}s)"
+                )
+            }
             LlmError::Config { message } => {
                 write!(f, "catalog configuration is invalid: {message}")
             }
@@ -205,6 +224,7 @@ impl LlmError {
             | LlmError::Provider { .. }
             | LlmError::PolicyBlocked { .. }
             | LlmError::QuotaTerminal { .. }
+            | LlmError::AllCooling { .. }
             | LlmError::InvalidRequest { .. }
             | LlmError::InvalidReference { .. }
             | LlmError::Catalog { .. }
@@ -221,6 +241,7 @@ impl LlmError {
     pub fn retry_after_ms(&self) -> Option<u64> {
         match self {
             LlmError::Http { retry_after_ms, .. } => *retry_after_ms,
+            LlmError::AllCooling { retry_after_ms, .. } => Some(*retry_after_ms),
             _ => None,
         }
     }

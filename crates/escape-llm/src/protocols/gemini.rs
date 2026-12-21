@@ -390,6 +390,7 @@ pub(crate) fn map_usage(usage: &Value) -> Usage {
         reasoning_tokens: thoughts,
         total_tokens: u64_at(usage, &["totalTokenCount"]),
         cost: usage.get("cost").and_then(Value::as_f64),
+        cost_details: None,
         requests: Some(1),
     }
 }

@@ -124,7 +124,7 @@ pub(in crate::turn) const MAX_KEY_ATTEMPTS: usize = 8;
 /// (covers both single-key setups and full-pool transient stream drops).
 pub(in crate::turn) const TRANSPORT_MAX_ATTEMPTS: usize = 3;
 
-pub(super) const TRANSPORT_RETRY_BASE_MS: u64 = 600;
+pub(super) const TRANSPORT_RETRY_BASE_MS: u64 = 1_200;
 
 pub(super) fn is_transport_retryable(error: &escape_llm::LlmError) -> bool {
     matches!(

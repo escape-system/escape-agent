@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod client;
 pub mod error;
 pub mod event;
+pub mod fireworks;
 pub mod hook;
 pub mod key_pool;
 pub mod media;
@@ -39,6 +40,13 @@ pub use error::{
 pub use event::{
     ContentPart, LlmEvent, LlmMessage, LlmOptions, LlmRequest, LlmStream, Role, Timeouts, ToolDef,
     Usage, model_supports_request_modalities,
+};
+pub use fireworks::{
+    FIREWORKS_API_BASE, FIREWORKS_AUTO_MODEL_ID, FIREWORKS_INFERENCE_BASE, FIREWORKS_PROVIDER_ID,
+    FIREWORKS_US_API_BASE, FIREWORKS_US_INFERENCE_BASE, FireworksRoutingMeta, FireworksSignal,
+    MAX_SIGNALS_BATCH, SignalValue, extract_routing_meta, fireworks_control_base_url,
+    is_fireworks_route, resolve_fireworks_base_url, sanitize_header_value, send_signals,
+    strip_accounts_prefix, verify_account_id,
 };
 pub use hook::{HookStreamFuture, LlmTransportHook};
 pub use key_pool::{AuthDetection, ENV_KEY_ID, KeyHealthEntry, KeyPool, PoolKey, detect_auth};

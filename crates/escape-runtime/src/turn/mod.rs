@@ -15,7 +15,7 @@ use crate::runtime::{ActorHandle, CancelToken, Runtime, RuntimeError, TerminalSt
 mod acp;
 mod assistant;
 pub(crate) mod budget;
-mod compaction;
+pub(crate) mod compaction;
 mod finalize;
 mod mcp_bridge;
 mod permissions;

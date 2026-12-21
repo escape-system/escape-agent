@@ -392,6 +392,9 @@ impl Runtime {
             usage,
         ));
         state.cost = Some(cost);
+        if let Some(details) = usage.cost_details.as_ref().filter(|map| !map.is_empty()) {
+            state.cost_details = Some(details.clone());
+        }
         self.inner
             .config
             .store

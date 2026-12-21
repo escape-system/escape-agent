@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::super::{ToolAcc, finish_event, normalize_finish, u64_at};
+use super::super::{
+    ToolAcc, finish_event, normalize_finish, parse_cost_details, parse_finite_cost, u64_at,
+};
 use crate::event::{LlmEvent, Usage};
 use crate::sse::SseEvent;
 
@@ -20,6 +22,7 @@ pub(crate) struct Decoder {
     tool_calls: u64,
     usage: Usage,
     finish_reason: Option<String>,
+    response_model: Option<String>,
     pub(crate) done: bool,
 }
 
@@ -52,11 +55,18 @@ impl Decoder {
         let mut events = Vec::new();
         match kind {
             "message_start" => {
-                if let Some(usage) = value
-                    .get("message")
-                    .and_then(|message| message.get("usage"))
-                {
-                    self.merge_usage(usage);
+                if let Some(message) = value.get("message") {
+                    if let Some(model) = message
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .and_then(crate::fireworks::sanitize_header_value)
+                        && !model.eq_ignore_ascii_case("auto")
+                    {
+                        self.response_model = Some(model);
+                    }
+                    if let Some(usage) = message.get("usage") {
+                        self.merge_usage(usage);
+                    }
                 }
             }
             "content_block_start" => {
@@ -210,6 +220,10 @@ impl Decoder {
         self.done || self.finish_reason.is_some()
     }
 
+    pub(crate) fn response_model(&self) -> Option<&str> {
+        self.response_model.as_deref()
+    }
+
     pub(crate) fn finish(&mut self) -> Vec<LlmEvent> {
         if self.done {
             return Vec::new();
@@ -258,6 +272,12 @@ impl Decoder {
         }
         if reasoning.is_some() {
             self.usage.reasoning_tokens = reasoning;
+        }
+        if let Some(cost) = parse_finite_cost(usage.get("cost")) {
+            self.usage.cost = Some(cost);
+        }
+        if let Some(details) = parse_cost_details(usage) {
+            self.usage.cost_details = Some(details);
         }
         let input = self.usage.non_cached_input_tokens.unwrap_or(0)
             + self.usage.cache_read_input_tokens.unwrap_or(0)

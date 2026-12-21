@@ -134,7 +134,7 @@ export function timelineNoticePlacement(message: SessionMessageInfo, detail: Tim
 }
 
 export function timelineNoticeRequired(message: SessionMessageInfo) {
-  if (message.type === "compaction") return message.status !== "completed"
+  if (message.type === "compaction") return message.status !== "completed" || Boolean(message.metadata?.handoff)
 
   if (message.type !== "synthetic") return false
   if (isPeerNotice(message)) return true

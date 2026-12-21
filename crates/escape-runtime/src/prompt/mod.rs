@@ -139,7 +139,14 @@ fn append_coordination_and_box_routing(
              follow-up waves inside that same class). Multiple `foreman` instances are allowed when \
              enabled (per class or lane; no nested `foreman`). Several independent spawns may be issued \
              in one step; `background: true` returns immediately and wakes you automatically when finished \
-             (do not poll `roster` repeatedly between steps).\n",
+             (do not poll `roster` repeatedly between steps).\n\
+             - Subagent continuation & report recovery: when any worker subagent fails, hits a \
+             provider/stream error or cooldown, or times out, ALWAYS resume that same session via \
+             `subagent(sessionID=\"<existing_id>\", prompt=\"...\", background=true)` so its prior \
+             reads and context are preserved — NEVER spawn a fresh duplicate `(retry)` subagent. \
+             To inspect or re-forward a completed child's report, call `digest(session_id=\"<existing_id>\")` \
+             or ask that same child via `subagent(sessionID=...)` / `talk(to=..., kind=\"question\", request_reply=true)` \
+             — NEVER spawn a new helper agent just to re-forward another child's output.\n",
         );
     }
     if has_any_tool(tool_names, &["talk", "roster", "session_write", "digest"]) {
@@ -258,7 +265,7 @@ fn append_harness_mechanics(prompt: &mut String, tool_names: &[String]) {
     }
     if has_tool(tool_names, "subagent") {
         notes.push(
-            "- `subagent` consequences: runs in the background by default unless `background: false`. Pass `sessionID` to continue an existing direct child, or the same class's peer coordinator (`organizer`) for follow-up waves inside that class, with guaranteed completion delivery (prefer `subagent(sessionID=...)` over `talk` when launching another work turn; for a distinct class/phase such as research vs implementation vs verification, open a fresh `organizer` and hand off via `tree` context boxes). Only pass `model` when intentionally choosing a verified model listed in `key_health(include_models=true)` (when `favorites`, `chain`/`chains`, or `agentModels` are configured, stay strictly within those curated models; omit `model` to follow configured defaults/parent model). Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
+            "- `subagent` consequences: runs in the background by default unless `background: false`. Pass `sessionID` to continue an existing direct child — including ANY failed, timed-out, or interrupted worker whose context/file reads should be preserved — or the same class's peer coordinator (`organizer`) for follow-up waves inside that class, with guaranteed completion delivery (NEVER spawn a duplicate `(retry)` session or a forwarding agent when an existing `sessionID` holds the work; prefer `subagent(sessionID=...)` over `talk` when launching another work turn; for a distinct class/phase such as research vs implementation vs verification, open a fresh `organizer` and hand off via `tree` context boxes). Only pass `model` when intentionally choosing a verified model listed in `key_health(include_models=true)` (when `favorites`, `chain`/`chains`, or `agentModels` are configured, stay strictly within those curated models; omit `model` to follow configured defaults/parent model). Omitting `key` (or passing `key: \"auto\"`) automatically load-balances across healthy non-cooling provider keys on the same model without switching models; pass an explicit `key` only to pin a specific credential. Non-coordinator callers default coordinators (`role: \"coordinator\"`) to `spawn.attach: \"peer\"` (same level via `metadata.peerID`), while coordinators default worker spawns to `spawn.attach: \"parent\"` (attaching workers onto that main session with `coordinatorID` so completions, `roster`, and `talk` route exclusively back to the coordinator).",
         );
     }
     if has_tool(tool_names, "roster") {

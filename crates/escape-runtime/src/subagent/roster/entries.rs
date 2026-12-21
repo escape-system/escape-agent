@@ -243,26 +243,46 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
     {
         value.insert("pendingInbox".to_owned(), Value::from(inbox.len()));
     }
-    if node.status == "failed"
-        && let Ok(page) = store
-            .list_messages(escape_store::MessageQuery {
-                session_id: node.id.clone(),
-                limit: 3,
-                order: escape_store::Order::Desc,
-                cursor: None,
-                kind: Some("assistant".to_owned()),
-            })
-            .await
-        && let Some(err_msg) = page.items.into_iter().find_map(|msg| {
+    if matches!(
+        node.status.as_str(),
+        "idle" | "failed" | "interrupted" | "completed"
+    ) {
+        value.insert("resumable".to_owned(), Value::Bool(true));
+    }
+    if let Some(err_msg) = load_last_error(store, node).await {
+        value.insert("lastError".to_owned(), Value::String(err_msg));
+    }
+    Ok(Value::Object(value))
+}
+
+async fn load_last_error(store: &escape_store::Store, node: &SessionNodeRow) -> Option<String> {
+    if !matches!(node.status.as_str(), "failed" | "interrupted") {
+        return None;
+    }
+    let last_error = if let Ok(page) = store
+        .list_messages(escape_store::MessageQuery {
+            session_id: node.id.clone(),
+            limit: 3,
+            order: escape_store::Order::Desc,
+            cursor: None,
+            kind: Some("assistant".to_owned()),
+        })
+        .await
+    {
+        page.items.into_iter().find_map(|msg| {
             msg.pointer("/error/data/message")
                 .or_else(|| msg.pointer("/error/message"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
         })
-    {
-        value.insert("lastError".to_owned(), Value::String(err_msg));
-    }
-    Ok(Value::Object(value))
+    } else {
+        None
+    };
+    last_error.or_else(|| {
+        (node.status == "interrupted")
+            .then(|| node.idle_reason.clone())
+            .flatten()
+    })
 }
 
 fn model_ref_from_obj(model_obj: &Value) -> Option<String> {

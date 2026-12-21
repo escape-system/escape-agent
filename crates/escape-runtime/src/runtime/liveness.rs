@@ -37,6 +37,7 @@ pub(crate) struct DestructiveRecord {
 #[derive(Debug, Default)]
 pub(crate) struct LivenessState {
     throttled: HashMap<String, i64>,
+    last_progress: HashMap<String, i64>,
     links: HashMap<String, Vec<String>>,
     attempts: HashMap<String, Vec<i64>>,
     destructive: Vec<DestructiveRecord>,
@@ -196,9 +197,6 @@ impl Runtime {
         if session_id.is_empty() {
             return;
         }
-        let Some(host) = self.observer_host() else {
-            return;
-        };
         let now = process_mono_ms();
         let key = format!(
             "{source}\u{1f}{session_id}\u{1f}{}",
@@ -206,11 +204,27 @@ impl Runtime {
         );
         let ancestors = {
             let mut state = self.inner.liveness.lock().expect("liveness");
+            let prev = state.last_progress.get(session_id).copied().unwrap_or(0);
+            if now > prev {
+                state.last_progress.insert(session_id.to_owned(), now);
+            }
+            let ancestors = state.links_for(session_id);
+            for ancestor in &ancestors {
+                if ancestor != session_id {
+                    let aprev = state.last_progress.get(ancestor).copied().unwrap_or(0);
+                    if now > aprev {
+                        state.last_progress.insert(ancestor.clone(), now);
+                    }
+                }
+            }
             if !state.allow(&key, now) {
                 return;
             }
             state.note_epoch(session_id, call_id);
-            state.links_for(session_id)
+            ancestors
+        };
+        let Some(host) = self.observer_host() else {
+            return;
         };
         host.engine.note_progress(session_id, call_id);
         for ancestor in ancestors {
@@ -220,13 +234,34 @@ impl Runtime {
         }
     }
 
+    /// Monotonic timestamp (`process_mono_ms`) of the most recent recorded
+    /// progress heartbeat for `session_id`, independent of whether the observer
+    /// engine is attached.
+    #[must_use]
+    pub fn last_progress_mono_ms(&self, session_id: &str) -> Option<i64> {
+        self.inner
+            .liveness
+            .lock()
+            .expect("liveness")
+            .last_progress
+            .get(session_id)
+            .copied()
+    }
+
+    /// Elapsed duration since the most recent progress heartbeat for `session_id`.
+    #[must_use]
+    pub(crate) fn last_progress_age(&self, session_id: &str) -> Option<std::time::Duration> {
+        let last = self.last_progress_mono_ms(session_id)?;
+        let elapsed_ms = process_mono_ms().saturating_sub(last).max(0);
+        Some(std::time::Duration::from_millis(
+            u64::try_from(elapsed_ms).unwrap_or(u64::MAX),
+        ))
+    }
+
     /// Cache the logical ancestors of `session` once per process so child
     /// activity propagates to the parent/coordinator strip without a database
     /// read on the heartbeat path.
     pub(crate) async fn prime_progress_links(&self, session: &str) {
-        if self.observer_host().is_none() {
-            return;
-        }
         if self
             .inner
             .liveness

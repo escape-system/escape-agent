@@ -65,6 +65,7 @@ pub struct AppState {
     location_cache: Arc<data::location::LocationCache>,
     model_cache: Arc<data::model::ModelCache>,
     vcs_cache: Arc<data::vcs::VcsCache>,
+    fireworks_account_cache: Arc<data::fireworks::FireworksAccountCache>,
     tickets: Arc<TicketStore>,
 }
 
@@ -140,6 +141,7 @@ impl AppState {
             location_cache: Arc::new(data::location::LocationCache::default()),
             model_cache: Arc::new(data::model::ModelCache::default()),
             vcs_cache: Arc::new(data::vcs::VcsCache::default()),
+            fireworks_account_cache: Arc::new(data::fireworks::FireworksAccountCache::default()),
             tickets: Arc::new(TicketStore::new()),
         }
     }

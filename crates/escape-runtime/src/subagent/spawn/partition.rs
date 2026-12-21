@@ -78,6 +78,10 @@ pub(super) async fn execute_partitioned(
             )
             .await?;
             let wait_id = wait.id().as_str().to_owned();
+            let child_timeout = super::super::wait::effective_child_timeout(
+                ctx_spawn.settings.timeout,
+                ctx_spawn.role,
+            );
             spawn_watcher_tracked(
                 ctx_spawn.runtime.clone(),
                 report_target.clone(),
@@ -85,7 +89,7 @@ pub(super) async fn execute_partitioned(
                 ctx_spawn.agent.clone(),
                 slice_desc,
                 child.prompt_id,
-                ctx_spawn.settings.timeout,
+                child_timeout,
                 wait,
             );
             sessions_meta.push(json!({

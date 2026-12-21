@@ -50,7 +50,7 @@ impl Tool for DigestTool {
     }
 
     fn description(&self) -> &'static str {
-        "Summarize a session transcript with the scribe model. Never returns raw tool output."
+        "Summarize a session transcript (completed, failed, or timed-out) with the scribe model. Use this to recover or inspect an existing child's report instead of spawning a forwarding subagent. Never returns raw tool output."
     }
 
     fn schema(&self) -> Value {

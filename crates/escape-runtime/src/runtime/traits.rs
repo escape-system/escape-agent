@@ -327,6 +327,13 @@ impl RuntimeError {
                         status = parse_embedded_http_status(message);
                         "ProviderError"
                     }
+                    LlmError::AllCooling {
+                        retry_after_ms: wait_ms,
+                        ..
+                    } => {
+                        retry_after_ms = Some(i64::try_from(*wait_ms).unwrap_or(i64::MAX));
+                        "CooldownError"
+                    }
                     LlmError::UnknownProvider { .. }
                     | LlmError::UnknownModel { .. }
                     | LlmError::UnknownVariant { .. } => "ModelNotFoundError",

@@ -18,8 +18,8 @@ use bytes::Bytes;
 use reqwest::Client;
 
 use self::stream::{StreamState, into_llm_stream};
-pub(crate) use self::transport::format_error_chain;
 use self::transport::{SendTarget, join_url};
+pub(crate) use self::transport::{format_error_chain, url_host};
 use crate::catalog::Protocol;
 use crate::error::LlmError;
 use crate::event::{LlmRequest, LlmStream, Timeouts, model_supports_request_modalities};
@@ -197,6 +197,13 @@ impl LlmClient {
         if is_vertex_target(&request.model.provider.id, &request.model.base_url) {
             let settings = request.model.settings();
             request.model.base_url = resolve_vertex_base_url(&request.model.base_url, &settings)?;
+        } else if crate::fireworks::is_fireworks_route(
+            &request.model.provider.id,
+            &request.model.base_url,
+        ) {
+            let settings = request.model.settings();
+            request.model.base_url =
+                crate::fireworks::resolve_fireworks_base_url(&request.model.base_url, &settings);
         }
         let model = request.model.clone();
         if model.protocol == Protocol::Unsupported {
@@ -238,43 +245,205 @@ impl LlmClient {
             .first()
             .map_or(0.0, |c| (f64::from(est_tokens) / 1_000_000.0) * c.input);
         let (media_parts, media_b64_bytes) = count_media_payload(&request.messages);
-        let body_bytes = body.len();
         let cred_slot = request
             .options
             .credential_id
             .as_deref()
-            .unwrap_or("default");
+            .unwrap_or("default")
+            .to_owned();
         let response = self
-            .send(
+            .send_with_effort_fallback(
+                &mut request,
+                &model,
+                &wire,
                 &url,
                 body,
                 &headers,
                 &timeouts,
                 deadline,
-                Some(SendTarget {
-                    provider_id: &model.provider.id,
-                    model_id: &model.model.id,
-                    cred_slot,
-                    est_tokens,
-                    est_cost_usd,
-                    credential_id: request.options.credential_id.as_deref(),
-                    body_bytes,
-                    media_parts,
-                    media_b64_bytes,
-                }),
+                &cred_slot,
+                est_tokens,
+                est_cost_usd,
+                media_parts,
+                media_b64_bytes,
             )
             .await?;
-        let chunk_timeout = timeouts.chunk;
-        let state = StreamState {
-            body: Box::pin(response.bytes_stream()),
-            parser: SseParser::new(),
-            decoder: Decoder::new(model.protocol),
-            pending: VecDeque::new(),
-            chunk_timeout,
-            deadline,
-            finished: false,
+        Ok(into_llm_stream(build_stream_state(
+            response, &model, &timeouts, deadline,
+        )))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_effort_fallback(
+        &self,
+        request: &mut LlmRequest,
+        model: &crate::catalog::ResolvedModel,
+        wire: &protocols::WireRequest,
+        url: &str,
+        body: Bytes,
+        headers: &[(String, String)],
+        timeouts: &Timeouts,
+        deadline: Option<Instant>,
+        cred_slot: &str,
+        est_tokens: u32,
+        est_cost_usd: f64,
+        media_parts: usize,
+        media_b64_bytes: usize,
+    ) -> Result<reqwest::Response, LlmError> {
+        let body_bytes = body.len();
+        let target = SendTarget {
+            provider_id: &model.provider.id,
+            model_id: &model.model.id,
+            cred_slot,
+            est_tokens,
+            est_cost_usd,
+            credential_id: request.options.credential_id.as_deref(),
+            body_bytes,
+            media_parts,
+            media_b64_bytes,
         };
-        Ok(into_llm_stream(state))
+        let error = match self
+            .send(url, body, headers, timeouts, deadline, Some(target))
+            .await
+        {
+            Ok(response) => return Ok(response),
+            Err(error) => error,
+        };
+        let Some(effort) = requested_high_tier_effort(&wire.body) else {
+            return Err(error);
+        };
+        if !should_downgrade_effort_to_high(
+            &error,
+            &effort,
+            request.options.thinking_cap.as_deref(),
+        ) {
+            return Err(error);
+        }
+        tracing::warn!(
+            provider = %model.provider.id,
+            model = %model.model.id,
+            from = %effort,
+            to = "high",
+            "provider rejected reasoning effort; retrying once with high"
+        );
+        request.options.thinking_cap = Some("high".to_owned());
+        let fallback_wire = protocols::build(request, model.protocol)?;
+        let fallback_url = join_url(&model.base_url, &fallback_wire.path);
+        let fallback_body =
+            Bytes::from(serde_json::to_vec(&fallback_wire.body).map_err(|enc_err| {
+                LlmError::InvalidRequest {
+                    message: format!("could not encode request body: {enc_err}"),
+                }
+            })?);
+        let fallback_bytes = fallback_body.len();
+        self.send(
+            &fallback_url,
+            fallback_body,
+            headers,
+            timeouts,
+            deadline,
+            Some(SendTarget {
+                provider_id: &model.provider.id,
+                model_id: &model.model.id,
+                cred_slot,
+                est_tokens,
+                est_cost_usd,
+                credential_id: request.options.credential_id.as_deref(),
+                body_bytes: fallback_bytes,
+                media_parts,
+                media_b64_bytes,
+            }),
+        )
+        .await
+    }
+}
+
+fn requested_high_tier_effort(wire_body: &serde_json::Value) -> Option<String> {
+    let effort = wire_body
+        .get("reasoning_effort")
+        .or_else(|| wire_body.pointer("/reasoning/effort"))
+        .or_else(|| wire_body.pointer("/output_config/effort"))
+        .or_else(|| wire_body.pointer("/generationConfig/thinkingConfig/thinkingLevel"))
+        .and_then(serde_json::Value::as_str)?;
+    let normalized = effort.trim().to_ascii_lowercase();
+    matches!(normalized.as_str(), "max" | "xhigh").then_some(normalized)
+}
+
+fn should_downgrade_effort_to_high(
+    error: &LlmError,
+    requested_effort: &str,
+    current_cap: Option<&str>,
+) -> bool {
+    if current_cap.is_some_and(|cap| protocols::thinking_level_rank(cap) <= 3) {
+        return false;
+    }
+    let message = match error {
+        LlmError::Http {
+            status: 400 | 422,
+            message,
+            ..
+        }
+        | LlmError::InvalidRequest { message } => message.to_ascii_lowercase(),
+        _ => return false,
+    };
+    let mentions_effort = message.contains("reasoning_effort")
+        || message.contains("reasoning effort")
+        || message.contains("reasoning.effort")
+        || message.contains("output_config")
+        || message.contains("thinking_level")
+        || message.contains("thinkinglevel")
+        || message.contains("effort");
+    if !mentions_effort {
+        return false;
+    }
+    message.contains("unsupported")
+        || message.contains("invalid")
+        || message.contains("not supported")
+        || message.contains("unknown")
+        || message.contains("allowed")
+        || message.contains("expected")
+        || message.contains("enum")
+        || message.contains("one of")
+        || message.contains("must be")
+        || message.contains(&format!("\"{requested_effort}\""))
+        || message.contains(&format!("'{requested_effort}'"))
+        || message.contains(&format!("`{requested_effort}`"))
+}
+
+fn build_stream_state(
+    response: reqwest::Response,
+    model: &crate::catalog::ResolvedModel,
+    timeouts: &Timeouts,
+    deadline: Option<Instant>,
+) -> StreamState {
+    let routing_meta = crate::fireworks::extract_routing_meta(response.headers());
+    let served_model_emitted = routing_meta
+        .as_ref()
+        .is_some_and(|meta| meta.served_model.is_some());
+    let capture_body_model =
+        crate::fireworks::is_fireworks_route(&model.provider.id, &model.base_url)
+            || model
+                .model_id()
+                .eq_ignore_ascii_case(crate::fireworks::FIREWORKS_AUTO_MODEL_ID);
+    let requested_model = model.model_id().to_owned();
+    let mut pending = VecDeque::new();
+    if let Some(meta) = routing_meta {
+        pending.push_back(crate::event::LlmEvent::ResponseMeta {
+            served_model: meta.served_model,
+            trace_id: meta.trace_id,
+        });
+    }
+    StreamState {
+        body: Box::pin(response.bytes_stream()),
+        parser: SseParser::new(),
+        decoder: Decoder::new(model.protocol),
+        pending,
+        chunk_timeout: timeouts.chunk,
+        deadline,
+        finished: false,
+        capture_body_model,
+        requested_model,
+        served_model_emitted,
     }
 }
 

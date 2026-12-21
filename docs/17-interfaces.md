@@ -2484,6 +2484,58 @@ Rules for future splits: move item bodies byte-identically; keep serde shapes,
 route tables, error tags and publish ordering untouched; keep `#[allow]`
 attributes attached; run the crate gate after each split.
 
+## Fireworks AI / Nexus Integration
+
+Landed surfaces for direct Fireworks AI / Nexus Auto and compatible LLM gateways (no client-side model fallback; `auto` routes server-side):
+
+- **`escape_llm::fireworks`** (re-exported from `escape-llm`):
+  - Constants: `FIREWORKS_PROVIDER_ID`, `FIREWORKS_AUTO_MODEL_ID`, `FIREWORKS_API_BASE`, `FIREWORKS_US_API_BASE`, `FIREWORKS_INFERENCE_BASE`, `FIREWORKS_US_INFERENCE_BASE`, `MAX_SIGNALS_BATCH` (`100`).
+  - Routing/header helpers: `is_fireworks_route(provider_id, base_url)` (strict `fireworks.ai` / `*.fireworks.ai` host check), `resolve_fireworks_base_url(base_url, settings)` (`region: "us"` rewrites `api.fireworks.ai` → `us.api.fireworks.ai`), `fireworks_control_base_url(base_url)`, `sanitize_header_value(value)` (rejects empty, `> 256` chars, or control chars), `extract_routing_meta(headers)` (priority: `x-firerouter-served-model` > `llm_provider-x-firerouter-served-model`; `x-firerouter-trace-id` > `llm_provider-x-firerouter-trace-id`), `FireworksRoutingMeta`.
+  - Signals API client: `SignalValue` (`Bool(bool)` | `Int(i64)` | `Double(f64)`, finite check), `FireworksSignal` (`session_id?`, `trace_id?`, `external_event_id`, `signal_name`, `value`), `verify_account_id(http, api_base, api_key)` (`GET /verifyApiKey`, strips `accounts/` from `x-fireworks-account-id`), `send_signals(http, api_base, api_key, account_id, signals)` (`POST /v1/accounts/{account_id}/signals:batch`, atomic `1..=100`).
+- **Built-in catalog overlay** (`escape-llm/src/registry/builtins`): `apply_fireworks_builtin` adds `fireworks-ai/auto` ("Nexus Auto", `low`/`medium`/`high`/`xhigh` effort variants) when absent without overwriting snapshot or cached models.
+- **Wire & event extensions** (`escape-llm`):
+  - `Usage.cost_details: Option<serde_json::Map<String, Value>>` (omitted when absent) parsed alongside finite `usage.cost` across OpenAI Chat, OpenAI Responses, and Anthropic Messages decoders.
+  - `LlmEvent::ResponseMeta { served_model: Option<String>, trace_id: Option<String> }` emitted from response headers (and body `model` fallback on Fireworks/`auto` routes when header omitted).
+  - Fireworks Anthropic Messages requests use `/v1/messages` when `base_url` ends at `/inference`, and authenticate with `Authorization: Bearer` (unless `X-Fireworks-Api-Key` is already supplied).
+  - Session headers: `x-fireworks-session-id` + `x-session-affinity` on Fireworks routes and `fireworksGateway: true`; `x-session-affinity` on `sendSessionAffinityHeaders: true`.
+  - Error classification: `"model id not found"` → `FailureKind::ModelUnavailable`; `"no_credential"` → `FailureKind::InvalidRequest` (stops fruitless key rotation).
+- **Runtime** (`escape-runtime`):
+  - `AssistantState` persists optional `servedModel`, `traceId`, and `costDetails` under `native.routing` (omitting `native` completely when empty); `SessionStepEnded` / `SessionStepFailed` carry `native` and `gen_ai.chat.completed` logs payload-free `gen_ai.response.model` / `fireworks.trace_id` when present.
+  - Opt-in BYOK closed-model key forwarding: `providers.<id>.settings.forwardProviderKeys` (`true` for `anthropic` + `openai`, or string array subset) injects `x-anthropic-api-key` / `x-openai-api-key` on Fireworks or `fireworksGateway: true` requests from active stored credentials or env vars without modifying config or logging secrets. Explicit request headers always win.
+- **Store & server** (`escape-store`, `escape-server`):
+  - `Store::served_model_usage(since_ms)` / `ServedModelUsageRow` aggregates `$.native.routing.servedModel` alongside `$.model.id` (`model_group`) with no schema migration; surfaced as optional `servedModels` on `GET /api/experimental/usage/models`.
+  - `escape_server::data::fireworks`: `GET /api/provider/fireworks/account`, `POST /api/provider/fireworks/signals`, and `FireworksAccountCache` on `AppState`.
+- **Intentionally out of scope**: hosting LiteLLM Proxy or other gateway servers, Nexus CLI wrappers, Fireworks web dashboard/Savings API (`Query Usage Savings`), Signals read-back, and client-side model fallback.
+
+## Cooldown, Progress-Aware Subagent Timeouts & Continuation Guards
+
+- **`LlmError::AllCooling { provider, kind, retry_after_ms }`** (`escape-llm`, `escape-runtime`):
+  - Emitted when all configured credentials for a provider are in in-memory cooldown, eliminating the doubled `provider failure (quota): provider failure (quota):` prefix.
+  - Mapped to `StructuredError { kind: "CooldownError", retry_after_ms: Some(..) }` in `escape-runtime/src/runtime/traits.rs`.
+  - Auto-retried via durable `escape-jobs` prompt retry within `MAX_AUTO_RETRY_AFTER_MS` (`600_000` ms, `+1_000` ms buffer for `CooldownError`), keeping permanent billing/quota 429s non-retryable.
+  - Transient routed stream failures (`"routed stream failed"`, `"stream failed"`, `"upstream stream"`, `"upstream error"`, `"upstream request failed"`) classify as `FailureKind::Transport` and qualify for recoverable retry; `TRANSPORT_RETRY_BASE_MS` is `1_200` ms.
+- **Progress-aware subagent timeout** (`escape-runtime/src/runtime/liveness.rs`, `subagent/wait/`):
+  - `last_progress` monotonic timestamps update in `note_progress_from` (and propagate to ancestors) even when no observer host is attached; stream-open records progress immediately.
+  - `wait_child` treats `timeout` on minute-scale budgets (`>= 60s`) as a sliding inactivity lease with a `max(6x, 4h)` wall ceiling (strict deadlines preserved for `< 60s` tests), zero idle accumulation while `retrying || restarting`, and a single 80%-idle `[Checkpoint Notice]` steer asking the child to save state to `scope="tree"`.
+  - Timeout failure reports retain `"timed out after <N>s"` and append `kind` (`inactivity` | `wall_cap`), `elapsed`, `idle`, and the `subagent(sessionID="...")` resume hint.
+- **Duplicate/retry spawn guard & continuation metadata** (`escape-runtime/src/subagent/`):
+  - `subagent` tool schema makes `description` optional (`"required": ["prompt"]`) and adds `force_new: bool` (default `false`).
+  - `check_duplicate_retry_spawn` blocks redundant fresh spawns that look like `(retry)`/`resend`/`yeniden ilet` duplicates of an existing child with an actionable error pointing to `subagent(sessionID=...)` or `digest`, bypassable with `force_new: true`.
+  - Non-archived idle roster entries and failure/delivery envelopes include `resumable: true` and resume hints; `roster` surfaces `lastError` for both `failed` and `interrupted` children.
+
+## Session Handoff (`/handoff`)
+
+- **`POST /api/session/{sid}/handoff`** (`escape-server/src/data/session_ext/handoff.rs`):
+  - Body: `{ level?: "low" | "mid" | "max", note?: string, model?: ModelRef, title?: string, copyExistingBoxes?: bool }` (`level` defaults to `"mid"`, `copyExistingBoxes` defaults to `true`; invalid level or empty source session returns `400 BadRequestError`).
+  - Calls **`Runtime::summarize_for_handoff(&session_id, level, note, model_override)`** (`escape-runtime/src/turn/compaction/handoff.rs`) which summarizes strictly using the chat's exact model, thinking `variant`, and active credential (no fallback chain walk, no tools built, `tool_choice` omitted when tools are empty, no compaction deltas or mutations on the source session). Supports both direct LLM providers and ACP/Antigravity harness hooks.
+  - Hybrid context-box architecture: `low` produces a compact inline checkpoint; `mid` emits a concise core summary plus 2–3 structured `tree` context boxes; `max` emits an executive handover plus 5–6 modular `tree` context boxes (`handoff-state`, `handoff-architecture`, `handoff-files`, `handoff-errors`, `handoff-verification`, `handoff-next-steps`). XML `<handoff-summary>`/`<box>` tags are parsed strictly with key sanitization (`[a-z0-9._-]{1,64}`) and deduplication; plain Markdown falls back deterministically to `## ` section splitting.
+  - Creates a fresh top-level session (`parentID` absent) copying `agent`, `permissions`, `model` (including `variant`), and `metadata` (preserving `flags`, stripping `acpSessionID`/`subagent`/`coordinatorID`/`peerID`, recording `metadata.handoff.{fromSessionID, level, sourceTitle?, created}`).
+  - Persists generated boxes (`origin: "generated"`) and, when `copyExistingBoxes` is true, non-colliding unexpired `tree`/`session` boxes from the source tree (`origin: "carried"`) into the new session's **`tree` scope** (leaving unrelated chats' `project` scope untouched). Store secret guards are honored; rejected boxes are recorded under `skippedBoxes`.
+  - Seeds one completed `compaction` message (`trigger: "manual"`, `reason: "manual"`, mapped `level`: `low`→`deep`, `mid`→`standard`, `max`→`light`, `metadata.handoff`) containing the concise core handover plus a `box_read(key="...", scope="tree")` manifest; renders visible in the UI (`ui/app/packages/session-ui/src/timeline/detail.ts`).
+  - Publishes durable `SessionCreated` and returns `{ data: { session, handoff: { fromSessionID, level, model, messageID, copyExistingBoxes, boxes, skippedBoxes? } } }`.
+- **UI**: `/handoff [low|mid|max]` registered in `use-session-commands.tsx` opening `DialogHandoff` (`handoff-dialog.tsx`), styled alongside `Çalışma Bayrakları`. `SubagentTreePanel` also splits `interrupted` into its own status badge and filter pill.
+- **Reasoning-effort downgrade (`escape-llm`)**: `LlmClient::send_with_effort_fallback` retries once on the exact same model and credential with `thinking_cap: Some("high")` when a provider rejects `"max"` or `"xhigh"` with HTTP `400`/`422` (or `InvalidRequest`) naming an unsupported reasoning/effort parameter. Unrelated `400` errors never trigger a retry. Built-in `opendesign` starter models (`deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash`) stay honestly scoped to `["low", "medium", "high"]`.
+
 ## Handoff format (every agent)
 
 Return ≤ 80 lines:

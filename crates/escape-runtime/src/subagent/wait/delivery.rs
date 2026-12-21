@@ -159,6 +159,16 @@ pub(crate) async fn deliver_subagent_result(
         "agent": agent,
         "state": state,
     });
+    if matches!(state.as_str(), "failed" | "cancelled") {
+        metadata["resumable"] = json!(true);
+        if !body.contains("subagent(sessionID=") {
+            use std::fmt::Write as _;
+            let _ = write!(
+                body,
+                "\n[resumable: session {child} retains all prior context and file reads. Continue it with subagent(sessionID=\"{child}\", prompt=\"...\") or inspect via digest(session_id=\"{child}\") — do NOT spawn a fresh duplicate (retry) session.]"
+            );
+        }
+    }
     if let Some(reason) = &reason {
         metadata["reason"] = json!(reason);
     }

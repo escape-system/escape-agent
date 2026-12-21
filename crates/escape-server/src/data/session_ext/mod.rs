@@ -23,6 +23,7 @@ mod diff;
 mod export;
 mod fork;
 mod forms;
+mod handoff;
 mod import;
 mod instructions;
 mod revert;
@@ -39,6 +40,7 @@ pub use forms::{
     FormCancelParams, FormCreateBody, FormReplyBody, form_cancel, form_create, form_get, form_list,
     form_reply,
 };
+pub use handoff::{HandoffBody, handoff};
 pub use import::{ImportBody, ImportLocation, import};
 pub use instructions::{InstructionBody, instruction_delete, instruction_list, instruction_put};
 pub use revert::{RevertStageBody, revert_clear, revert_commit, revert_stage};
@@ -54,6 +56,7 @@ pub use view::{EnvironmentBody, ViewBody, environment, view};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/session/{sid}/fork", post(fork))
+        .route("/api/session/{sid}/handoff", post(handoff))
         .route("/api/session/{sid}/revert/stage", post(revert_stage))
         .route("/api/session/{sid}/revert", delete(revert_clear))
         .route("/api/session/{sid}/revert/commit", post(revert_commit))

@@ -362,6 +362,9 @@ pub struct Usage {
     /// USD the endpoint itself reported, when it reports a charge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<f64>,
+    /// Provider-reported cost breakdown (e.g., Fireworks `usage.cost_details`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_details: Option<serde_json::Map<String, Value>>,
     /// Number of provider requests that contributed to this usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<u64>,
@@ -414,6 +417,14 @@ pub enum LlmEvent {
         id: String,
         name: String,
         input: Value,
+    },
+    /// Optional routing metadata from HTTP headers (e.g. `x-firerouter-*`) or
+    /// routed response bodies (e.g. Nexus Auto `model`).
+    ResponseMeta {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        served_model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace_id: Option<String>,
     },
     Finish {
         reason: String,

@@ -35,6 +35,10 @@ impl AppState {
         &self.vcs_cache
     }
 
+    pub(crate) fn fireworks_account_cache(&self) -> &data::fireworks::FireworksAccountCache {
+        &self.fireworks_account_cache
+    }
+
     /// Short-lived single-use WebSocket tickets.
     pub(crate) fn tickets(&self) -> &TicketStore {
         &self.tickets

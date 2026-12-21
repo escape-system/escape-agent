@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runtime::{Runtime, WaitHandle};
 
-use super::child::{TIMEOUT_SETTLE_GRACE, wait_child};
+use super::child::{TIMEOUT_SETTLE_GRACE, parse_timeout_detail, wait_child};
 use super::delivery::{deliver_subagent_result, persist_child_outcome};
 
 const COORDINATOR_TIMEOUT_FLOOR: Duration = Duration::from_secs(7200);
@@ -276,9 +276,9 @@ async fn wait_for_delivery(
     timeout: Duration,
 ) -> (String, String, Option<String>) {
     match wait_child(runtime, child, prompt_id, Some(timeout), None).await {
-        Ok((state, _)) if state == "running" => {
+        Ok((state, detail)) if state == "running" => {
             interrupt_timed_out(runtime, child, prompt_id).await;
-            timeout_failure(timeout)
+            timeout_failure(child, timeout, &detail)
         }
         Ok((state, text)) => (state, text, None),
         Err(error) => {
@@ -302,6 +302,7 @@ fn settle_wait_from_outcome(wait: &WaitHandle, outcome: &(String, String, Option
 /// The foreground path interrupts the child itself, so the watcher only gives
 /// the actor a bounded settle window and then delivers the single timeout
 /// failure. It never waits another full timeout.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_timeout_watcher(
     runtime: Runtime,
     parent: String,
@@ -310,6 +311,7 @@ pub(super) fn spawn_timeout_watcher(
     description: String,
     prompt_id: String,
     timeout: Duration,
+    detail: String,
 ) {
     let Some(watcher_id) = ({
         let mut state = runtime.inner.subagents.lock().expect("subagent state");
@@ -345,7 +347,7 @@ pub(super) fn spawn_timeout_watcher(
             &child,
             &agent,
             &description,
-            timeout_failure(timeout),
+            timeout_failure(&child, timeout, &detail),
         )
         .await;
         {
@@ -398,7 +400,20 @@ async fn interrupt_timed_out(runtime: &Runtime, child: &str, prompt_id: &str) {
     let _ = wait_child(runtime, child, prompt_id, Some(TIMEOUT_SETTLE_GRACE), None).await;
 }
 
-fn timeout_failure(timeout: Duration) -> (String, String, Option<String>) {
+pub(super) fn timeout_failure(
+    child: &str,
+    timeout: Duration,
+    detail: &str,
+) -> (String, String, Option<String>) {
+    let (kind, elapsed, idle) = parse_timeout_detail(detail);
     let reason = format!("timeout after {}s", timeout.as_secs());
-    ("failed".to_owned(), reason.clone(), Some(reason))
+    let timing = match (elapsed, idle) {
+        (Some(elapsed), Some(idle)) => format!("; elapsed {elapsed}s, last progress {idle}s ago"),
+        _ => String::new(),
+    };
+    let message = format!(
+        "subagent {child} timed out after {}s ({kind}{timing}). Prior context and file reads remain intact in {child}; resume with subagent(sessionID=\"{child}\", prompt=\"...\") instead of spawning a new session.",
+        timeout.as_secs()
+    );
+    ("failed".to_owned(), message, Some(reason))
 }

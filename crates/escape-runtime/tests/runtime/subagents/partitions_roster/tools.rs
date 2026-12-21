@@ -31,6 +31,7 @@ async fn subagent_schemas_match_the_documented_keys() {
             "background",
             "capabilities",
             "description",
+            "force_new",
             "group",
             "key",
             "lane",
@@ -74,7 +75,7 @@ async fn subagent_schemas_match_the_documented_keys() {
         ["max_tokens", "question", "session_id", "tool_call_id"]
     );
     let subagent = registry.get("subagent").expect("subagent").schema();
-    assert_eq!(subagent["required"], json!(["description", "prompt"]));
+    assert_eq!(subagent["required"], json!(["prompt"]));
     let agent = subagent["properties"]["agent"]
         .as_object()
         .expect("agent schema");
