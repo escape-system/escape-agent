@@ -321,9 +321,9 @@ fn apply_fireworks_builtin(catalog: &mut Catalog) {
         model.protocol = Protocol::OpenAiChat;
         model.settings = Some(Arc::new(settings));
         model.limit = Limit {
-            context: 200_000,
+            context: 1_048_576,
             input: None,
-            output: 32_768,
+            output: 131_072,
         };
         model.capabilities = Capabilities {
             tools: true,

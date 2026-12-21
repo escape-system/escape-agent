@@ -134,6 +134,8 @@ fn fireworks_builtin_registers_auto_with_effort_variants_and_classifies_errors()
         .resolve("fireworks-ai/auto#high")
         .expect("fireworks-ai/auto#high resolves");
     assert_eq!(auto.model_id(), "auto");
+    assert_eq!(auto.model.limit.context, 1_048_576);
+    assert_eq!(auto.model.limit.output, 131_072);
     assert_eq!(auto.protocol, Protocol::OpenAiChat);
     assert_eq!(
         auto.settings()
