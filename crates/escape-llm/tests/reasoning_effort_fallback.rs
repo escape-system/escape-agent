@@ -73,7 +73,7 @@ fn opendesign_max_model(base_url: &str) -> escape_llm::ResolvedModel {
     let mut model = catalog
         .resolve("opendesign/deepseek-v4.1-flash-1214#high")
         .expect("resolve opendesign model");
-    model.base_url = base_url.to_owned();
+    base_url.clone_into(&mut model.base_url);
     let mut settings = serde_json::Map::new();
     settings.insert("reasoningEffort".to_owned(), json!("max"));
     model.variant = Some(escape_llm::Variant {
