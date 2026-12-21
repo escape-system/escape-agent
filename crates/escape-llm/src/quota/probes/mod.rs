@@ -7,6 +7,7 @@ mod deepseek;
 mod minimax;
 mod moonshot;
 mod opencode_go;
+mod opendesign;
 mod openrouter;
 mod siliconflow;
 mod zai;
@@ -15,6 +16,7 @@ pub(super) use deepseek::probe_deepseek;
 pub(super) use minimax::probe_minimax;
 pub(super) use moonshot::probe_moonshot;
 pub(super) use opencode_go::probe_opencode_go;
+pub(super) use opendesign::probe_opendesign;
 pub(super) use openrouter::probe_openrouter;
 pub(super) use siliconflow::probe_siliconflow;
 pub(super) use zai::probe_zai;
@@ -25,7 +27,14 @@ const ERROR_EXCERPT_MAX_CHARS: usize = 120;
 /// Token prefixes that must never reach the cached, UI-visible probe error.
 /// `oc_sk_` is the credential format used by `opencode-go`; a bare token has
 /// no `sk-` substring, so it needs its own entry.
-const SECRET_PREFIXES: [&str; 5] = ["oc_sk_", "sk-", "AIza", "Bearer ", "bearer "];
+const SECRET_PREFIXES: [&str; 6] = [
+    "oc_sk_",
+    "sk-",
+    "AIza",
+    "Bearer ",
+    "bearer ",
+    "__Secure-better-auth.session_token=",
+];
 
 async fn get_json(http: &Client, url: &str, bearer_key: &str) -> Result<Value, String> {
     let response = http

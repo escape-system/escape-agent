@@ -494,3 +494,45 @@ describe("keyKindLabelKey", () => {
     }
   })
 })
+
+describe("opendesign quota metadata and i18n", () => {
+  test("preserves hasSessionToken and sessionTokenSource and ships localized strings", () => {
+    const data = parseQuotasResponse({
+      fetchedAtMs: 1_700_000_000_000,
+      summary: {
+        providerCount: 1,
+        liveQuotaCount: 1,
+        spend5hUsd: 0,
+        spend24hUsd: 0,
+        spend7dUsd: 0,
+        spend30dUsd: 0,
+      },
+      providers: [
+        {
+          providerID: "opendesign",
+          name: "OpenDesign",
+          hasSessionToken: true,
+          sessionTokenSource: "credential",
+        },
+      ],
+    })
+    expect(data?.providers[0].hasSessionToken).toBe(true)
+    expect(data?.providers[0].sessionTokenSource).toBe("credential")
+
+    const keys = [
+      "dialog.provider.opendesign.note",
+      "settings.quotas.opendesign.sessionTitle",
+      "settings.quotas.opendesign.sessionConfigured",
+      "settings.quotas.opendesign.sessionMissing",
+      "settings.quotas.opendesign.sessionPlaceholder",
+      "settings.quotas.opendesign.sessionClear",
+      "settings.quotas.opendesign.sessionSaved",
+      "settings.quotas.opendesign.envManaged",
+      "settings.quotas.opendesign.sessionEnvPlaceholder",
+    ] as const
+    for (const key of keys) {
+      expect((english[key] ?? "").trim().length).toBeGreaterThan(0)
+      expect((turkish[key] ?? "").trim().length).toBeGreaterThan(0)
+    }
+  })
+})

@@ -18,6 +18,7 @@ use super::credentials::{
     credential_secrets_for, has_direct_google_api_key, resolve_connection_source,
     resolve_provider_api_key, resolve_provider_base_url,
 };
+use super::opendesign::{is_opendesign_id, resolve_opendesign_session_token};
 use super::openrouter::resolve_openrouter_management_key;
 use super::types::{
     ManagementKeySource, ProviderLocalUsage, ProviderQuotaEntry, QuotaWindowEntry, probe_status,
@@ -78,6 +79,8 @@ async fn collect_probe_plan(
     let mut queued = Vec::new();
     let openrouter_mgmt =
         resolve_openrouter_management_key(pass.credentials, pass.config).map(|key| key.key);
+    let opendesign_session =
+        resolve_opendesign_session_token(pass.credentials, pass.config).map(|tok| tok.token);
 
     let cache = state.quota_cache().read().await;
     for id in pass.available_ids {
@@ -93,6 +96,7 @@ async fn collect_probe_plan(
             id,
             pass,
             openrouter_mgmt.as_deref(),
+            opendesign_session.as_deref(),
             &mut results,
             &mut queued,
         );
@@ -105,14 +109,47 @@ fn plan_provider_probes(
     id: &str,
     pass: &ProbePass<'_>,
     openrouter_mgmt: Option<&str>,
+    opendesign_session: Option<&str>,
     results: &mut ProbeResults,
     queued: &mut Vec<QueuedProbe>,
 ) {
+    let base_url = resolve_provider_base_url(id, pass.catalog, pass.config);
+    if is_opendesign_id(id) {
+        // OpenDesign Coding Plan quota is workspace-scoped via session cookie,
+        // never readable with an inference API key, so probe at most once.
+        let Some(token) = opendesign_session else {
+            return;
+        };
+        let cached = cache.probes.get(id);
+        if !pass.force_refresh
+            && let Some(cached) = cached
+        {
+            results
+                .providers
+                .insert(id.to_owned(), (cached.clone(), true));
+            let fresh = pass.now_ms.saturating_sub(cached.fetched_at_ms) < CACHE_TTL_MS;
+            if fresh || !pass.allow_probe {
+                return;
+            }
+        } else if !pass.allow_probe {
+            return;
+        }
+        queued.push(QueuedProbe {
+            owner: ProbeTargetOwner::ProviderOnly,
+            target: ProviderQuotaTarget {
+                provider_id: id.to_owned(),
+                api_key: String::new(),
+                management_key: Some(token.to_owned()),
+                base_url,
+            },
+        });
+        return;
+    }
+
     let primary_api_key = resolve_provider_api_key(id, pass.catalog, pass.config, pass.credentials);
     let management_key = (id == "openrouter")
         .then(|| openrouter_mgmt.map(str::to_owned))
         .flatten();
-    let base_url = resolve_provider_base_url(id, pass.catalog, pass.config);
     let mut covered_provider = false;
 
     for (cred_id, _active, secret) in credential_secrets_for(id, pass.credentials) {
@@ -228,8 +265,8 @@ pub(super) struct ProviderEntryInput<'a> {
     pub(super) probe: Option<&'a (ProviderQuotaProbeResult, bool)>,
     pub(super) rate_limit: Option<ProviderRateLimit>,
     pub(super) usage: Option<ProviderLocalUsage>,
-    pub(super) openrouter_mgmt: bool,
     pub(super) openrouter_source: Option<ManagementKeySource>,
+    pub(super) opendesign_source: Option<ManagementKeySource>,
 }
 
 pub(super) fn build_provider_entry(input: ProviderEntryInput<'_>) -> ProviderQuotaEntry {
@@ -260,10 +297,12 @@ pub(super) fn build_provider_entry(input: ProviderEntryInput<'_>) -> ProviderQuo
         input.credentials,
     );
 
-    let has_management_key = (provider_id == "openrouter").then_some(input.openrouter_mgmt);
-    let management_key_source = (provider_id == "openrouter")
-        .then_some(input.openrouter_source)
-        .flatten();
+    let is_openrouter = provider_id == "openrouter";
+    let is_opendesign = is_opendesign_id(&provider_id);
+    let has_management_key = is_openrouter.then_some(input.openrouter_source.is_some());
+    let management_key_source = is_openrouter.then_some(input.openrouter_source).flatten();
+    let has_session_token = is_opendesign.then_some(input.opendesign_source.is_some());
+    let session_token_source = is_opendesign.then_some(input.opendesign_source).flatten();
 
     if let Some((probe, cached)) = input.probe {
         let status = probe_status(probe);
@@ -279,6 +318,8 @@ pub(super) fn build_provider_entry(input: ProviderEntryInput<'_>) -> ProviderQuo
             cached: Some(*cached),
             has_management_key,
             management_key_source,
+            has_session_token,
+            session_token_source,
             key_label: probe.key_label.clone(),
             rate_limit_rule: probe.rate_limit_rule.clone(),
             windows: probe
@@ -320,6 +361,8 @@ pub(super) fn build_provider_entry(input: ProviderEntryInput<'_>) -> ProviderQuo
         cached: None,
         has_management_key,
         management_key_source,
+        has_session_token,
+        session_token_source,
         key_label: None,
         rate_limit_rule: None,
         windows: Vec::new(),

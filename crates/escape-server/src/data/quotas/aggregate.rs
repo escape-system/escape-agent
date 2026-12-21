@@ -14,6 +14,7 @@ use crate::error::ErrorResponse;
 
 use super::antigravity::refresh_antigravity_if_needed;
 use super::key_details::{attach_provider_details, collect_rate_limits};
+use super::opendesign::resolve_opendesign_session_token;
 use super::openrouter::resolve_openrouter_management_key;
 use super::providers::{ProbePass, ProviderEntryInput, build_provider_entry, probe_live_providers};
 use super::types::{ProviderQuotaEntry, UnifiedQuotaSummary, UnifiedQuotasResponse};
@@ -76,9 +77,10 @@ pub(super) async fn build_unified_quotas(
     )
     .await;
 
-    let openrouter_key = resolve_openrouter_management_key(&credentials, config);
-    let openrouter_mgmt = openrouter_key.is_some();
-    let openrouter_source = openrouter_key.as_ref().map(|key| key.source);
+    let openrouter_source =
+        resolve_openrouter_management_key(&credentials, config).map(|key| key.source);
+    let opendesign_source =
+        resolve_opendesign_session_token(&credentials, config).map(|tok| tok.source);
     let mut providers = Vec::with_capacity(provider_ids.len());
     for id in provider_ids {
         // Every id in this set came from `active_provider_ids`, so the entry is
@@ -98,8 +100,8 @@ pub(super) async fn build_unified_quotas(
             probe,
             rate_limit,
             usage: provider_usage,
-            openrouter_mgmt,
             openrouter_source,
+            opendesign_source,
         });
         providers.push(entry);
     }

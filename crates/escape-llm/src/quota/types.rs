@@ -40,6 +40,12 @@ pub fn provider_quota_capability(provider_id: &str) -> (QuotaCapability, Option<
             QuotaCapability::LiveApi,
             Some("Live usage via the OpenCode Go usage API (rolling 5h / weekly / monthly)"),
         ),
+        "opendesign" | "open-design" => (
+            QuotaCapability::LiveApi,
+            Some(
+                "Inference API keys cannot read quota. Add an OpenDesign session cookie (__Secure-better-auth.session_token) to query 5-hour and 7-day Coding Plan windows via amr-api.open-design.ai.",
+            ),
+        ),
         "opencode" => (
             QuotaCapability::RateLimitHeadersOnly,
             Some(
@@ -80,6 +86,8 @@ pub fn provider_quota_capability(provider_id: &str) -> (QuotaCapability, Option<
 pub struct ProviderQuotaTarget {
     pub provider_id: String,
     pub api_key: String,
+    /// Optional secondary credential for quota probing (e.g. `OpenRouter`
+    /// management key or `OpenDesign` session cookie token).
     pub management_key: Option<String>,
     pub base_url: Option<String>,
 }

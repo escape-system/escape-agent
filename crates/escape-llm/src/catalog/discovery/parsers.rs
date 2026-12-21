@@ -236,42 +236,35 @@ fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<BareRow>,
             .and_then(Value::as_str)
             .map_or(0, parse_release_date);
 
-        let caps = object.get("capabilities").and_then(Value::as_object);
-        if let Some(context) = positive_u64(caps, object, &["max_context_tokens", "context_length"])
-        {
-            model.limit.context = context;
-        }
-        if let Some(output) = positive_u64(caps, object, &["max_output_tokens"]) {
-            model.limit.output = output;
-        }
-        let explicit_tools = caps
+        let explicit_efforts = apply_bare_row_metadata(&mut model, object);
+        let explicit_tools = object
+            .get("capabilities")
+            .and_then(Value::as_object)
             .and_then(|map| map.get("tools"))
-            .and_then(Value::as_bool);
-        if let Some(tools) = explicit_tools {
-            model.capabilities.tools = tools;
-        }
-        if let Some(vision) = caps
-            .and_then(|map| map.get("vision"))
             .and_then(Value::as_bool)
-        {
-            model.capabilities.input = if vision {
-                vec!["text".to_owned(), "image".to_owned()]
-            } else {
-                vec!["text".to_owned()]
-            };
-        }
-        if let Some(field) = caps
-            .and_then(|map| map.get("reasoning_field"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|field| !field.is_empty())
-        {
-            model
-                .compatibility
-                .get_or_insert_with(Default::default)
-                .reasoning_field = Some(field.to_owned());
-        }
-        let explicit_efforts = parse_explicit_efforts(caps);
+            .or_else(|| {
+                object
+                    .get("metadata")
+                    .and_then(Value::as_object)
+                    .and_then(|map| map.get("capability"))
+                    .and_then(Value::as_object)
+                    .and_then(|map| map.get("tools"))
+                    .and_then(Value::as_bool)
+            })
+            .or_else(|| {
+                object
+                    .get("metadata")
+                    .and_then(Value::as_object)
+                    .and_then(|map| map.get("capability"))
+                    .and_then(Value::as_array)
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|cap| matches!(cap, "tools" | "tool_calling"))
+                            .then_some(true)
+                    })
+            });
         models.push(BareRow {
             model,
             explicit_tools,
@@ -279,6 +272,144 @@ fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<BareRow>,
         });
     }
     Ok(models)
+}
+
+fn apply_bare_row_metadata(
+    model: &mut ModelInfo,
+    object: &Map<String, Value>,
+) -> Option<Vec<String>> {
+    let caps = object.get("capabilities").and_then(Value::as_object);
+    let meta = object.get("metadata").and_then(Value::as_object);
+    let meta_caps = meta
+        .and_then(|map| map.get("capability"))
+        .and_then(Value::as_object);
+    let meta_cap_list = meta
+        .and_then(|map| map.get("capability"))
+        .and_then(Value::as_array);
+    let arch = object.get("architecture").and_then(Value::as_object);
+
+    if let Some(context) = positive_u64(caps, object, &["max_context_tokens", "context_length"])
+        .or_else(|| {
+            meta.and_then(|map| {
+                positive_u64(Some(map), object, &["context_limit", "context_budget"])
+            })
+        })
+    {
+        model.limit.context = context;
+    }
+    if let Some(output) = positive_u64(caps, object, &["max_output_tokens"]).or_else(|| {
+        meta.and_then(|map| positive_u64(Some(map), object, &["max_output_tokens", "output_limit"]))
+    }) {
+        model.limit.output = output;
+    }
+    if let Some(tools) = caps
+        .and_then(|map| map.get("tools"))
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            meta_caps
+                .and_then(|map| map.get("tools"))
+                .and_then(Value::as_bool)
+        })
+        .or_else(|| {
+            meta_cap_list.and_then(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|cap| matches!(cap, "tools" | "tool_calling"))
+                    .then_some(true)
+            })
+        })
+    {
+        model.capabilities.tools = tools;
+    }
+    apply_bare_row_modalities(model, caps, meta_caps, meta_cap_list, arch);
+    if let Some(field) = caps
+        .and_then(|map| map.get("reasoning_field"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            meta_caps
+                .and_then(|map| map.get("reasoning_field"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|field| !field.is_empty())
+    {
+        model
+            .compatibility
+            .get_or_insert_with(Default::default)
+            .reasoning_field = Some(field.to_owned());
+    }
+    parse_explicit_efforts(caps).or_else(|| parse_explicit_efforts(meta_caps))
+}
+
+fn apply_bare_row_modalities(
+    model: &mut ModelInfo,
+    caps: Option<&Map<String, Value>>,
+    meta_caps: Option<&Map<String, Value>>,
+    meta_cap_list: Option<&Vec<Value>>,
+    arch: Option<&Map<String, Value>>,
+) {
+    if let Some(inputs) = arch
+        .and_then(|map| map.get("input_modalities"))
+        .and_then(Value::as_array)
+    {
+        let parsed = normalize_modalities(inputs);
+        if !parsed.is_empty() {
+            model.capabilities.input = parsed;
+        }
+    }
+    if let Some(outputs) = arch
+        .and_then(|map| map.get("output_modalities"))
+        .and_then(Value::as_array)
+    {
+        let parsed = normalize_modalities(outputs);
+        if !parsed.is_empty() {
+            model.capabilities.output = parsed;
+        }
+    }
+    if let Some(vision) = caps
+        .and_then(|map| map.get("vision"))
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            meta_caps
+                .and_then(|map| map.get("vision"))
+                .and_then(Value::as_bool)
+        })
+        .or_else(|| {
+            meta_cap_list.and_then(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|cap| matches!(cap, "vision" | "image"))
+                    .then_some(true)
+            })
+        })
+    {
+        if vision {
+            if !model.capabilities.input.iter().any(|item| item == "image") {
+                model.capabilities.input.push("image".to_owned());
+            }
+        } else {
+            model.capabilities.input.retain(|item| item != "image");
+            if model.capabilities.input.is_empty() {
+                model.capabilities.input.push("text".to_owned());
+            }
+        }
+    }
+}
+
+fn normalize_modalities(entries: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_str) {
+        let normalized = match entry.trim() {
+            "file" => "pdf",
+            other => other,
+        };
+        if !normalized.is_empty() && !out.iter().any(|seen| seen == normalized) {
+            out.push(normalized.to_owned());
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

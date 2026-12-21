@@ -9,6 +9,8 @@ mod keys;
 mod live;
 #[path = "quotas/mocks.rs"]
 mod mocks;
+#[path = "quotas/opendesign.rs"]
+mod opendesign;
 #[path = "quotas/providers.rs"]
 mod providers;
 #[path = "quotas/support.rs"]

@@ -8,6 +8,7 @@ use crate::catalog::refresh::{
 
 use super::{
     BuiltinEntry, DiscoveryAuthKindDef, DiscoveryDef, MALIBU_BASE_URL, MALIBU_PROVIDER_ID,
+    OPENDESIGN_BASE_URL, OPENDESIGN_PROVIDER_ID,
 };
 
 pub(super) const ENTRIES: &[BuiltinEntry] = &[
@@ -255,6 +256,34 @@ pub(super) const ENTRIES: &[BuiltinEntry] = &[
             headers: &[],
         }),
         rate_defaults: None,
+        oauth: false,
+        builtin_owner: true,
+        tos_safe: true,
+        control_plane_route: None,
+    },
+    BuiltinEntry {
+        id: OPENDESIGN_PROVIDER_ID,
+        display_name: "OpenDesign",
+        aliases: &["open-design"],
+        package: Some("@ai-sdk/openai-compatible"),
+        base_url: Some(OPENDESIGN_BASE_URL),
+        env_vars: &["OPENDESIGN_API_KEY"],
+        partners: &[],
+        discovery: Some(DiscoveryDef {
+            api: DiscoveryApi::OpenAiCompatible,
+            base_url: OPENDESIGN_BASE_URL,
+            package: Some("@ai-sdk/openai-compatible"),
+            auth: DiscoveryAuthKindDef::Bearer,
+            headers: &[],
+        }),
+        // Go plan allows 10 concurrent slots; Go Plus users may raise this via
+        // `providers.opendesign.rate_limit.max_concurrent`.
+        rate_defaults: Some(super::ProviderRateDefaults {
+            rpm: 0,
+            tpm: 0,
+            spend_cap_10m_usd: None,
+            max_concurrent: Some(10),
+        }),
         oauth: false,
         builtin_owner: true,
         tos_safe: true,

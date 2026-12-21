@@ -422,6 +422,85 @@ const OpenRouterManagementSection: Component<{
   )
 }
 
+const OpenDesignSessionSection: Component<{
+  configured: boolean
+  envManaged: boolean
+  saving: boolean
+  onSave: (token: string) => Promise<void>
+  onClear: () => Promise<void>
+}> = (props) => {
+  const language = useLanguage()
+  const [draft, setDraft] = createSignal("")
+
+  const submit = async (e: SubmitEvent) => {
+    e.preventDefault()
+    const token = draft().trim()
+    if (!token) return
+    await props.onSave(token)
+    setDraft("")
+  }
+
+  return (
+    <form
+      onSubmit={(e) => void submit(e)}
+      class="flex flex-col gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-3 py-2"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-12-medium text-v2-text-text-base">{language.t("settings.quotas.opendesign.sessionTitle")}</span>
+        <Badge variant={props.configured ? "accent" : "subtle"}>
+          {props.configured
+            ? language.t("settings.quotas.opendesign.sessionConfigured")
+            : language.t("settings.quotas.opendesign.sessionMissing")}
+        </Badge>
+      </div>
+      <Show when={props.envManaged}>
+        <p
+          data-testid="settings-quotas-opendesign-env-managed"
+          class="m-0 text-11-regular text-v2-text-text-muted"
+        >
+          {language.t("settings.quotas.opendesign.envManaged")}
+        </p>
+      </Show>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="min-w-[200px] flex-1">
+          <TextInput
+            type="password"
+            value={draft()}
+            disabled={props.envManaged}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            placeholder={
+              props.envManaged
+                ? language.t("settings.quotas.opendesign.sessionEnvPlaceholder")
+                : language.t("settings.quotas.opendesign.sessionPlaceholder")
+            }
+            aria-label={language.t("settings.quotas.opendesign.sessionTitle")}
+            data-testid="settings-quotas-opendesign-session-input"
+          />
+        </div>
+        <Button
+          type="submit"
+          size="small"
+          variant="neutral"
+          disabled={props.saving || props.envManaged || !draft().trim()}
+        >
+          {language.t("common.save")}
+        </Button>
+        <Show when={props.configured && !props.envManaged}>
+          <Button
+            type="button"
+            size="small"
+            variant="ghost-danger"
+            disabled={props.saving}
+            onClick={() => void props.onClear()}
+          >
+            {language.t("settings.quotas.opendesign.sessionClear")}
+          </Button>
+        </Show>
+      </div>
+    </form>
+  )
+}
+
 const LocalUsageSection: Component<{ usage: ProviderLocalUsage }> = (props) => {
   const language = useLanguage()
   const buckets = () => [
@@ -797,13 +876,17 @@ const ProviderQuotaRow: Component<{
   open: boolean
   onToggle: () => void
   envManaged: boolean
+  openDesignEnvManaged: boolean
   busyAccountId: string | undefined
   busyKeyId: string | undefined
   savingMgmt: boolean
+  savingSession: boolean
   onAccountAction: (id: string, action: "select" | "enable" | "disable") => void
   onActivateKey: (credentialID: string) => void
   onSaveMgmtKey: (key: string) => Promise<void>
   onClearMgmtKey: () => Promise<void>
+  onSaveSessionToken: (token: string) => Promise<void>
+  onClearSessionToken: () => Promise<void>
 }> = (props) => {
   const language = useLanguage()
   const open = () => props.open
@@ -930,6 +1013,16 @@ const ProviderQuotaRow: Component<{
             />
           </Show>
 
+          <Show when={e().providerID === "opendesign" || e().providerID === "open-design"}>
+            <OpenDesignSessionSection
+              configured={Boolean(e().hasSessionToken)}
+              envManaged={props.openDesignEnvManaged || e().sessionTokenSource === "env"}
+              saving={props.savingSession}
+              onSave={props.onSaveSessionToken}
+              onClear={props.onClearSessionToken}
+            />
+          </Show>
+
           <Show when={e().accounts && e().accounts!.length > 0}>
             <AntigravityAccountsSection
               accounts={e().accounts!}
@@ -968,9 +1061,11 @@ export const SettingsQuotas: Component = () => {
   const quotas = useQuotasData({ refetchInterval: SETTINGS_QUOTAS_POLL_MS })
   const [refreshing, setRefreshing] = createSignal(false)
   const [savingMgmt, setSavingMgmt] = createSignal(false)
+  const [savingSession, setSavingSession] = createSignal(false)
   const [busyAccountId, setBusyAccountId] = createSignal<string | undefined>()
   const [busyKeyId, setBusyKeyId] = createSignal<string | undefined>()
   const [envManaged, setEnvManaged] = createSignal(false)
+  const [openDesignEnvManaged, setOpenDesignEnvManaged] = createSignal(false)
   const [openProviders, setOpenProviders] = createSignal<Record<string, boolean>>({})
   const data = () => quotasData(quotas.query.data)
   const unavailable = () => quotasUnavailable(quotas.query.data)
@@ -1073,6 +1168,49 @@ export const SettingsQuotas: Component = () => {
       })
     } finally {
       setSavingMgmt(false)
+    }
+  }
+
+  const onSaveSession = async (token: string) => {
+    setSavingSession(true)
+    setOpenDesignEnvManaged(false)
+    try {
+      await quotas.saveOpenDesignSessionToken(token)
+      showToast({
+        variant: "success",
+        icon: "circle-check",
+        title: language.t("settings.quotas.opendesign.sessionSaved"),
+      })
+    } catch (error) {
+      if (error instanceof QuotaRequestError && error.kind === "env_managed") {
+        setOpenDesignEnvManaged(true)
+      } else {
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: error instanceof Error ? error.message : String(error),
+        })
+      }
+    } finally {
+      setSavingSession(false)
+    }
+  }
+
+  const onClearSession = async () => {
+    setSavingSession(true)
+    setOpenDesignEnvManaged(false)
+    try {
+      await quotas.clearOpenDesignSessionToken()
+    } catch (error) {
+      if (error instanceof QuotaRequestError && error.kind === "env_managed") {
+        setOpenDesignEnvManaged(true)
+        return
+      }
+      showToast({
+        title: language.t("common.requestFailed"),
+        description: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      setSavingSession(false)
     }
   }
 
@@ -1194,13 +1332,17 @@ export const SettingsQuotas: Component = () => {
                                     }
                                     onToggle={() => toggleProvider(providerID)}
                                     envManaged={envManaged()}
+                                    openDesignEnvManaged={openDesignEnvManaged()}
                                     busyAccountId={busyAccountId()}
                                     busyKeyId={busyKeyId()}
                                     savingMgmt={savingMgmt()}
+                                    savingSession={savingSession()}
                                     onAccountAction={(id, action) => void onAccountAction(id, action)}
                                     onActivateKey={(credentialID) => void onActivateKey(providerID, credentialID)}
                                     onSaveMgmtKey={onSaveMgmt}
                                     onClearMgmtKey={onClearMgmt}
+                                    onSaveSessionToken={onSaveSession}
+                                    onClearSessionToken={onClearSession}
                                   />
                                 )}
                               </Show>

@@ -57,6 +57,10 @@ pub(super) struct ProviderQuotaEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) management_key_source: Option<ManagementKeySource>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) has_session_token: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) session_token_source: Option<ManagementKeySource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) key_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) rate_limit_rule: Option<String>,

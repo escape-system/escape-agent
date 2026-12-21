@@ -4,6 +4,8 @@
 //! - `POST /api/quotas/refresh`
 //! - `PUT /api/quotas/openrouter/management-key`
 //! - `DELETE /api/quotas/openrouter/management-key`
+//! - `PUT /api/quotas/opendesign/session-token`
+//! - `DELETE /api/quotas/opendesign/session-token`
 //!
 //! This module is the facade: it owns the cache handle, the router, the wire
 //! bodies and the handlers; probing, credential resolution and the local usage
@@ -32,6 +34,7 @@ mod aggregate;
 mod antigravity;
 mod credentials;
 mod key_details;
+mod opendesign;
 mod openrouter;
 mod providers;
 mod types;
@@ -54,6 +57,10 @@ pub(crate) use credentials::{
 /// Synthetic credential integration ID used when only `OPENROUTER_API_KEY` env var
 /// is present and the user saves an `OpenRouter` Management Key via `/api/quotas`.
 pub(crate) const OPENROUTER_MGMT_INTEGRATION_ID: &str = "openrouter-management";
+
+/// Synthetic credential integration ID used when only `OPENDESIGN_API_KEY` env var
+/// is present and the user saves an `OpenDesign` session cookie via `/api/quotas`.
+pub(crate) const OPENDESIGN_SESSION_INTEGRATION_ID: &str = "opendesign-session";
 
 pub(super) const CACHE_TTL_MS: i64 = 60_000;
 
@@ -124,6 +131,10 @@ pub fn routes() -> Router<AppState> {
             "/api/quotas/openrouter/management-key",
             put(set_openrouter_management_key).delete(delete_openrouter_management_key),
         )
+        .route(
+            "/api/quotas/opendesign/session-token",
+            put(set_opendesign_session_token).delete(delete_opendesign_session_token),
+        )
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -136,6 +147,12 @@ pub struct QuotasQuery {
 #[serde(deny_unknown_fields)]
 pub struct ManagementKeyBody {
     key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTokenBody {
+    token: String,
 }
 
 /// `GET /api/quotas?refresh=true|false`
@@ -233,6 +250,44 @@ pub async fn delete_openrouter_management_key(
     }
     clear_openrouter_management_key(store).await?;
     state.quota_cache().write().await.invalidate("openrouter");
+    Ok(no_content())
+}
+
+/// `PUT /api/quotas/opendesign/session-token`
+pub async fn set_opendesign_session_token(
+    State(state): State<AppState>,
+    body: Result<Json<SessionTokenBody>, JsonRejection>,
+) -> Result<Json<DataEnvelope<Value>>, ErrorResponse> {
+    let Json(body) = body.map_err(|error| ErrorResponse::from(schema_error(error)))?;
+    let token = body.token.trim();
+    if token.is_empty() {
+        return Err(ErrorResponse::from(ApiError::new(
+            400,
+            "InvalidRequestError",
+            "Session token cannot be empty",
+        )));
+    }
+    let store = require_store(&state)?;
+    opendesign::save_opendesign_session_token(store, token).await?;
+    let mut cache = state.quota_cache().write().await;
+    cache.invalidate("opendesign");
+    cache.invalidate("open-design");
+    Ok(Json(DataEnvelope::new(json!({ "configured": true }))))
+}
+
+/// `DELETE /api/quotas/opendesign/session-token`
+pub async fn delete_opendesign_session_token(
+    State(state): State<AppState>,
+) -> Result<Response, ErrorResponse> {
+    let store = require_store(&state)?;
+    let credentials = store.list_credentials().await?;
+    if opendesign::is_env_managed(&credentials) {
+        return Err(ErrorResponse::from(opendesign::env_managed_error()));
+    }
+    opendesign::clear_opendesign_session_token(store).await?;
+    let mut cache = state.quota_cache().write().await;
+    cache.invalidate("opendesign");
+    cache.invalidate("open-design");
     Ok(no_content())
 }
 

@@ -26,6 +26,14 @@ pub(super) const MALIBU_BASE_URL: &str = "https://api.malibu.tech/v1";
 const MALIBU_STARTER_MODEL_ID: &str = "deepseek-v4.1-flash-1214";
 const MALIBU_PACKAGE: &str = "@ai-sdk/openai-compatible";
 
+pub(super) const OPENDESIGN_PROVIDER_ID: &str = "opendesign";
+pub(super) const OPENDESIGN_BASE_URL: &str = "https://amr-link.open-design.ai/v1";
+const OPENDESIGN_PACKAGE: &str = "@ai-sdk/openai-compatible";
+const OPENDESIGN_STARTER_MODELS: [(&str, &str); 2] = [
+    ("deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214"),
+    ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+];
+
 pub(super) struct BuiltinEntry {
     pub(super) id: &'static str,
     pub(super) display_name: &'static str,
@@ -195,6 +203,83 @@ fn apply_malibu_builtin(catalog: &mut Catalog) {
     }
 }
 
+fn apply_opendesign_builtin(catalog: &mut Catalog) {
+    if catalog.provider(OPENDESIGN_PROVIDER_ID).is_none() {
+        let mut settings = Map::new();
+        settings.insert(
+            "baseURL".to_owned(),
+            Value::String(OPENDESIGN_BASE_URL.to_owned()),
+        );
+        catalog.upsert_provider(ProviderInfo {
+            id: OPENDESIGN_PROVIDER_ID.to_owned(),
+            canonical: Some(OPENDESIGN_PROVIDER_ID.to_owned()),
+            name: "OpenDesign".to_owned(),
+            activation: Activation::Auto,
+            package: OPENDESIGN_PACKAGE.to_owned(),
+            compatibility: None,
+            settings: Some(Arc::new(settings)),
+            headers: None,
+            body: None,
+            env: vec!["OPENDESIGN_API_KEY".to_owned()],
+        });
+    }
+    let mut additions = Vec::new();
+    for (model_id, display_name) in OPENDESIGN_STARTER_MODELS {
+        if catalog.model(OPENDESIGN_PROVIDER_ID, model_id).is_some() {
+            continue;
+        }
+        let mut settings = Map::new();
+        settings.insert(
+            "baseURL".to_owned(),
+            Value::String(OPENDESIGN_BASE_URL.to_owned()),
+        );
+        let mut model = ModelInfo::default_for(OPENDESIGN_PROVIDER_ID, model_id);
+        display_name.clone_into(&mut model.name);
+        model.family = Some("deepseek".to_owned());
+        model.kind = Some("chat".to_owned());
+        model.package = Some(OPENDESIGN_PACKAGE.to_owned());
+        model.protocol = Protocol::OpenAiChat;
+        model.settings = Some(Arc::new(settings));
+        model.limit = Limit {
+            context: 1_050_000,
+            input: None,
+            output: 65_536,
+        };
+        model.capabilities = Capabilities {
+            tools: true,
+            input: vec!["text".to_owned(), "image".to_owned()],
+            output: vec!["text".to_owned()],
+            temperature: Some(true),
+        };
+        model.compatibility = Some(Box::new(Compatibility {
+            reasoning_field: Some("reasoning_content".to_owned()),
+            max_tokens_field: None,
+            media_input: None,
+        }));
+        model.cost = vec![Cost::default()];
+        model.status = ModelStatus::Active;
+        model.enabled = true;
+        model.time = ModelTime {
+            released: parse_release_date("2026-12-14"),
+        };
+        let support = ReasoningSupport {
+            supported: true,
+            toggle: false,
+            effort: Some(vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+            ]),
+            budget: None,
+        };
+        model.variants = variants_for(&model, OPENDESIGN_PACKAGE, Protocol::OpenAiChat, &support);
+        additions.push(model);
+    }
+    if !additions.is_empty() {
+        catalog.upsert_provider_models(additions);
+    }
+}
+
 /// Construct the default list of built-in [`ProviderPlugin`] registrations.
 #[must_use]
 pub fn builtin_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
@@ -213,6 +298,11 @@ pub fn builtin_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
                 plugin = plugin.with_overlay(Arc::new(super::traits::FnCatalogOverlay::new(
                     "builtin-malibu",
                     apply_malibu_builtin,
+                )));
+            } else if entry.id == OPENDESIGN_PROVIDER_ID {
+                plugin = plugin.with_overlay(Arc::new(super::traits::FnCatalogOverlay::new(
+                    "builtin-opendesign",
+                    apply_opendesign_builtin,
                 )));
             }
             Arc::new(plugin)

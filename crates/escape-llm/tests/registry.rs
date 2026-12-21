@@ -295,6 +295,165 @@ fn malibu_overlay_preserves_preexisting_and_allows_config_override() {
 }
 
 #[test]
+fn opendesign_builtin_descriptor_and_starter_overlay() {
+    let reg = ProviderRegistry::builtin();
+    assert_eq!(reg.canonical_id("open-design"), "opendesign");
+
+    let desc = reg.descriptor("opendesign").expect("opendesign descriptor");
+    assert_eq!(desc.display_name, "OpenDesign");
+    assert_eq!(
+        desc.default_package.as_deref(),
+        Some("@ai-sdk/openai-compatible")
+    );
+    assert_eq!(
+        desc.default_base_url.as_deref(),
+        Some("https://amr-link.open-design.ai/v1")
+    );
+    assert_eq!(desc.env_vars, vec!["OPENDESIGN_API_KEY"]);
+    assert!(desc.builtin_catalog_owner);
+    assert!(desc.tos_safe);
+    assert_eq!(desc.quota.0, QuotaCapability::LiveApi);
+    assert_eq!(
+        desc.rate_defaults.and_then(|r| r.max_concurrent),
+        Some(10),
+        "Go plan concurrency default"
+    );
+
+    let discovery = desc.discovery.as_ref().expect("opendesign discovery spec");
+    assert_eq!(
+        discovery.api,
+        escape_llm::catalog::discovery::DiscoveryApi::OpenAiCompatible
+    );
+    assert_eq!(discovery.base_url, "https://amr-link.open-design.ai/v1");
+    assert_eq!(
+        discovery.package.as_deref(),
+        Some("@ai-sdk/openai-compatible")
+    );
+    assert_eq!(
+        discovery.auth,
+        escape_llm::registry::DiscoveryAuthKind::Bearer
+    );
+
+    let catalog = CatalogPipeline::new(&reg)
+        .with_base(Catalog::default())
+        .with_builtins(false)
+        .build()
+        .expect("pipeline builds without snapshot");
+    let provider = catalog.provider("opendesign").expect("opendesign provider");
+    assert_eq!(provider.name, "OpenDesign");
+    assert_eq!(provider.env, vec!["OPENDESIGN_API_KEY"]);
+    assert_eq!(provider.package, "@ai-sdk/openai-compatible");
+
+    for (model_id, expected_name) in [
+        ("deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214"),
+        ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+    ] {
+        let resolved = catalog
+            .resolve(&format!("opendesign/{model_id}#high"))
+            .expect("starter model resolves");
+        assert_eq!(resolved.protocol, Protocol::OpenAiChat);
+        assert_eq!(resolved.base_url, "https://amr-link.open-design.ai/v1");
+        assert_eq!(resolved.model.name, expected_name);
+        assert_eq!(resolved.model.family.as_deref(), Some("deepseek"));
+        assert_eq!(resolved.model.limit.context, 1_050_000);
+        assert_eq!(resolved.model.limit.output, 65_536);
+        assert!(resolved.model.capabilities.tools);
+        assert_eq!(
+            resolved
+                .model
+                .compatibility
+                .as_deref()
+                .and_then(|c| c.reasoning_field.as_deref()),
+            Some("reasoning_content")
+        );
+        let variant_ids: Vec<&str> = resolved
+            .model
+            .variants
+            .iter()
+            .map(|v| v.id.as_str())
+            .collect();
+        assert_eq!(variant_ids, vec!["low", "medium", "high"]);
+        assert_eq!(
+            resolved.settings().get("reasoningEffort"),
+            Some(&Value::String("high".to_owned()))
+        );
+    }
+}
+
+#[test]
+fn opendesign_overlay_preserves_preexisting_and_allows_config_override() {
+    let reg = ProviderRegistry::builtin();
+    let mut pre = Catalog::default();
+    pre.upsert_provider(escape_llm::ProviderInfo {
+        id: "opendesign".to_owned(),
+        canonical: None,
+        name: "Custom OpenDesign".to_owned(),
+        activation: escape_llm::Activation::Enabled,
+        package: "@ai-sdk/openai-compatible".to_owned(),
+        compatibility: None,
+        settings: None,
+        headers: None,
+        body: None,
+        env: vec!["CUSTOM_OD_KEY".to_owned()],
+    });
+    let mut custom_model = ModelInfo::default_for("opendesign", "deepseek-v4.1-flash");
+    custom_model.name = "Custom Flash".to_owned();
+    custom_model.protocol = Protocol::OpenAiChat;
+    pre.upsert_provider_models(vec![custom_model]);
+    let preserved = CatalogPipeline::new(&reg)
+        .with_base(pre)
+        .with_builtins(false)
+        .build()
+        .expect("pipeline preserves overrides");
+    assert_eq!(
+        preserved.provider("opendesign").unwrap().name,
+        "Custom OpenDesign"
+    );
+    assert_eq!(
+        preserved
+            .model("opendesign", "deepseek-v4.1-flash")
+            .unwrap()
+            .name,
+        "Custom Flash"
+    );
+    // Sibling starter model is still populated.
+    assert!(
+        preserved
+            .model("opendesign", "deepseek-v4.1-flash-1214")
+            .is_some()
+    );
+
+    let override_cfg = json!({
+        "opendesign": {
+            "name": "OpenDesign Go Plus",
+            "models": {
+                "deepseek-v4.1-flash-1214": {
+                    "limit": { "output": 131_072 }
+                }
+            }
+        }
+    });
+    let overridden = CatalogPipeline::new(&reg)
+        .with_base(Catalog::default())
+        .with_builtins(false)
+        .with_user_config(&override_cfg)
+        .build()
+        .expect("pipeline applies config overlay");
+    assert_eq!(
+        overridden.provider("opendesign").unwrap().name,
+        "OpenDesign Go Plus"
+    );
+    assert_eq!(
+        overridden
+            .model("opendesign", "deepseek-v4.1-flash-1214")
+            .unwrap()
+            .limit
+            .output,
+        131_072
+    );
+}
+
+#[test]
 fn frontier_gemini_4_helium_and_output_limits() {
     let reg = ProviderRegistry::builtin();
     let catalog = CatalogPipeline::new(&reg)

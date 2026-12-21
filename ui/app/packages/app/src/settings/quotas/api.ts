@@ -186,6 +186,8 @@ export interface ProviderQuotaEntry {
   cached?: boolean
   hasManagementKey?: boolean
   managementKeySource?: ManagementKeySource
+  hasSessionToken?: boolean
+  sessionTokenSource?: ManagementKeySource
   keyLabel?: string
   rateLimitRule?: string
   windows?: QuotaWindow[]
@@ -552,6 +554,23 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
     await invalidate()
   }
 
+  const saveOpenDesignSessionToken = async (token: string) => {
+    const response = await request("/api/quotas/opendesign/session-token", {
+      method: "PUT",
+      body: JSON.stringify({ token }),
+    })
+    if (!response.ok) throw await requestError(response)
+    await invalidate()
+  }
+
+  const clearOpenDesignSessionToken = async () => {
+    const response = await request("/api/quotas/opendesign/session-token", {
+      method: "DELETE",
+    })
+    if (!response.ok) throw await requestError(response)
+    await invalidate()
+  }
+
   const mutateAntigravityAccount = async (id: string, action: "select" | "enable" | "disable") => {
     const response = await request(`/api/antigravity/accounts/${encodeURIComponent(id)}/${action}`, {
       method: "POST",
@@ -580,6 +599,8 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
     invalidate,
     saveOpenRouterManagementKey,
     clearOpenRouterManagementKey,
+    saveOpenDesignSessionToken,
+    clearOpenDesignSessionToken,
     mutateAntigravityAccount,
     activateKey,
   }

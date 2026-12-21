@@ -44,7 +44,9 @@ pub(super) fn derive_rows(state: &AppState, credentials: &[Value]) -> Vec<Integr
         let Some(integration_id) = credential.get("integrationID").and_then(Value::as_str) else {
             continue;
         };
-        if integration_id == crate::data::quotas::OPENROUTER_MGMT_INTEGRATION_ID {
+        if integration_id == crate::data::quotas::OPENROUTER_MGMT_INTEGRATION_ID
+            || integration_id == crate::data::quotas::OPENDESIGN_SESSION_INTEGRATION_ID
+        {
             continue;
         }
         if seen.insert(integration_id.to_owned()) {

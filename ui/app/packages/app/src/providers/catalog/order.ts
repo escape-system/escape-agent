@@ -8,6 +8,7 @@ export const popularProviders = [
   "google",
   "openrouter",
   "malibu",
+  "opendesign",
   "nous",
   "vercel",
 ]

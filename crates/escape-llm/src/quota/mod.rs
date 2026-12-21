@@ -19,8 +19,8 @@ pub use types::{
 };
 
 use probes::{
-    probe_deepseek, probe_minimax, probe_moonshot, probe_opencode_go, probe_openrouter,
-    probe_siliconflow, probe_zai,
+    probe_deepseek, probe_minimax, probe_moonshot, probe_opencode_go, probe_opendesign,
+    probe_openrouter, probe_siliconflow, probe_zai,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -76,6 +76,7 @@ pub async fn fetch_provider_quota(
             probe_minimax(http, target, now_ms).await
         }
         "opencode-go" => probe_opencode_go(http, target, now_ms).await,
+        "opendesign" | "open-design" => probe_opendesign(http, target, now_ms).await,
         other => ProviderQuotaProbeResult::unsupported(other, now_ms),
     }
 }

@@ -102,6 +102,8 @@ pub(super) fn build_antigravity_entry(
             cached: None,
             has_management_key: None,
             management_key_source: None,
+            has_session_token: None,
+            session_token_source: None,
             key_label: None,
             rate_limit_rule: None,
             windows: Vec::new(),
@@ -152,6 +154,8 @@ pub(super) fn build_antigravity_entry(
         cached: None,
         has_management_key: None,
         management_key_source: None,
+        has_session_token: None,
+        session_token_source: None,
         key_label: ag
             .accounts
             .iter()
@@ -240,6 +244,8 @@ async fn refresh_antigravity_acp_entry_data(
         cached: Some(!force_refresh),
         has_management_key: None,
         management_key_source: None,
+        has_session_token: None,
+        session_token_source: None,
         key_label: status.version.map(|v| format!("agy {v}")),
         rate_limit_rule: None,
         windows,

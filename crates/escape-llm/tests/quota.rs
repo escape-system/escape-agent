@@ -9,6 +9,8 @@ mod edge_cases;
 mod headers;
 #[path = "quota/opencode_go.rs"]
 mod opencode_go;
+#[path = "quota/opendesign.rs"]
+mod opendesign;
 #[path = "quota/probes.rs"]
 mod probes;
 
