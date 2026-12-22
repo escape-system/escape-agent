@@ -266,11 +266,14 @@ pub async fn ensure_ripwire_installed(
     match base_override {
         Some(base) => install_ripwire_from_base(&base, &dest_path, None, cancel).await,
         None => {
+            // Pin default auto-installs to the verified release (`v0.7.2`) so
+            // upstream span/schema changes cannot silently break CI or edits,
+            // and avoid hitting the unauthenticated GitHub latest-release API.
             install_from_endpoints(
                 DEFAULT_LATEST_API_URL,
                 DEFAULT_DOWNLOAD_BASE_URL,
                 &dest_path,
-                None,
+                Some(RIPWIRE_PINNED_VERSION),
                 None,
                 cancel,
             )

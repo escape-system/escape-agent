@@ -137,9 +137,15 @@ pub(super) async fn try_ripwire_symbol_edit(
     )
     .await
     {
-        Ok(out) => {
-            parse_ripwire_edit_receipt(ctx, root, op, symbol, &out.text, before_snap.as_ref())
-        }
+        Ok(out) => parse_ripwire_edit_receipt(
+            ctx,
+            root,
+            op,
+            symbol,
+            &out.text,
+            before_snap.as_ref(),
+            body_text,
+        ),
         Err(err) => handle_mcp_err(op.as_str(), err),
     }
 }
@@ -170,6 +176,7 @@ fn parse_ripwire_edit_receipt(
     symbol: &str,
     raw: &str,
     before_snap: Option<&FileSnapshot>,
+    body_text: Option<&str>,
 ) -> Result<Option<ToolResult>, ToolError> {
     let Some(val) = parse_mcp_json_text(raw) else {
         return Ok(None);
@@ -186,7 +193,19 @@ fn parse_ripwire_edit_receipt(
     }
 
     let file_rel = val.get("file").and_then(Value::as_str).unwrap_or("");
-    let (display_path, files_meta) = collect_ripwire_edit_diff(ctx, root, file_rel, before_snap);
+    let span_lines = if op == SymbolOp::Replace {
+        parse_receipt_line_range(val.get("lines"))
+    } else {
+        None
+    };
+    let (display_path, files_meta) = collect_ripwire_edit_diff(
+        ctx,
+        root,
+        file_rel,
+        before_snap,
+        span_lines,
+        body_text.filter(|_| op == SymbolOp::Replace),
+    );
 
     let resolved_sym = val.get("symbol").and_then(Value::as_str).unwrap_or(symbol);
     let mut summary = format!(
@@ -225,6 +244,8 @@ fn collect_ripwire_edit_diff(
     root: &Path,
     file_rel: &str,
     before_snap: Option<&FileSnapshot>,
+    replaced_lines: Option<(usize, usize)>,
+    new_body: Option<&str>,
 ) -> (String, Vec<Value>) {
     let actual_abs = if file_rel.is_empty() {
         before_snap.map(|s| s.abs_path.clone())
@@ -248,7 +269,21 @@ fn collect_ripwire_edit_diff(
             if let Some(before) = before_snap
                 && canonical_eq(&before.abs_path, abs)
             {
-                if before.crlf || before.bom != after_bom {
+                let mut rewrite = before.crlf || before.bom != after_bom;
+                if let (Some((start_line, end_line)), Some(body)) = (replaced_lines, new_body)
+                    && let Some(restored_lf) = restore_swallowed_rust_prefix(
+                        abs,
+                        &before.clean_lf,
+                        &after_lf,
+                        start_line,
+                        end_line,
+                        body,
+                    )
+                {
+                    after_lf = restored_lf;
+                    rewrite = true;
+                }
+                if rewrite {
                     let restored = format_with_bom_eol(&after_lf, before.bom, before.crlf);
                     if util::atomic_write(abs, restored.as_bytes()).is_ok() {
                         after_lf = restored.trim_start_matches(util::BOM).replace("\r\n", "\n");
@@ -264,6 +299,127 @@ fn collect_ripwire_edit_diff(
         }
     }
     (display_path, files_meta)
+}
+
+fn parse_receipt_line_range(lines: Option<&Value>) -> Option<(usize, usize)> {
+    let lines = lines?;
+    let start = usize::try_from(lines.get("start")?.as_u64()?).ok()?;
+    let end = usize::try_from(lines.get("end")?.as_u64()?).ok()?;
+    (start >= 1 && end >= start).then_some((start, end))
+}
+
+/// `ripwire 0.7.2` widened Rust function replacement spans to include leading
+/// outer attributes (e.g. `#[inline]`), whereas `0.6.8` left them outside the
+/// span. When a caller supplies a replacement body without leading attributes
+/// or doc comments, restore any leading `#[...]` / `///` lines swallowed inside
+/// the replaced line range.
+fn restore_swallowed_rust_prefix(
+    abs: &Path,
+    before_lf: &str,
+    after_lf: &str,
+    start_line: usize,
+    end_line: usize,
+    new_body: &str,
+) -> Option<String> {
+    if !abs
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+    {
+        return None;
+    }
+    let first_new = new_body
+        .lines()
+        .map(str::trim_start)
+        .find(|line| !line.is_empty())?;
+    if is_rust_attr_or_doc_line(first_new) {
+        return None;
+    }
+
+    let before_lines: Vec<&str> = before_lf.split('\n').collect();
+    let start_idx = start_line.checked_sub(1)?;
+    let end_idx = end_line.min(before_lines.len());
+    if start_idx >= end_idx {
+        return None;
+    }
+
+    let mut swallowed: Vec<&str> = Vec::new();
+    let mut bracket_depth: i32 = 0;
+    for &line in &before_lines[start_idx..end_idx] {
+        let trimmed = line.trim_start();
+        if bracket_depth > 0 {
+            swallowed.push(line);
+            bracket_depth += rust_bracket_delta(line);
+            continue;
+        }
+        if is_rust_attr_or_doc_line(trimmed) {
+            swallowed.push(line);
+            if trimmed.starts_with("#[") {
+                bracket_depth += rust_bracket_delta(line);
+            }
+            continue;
+        }
+        break;
+    }
+    if swallowed.is_empty() {
+        return None;
+    }
+
+    let prefix = format!("{}\n", swallowed.join("\n"));
+    let insert_at = line_start_byte_offset(after_lf, start_line)?;
+    if after_lf[insert_at..].starts_with(&prefix) {
+        return None;
+    }
+    let mut out = String::with_capacity(after_lf.len() + prefix.len());
+    out.push_str(&after_lf[..insert_at]);
+    out.push_str(&prefix);
+    out.push_str(&after_lf[insert_at..]);
+    Some(out)
+}
+
+fn is_rust_attr_or_doc_line(trimmed: &str) -> bool {
+    trimmed.starts_with("#[") || trimmed.starts_with("///") || trimmed.starts_with("/**")
+}
+
+fn rust_bracket_delta(line: &str) -> i32 {
+    let mut delta = 0_i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '[' => delta += 1,
+            ']' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
+}
+
+fn line_start_byte_offset(text: &str, one_based_line: usize) -> Option<usize> {
+    if one_based_line == 1 {
+        return Some(0);
+    }
+    let mut current = 1_usize;
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            current += 1;
+            if current == one_based_line {
+                return Some(idx + 1);
+            }
+        }
+    }
+    None
 }
 
 fn append_edit_check_warnings(val: &Value, summary: &mut String) -> Vec<String> {
@@ -406,8 +562,8 @@ fn canonical_eq(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::single_unique_file;
-    use std::path::PathBuf;
+    use super::{restore_swallowed_rust_prefix, single_unique_file};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn single_unique_file_handles_empty_single_and_multiple() {
@@ -419,6 +575,61 @@ mod tests {
         assert_eq!(
             single_unique_file(vec![PathBuf::from("a.rs"), PathBuf::from("b.rs")]),
             None
+        );
+    }
+
+    #[test]
+    fn restore_swallowed_rust_prefix_handles_0_6_8_and_0_7_2_and_explicit_attrs() {
+        let path = Path::new("lib.rs");
+        let before = "/// Important doc\n#[inline]\npub fn target() -> i32 {\n    1\n}\n";
+        let after_072 = "/// Important doc\npub fn target() -> i32 {\n    42\n}\n";
+        let after_068 = "/// Important doc\n#[inline]\npub fn target() -> i32 {\n    42\n}\n";
+
+        let fixed = restore_swallowed_rust_prefix(
+            path,
+            before,
+            after_072,
+            2,
+            4,
+            "pub fn target() -> i32 {\n    42\n}",
+        )
+        .expect("restores swallowed #[inline]");
+        assert_eq!(fixed, after_068);
+
+        assert!(
+            restore_swallowed_rust_prefix(
+                path,
+                before,
+                after_068,
+                3,
+                5,
+                "pub fn target() -> i32 {\n    42\n}",
+            )
+            .is_none()
+        );
+
+        assert!(
+            restore_swallowed_rust_prefix(
+                path,
+                before,
+                after_072,
+                2,
+                4,
+                "#[inline(always)]\npub fn target() -> i32 {\n    42\n}",
+            )
+            .is_none()
+        );
+
+        assert!(
+            restore_swallowed_rust_prefix(
+                Path::new("app.py"),
+                "@dec\ndef f():\n    pass\n",
+                "def f():\n    return 1\n",
+                1,
+                3,
+                "def f():\n    return 1",
+            )
+            .is_none()
         );
     }
 }
