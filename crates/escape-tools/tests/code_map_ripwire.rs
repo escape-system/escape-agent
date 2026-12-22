@@ -88,7 +88,7 @@ async fn code_map_mcp_persistent_pool_and_all_operations() {
 }
 
 #[tokio::test]
-async fn code_map_native_fallback_covers_all_twelve_operations() {
+async fn code_intel_requires_ripwire_when_auto_install_disabled() {
     let empty_dir = TempDir::new().unwrap();
     let work = TempDir::new().unwrap();
     fs::create_dir_all(work.path().join("src")).unwrap();
@@ -113,12 +113,14 @@ async fn code_map_native_fallback_covers_all_twelve_operations() {
 
     let out = run_child_scenario(&[
         ("CM_WORKDIR", Some(work.path())),
-        ("CM_SCENARIO", Some(Path::new("native_all_ops"))),
+        ("CM_SCENARIO", Some(Path::new("missing_ripwire_all_ops"))),
         ("RIPWIRE_PATH", Some(not_exec.as_path())),
+        ("ESCAPE_DATA_DIR", Some(empty_dir.path())),
         ("HOME", Some(empty_dir.path())),
         ("PATH", Some(empty_dir.path())),
+        ("ESCAPE_RIPWIRE_AUTO_INSTALL", Some(Path::new("0"))),
     ]);
-    assert!(out.ok, "native all-ops scenario failed: {:?}", out.error);
+    assert!(out.ok, "missing-ripwire scenario failed: {:?}", out.error);
 }
 
 #[tokio::test]

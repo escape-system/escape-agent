@@ -1,13 +1,16 @@
 //! `GET /api/fs/find?query=&type=&limit=` recursive search.
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use escape_types::{ApiError, LocationEnvelope};
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use serde::Deserialize;
 
 use crate::AppState;
@@ -15,7 +18,7 @@ use crate::data::location;
 use crate::data::query_error;
 use crate::error::ErrorResponse;
 
-use super::entries::{entry_for, is_listable};
+use super::entries::{entry_for, is_listable, relative};
 use super::errors::internal;
 use super::paths::canonical_root;
 use super::types::FsEntry;
@@ -101,6 +104,90 @@ fn parse_find_type(value: Option<&str>) -> Result<FindType, ErrorResponse> {
     }
 }
 
+enum QueryMatcher {
+    Empty,
+    AsciiLower(Vec<u8>),
+    UnicodeLower(String),
+}
+
+impl QueryMatcher {
+    fn new(query: &str) -> Self {
+        if query.is_empty() {
+            Self::Empty
+        } else if query.is_ascii() {
+            Self::AsciiLower(query.to_ascii_lowercase().into_bytes())
+        } else {
+            Self::UnicodeLower(query.to_lowercase())
+        }
+    }
+
+    fn matches(&self, haystack: &str) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::AsciiLower(needle) => haystack
+                .as_bytes()
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle)),
+            Self::UnicodeLower(needle) => haystack.to_lowercase().contains(needle),
+        }
+    }
+}
+
+struct HeapEntry(FsEntry);
+
+impl PartialEq for HeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.path == other.0.path
+    }
+}
+
+impl Eq for HeapEntry {}
+
+impl PartialOrd for HeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.path.cmp(&other.0.path)
+    }
+}
+
+fn push_top_k(heap: &mut BinaryHeap<HeapEntry>, entry: FsEntry, limit: usize) {
+    if heap.len() < limit {
+        heap.push(HeapEntry(entry));
+    } else if heap
+        .peek()
+        .is_some_and(|worst| entry.path.as_str() < worst.0.path.as_str())
+    {
+        heap.pop();
+        heap.push(HeapEntry(entry));
+    }
+}
+
+struct ThreadHeap {
+    local: BinaryHeap<HeapEntry>,
+    shared: Arc<Mutex<BinaryHeap<HeapEntry>>>,
+    limit: usize,
+}
+
+impl Drop for ThreadHeap {
+    fn drop(&mut self) {
+        if self.local.is_empty() {
+            return;
+        }
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for item in self.local.drain() {
+            push_top_k(&mut shared, item.0, self.limit);
+        }
+    }
+}
+
 fn walk(
     root: &Path,
     query: &str,
@@ -112,47 +199,73 @@ fn walk(
     if limit == 0 {
         return Vec::new();
     }
-    let needle = query.to_lowercase();
+    let matcher = Arc::new(QueryMatcher::new(query));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let shared: Arc<Mutex<BinaryHeap<HeapEntry>>> = Arc::new(Mutex::new(BinaryHeap::new()));
     let mut builder = WalkBuilder::new(root);
     builder
+        .threads(threads)
         .standard_filters(!include_gitignored)
         .require_git(false)
         .hidden(!include_hidden)
         .follow_links(false)
         .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new(".git"));
-    let mut entries = Vec::new();
-    for entry in builder.build().flatten() {
-        if entries.len() >= limit {
-            break;
-        }
-        if entry.depth() == 0 {
-            continue;
-        }
-        let file_type = entry.file_type();
-        let selected = match kind {
-            FindType::File => file_type.is_some_and(|value| value.is_file()),
-            FindType::Directory => file_type.is_some_and(|value| value.is_dir()),
-            FindType::All => true,
+    builder.build_parallel().run(|| {
+        let matcher = Arc::clone(&matcher);
+        let mut thread_heap = ThreadHeap {
+            local: BinaryHeap::new(),
+            shared: Arc::clone(&shared),
+            limit,
         };
-        if !selected {
-            continue;
-        }
-        let path = entry.path();
-        let relative = path.strip_prefix(root).unwrap_or(path);
-        if !relative.to_string_lossy().to_lowercase().contains(&needle) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !is_listable(&meta) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(entry) = entry_for(root, name, path, &meta) {
-            entries.push(entry);
-        }
-    }
-    entries.sort_by(|left, right| left.path.cmp(&right.path));
-    entries
+        Box::new(move |result| {
+            let Ok(entry) = result else {
+                return WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return WalkState::Continue;
+            }
+            let file_type = entry.file_type();
+            let selected = match kind {
+                FindType::File => file_type.is_some_and(|value| value.is_file()),
+                FindType::Directory => file_type.is_some_and(|value| value.is_dir()),
+                FindType::All => true,
+            };
+            if !selected {
+                return WalkState::Continue;
+            }
+            let path = entry.path();
+            let rel_path = relative(root, path);
+            if !matcher.matches(&rel_path) {
+                return WalkState::Continue;
+            }
+            if thread_heap.local.len() >= limit
+                && thread_heap
+                    .local
+                    .peek()
+                    .is_some_and(|worst| rel_path.as_str() >= worst.0.path.as_str())
+            {
+                return WalkState::Continue;
+            }
+            if escape_tools::sandbox::is_protected_secret_path(path) {
+                return WalkState::Continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                return WalkState::Continue;
+            };
+            if !is_listable(&meta) {
+                return WalkState::Continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(fs_entry) = entry_for(root, name, path, &meta) {
+                push_top_k(&mut thread_heap.local, fs_entry, limit);
+            }
+            WalkState::Continue
+        })
+    });
+    let heap = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+        .collect::<BinaryHeap<_>>();
+    heap.into_sorted_vec().into_iter().map(|e| e.0).collect()
 }

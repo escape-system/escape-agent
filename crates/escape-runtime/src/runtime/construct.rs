@@ -28,6 +28,7 @@ impl Runtime {
             scribe: Mutex::new(None),
             tool_providers: Mutex::new(Vec::new()),
             edit_diagnostics: Mutex::new(None),
+            plugin_hooks: Mutex::new(None),
             semantic_oracle: Mutex::new(None),
             harness_turn: Mutex::new(None),
             active_harness_sessions: Mutex::new(std::collections::HashSet::new()),

@@ -319,10 +319,17 @@ pub struct RequestPermissionParams {
 }
 
 impl RequestPermissionParams {
-    /// First option that grants permission.
+    /// Preferred option that grants permission (`allow_once` before `allow_always`).
     #[must_use]
     pub fn allow_option(&self) -> Option<&PermissionOption> {
-        self.options.iter().find(|option| option.is_allow())
+        self.options
+            .iter()
+            .find(|option| option.kind == "allow_once")
+            .or_else(|| {
+                self.options
+                    .iter()
+                    .find(|option| option.kind == "allow_always")
+            })
     }
 
     /// First option that denies permission.

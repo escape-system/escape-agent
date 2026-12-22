@@ -221,7 +221,16 @@ impl GoogleAdcClient {
                 retry_after_ms: None,
             });
         }
-        let body: TokenResponse = resp.json().await.map_err(LlmError::from)?;
+        let text = crate::client::read_text_limited(
+            resp,
+            crate::client::MAX_JSON_RESPONSE_BYTES,
+            "GCE metadata server",
+        )
+        .await?;
+        let body: TokenResponse =
+            serde_json::from_str(&text).map_err(|error| LlmError::Catalog {
+                message: format!("invalid GCE metadata token response: {error}"),
+            })?;
         let bearer = CachedBearer {
             token: Zeroizing::new(body.access_token),
             expires_at_epoch_s: now_epoch_s() + body.expires_in.unwrap_or(3600),
@@ -339,14 +348,24 @@ async fn exchange_refresh_token(
 async fn parse_token_response(resp: reqwest::Response) -> Result<CachedBearer, LlmError> {
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body =
+            crate::client::read_text_prefix(resp, crate::client::MAX_JSON_RESPONSE_BYTES).await;
+        let safe_body = crate::error::redact_urls(&body);
         return Err(LlmError::Http {
             status: status.as_u16(),
-            message: format!("GCP OAuth2 token exchange failed: {body}"),
+            message: format!("GCP OAuth2 token exchange failed: {safe_body}"),
             retry_after_ms: None,
         });
     }
-    let parsed: TokenResponse = resp.json().await.map_err(LlmError::from)?;
+    let text = crate::client::read_text_limited(
+        resp,
+        crate::client::MAX_JSON_RESPONSE_BYTES,
+        "GCP OAuth2 token endpoint",
+    )
+    .await?;
+    let parsed: TokenResponse = serde_json::from_str(&text).map_err(|error| LlmError::Catalog {
+        message: format!("invalid GCP OAuth2 token response: {error}"),
+    })?;
     Ok(CachedBearer {
         token: Zeroizing::new(parsed.access_token),
         expires_at_epoch_s: now_epoch_s() + parsed.expires_in.unwrap_or(3600),

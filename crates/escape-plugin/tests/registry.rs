@@ -46,7 +46,10 @@ impl Plugin for TestPlugin {
     }
 
     fn transform(&self, _domain: Domain, doc: &mut TransformDoc) {
-        self.calls.lock().unwrap().push(self.label.to_string());
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(self.label.to_string());
         match self.behavior {
             Behavior::Mutate => push_order(doc, self.label),
             Behavior::Panic => panic!("transform exploded"),
@@ -55,7 +58,10 @@ impl Plugin for TestPlugin {
     }
 
     fn hook(&self, hook: Hook, event: &mut Value) -> Result<(), PluginError> {
-        self.calls.lock().unwrap().push(self.label.to_string());
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(self.label.to_string());
         match self.behavior {
             Behavior::Panic => panic!("hook exploded"),
             Behavior::FailToolBefore if hook == Hook::ToolExecuteBefore => {
@@ -100,7 +106,7 @@ fn calls() -> Arc<Mutex<Vec<String>>> {
 }
 
 fn labels(calls: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    calls.lock().unwrap().clone()
+    calls.lock().expect("calls lock").clone()
 }
 
 struct EchoPlugin {

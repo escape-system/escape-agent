@@ -417,13 +417,16 @@ pub async fn send_signals(
 }
 
 async fn read_truncated_body(response: reqwest::Response) -> String {
-    let body = match tokio::time::timeout(Duration::from_secs(10), response.text()).await {
-        Ok(Ok(text)) => text,
-        Ok(Err(_)) | Err(_) => String::new(),
-    };
-    if body.chars().count() <= 2_000 {
-        body
+    let body = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::client::read_text_prefix(response, crate::client::MAX_JSON_RESPONSE_BYTES),
+    )
+    .await
+    .unwrap_or_default();
+    let redacted = crate::error::redact_urls(&body);
+    if redacted.chars().count() <= 2_000 {
+        redacted
     } else {
-        body.chars().take(2_000).collect()
+        redacted.chars().take(2_000).collect()
     }
 }

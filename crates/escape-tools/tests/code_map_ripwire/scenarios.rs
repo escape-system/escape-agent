@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use escape_tools::code_map::{
-    SemanticPrecisionOracle, SemanticRequest, collect_post_edit_radar, with_semantic_oracle,
+    RIPWIRE_INSTALL_CMD, SemanticPrecisionOracle, SemanticRequest, collect_post_edit_radar,
+    with_semantic_oracle,
 };
 use escape_tools::{CodeMapTool, SymbolEditTool, Tool, ToolContext};
 
@@ -39,7 +40,7 @@ pub(crate) async fn run_harness_scenario(
     match scenario {
         "mcp_persistent_ops" => run_mcp_persistent_scenario(&context, directory).await,
         "scip_overlay" => run_scip_overlay_scenario(&context).await,
-        "native_all_ops" => run_native_all_ops_scenario(&context, directory).await,
+        "missing_ripwire_all_ops" => run_missing_ripwire_scenario(&context, directory).await,
         other => Err(format!("unknown scenario: {other}")),
     }
 }
@@ -130,6 +131,23 @@ async fn run_mcp_persistent_scenario(
 
     verify_mcp_deep_ops(context).await?;
     verify_mcp_symbol_edits(context, directory).await?;
+
+    let lsp_output = with_semantic_oracle(Some(Arc::new(MockSemanticOracle)), async {
+        run_code_map(
+            context,
+            json!({
+                "operation": "impact",
+                "query": "internal_worker",
+                "precision": "lsp"
+            }),
+        )
+        .await
+    })
+    .await?;
+    let lsp_text = lsp_output.output.unwrap_or_default();
+    if !lsp_text.contains("<lsp_precision") || !lsp_text.contains("lsp_resolved_caller") {
+        return Err(format!("missing LSP precision section: {lsp_text}"));
+    }
     Ok(json!({ "verified": true }))
 }
 
@@ -278,7 +296,7 @@ async fn run_scip_overlay_scenario(context: &ToolContext) -> Result<Value, Strin
     Ok(json!({ "verified": true }))
 }
 
-async fn run_native_all_ops_scenario(
+async fn run_missing_ripwire_scenario(
     context: &ToolContext,
     directory: &Path,
 ) -> Result<Value, String> {
@@ -303,10 +321,6 @@ async fn run_native_all_ops_scenario(
         json!({ "operation": "doc_drift" }),
         json!({ "operation": "flags" }),
         json!({ "operation": "quality", "query": "delta" }),
-        json!({ "operation": "quality", "query": "baseline" }),
-        json!({ "operation": "quality", "query": "hotspots" }),
-        json!({ "operation": "quality", "query": "dead_code" }),
-        json!({ "operation": "quality", "query": "seams" }),
         json!({ "operation": "exemplar", "query": "api_entry" }),
         json!({ "operation": "owners" }),
         json!({ "operation": "mentions", "query": "HttpServer" }),
@@ -314,11 +328,49 @@ async fn run_native_all_ops_scenario(
         json!({ "operation": "stray" }),
         json!({ "operation": "awareness", "query": "src/caller.rs" }),
         json!({ "operation": "path_between", "query": "api_entry -> internal_worker" }),
+        json!({ "operation": "recall", "query": "api_entry" }),
+        json!({ "operation": "pattern", "query": "grep:api_entry" }),
+        json!({ "operation": "safe_delete", "query": "internal_worker" }),
+        json!({ "operation": "pr_context" }),
+        json!({ "operation": "plan_lanes", "query": "split" }),
+        json!({ "operation": "exercises", "path": "tests/api_test.rs" }),
+        json!({ "operation": "layout", "query": "HttpServer" }),
+        json!({ "operation": "overview", "query": "tree" }),
+        json!({ "operation": "verify", "query": "test_gate:src/caller.rs" }),
     ] {
-        let outcome = run_code_map(context, payload.clone()).await?;
-        if outcome.output.unwrap_or_default().trim().is_empty() {
-            return Err(format!("empty output for {payload}"));
+        let err = CodeMapTool
+            .execute(context, payload.clone())
+            .await
+            .expect_err("op must require ripwire when auto-install is disabled");
+        let meta = err.metadata.clone().unwrap_or(Value::Null);
+        if meta["ripwire_install_command"] != json!(RIPWIRE_INSTALL_CMD) {
+            return Err(format!(
+                "missing ripwire_install_command metadata for {payload}: err={err}, meta={meta}"
+            ));
         }
+        if meta["ripwire_install_error"] != json!("auto_install_disabled") {
+            return Err(format!(
+                "expected auto_install_disabled for {payload}: err={err}, meta={meta}"
+            ));
+        }
+    }
+
+    // Recommend still works without ripwire.
+    let rec = run_code_map(
+        context,
+        json!({ "operation": "recommend", "query": "find impact" }),
+    )
+    .await?;
+    if !rec.output.unwrap_or_default().contains("code_intel(") {
+        return Err("recommend failed without ripwire".to_owned());
+    }
+
+    // Post-edit radar stays silent and fast when ripwire is absent.
+    let radar = collect_post_edit_radar(directory, &["src/caller.rs".to_string()], false).await;
+    if radar.is_actionable() || !radar.blast_radius_files.is_empty() {
+        return Err(format!(
+            "radar must return empty default without ripwire: {radar:?}"
+        ));
     }
 
     let cpp_syms = escape_tools::code_map::parse_symbols(
@@ -335,31 +387,5 @@ async fn run_native_all_ops_scenario(
         ));
     }
 
-    let lsp_output = with_semantic_oracle(Some(Arc::new(MockSemanticOracle)), async {
-        run_code_map(
-            context,
-            json!({
-                "operation": "impact",
-                "query": "internal_worker",
-                "precision": "lsp"
-            }),
-        )
-        .await
-    })
-    .await?;
-    let lsp_text = lsp_output.output.unwrap_or_default();
-    if !lsp_text.contains("<lsp_precision") || !lsp_text.contains("lsp_resolved_caller") {
-        return Err(format!("missing LSP precision section: {lsp_text}"));
-    }
-
-    let native_radar =
-        collect_post_edit_radar(directory, &["src/caller.rs".to_string()], false).await;
-    if !native_radar
-        .suggested_tests
-        .iter()
-        .any(|t| t.contains("api_test.rs"))
-    {
-        return Err(format!("native radar missed api_test.rs: {native_radar:?}"));
-    }
     Ok(json!({ "verified": true }))
 }

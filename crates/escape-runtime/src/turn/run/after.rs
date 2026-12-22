@@ -7,9 +7,11 @@ use super::super::budget;
 use super::super::stats::TurnStats;
 use super::super::types::{ExecutionOutcome, ResolvedTurn};
 use super::super::{repetition, verify};
-use super::state::RunState;
+use super::state::{PendingContinuation, RunState};
 use super::stream_call::StreamedStep;
 use super::{can_run_tool_step_next, is_coordinated_worker, is_instruction_mutating_tool};
+
+const MAX_EMPTY_RESPONSE_CONTINUATIONS: usize = 2;
 
 impl Runtime {
     /// Applies the one-step post-stream pipeline: tool execution, step
@@ -31,10 +33,12 @@ impl Runtime {
             final_call,
         } = streamed;
         let mut step_reservation = reservation;
-        state.pending_output_continuation = false;
+        state.pending_continuation = PendingContinuation::None;
+        state.pending_stop_hook = None;
 
         if !final_call && !step.calls.is_empty() {
             state.length_continuations = 0;
+            state.empty_response_continuations = 0;
             turn_stats.tool_calls = turn_stats.tool_calls.saturating_add(step.calls.len());
             for call in &step.calls {
                 if let Some(warning) = state.stall_guard.record_and_check(&call.name, &call.input) {
@@ -99,6 +103,7 @@ impl Runtime {
                 )));
             }
         }
+        let mut step_had_successful_tool = false;
         for part in &step.state.content {
             if let escape_types::message::AssistantPart::Tool(tool) = part {
                 match &tool.state {
@@ -112,11 +117,16 @@ impl Runtime {
                         }
                     }
                     escape_types::message::ToolState::Completed { input, .. } => {
+                        step_had_successful_tool = true;
                         state.stall_guard.record_mutation(&tool.name, input);
                     }
                     _ => {}
                 }
             }
+        }
+        let visible_text = assistant_text(&step.state);
+        if !visible_text.is_empty() {
+            state.empty_response_continuations = 0;
         }
         budget::observe(&mut state.observations, &step.state.content);
         if !final_call
@@ -124,19 +134,39 @@ impl Runtime {
             && step.state.finish == Some(escape_types::message::FinishReason::Length)
             && state.length_continuations < 2
         {
-            let text = assistant_text(&step.state);
-            if repetition::is_repetition_dominated(&text) {
+            if repetition::is_repetition_dominated(&visible_text) {
                 tracing::warn!(
                     session = %session,
                     "suppressed length continuation because response is repetition-dominated"
                 );
             } else {
                 state.length_continuations += 1;
-                state.pending_output_continuation = true;
+                state.pending_continuation = PendingContinuation::OutputLimit;
+                state.last_step_had_successful_tool = false;
                 state.step_number += 1;
                 state.context = self.load_context(session).await?;
                 return Ok(None);
             }
+        }
+        if !final_call
+            && step.calls.is_empty()
+            && step.state.finish == Some(escape_types::message::FinishReason::Stop)
+            && !state.last_step_had_successful_tool
+            && visible_text.is_empty()
+            && state.empty_response_continuations < MAX_EMPTY_RESPONSE_CONTINUATIONS
+            && state.step_number.saturating_add(1) < state.cap
+        {
+            state.empty_response_continuations += 1;
+            state.pending_continuation = PendingContinuation::EmptyResponse;
+            state.last_step_had_successful_tool = false;
+            state.step_number += 1;
+            state.context = self.load_context(session).await?;
+            tracing::debug!(
+                session = %session,
+                attempt = state.empty_response_continuations,
+                "continuing empty or thinking-only stop with bounded hidden nudge"
+            );
+            return Ok(None);
         }
         if !final_call
             && step.calls.is_empty()
@@ -210,12 +240,14 @@ impl Runtime {
                 else {
                     continue;
                 };
-                state.pending_verify_nudge = Some(verify::build_repo_verification_nudge(
-                    &blocker.repo_root,
-                    &verify_files,
-                    &blocker.failed_verifications,
-                    Some(&radar),
-                ));
+                state.pending_verify_nudge =
+                    Some(verify::build_repo_verification_nudge_with_degraded(
+                        &blocker.repo_root,
+                        &verify_files,
+                        &blocker.failed_verifications,
+                        &blocker.degraded_verifications,
+                        Some(&radar),
+                    ));
                 state.step_number += 1;
                 state.context = self.load_context(session).await?;
                 return Ok(None);
@@ -231,9 +263,48 @@ impl Runtime {
                     steps: u64::try_from(state.cap).unwrap_or(u64::MAX),
                 }));
             }
+            if !final_call && let Some(hooks) = self.plugin_hooks() {
+                if state.stop_hook_blocks < crate::runtime::MAX_STOP_HOOK_BLOCKS {
+                    match hooks
+                        .on_idle(
+                            session.to_owned(),
+                            turn.directory.clone(),
+                            state.stop_hook_blocks,
+                        )
+                        .await
+                    {
+                        crate::runtime::StopHookDecision::Allow => {}
+                        crate::runtime::StopHookDecision::Continue { reason } => {
+                            if state.step_number.saturating_add(1) < state.cap {
+                                state.stop_hook_blocks = state.stop_hook_blocks.saturating_add(1);
+                                state.pending_stop_hook = Some(reason);
+                                state.last_step_had_successful_tool = false;
+                                state.step_number += 1;
+                                state.context = self.load_context(session).await?;
+                                return Ok(None);
+                            }
+                            tracing::warn!(
+                                session = %session,
+                                step = state.step_number,
+                                cap = state.cap,
+                                stop_hook_blocks = state.stop_hook_blocks,
+                                "stop hook requested continuation at step cap; settling cleanly"
+                            );
+                        }
+                    }
+                } else {
+                    tracing::warn!(
+                        session = %session,
+                        stop_hook_blocks = state.stop_hook_blocks,
+                        max_stop_hook_blocks = crate::runtime::MAX_STOP_HOOK_BLOCKS,
+                        "stop hook block cap reached; settling cleanly"
+                    );
+                }
+            }
             return Ok(Some(ExecutionOutcome::Succeeded));
         }
         self.note_step_progress_clear_retry(session);
+        state.last_step_had_successful_tool = step_had_successful_tool;
         state.step_number += 1;
         state.context = self.load_context(session).await?;
         Ok(None)

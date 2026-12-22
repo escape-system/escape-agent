@@ -68,16 +68,7 @@ impl CodeMapRequest {
                 )
                 .await?
             }
-            "outline" => {
-                let ctx_owned = ctx.clone();
-                let p_owned = p.clone();
-                let limit = self.limit;
-                tokio::task::spawn_blocking(move || {
-                    CodeMapTool::execute_outline(&ctx_owned, &p_owned, limit)
-                })
-                .await
-                .map_err(|e| ToolError::new(format!("Outline task failed: {e}")))??
-            }
+            "outline" => CodeMapTool::execute_outline(ctx, &p, self.limit).await?,
             "symbol" | "expand" | "pattern" | "impact" | "references" | "connect" => {
                 self.dispatch_graph_links(ctx).await?
             }

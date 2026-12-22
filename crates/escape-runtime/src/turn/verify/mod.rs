@@ -37,7 +37,7 @@ mod tests_ledger;
 pub use async_pipeline::QueuedVerification;
 pub use code_files::is_code_file;
 pub use config::verify_on_stop_enabled;
-pub use nudge::build_repo_verification_nudge;
+pub use nudge::build_repo_verification_nudge_with_degraded;
 pub use shell_override::{VerificationOverride, verification_override};
 /// Returns whether `command` is verification, honoring an explicit tool/job
 /// metadata override (`{verification: true}` or object).
@@ -58,6 +58,7 @@ pub(in crate::turn) use derive::{
 };
 pub(in crate::turn) use heredoc::strip_inert_heredocs;
 pub(in crate::turn) use recipe::is_managed_verification_metadata;
+pub(crate) use recipe::{metadata_is_degraded, metadata_map_is_degraded};
 pub(in crate::turn) use repo::{RepoFileGroup, group_changed_files};
 pub(in crate::turn) use shell_metadata::{shell_failure_reason, shell_verification_pending};
 pub(in crate::turn) use shell_nested::nested_shell_commands;

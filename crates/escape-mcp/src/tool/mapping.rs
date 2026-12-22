@@ -1,7 +1,10 @@
+use std::borrow::Cow;
+
 use serde_json::{Map, Value, json};
 
 use crate::error::{McpError, McpResult};
 
+use super::unicode_tags::{has_unicode_tags, strip_unicode_tags};
 use super::{MAX_RESULT_MEDIA_BYTES, MAX_RESULT_TEXT_BYTES};
 
 const WHY_MAX_CHARS: usize = 160;
@@ -269,7 +272,12 @@ fn push_text(content: &mut Vec<McpContent>, budget: &mut usize, text: &str) {
     if *budget == 0 {
         return;
     }
-    let (text, truncated) = truncate_utf8(text, *budget);
+    let cleaned = if has_unicode_tags(text) {
+        Cow::Owned(strip_unicode_tags(text))
+    } else {
+        Cow::Borrowed(text)
+    };
+    let (text, truncated) = truncate_utf8(&cleaned, *budget);
     *budget = budget.saturating_sub(text.len());
     let mut owned = text.to_owned();
     if truncated {

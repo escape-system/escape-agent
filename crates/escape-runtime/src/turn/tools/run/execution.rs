@@ -6,7 +6,7 @@ use escape_types::MessageId;
 use escape_types::message::StructuredError;
 use serde_json::Value;
 
-use crate::runtime::{CancelToken, Runtime};
+use crate::runtime::{CancelToken, Runtime, ToolHookDecision, ToolHookEvent, ToolHookOutcome};
 use crate::turn::permissions::{authorize_tool_call, emit_policy_denied, policy_failure_outcome};
 use crate::turn::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
 
@@ -86,6 +86,28 @@ pub(in crate::turn::tools) async fn run_tool(
         };
     };
 
+    let plugin_hooks = runtime.plugin_hooks();
+    let hook_event = ToolHookEvent {
+        session_id: turn.info.id.to_string(),
+        tool_call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        working_dir: turn.directory.clone(),
+        input: Value::Object(call.input.clone()),
+    };
+    if let Some(hooks) = plugin_hooks.as_deref()
+        && let ToolHookDecision::Block { reason } =
+            hooks.before_tool_execute(hook_event.clone()).await
+    {
+        return ToolOutcome::Failed {
+            index: call.index,
+            input: call.input,
+            error: StructuredError::new("PluginHookBlockedError", reason),
+            content: None,
+            metadata: None,
+            executed: false,
+        };
+    }
+
     if let Some(engine) = runtime.observer().as_deref()
         && let Some(strip) = crate::observer::flight_strip(
             &strip_ctx.root_id,
@@ -130,6 +152,7 @@ pub(in crate::turn::tools) async fn run_tool(
     )
     .await;
     let shell_cfg = build_shell_run_config(&runtime, &turn);
+    let started_at = std::time::Instant::now();
 
     let result = tokio::select! {
         biased;
@@ -138,16 +161,29 @@ pub(in crate::turn::tools) async fn run_tool(
             if cancel.is_cancelled() {
                 return ToolOutcome::Cancelled;
             }
+            let message = format!(
+                "Tool call {:?} ({}) was cancelled by observer repair.",
+                call.id, call.name
+            );
+            if let Some(hooks) = plugin_hooks.as_deref() {
+                let duration_ms =
+                    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                hooks
+                    .after_tool_execute(
+                        hook_event,
+                        ToolHookOutcome {
+                            ok: false,
+                            output: None,
+                            error: Some(message.clone()),
+                            duration_ms,
+                        },
+                    )
+                    .await;
+            }
             return ToolOutcome::Failed {
                 index: call.index,
                 input: call.input,
-                error: StructuredError::new(
-                    "ToolCancelledError",
-                    format!(
-                        "Tool call {:?} ({}) was cancelled by observer repair.",
-                        call.id, call.name
-                    ),
-                ),
+                error: StructuredError::new("ToolCancelledError", message),
                 content: None,
                 metadata: None,
                 executed: true,
@@ -164,6 +200,7 @@ pub(in crate::turn::tools) async fn run_tool(
             ),
         ) => result,
     };
+    let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     // A cancel that lands after the tool future already resolved must not
     // rewrite a produced success into a cancellation: the side effects of an
     // `Ok` result already happened. Only an `Err` that raced the cancel is
@@ -173,16 +210,27 @@ pub(in crate::turn::tools) async fn run_tool(
         tool_token.is_cancelled(),
         cancel.is_cancelled(),
     ) {
+        let message = format!(
+            "Tool call {:?} ({}) was cancelled by observer repair.",
+            call.id, call.name
+        );
+        if let Some(hooks) = plugin_hooks.as_deref() {
+            hooks
+                .after_tool_execute(
+                    hook_event,
+                    ToolHookOutcome {
+                        ok: false,
+                        output: None,
+                        error: Some(message.clone()),
+                        duration_ms,
+                    },
+                )
+                .await;
+        }
         return ToolOutcome::Failed {
             index: call.index,
             input: call.input,
-            error: StructuredError::new(
-                "ToolCancelledError",
-                format!(
-                    "Tool call {:?} ({}) was cancelled by observer repair.",
-                    call.id, call.name
-                ),
-            ),
+            error: StructuredError::new("ToolCancelledError", message),
             content: None,
             metadata: None,
             executed: true,
@@ -241,6 +289,20 @@ pub(in crate::turn::tools) async fn run_tool(
                 tool_metadata.as_ref(),
             )
             .await;
+            if let Some(hooks) = plugin_hooks.as_deref() {
+                let output = tool_parts_text(&tool_parts);
+                hooks
+                    .after_tool_execute(
+                        hook_event,
+                        ToolHookOutcome {
+                            ok: true,
+                            output,
+                            error: None,
+                            duration_ms,
+                        },
+                    )
+                    .await;
+            }
             ToolOutcome::Completed {
                 index: call.index,
                 input: call.input,
@@ -249,15 +311,45 @@ pub(in crate::turn::tools) async fn run_tool(
                 executed: true,
             }
         }
-        Err(error) => ToolOutcome::Failed {
-            index: call.index,
-            input: call.input,
-            error: StructuredError::new("ToolError", error.message),
-            content: None,
-            metadata: metadata_map(error.metadata.as_ref()),
-            executed: true,
-        },
+        Err(error) => {
+            if let Some(hooks) = plugin_hooks.as_deref() {
+                let hook_error = escape_tools::sandbox::redact_sensitive_output(&error.message)
+                    .unwrap_or_else(|| error.message.clone());
+                hooks
+                    .after_tool_execute(
+                        hook_event,
+                        ToolHookOutcome {
+                            ok: false,
+                            output: None,
+                            error: Some(hook_error),
+                            duration_ms,
+                        },
+                    )
+                    .await;
+            }
+            ToolOutcome::Failed {
+                index: call.index,
+                input: call.input,
+                error: StructuredError::new("ToolError", error.message),
+                content: None,
+                metadata: metadata_map(error.metadata.as_ref()),
+                executed: true,
+            }
+        }
     }
+}
+
+fn tool_parts_text(parts: &[escape_types::message::ToolContent]) -> Option<String> {
+    let mut joined = String::new();
+    for part in parts {
+        if let escape_types::message::ToolContent::Text { text } = part {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined.push_str(text);
+        }
+    }
+    (!joined.is_empty()).then_some(joined)
 }
 
 fn heavy_inline_limit(context_window: u64, configured_max: Option<usize>) -> usize {

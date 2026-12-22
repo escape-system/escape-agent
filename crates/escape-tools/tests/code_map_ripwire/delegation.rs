@@ -123,18 +123,17 @@ async fn code_map_ripwire_delegation_contract() {
         noisy_run.metadata
     );
 
-    // ---- a failing binary falls back without an install tip ------------
+    // ---- a failing binary errors honestly without an install tip -------
     let failing_run = run_child(
         &[base_env[0], ("RIPWIRE_PATH", Some(failing.as_path()))],
         None,
         None,
     );
     assert!(
-        failing_run.ok,
-        "failing run failed: {:?}",
-        failing_run.error
+        !failing_run.ok,
+        "failing run must surface an honest error, not a fake fallback"
     );
-    assert_eq!(failing_run.metadata["engine"], "native");
+    assert_eq!(failing_run.metadata["engine"], "ripwire");
     assert!(
         failing_run
             .metadata
@@ -178,9 +177,10 @@ async fn code_map_ripwire_delegation_contract() {
     );
     assert_eq!(timed_out.metadata["engine"], "ripwire");
 
-    // ---- no executable binary: native fallback WITH install tip --------
-    // RIPWIRE_PATH names a non-executable file, HOME names an empty dir and
-    // PATH is reduced to it, so no real install can leak into discovery.
+    // ---- no executable binary + auto-install disabled: honest error ----
+    // RIPWIRE_PATH names a non-executable file, HOME/ESCAPE_DATA_DIR name an
+    // empty dir, PATH is reduced to it, and ESCAPE_RIPWIRE_AUTO_INSTALL=0
+    // disables downloading so no real install or network access can occur.
     let empty_dir = TempDir::new().unwrap();
     let not_executable = empty_dir.path().join("ripwire");
     fs::write(&not_executable, "#!/bin/sh\nexit 0\n").unwrap();
@@ -188,25 +188,38 @@ async fn code_map_ripwire_delegation_contract() {
     perms.set_mode(0o644);
     fs::set_permissions(&not_executable, perms).unwrap();
 
-    let native = run_child(
+    let missing = run_child(
         &[
             base_env[0],
             ("RIPWIRE_PATH", Some(not_executable.as_path())),
+            ("ESCAPE_DATA_DIR", Some(empty_dir.path())),
             ("HOME", Some(empty_dir.path())),
             ("PATH", Some(empty_dir.path())),
+            ("ESCAPE_RIPWIRE_AUTO_INSTALL", Some(Path::new("0"))),
         ],
         Some("server"),
         None,
     );
-    assert!(native.ok, "native run failed: {:?}", native.error);
-    assert_eq!(native.metadata["engine"], "native");
+    assert!(
+        !missing.ok,
+        "missing binary with auto-install off must fail"
+    );
     assert_eq!(
-        native.metadata["ripwire_install_command"],
+        missing.metadata["ripwire_install_command"],
         json!(RIPWIRE_INSTALL_CMD)
     );
+    assert_eq!(
+        missing.metadata["ripwire_install_error"],
+        json!("auto_install_disabled")
+    );
     assert!(
-        native.output.contains(RIPWIRE_INSTALL_CMD),
-        "native fallback must print the tip when no binary exists: {}",
-        native.output
+        RIPWIRE_INSTALL_CMD.contains("RIPWIRE_REPO=redhat-et/ripwire")
+            && RIPWIRE_INSTALL_CMD.contains("scripts/install.sh"),
+        "install command must point to redhat-et/ripwire scripts/install.sh: {RIPWIRE_INSTALL_CMD}"
+    );
+    let err = missing.error.unwrap();
+    assert!(
+        err.contains(RIPWIRE_INSTALL_CMD),
+        "missing binary error must include install command: {err}"
     );
 }

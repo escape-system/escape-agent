@@ -250,6 +250,7 @@ pub async fn credential_activate(
         Ok(entry) => {
             if let Some(pid) = entry.get("integrationID").and_then(Value::as_str) {
                 state.quota_cache().write().await.invalidate(pid);
+                crate::data::model::spawn_provider_discovery(&state, pid);
             }
             if let Some(svc) = state.antigravity() {
                 svc.select_by_credential_id(&id);

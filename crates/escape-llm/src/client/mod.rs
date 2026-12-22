@@ -18,8 +18,11 @@ use bytes::Bytes;
 use reqwest::Client;
 
 use self::stream::{StreamState, into_llm_stream};
+pub(crate) use self::transport::{
+    MAX_CATALOG_RESPONSE_BYTES, MAX_JSON_RESPONSE_BYTES, format_error_chain, read_text_limited,
+    read_text_prefix, url_host,
+};
 use self::transport::{SendTarget, join_url};
-pub(crate) use self::transport::{format_error_chain, url_host};
 use crate::catalog::Protocol;
 use crate::error::LlmError;
 use crate::event::{LlmRequest, LlmStream, Timeouts, model_supports_request_modalities};
@@ -309,6 +312,85 @@ impl LlmClient {
             Ok(response) => return Ok(response),
             Err(error) => error,
         };
+        if is_mandatory_reasoning_error(&error)
+            && let Some(patched_body) = patch_mandatory_reasoning_low(
+                &wire.body,
+                &model.provider.id,
+                &model.base_url,
+                model.protocol,
+            )
+        {
+            tracing::warn!(
+                provider = %model.provider.id,
+                model = %model.model.id,
+                to = "low",
+                "provider requires reasoning; retrying once with effort=low"
+            );
+            let fallback_body =
+                Bytes::from(serde_json::to_vec(&patched_body).map_err(|enc_err| {
+                    LlmError::InvalidRequest {
+                        message: format!("could not encode request body: {enc_err}"),
+                    }
+                })?);
+            let fallback_bytes = fallback_body.len();
+            return self
+                .send(
+                    url,
+                    fallback_body,
+                    headers,
+                    timeouts,
+                    deadline,
+                    Some(SendTarget {
+                        provider_id: &model.provider.id,
+                        model_id: &model.model.id,
+                        cred_slot,
+                        est_tokens,
+                        est_cost_usd,
+                        credential_id: request.options.credential_id.as_deref(),
+                        body_bytes: fallback_bytes,
+                        media_parts,
+                        media_b64_bytes,
+                    }),
+                )
+                .await;
+        }
+        if is_encrypted_reasoning_replay_error(&error) {
+            let mut stripped_body = wire.body.clone();
+            if strip_replayed_reasoning_items(&mut stripped_body) {
+                tracing::warn!(
+                    provider = %model.provider.id,
+                    model = %model.model.id,
+                    "provider rejected replayed encrypted reasoning items; retrying once without them"
+                );
+                let fallback_body =
+                    Bytes::from(serde_json::to_vec(&stripped_body).map_err(|enc_err| {
+                        LlmError::InvalidRequest {
+                            message: format!("could not encode request body: {enc_err}"),
+                        }
+                    })?);
+                let fallback_bytes = fallback_body.len();
+                return self
+                    .send(
+                        url,
+                        fallback_body,
+                        headers,
+                        timeouts,
+                        deadline,
+                        Some(SendTarget {
+                            provider_id: &model.provider.id,
+                            model_id: &model.model.id,
+                            cred_slot,
+                            est_tokens,
+                            est_cost_usd,
+                            credential_id: request.options.credential_id.as_deref(),
+                            body_bytes: fallback_bytes,
+                            media_parts,
+                            media_b64_bytes,
+                        }),
+                    )
+                    .await;
+            }
+        }
         let Some(effort) = requested_high_tier_effort(&wire.body) else {
             return Err(error);
         };
@@ -356,6 +438,132 @@ impl LlmClient {
         )
         .await
     }
+}
+
+fn is_mandatory_reasoning_error(error: &LlmError) -> bool {
+    let message = match error {
+        LlmError::Http {
+            status: 400 | 422,
+            message,
+            ..
+        }
+        | LlmError::InvalidRequest { message } => message.to_ascii_lowercase(),
+        _ => return false,
+    };
+    message.contains("reasoning is mandatory")
+}
+
+fn patch_mandatory_reasoning_low(
+    wire_body: &serde_json::Value,
+    provider_id: &str,
+    base_url: &str,
+    protocol: Protocol,
+) -> Option<serde_json::Value> {
+    let mut patched = wire_body.clone();
+    let obj = patched.as_object_mut()?;
+    match protocol {
+        Protocol::OpenAiChat => {
+            let is_openrouter = obj.contains_key("reasoning")
+                || provider_id.eq_ignore_ascii_case("openrouter")
+                || base_url.to_ascii_lowercase().contains("openrouter");
+            if is_openrouter {
+                obj.insert("reasoning".to_owned(), serde_json::json!({"effort": "low"}));
+                if obj
+                    .get("reasoning_effort")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("none"))
+                {
+                    obj.remove("reasoning_effort");
+                }
+            } else {
+                obj.insert(
+                    "reasoning_effort".to_owned(),
+                    serde_json::Value::String("low".to_owned()),
+                );
+            }
+            if obj
+                .get("enable_thinking")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+            {
+                obj.insert("enable_thinking".to_owned(), serde_json::Value::Bool(true));
+            }
+            if let Some(thinking) = obj
+                .get_mut("thinking")
+                .and_then(serde_json::Value::as_object_mut)
+                && thinking.get("type").and_then(serde_json::Value::as_str) == Some("disabled")
+            {
+                thinking.insert(
+                    "type".to_owned(),
+                    serde_json::Value::String("enabled".to_owned()),
+                );
+            }
+            Some(patched)
+        }
+        Protocol::OpenAiResponses => {
+            let reasoning = obj
+                .entry("reasoning".to_owned())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(map) = reasoning.as_object_mut() {
+                map.insert(
+                    "effort".to_owned(),
+                    serde_json::Value::String("low".to_owned()),
+                );
+                return Some(patched);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn is_encrypted_reasoning_replay_error(error: &LlmError) -> bool {
+    let message = match error {
+        LlmError::Http {
+            status: 400 | 422,
+            message,
+            ..
+        }
+        | LlmError::InvalidRequest { message } => message.to_ascii_lowercase(),
+        _ => return false,
+    };
+    [
+        "encrypted_content could not be decrypted",
+        "encrypted content could not be decrypted",
+        "invalid encrypted_content",
+        "invalid encrypted content",
+        "could not verify encrypted reasoning",
+        "unable to decrypt reasoning",
+        "could not decrypt reasoning",
+        "reasoning item was not found",
+        "unknown reasoning item",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
+fn strip_replayed_reasoning_items(wire_body: &mut serde_json::Value) -> bool {
+    let mut removed = false;
+    if let Some(items) = wire_body
+        .get_mut("input")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        let before = items.len();
+        items.retain(|item| {
+            item.get("type").and_then(serde_json::Value::as_str) != Some("reasoning")
+        });
+        if items.len() != before {
+            removed = true;
+        }
+        for item in items.iter_mut() {
+            if let Some(obj) = item.as_object_mut()
+                && obj.remove("encrypted_content").is_some()
+            {
+                removed = true;
+            }
+        }
+    }
+    removed
 }
 
 fn requested_high_tier_effort(wire_body: &serde_json::Value) -> Option<String> {

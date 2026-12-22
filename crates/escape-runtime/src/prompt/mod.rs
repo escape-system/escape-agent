@@ -50,6 +50,13 @@ pub const CONTINUE_AFTER_OUTPUT_LIMIT_PROMPT: &str = "\
 Your previous response was cut off because it hit the output token limit. \
 Continue directly from where you stopped without repeating prior text.";
 
+/// Instruction appended when a step stops normally (`FinishReason::Stop`) with
+/// zero visible answer text and zero tool calls (for example, reasoning-only or
+/// completely empty output).
+pub const EMPTY_RESPONSE_CONTINUATION_PROMPT: &str = "\
+Your previous response ended without any visible answer or tool call. \
+Provide your final answer or the next tool call now without repeating hidden reasoning.";
+
 /// Default system prompt used when the selected agent has no `system` field.
 ///
 /// It advertises the tool names actually offered for this request and embeds

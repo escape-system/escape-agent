@@ -62,7 +62,9 @@ pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     if let Some(max_tokens) = request.options.max_output_tokens {
         generation.insert("max_output_tokens".to_owned(), json!(max_tokens));
     }
-    if let Some(temperature) = request.options.temperature {
+    if model.model.capabilities.temperature != Some(false)
+        && let Some(temperature) = request.options.temperature
+    {
         generation.insert("temperature".to_owned(), json!(temperature));
     }
     if let Some(top_p) = request.options.top_p {

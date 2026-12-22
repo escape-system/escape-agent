@@ -1,17 +1,15 @@
-//! `ripwire --mcp` transport: attempt classification, precision finalization,
-//! metadata/result builders and scope matching shared by every graph operation.
+//! `ripwire --mcp` transport: auto-install gate, attempt classification,
+//! precision finalization, metadata/result builders and scope matching shared
+//! by every graph operation.
 
-use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::super::precision::{PrecisionMode, append_lsp_precision, scip_for_mode};
-use super::super::ripwire::{
-    RIPWIRE_INSTALL_CMD, configured_ripwire_timeout, find_ripwire_binary, trimmed_stderr,
-};
+use super::super::ripwire::{configured_ripwire_timeout, ensure_ripwire_installed, trimmed_stderr};
 use super::super::ripwire_mcp::{McpCallError, McpToolOutput, call_mcp_tool_with_scip};
 
 use crate::{ToolContext, ToolError, ToolResult};
@@ -21,6 +19,22 @@ pub(in crate::code_map) enum McpAttempt {
     Ok(McpToolOutput),
     CliOnly { stderr: Vec<u8> },
     Fallback { error: String, stderr: Vec<u8> },
+}
+
+pub(in crate::code_map) async fn require_ripwire_binary(
+    ctx: &ToolContext,
+    operation: &str,
+) -> Result<PathBuf, ToolError> {
+    if ctx
+        .cancel
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return Err(ToolError::new("Tool execution cancelled"));
+    }
+    ensure_ripwire_installed(ctx.cancel.as_ref())
+        .await
+        .map_err(|err| err.to_tool_error(operation))
 }
 
 pub(in crate::code_map) fn timeout_error(operation: &str, timeout: Duration) -> ToolError {
@@ -36,13 +50,36 @@ pub(in crate::code_map) fn timeout_error(operation: &str, timeout: Duration) -> 
     }))
 }
 
+pub(in crate::code_map) fn ripwire_failure_error(
+    operation: &str,
+    failure: Option<String>,
+    stderr: Option<String>,
+) -> ToolError {
+    let reason = failure.unwrap_or_else(|| "ripwire returned no usable output".to_owned());
+    let msg = match stderr.as_deref() {
+        Some(err) if !err.is_empty() && !reason.contains(err) => {
+            format!("code_intel({operation}) via ripwire failed: {reason}: {err}")
+        }
+        _ => format!("code_intel({operation}) via ripwire failed: {reason}"),
+    };
+    let mut metadata = json!({
+        "operation": operation,
+        "engine": "ripwire",
+        "ripwire_error": reason,
+    });
+    if let Some(err) = stderr {
+        metadata["ripwire_stderr"] = json!(err);
+    }
+    ToolError::new(msg).with_metadata(metadata)
+}
+
 pub(super) async fn run_mcp(
     ctx: &ToolContext,
     root: &Path,
     operation: &str,
     tool_name: &str,
     arguments: &Value,
-) -> Result<Option<McpAttempt>, ToolError> {
+) -> Result<McpAttempt, ToolError> {
     run_mcp_with_scip(ctx, root, None, operation, tool_name, arguments).await
 }
 
@@ -53,17 +90,8 @@ pub(super) async fn run_mcp_with_scip(
     operation: &str,
     tool_name: &str,
     arguments: &Value,
-) -> Result<Option<McpAttempt>, ToolError> {
-    if ctx
-        .cancel
-        .as_ref()
-        .is_some_and(CancellationToken::is_cancelled)
-    {
-        return Err(ToolError::new("Tool execution cancelled"));
-    }
-    let Some(binary) = find_ripwire_binary() else {
-        return Ok(None);
-    };
+) -> Result<McpAttempt, ToolError> {
+    let binary = require_ripwire_binary(ctx, operation).await?;
     let cancel = ctx.cancel.clone().unwrap_or_default();
     let timeout = configured_ripwire_timeout();
 
@@ -72,15 +100,15 @@ pub(super) async fn run_mcp_with_scip(
     )
     .await
     {
-        Ok(out) => Ok(Some(McpAttempt::Ok(out))),
+        Ok(out) => Ok(McpAttempt::Ok(out)),
         Err(McpCallError::Timeout { timeout }) => Err(timeout_error(operation, timeout)),
         Err(McpCallError::Cancelled) => Err(ToolError::new("Tool execution cancelled")),
-        Err(McpCallError::CliOnly { stderr }) => Ok(Some(McpAttempt::CliOnly { stderr })),
+        Err(McpCallError::CliOnly { stderr }) => Ok(McpAttempt::CliOnly { stderr }),
         Err(McpCallError::Tool { message, stderr } | McpCallError::Io { message, stderr }) => {
-            Ok(Some(McpAttempt::Fallback {
+            Ok(McpAttempt::Fallback {
                 error: message,
                 stderr,
-            }))
+            })
         }
     }
 }
@@ -92,7 +120,7 @@ pub(in crate::code_map) async fn run_mcp_mode(
     operation: &str,
     tool_name: &str,
     arguments: &Value,
-) -> Result<(Option<McpAttempt>, bool), ToolError> {
+) -> Result<(McpAttempt, bool), ToolError> {
     let scip = scip_for_mode(root, precision);
     let used_scip = scip.is_some();
     let attempt =
@@ -117,27 +145,6 @@ pub(super) fn record_scip_meta(metadata: &mut Value, precision: PrecisionMode, u
     }
     if used_scip {
         metadata["scip_overlay"] = json!(true);
-    }
-}
-
-pub(in crate::code_map) fn add_fallback_metadata(
-    out: &mut String,
-    metadata: &mut Value,
-    binary_missing: bool,
-    failure: Option<String>,
-    stderr: Option<String>,
-) {
-    if binary_missing {
-        let _ = writeln!(
-            out,
-            "\n[Tip: For deep call graphs and Personalized PageRank, install ripwire: `{RIPWIRE_INSTALL_CMD}`]"
-        );
-        metadata["ripwire_install_command"] = json!(RIPWIRE_INSTALL_CMD);
-    } else if let Some(reason) = failure {
-        metadata["ripwire_error"] = json!(reason);
-    }
-    if let Some(err) = stderr {
-        metadata["ripwire_stderr"] = json!(err);
     }
 }
 

@@ -254,6 +254,145 @@ pub(in crate::turn) fn shorten_messages_for_compaction(messages: &[LlmMessage]) 
     shorten_messages_for_compaction_to_limit(messages, 0)
 }
 
+/// Middle-out tool-response shedding schedule tried ahead of wholesale
+/// oldest-turn dropping on overflow (`[0, 10, 20, 50, 100]%`).
+pub(super) const TOOL_SHED_PERCENTAGES: [u32; 5] = [0, 10, 20, 50, 100];
+
+/// Returns the `(leading_end, trailing_start)` interior bounds protecting
+/// `messages[0]` (plus any immediately paired `Role::Tool` replies) and the
+/// latest message (plus its paired `Assistant(ToolCall)` when the tail is a
+/// tool response).
+fn protected_bounds(messages: &[LlmMessage]) -> (usize, usize) {
+    let mut leading_end = 1_usize.min(messages.len());
+    if let Some(first) = messages.first()
+        && message_has_tool_call(first)
+    {
+        while leading_end < messages.len() && messages[leading_end].role == escape_llm::Role::Tool {
+            leading_end += 1;
+        }
+    }
+    let mut trailing_start = messages.len().saturating_sub(1);
+    if trailing_start >= leading_end && messages[trailing_start].role == escape_llm::Role::Tool {
+        while trailing_start > leading_end
+            && messages[trailing_start - 1].role == escape_llm::Role::Tool
+        {
+            trailing_start -= 1;
+        }
+        if trailing_start > leading_end && message_has_tool_call(&messages[trailing_start - 1]) {
+            trailing_start -= 1;
+        }
+    }
+    (leading_end, trailing_start.max(leading_end))
+}
+
+fn message_has_tool_call(msg: &LlmMessage) -> bool {
+    msg.role == escape_llm::Role::Assistant
+        && msg
+            .content
+            .iter()
+            .any(|part| matches!(part, escape_llm::ContentPart::ToolCall { .. }))
+}
+
+/// Identifies sheddable logical tool-response ranges `[start, end)` strictly
+/// inside the protected head/tail bounds so initial user intent, the latest
+/// turn, and `Assistant(ToolCall)` / `Role::Tool` pairing remain intact.
+fn sheddable_tool_units(messages: &[LlmMessage]) -> Vec<(usize, usize)> {
+    let (leading_end, trailing_start) = protected_bounds(messages);
+    let mut units = Vec::new();
+    let mut idx = leading_end;
+    while idx < trailing_start {
+        if message_has_tool_call(&messages[idx]) {
+            let mut end = idx + 1;
+            while end < trailing_start && messages[end].role == escape_llm::Role::Tool {
+                end += 1;
+            }
+            if end > idx + 1 {
+                units.push((idx, end));
+                idx = end;
+                continue;
+            }
+        }
+        if messages[idx].role == escape_llm::Role::Tool {
+            units.push((idx, idx + 1));
+        }
+        idx += 1;
+    }
+    units
+}
+
+pub(super) fn has_sheddable_tool_responses(messages: &[LlmMessage]) -> bool {
+    !sheddable_tool_units(messages).is_empty()
+}
+
+/// Drops tool-response exchanges from the middle outward according to
+/// `remove_percent`, preserving initial user intent, the latest turn, and
+/// `Assistant(ToolCall)` ↔ `Role::Tool` pair safety.
+pub(super) fn shed_tool_responses_middle_out(
+    messages: &[LlmMessage],
+    remove_percent: u32,
+) -> Vec<LlmMessage> {
+    if remove_percent == 0 {
+        return messages.to_vec();
+    }
+    let units = sheddable_tool_units(messages);
+    if units.is_empty() {
+        return messages.to_vec();
+    }
+    let num_to_remove = ((units.len() * remove_percent as usize) / 100)
+        .max(1)
+        .min(units.len());
+    let middle = units.len() / 2;
+    let mut remove_mask = vec![false; messages.len()];
+    let mut strip_calls = vec![false; messages.len()];
+    for step in 0..num_to_remove {
+        let offset = step / 2;
+        let unit_idx = if step % 2 == 0 {
+            if middle + offset < units.len() {
+                Some(middle + offset)
+            } else {
+                middle.checked_sub(offset + 1)
+            }
+        } else {
+            middle.checked_sub(offset + 1)
+        };
+        let Some(unit_idx) = unit_idx else {
+            continue;
+        };
+        let (start, end) = units[unit_idx];
+        if message_has_tool_call(&messages[start]) {
+            strip_calls[start] = true;
+            for flag in &mut remove_mask[(start + 1)..end] {
+                *flag = true;
+            }
+        } else {
+            for flag in &mut remove_mask[start..end] {
+                *flag = true;
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(messages.len());
+    for (idx, msg) in messages.iter().enumerate() {
+        if remove_mask[idx] {
+            continue;
+        }
+        if strip_calls[idx] {
+            let remaining: Vec<escape_llm::ContentPart> = msg
+                .content
+                .iter()
+                .filter(|part| !matches!(part, escape_llm::ContentPart::ToolCall { .. }))
+                .cloned()
+                .collect();
+            if !remaining.is_empty() {
+                out.push(LlmMessage::new(msg.role, remaining));
+            }
+            continue;
+        }
+        out.push(msg.clone());
+    }
+    out
+}
+
 pub(in crate::turn) fn shorten_messages_for_compaction_to_limit(
     messages: &[LlmMessage],
     max_input_tokens: u64,
@@ -331,7 +470,25 @@ pub(in crate::turn) fn shorten_messages_for_compaction_to_limit(
         .collect();
 
     if max_input_tokens > 0 && shortened.len() > 3 {
-        prune_excess_compaction_turns(&mut shortened, max_input_tokens);
+        if escape_llm::estimate_messages_tokens(&shortened) > max_input_tokens
+            && has_sheddable_tool_responses(&shortened)
+        {
+            let mut chosen = None;
+            for &remove_percent in &TOOL_SHED_PERCENTAGES[1..] {
+                let candidate = shed_tool_responses_middle_out(&shortened, remove_percent);
+                let fits = escape_llm::estimate_messages_tokens(&candidate) <= max_input_tokens;
+                chosen = Some(candidate);
+                if fits {
+                    break;
+                }
+            }
+            if let Some(candidate) = chosen {
+                shortened = candidate;
+            }
+        }
+        if escape_llm::estimate_messages_tokens(&shortened) > max_input_tokens {
+            prune_excess_compaction_turns(&mut shortened, max_input_tokens);
+        }
     }
     shortened
 }

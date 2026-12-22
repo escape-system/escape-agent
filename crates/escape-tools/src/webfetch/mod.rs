@@ -86,10 +86,17 @@ impl Format {
 }
 
 /// Bounded body accumulator used while streaming a response.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BodyBuffer {
     bytes: Vec<u8>,
+    limit: usize,
     truncated: bool,
+}
+
+impl Default for BodyBuffer {
+    fn default() -> Self {
+        Self::with_limit(MAX_BODY_BYTES)
+    }
 }
 
 impl BodyBuffer {
@@ -97,12 +104,21 @@ impl BodyBuffer {
         Self::default()
     }
 
-    /// Append a chunk, keeping at most [`MAX_BODY_BYTES`] bytes.
+    /// Create a body buffer capped at `limit` bytes.
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            truncated: false,
+        }
+    }
+
+    /// Append a chunk, keeping at most the configured limit (default [`MAX_BODY_BYTES`]).
     pub fn push(&mut self, chunk: &[u8]) {
         if self.truncated {
             return;
         }
-        let remaining = MAX_BODY_BYTES - self.bytes.len();
+        let remaining = self.limit.saturating_sub(self.bytes.len());
         if chunk.len() > remaining {
             self.bytes.extend_from_slice(&chunk[..remaining]);
             self.truncated = true;

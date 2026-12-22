@@ -11,21 +11,25 @@ description = "escape-agent built-in file, search, shell, todo and web tools"
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
+flate2.workspace = true
 globset.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
+memchr.workspace = true
 escape-types.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+similar.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

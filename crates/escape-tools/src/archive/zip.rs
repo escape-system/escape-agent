@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 use flate2::Crc;
 use flate2::read::DeflateDecoder;
 
-use super::super::error::{AcpError, Result};
 use super::{
-    MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_ENTRY_BYTES, looks_like_unix_executable, safe_dest_path,
-    set_executable_mode, validate_size_budget,
+    ArchiveError, MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_ENTRY_BYTES, Result, looks_like_unix_executable,
+    safe_dest_path, set_executable_mode, validate_size_budget,
 };
 
 struct ZipCentralEntry {
@@ -28,7 +27,7 @@ pub(super) fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<Vec<Pa
     let mut file = File::open(archive_path)?;
     let entries = read_zip_central_directory(&mut file)?;
     if entries.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(AcpError::Protocol(format!(
+        return Err(ArchiveError::Protocol(format!(
             "zip archive exceeds {MAX_ARCHIVE_ENTRIES} entries"
         )));
     }
@@ -57,7 +56,7 @@ fn extract_single_zip_entry(
     let has_unix_attrs = matches!(entry.creator_os, 3 | 19) || ((entry.external_attr >> 16) != 0);
     let unix_mode = (entry.external_attr >> 16) & 0o17_0000;
     if has_unix_attrs && unix_mode != 0 && !matches!(unix_mode, 0o10_0000 | 0o04_0000) {
-        return Err(AcpError::InvalidParams(format!(
+        return Err(ArchiveError::InvalidEntry(format!(
             "zip archive contains disallowed symlink or special file '{}'",
             entry.name
         )));
@@ -92,20 +91,20 @@ fn extract_single_zip_entry(
             copy_bounded(&mut decoder, &mut out, entry.uncompressed_size)?
         }
         other => {
-            return Err(AcpError::Protocol(format!(
+            return Err(ArchiveError::Protocol(format!(
                 "unsupported zip compression method {other} for '{}'",
                 entry.name
             )));
         }
     };
     if written != entry.uncompressed_size {
-        return Err(AcpError::Protocol(format!(
+        return Err(ArchiveError::Protocol(format!(
             "zip entry '{}' declared {} bytes, got {written}",
             entry.name, entry.uncompressed_size
         )));
     }
     if got_crc != entry.crc32 {
-        return Err(AcpError::Protocol(format!(
+        return Err(ArchiveError::Protocol(format!(
             "zip entry '{}' failed CRC-32 verification (expected {:#010x}, got {got_crc:#010x})",
             entry.name, entry.crc32
         )));
@@ -134,7 +133,7 @@ fn copy_bounded(reader: &mut dyn Read, out: &mut dyn Write, max_bytes: u64) -> R
             .checked_add(n as u64)
             .filter(|t| *t <= max_bytes && *t <= MAX_ARCHIVE_ENTRY_BYTES)
             .ok_or_else(|| {
-                AcpError::Protocol(
+                ArchiveError::Protocol(
                     "zip entry uncompressed payload exceeds declared size".to_owned(),
                 )
             })?;
@@ -158,14 +157,16 @@ fn read_zip_central_directory(file: &mut File) -> Result<Vec<ZipCentralEntry>> {
             tail[pos..pos + 4] == [0x50, 0x4b, 0x05, 0x06]
                 && pos + 22 + usize::from(le_u16(&tail[pos + 20..pos + 22])) == tail.len()
         })
-        .ok_or_else(|| AcpError::Protocol("zip end-of-central-directory not found".to_owned()))?;
+        .ok_or_else(|| {
+            ArchiveError::Protocol("zip end-of-central-directory not found".to_owned())
+        })?;
     let eocd = &tail[eocd_rel..];
     let total_entries = usize::from(le_u16(&eocd[10..12]));
     let cd_size = u64::from(le_u32(&eocd[12..16]));
     let cd_offset = u64::from(le_u32(&eocd[16..20]));
 
     if total_entries == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
-        return Err(AcpError::Protocol(
+        return Err(ArchiveError::Protocol(
             "ZIP64 archives are not supported".to_owned(),
         ));
     }
@@ -175,7 +176,7 @@ fn read_zip_central_directory(file: &mut File) -> Result<Vec<ZipCentralEntry>> {
             .checked_add(cd_size)
             .is_none_or(|end| end > file_len)
     {
-        return Err(AcpError::Protocol(
+        return Err(ArchiveError::Protocol(
             "zip central directory exceeds safety limits".to_owned(),
         ));
     }
@@ -188,7 +189,7 @@ fn read_zip_central_directory(file: &mut File) -> Result<Vec<ZipCentralEntry>> {
     let mut entries = Vec::with_capacity(total_entries);
     while pos + 46 <= cd.len() {
         if &cd[pos..pos + 4] != b"PK\x01\x02" {
-            return Err(AcpError::Protocol(
+            return Err(ArchiveError::Protocol(
                 "invalid zip central directory signature".to_owned(),
             ));
         }
@@ -203,14 +204,14 @@ fn read_zip_central_directory(file: &mut File) -> Result<Vec<ZipCentralEntry>> {
         let ext_attr = le_u32(&cd[pos + 38..pos + 42]);
         let local_off = u64::from(le_u32(&cd[pos + 42..pos + 46]));
         if comp == 0xFFFF_FFFF || uncomp == 0xFFFF_FFFF || local_off == 0xFFFF_FFFF {
-            return Err(AcpError::Protocol(
+            return Err(ArchiveError::Protocol(
                 "ZIP64 entry sizes or offsets are not supported".to_owned(),
             ));
         }
         let name_start = pos + 46;
         let name_end = name_start + name_len;
         if name_end + extra_len + comment_len > cd.len() {
-            return Err(AcpError::Protocol(
+            return Err(ArchiveError::Protocol(
                 "truncated zip directory entry".to_owned(),
             ));
         }
@@ -235,7 +236,9 @@ fn zip_local_data_offset(file: &mut File, local_offset: u64) -> Result<u64> {
     let mut hdr = [0_u8; 30];
     file.read_exact(&mut hdr)?;
     if &hdr[0..4] != b"PK\x03\x04" {
-        return Err(AcpError::Protocol("invalid zip local header".to_owned()));
+        return Err(ArchiveError::Protocol(
+            "invalid zip local header".to_owned(),
+        ));
     }
     let name_len = u64::from(le_u16(&hdr[26..28]));
     let extra_len = u64::from(le_u16(&hdr[28..30]));

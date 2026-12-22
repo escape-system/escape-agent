@@ -36,6 +36,10 @@ use escape_types::payload::{RequestInjection, SequenceDigest};
 pub(super) const KIND_EPOCH_SUPPLEMENT: &str = "epoch-supplement";
 /// Kind of the output-limit continuation splice.
 pub(super) const KIND_OUTPUT_CONTINUATION: &str = "output-continuation";
+/// Kind of the empty-response / thinking-only continuation splice.
+pub(super) const KIND_EMPTY_RESPONSE_CONTINUATION: &str = "empty-response-continuation";
+/// Kind of the plugin `on_idle` stop-hook continuation splice.
+pub(super) const KIND_STOP_HOOK_CONTINUATION: &str = "stop-hook-continuation";
 /// Kind of the verification nudge splice.
 pub(super) const KIND_VERIFY_NUDGE: &str = "verify-nudge";
 /// Kind of the stall notice splice.

@@ -483,3 +483,40 @@ fn opendesign_style_metadata_and_architecture_parsing() {
     assert!(budget.capabilities.tools);
     assert_eq!(budget.capabilities.input, vec!["text", "image"]);
 }
+
+#[test]
+fn discovery_accepts_model_reasoning_coding_and_filters_non_chat_rows() {
+    let body = json!({
+        "object": "list",
+        "data": [
+            { "id": "k3.2-flash", "type": "reasoning" },
+            { "id": "coder-pro", "type": "coding" },
+            { "id": "claude-sonnet-5", "type": "model" },
+            { "id": "text-embedding-3-large", "type": "model" },
+            { "id": "whisper-large-v3", "type": "model" },
+            { "id": "rerank-v3", "type": "model" },
+            {
+                "id": "bge-m3",
+                "type": "model",
+                "architecture": { "modality": "text->embeddings" }
+            },
+            {
+                "id": "voice-synth",
+                "type": "model",
+                "architecture": { "output_modalities": ["audio"] }
+            },
+            { "id": "explicit-embed", "type": "embedding" },
+            { "id": "explicit-audio", "type": "audio" },
+            { "id": "explicit-rerank", "type": "rerank" }
+        ]
+    });
+    let target = chat_target(
+        "opendesign",
+        DiscoveryApi::OpenAiCompatible,
+        "https://amr-link.open-design.ai/v1",
+    )
+    .with_package("@ai-sdk/openai-compatible");
+    let models = parse_discovery_body(&body.to_string(), &target).expect("mixed list parses");
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["claude-sonnet-5", "coder-pro", "k3.2-flash"]);
+}

@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::time::Duration;
 
 use escape_antigravity::ANTIGRAVITY_PROVIDER_ID;
 use escape_antigravity::acp::ACP_PROVIDER_ID;
@@ -20,6 +21,133 @@ const SPECIALIZED_DISCOVERY_PROVIDERS: [&str; 3] = [
     refresh::NOUS_PROVIDER_ID,
 ];
 const MAX_DISCOVERY_CONCURRENCY: usize = 8;
+const PROVIDER_DISCOVERY_DEBOUNCE: Duration = Duration::from_secs(2);
+const PROVIDER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn skipped_providers(state: &AppState) -> BTreeSet<String> {
+    let mut skip = BTreeSet::new();
+    if state.antigravity().is_some() {
+        skip.insert(ANTIGRAVITY_PROVIDER_ID.to_owned());
+    }
+    if state.antigravity_acp().is_some() {
+        skip.insert(ACP_PROVIDER_ID.to_owned());
+    }
+    skip
+}
+
+struct ProviderDiscoveryGuard {
+    state: AppState,
+    provider_id: String,
+}
+
+impl Drop for ProviderDiscoveryGuard {
+    fn drop(&mut self) {
+        self.state
+            .model_cache()
+            .finish_provider_discovery(&self.provider_id);
+    }
+}
+
+/// Spawn a detached, debounced, timeout-bounded background discovery refresh
+/// for a single provider after connecting or activating a credential.
+///
+/// Never blocks the caller and never logs key material.
+pub(crate) fn spawn_provider_discovery(state: &AppState, provider_id: &str) {
+    let Some(cell) = state.catalog_cell().cloned() else {
+        return;
+    };
+    let skip = skipped_providers(state);
+    if skip.contains(provider_id)
+        || SPECIALIZED_DISCOVERY_PROVIDERS.contains(&provider_id)
+        || provider_id == "google-vertex"
+    {
+        return;
+    }
+    if !state
+        .model_cache()
+        .try_begin_provider_discovery(provider_id, PROVIDER_DISCOVERY_DEBOUNCE)
+    {
+        return;
+    }
+    let state = state.clone();
+    let provider_id = provider_id.to_owned();
+    tokio::spawn(async move {
+        let _guard = ProviderDiscoveryGuard {
+            state: state.clone(),
+            provider_id: provider_id.clone(),
+        };
+        let credentials = load_credentials(&state).await;
+        let base_catalog = cell.current();
+        let Some(target) = single_discovery_target(
+            base_catalog.as_ref(),
+            &provider_id,
+            &credentials,
+            state.config().map(std::convert::AsRef::as_ref),
+            &skip,
+        ) else {
+            return;
+        };
+        let client = refresh::client();
+        let Ok(res) = tokio::time::timeout(
+            PROVIDER_DISCOVERY_TIMEOUT,
+            escape_llm::catalog::discovery::fetch_discovery(&client, &target),
+        )
+        .await
+        else {
+            tracing::debug!(
+                provider = %provider_id,
+                timeout_secs = PROVIDER_DISCOVERY_TIMEOUT.as_secs(),
+                "background provider model discovery timed out"
+            );
+            return;
+        };
+        let discovered = match res {
+            Ok(discovered) => discovered,
+            Err(error) => {
+                tracing::debug!(
+                    provider = %provider_id,
+                    %error,
+                    "background provider model discovery failed"
+                );
+                return;
+            }
+        };
+        let path = escape_llm::catalog::discovery::discovery_cache_path_for(
+            &target.provider_id,
+            &target.base_url,
+        );
+        if let Err(error) = refresh::write_cache_async(&path, &discovered.raw_body).await {
+            tracing::debug!(
+                %error,
+                provider = %provider_id,
+                "provider model discovery cache write skipped"
+            );
+        }
+        let mut updated = cell.current().as_ref().clone();
+        let applied = escape_llm::catalog::discovery::apply_discovered_models(
+            &mut updated,
+            &provider_id,
+            discovered.models,
+        );
+        if applied.added == 0 {
+            return;
+        }
+        if let Err(error) = super::refresh::apply_catalog_overlays(&state, &mut updated) {
+            tracing::warn!(
+                provider = %provider_id,
+                %error,
+                "skipped catalog swap after background discovery overlay failed"
+            );
+            return;
+        }
+        super::refresh::publish_catalog(&state, &cell, updated);
+        tracing::info!(
+            provider = %provider_id,
+            added = applied.added,
+            "background provider model discovery added models"
+        );
+    });
+}
 
 /// Outcome of one provider's discovery poll.
 #[derive(Debug, Clone)]
@@ -41,13 +169,7 @@ pub async fn discover_provider_models(
     use_cache_only: bool,
 ) -> Vec<ProviderDiscoveryReport> {
     let credentials = load_credentials(state).await;
-    let mut skip = BTreeSet::new();
-    if state.antigravity().is_some() {
-        skip.insert(ANTIGRAVITY_PROVIDER_ID.to_owned());
-    }
-    if state.antigravity_acp().is_some() {
-        skip.insert(ACP_PROVIDER_ID.to_owned());
-    }
+    let skip = skipped_providers(state);
     apply_discovery_targets_skipping(
         catalog,
         &credentials,
@@ -199,12 +321,20 @@ fn apply_cached_discovery(
     }
 }
 
-fn discovery_targets(
+fn single_discovery_target(
     catalog: &Catalog,
+    provider_id: &str,
     credentials: &[Value],
     config: Option<&escape_config::ConfigService>,
     skip: &BTreeSet<String>,
-) -> Vec<escape_llm::catalog::discovery::DiscoveryTarget> {
+) -> Option<escape_llm::catalog::discovery::DiscoveryTarget> {
+    if skip.contains(provider_id)
+        || SPECIALIZED_DISCOVERY_PROVIDERS.contains(&provider_id)
+        || provider_id == "google-vertex"
+    {
+        return None;
+    }
+    let provider = catalog.provider(provider_id)?;
     let configured_merged = config.map(escape_config::ConfigService::merged);
     let configured_providers = configured_merged
         .as_ref()
@@ -214,24 +344,26 @@ fn discovery_targets(
         .iter()
         .filter_map(|entry| entry.get("integrationID").and_then(Value::as_str))
         .collect();
+    if provider.activation == Activation::Disabled
+        || config_disables_provider(configured_providers, provider_id)
+        || !discovery_provider_available(provider, configured_providers, &cred_integrations)
+    {
+        return None;
+    }
+    discovery_target_for(provider, credentials, config, catalog)
+}
 
+fn discovery_targets(
+    catalog: &Catalog,
+    credentials: &[Value],
+    config: Option<&escape_config::ConfigService>,
+    skip: &BTreeSet<String>,
+) -> Vec<escape_llm::catalog::discovery::DiscoveryTarget> {
     let mut targets = Vec::new();
     for provider in catalog.providers_iter() {
-        let id = provider.id.as_str();
-        if skip.contains(id) || SPECIALIZED_DISCOVERY_PROVIDERS.contains(&id) {
-            continue;
-        }
-        if provider.activation == Activation::Disabled
-            || config_disables_provider(configured_providers, id)
+        if let Some(target) =
+            single_discovery_target(catalog, provider.id.as_str(), credentials, config, skip)
         {
-            continue;
-        }
-        if id == "google-vertex"
-            || !discovery_provider_available(provider, configured_providers, &cred_integrations)
-        {
-            continue;
-        }
-        if let Some(target) = discovery_target_for(provider, credentials, config, catalog) {
             targets.push(target);
         }
     }

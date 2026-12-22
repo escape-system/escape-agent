@@ -378,6 +378,91 @@ fn opendesign_builtin_descriptor_and_starter_overlay() {
             Some(&Value::String("high".to_owned()))
         );
     }
+
+    // Verify Kimi K3.2 Flash has Kimi-specific metadata, video input, cost, and always-on reasoning.
+    let k32 = catalog
+        .resolve("opendesign/k3.2-flash#max")
+        .expect("k3.2-flash resolves");
+    assert_eq!(k32.protocol, Protocol::OpenAiChat);
+    assert_eq!(k32.base_url, "https://amr-link.open-design.ai/v1");
+    assert_eq!(k32.model.name, "Kimi K3.2 Flash");
+    assert_eq!(k32.model.family.as_deref(), Some("kimi"));
+    assert_eq!(k32.model.kind.as_deref(), Some("chat"));
+    assert_eq!(k32.model.limit.context, 1_048_576);
+    assert_eq!(k32.model.limit.output, 65_536);
+    assert!(k32.model.capabilities.tools);
+    assert_eq!(k32.model.capabilities.input, vec!["text", "image", "video"]);
+    assert_eq!(k32.model.capabilities.output, vec!["text"]);
+    assert_eq!(k32.model.capabilities.temperature, Some(true));
+    assert_eq!(
+        k32.model
+            .compatibility
+            .as_deref()
+            .and_then(|c| c.reasoning_field.as_deref()),
+        Some("reasoning_content")
+    );
+    assert_eq!(k32.model.cost.len(), 1);
+    assert!((k32.model.cost[0].input - 0.30).abs() < 1e-9);
+    assert!((k32.model.cost[0].output - 1.20).abs() < 1e-9);
+    assert!((k32.model.cost[0].cache.read - 0.006).abs() < 1e-9);
+    assert_eq!(
+        k32.model.time.released,
+        escape_llm::parse_release_date("2026-12-20")
+    );
+    let k32_variants: Vec<&str> = k32.model.variants.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(k32_variants, vec!["low", "high", "max"]);
+    assert_eq!(
+        k32.settings().get("reasoningEffort"),
+        Some(&Value::String("max".to_owned()))
+    );
+}
+
+#[test]
+fn kimi_k3_and_k32_inference_and_nvidia_variant_boundaries() {
+    use escape_llm::registry::infer_reasoning_support;
+
+    for id in [
+        "kimi-k3",
+        "k3.2-flash",
+        "k3-2-flash",
+        "moonshotai/k3.2-flash",
+        "kimi-k3.2-turbo",
+    ] {
+        let support = infer_reasoning_support("opendesign", id, Protocol::OpenAiChat).expect(id);
+        assert!(support.supported, "{id}");
+        assert!(!support.toggle, "{id} must be always-on");
+        assert_eq!(
+            support.effort.as_deref(),
+            Some(&["low".to_owned(), "high".to_owned(), "max".to_owned()][..]),
+            "{id}"
+        );
+    }
+
+    for unrelated in ["rk3288", "k3.20-beta", "bk3.2-flash", "kimi-k32", "k3-200"] {
+        assert!(
+            infer_reasoning_support("opendesign", unrelated, Protocol::OpenAiChat).is_none(),
+            "{unrelated} must not false-match kimi k3.2"
+        );
+    }
+
+    let reg = ProviderRegistry::builtin();
+    let support = escape_llm::registry::ReasoningSupport {
+        supported: true,
+        toggle: false,
+        effort: Some(vec!["low".to_owned(), "high".to_owned(), "max".to_owned()]),
+        budget: None,
+    };
+    for id in ["nvidia/k3.2-flash", "nvidia/k3-2-flash", "nvidia/kimi-k3"] {
+        let model = ModelInfo::default_for("nvidia", id);
+        let variants = reg.synthesize_variants(
+            &model,
+            "@opencode/ai/providers/nvidia",
+            Protocol::OpenAiChat,
+            &support,
+        );
+        let ids: Vec<&str> = variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, vec!["low", "high", "max"], "{id}");
+    }
 }
 
 #[test]

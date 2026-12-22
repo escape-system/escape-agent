@@ -100,6 +100,73 @@ pub struct PostEditDiagnostics {
     pub metadata: Option<serde_json::Value>,
 }
 
+/// Maximum number of consecutive times a [`PluginHookSink::on_idle`] stop hook
+/// may block clean turn settlement before the runtime settles unconditionally.
+pub const MAX_STOP_HOOK_BLOCKS: u32 = 8;
+
+/// Payload passed to [`PluginHookSink::before_tool_execute`] and
+/// [`PluginHookSink::after_tool_execute`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolHookEvent {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub working_dir: String,
+    pub input: serde_json::Value,
+}
+
+/// Outcome passed to [`PluginHookSink::after_tool_execute`] for both success
+/// and failure paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolHookOutcome {
+    pub ok: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub duration_ms: u64,
+}
+
+/// Decision returned by [`PluginHookSink::before_tool_execute`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolHookDecision {
+    Allow,
+    Block { reason: String },
+}
+
+/// Decision returned by [`PluginHookSink::on_idle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopHookDecision {
+    Allow,
+    Continue { reason: String },
+}
+
+/// Thin host hook surface for plugin `PreToolUse`, `PostToolUse`, and `Stop`
+/// lifecycle callbacks without coupling `escape-runtime` to `escape-plugin`.
+pub trait PluginHookSink: Send + Sync {
+    /// Invoked after authorization succeeds and before a tool executes.
+    fn before_tool_execute(&self, _event: ToolHookEvent) -> BoxFuture<'static, ToolHookDecision> {
+        Box::pin(async { ToolHookDecision::Allow })
+    }
+
+    /// Invoked after tool execution completes on both success and error paths.
+    fn after_tool_execute(
+        &self,
+        _event: ToolHookEvent,
+        _outcome: ToolHookOutcome,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// Invoked before settling a turn cleanly as `Succeeded`.
+    fn on_idle(
+        &self,
+        _session_id: String,
+        _working_dir: String,
+        _stop_hook_blocks: u32,
+    ) -> BoxFuture<'static, StopHookDecision> {
+        Box::pin(async { StopHookDecision::Allow })
+    }
+}
+
 /// Optional host hook invoked after non-preview code mutations.
 #[async_trait::async_trait]
 pub trait EditDiagnosticsHook: Send + Sync {

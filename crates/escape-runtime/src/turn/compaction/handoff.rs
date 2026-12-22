@@ -606,6 +606,9 @@ impl Runtime {
                     mission_state,
                 })
             }
+            CompactionOutcome::Truncated { .. } => Err(RuntimeError::Config(
+                "handoff summary reached output token limit".to_owned(),
+            )),
             CompactionOutcome::Empty => {
                 Err(RuntimeError::Config("handoff summary was empty".to_owned()))
             }

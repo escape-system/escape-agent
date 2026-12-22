@@ -4,9 +4,9 @@ use std::path::Path;
 use serde_json::json;
 
 use super::super::super::super::CodeMapTool;
-use super::super::super::super::native_index::tree_root_for;
+use super::super::super::super::files::tree_root_for;
 use super::super::super::super::precision::PrecisionMode;
-use super::super::super::super::ripwire::find_ripwire_binary;
+use super::super::super::mcp::require_ripwire_binary;
 use super::super::run_cli_op;
 use crate::{ToolContext, ToolError, ToolResult};
 
@@ -16,12 +16,8 @@ impl CodeMapTool {
         target_path: &Path,
         query: &str,
     ) -> Result<ToolResult, ToolError> {
+        let binary = require_ripwire_binary(ctx, "layout").await?;
         let root = tree_root_for(ctx, target_path);
-        let Some(binary) = find_ripwire_binary() else {
-            return Err(ToolError::new(
-                "Operation 'layout' requires `ripwire` binary on PATH.",
-            ));
-        };
         let q = query.trim();
         let flag = if q.eq_ignore_ascii_case("affinity") {
             "--field-affinity".to_owned()

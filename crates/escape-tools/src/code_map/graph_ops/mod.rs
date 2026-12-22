@@ -1,8 +1,8 @@
 //! Structural graph and multi-hop operations (`pack_task`, `communities`,
 //! `symbol`, `expand`, `impact`, `references`, `connect`, `affected`, `trace`,
 //! `batch`, `lego`, `slice`, `cochange`, `doc_drift`, `flags`, `quality`)
-//! backed by the persistent `ripwire --mcp` pool with CLI and cached pure-Rust
-//! native fallbacks plus SCIP / `escape-lsp` precision overlays.
+//! powered exclusively by `ripwire` (persistent `--mcp` pool + CLI verbs)
+//! plus optional SCIP / `escape-lsp` precision overlays.
 
 mod exec_advanced;
 mod exec_batch;
@@ -15,7 +15,7 @@ pub(in crate::code_map) use self::exec_advanced::attach_ai_advice;
 pub(in crate::code_map) use self::exec_batch::extract_xml_attr;
 pub(crate) use self::mcp::parse_mcp_json_text;
 pub(in crate::code_map) use self::mcp::{
-    McpAttempt, add_fallback_metadata, run_mcp_mode, timeout_error,
+    McpAttempt, require_ripwire_binary, ripwire_failure_error, run_mcp_mode, timeout_error,
 };
 
 #[cfg(test)]

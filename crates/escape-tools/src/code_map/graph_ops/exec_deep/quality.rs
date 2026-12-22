@@ -4,15 +4,15 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::super::CodeMapTool;
-use super::super::super::native_index::{native_quality, tree_root_for};
+use super::super::super::files::tree_root_for;
 use super::super::super::precision::{PrecisionMode, scip_for_mode};
 use super::super::super::ripwire::{
-    RipwireFailure, compact_ripwire_cli_output, find_ripwire_binary, run_ripwire_args,
-    trimmed_stderr,
+    RipwireFailure, compact_ripwire_cli_output, run_ripwire_args, trimmed_stderr,
 };
 use super::super::exec_batch::truncate_budget;
 use super::super::mcp::{
-    McpAttempt, add_fallback_metadata, mcp_metadata, record_scip_meta, run_mcp_mode, timeout_error,
+    McpAttempt, mcp_metadata, record_scip_meta, require_ripwire_binary, ripwire_failure_error,
+    run_mcp_mode, timeout_error,
 };
 use crate::{ToolContext, ToolError, ToolResult};
 
@@ -48,7 +48,7 @@ impl CodeMapTool {
         target_path: &Path,
         mode_query: Option<&str>,
         max_tokens: usize,
-        limit: usize,
+        _limit: usize,
         precision: PrecisionMode,
     ) -> Result<ToolResult, ToolError> {
         let mode = mode_query
@@ -72,57 +72,26 @@ impl CodeMapTool {
         };
 
         let root = tree_root_for(ctx, target_path);
-        let binary = find_ripwire_binary();
+        let binary = require_ripwire_binary(ctx, "quality").await?;
         let (hit, failure, stderr_note) = if let Some(cli_flag) = flag {
-            try_quality_cli(
-                ctx,
-                binary.as_deref(),
-                &root,
-                cli_flag,
-                mode,
-                max_tokens,
-                precision,
-            )
-            .await?
+            try_quality_cli(ctx, &binary, &root, cli_flag, mode, max_tokens, precision).await?
         } else {
             let verb = mcp_tool.unwrap_or("quality_delta");
             try_quality_mcp(ctx, &root, verb, mode, max_tokens, precision).await?
         };
-        if let Some(res) = hit {
-            return Ok(res);
-        }
-
-        let (mut out, findings) = native_quality(ctx, target_path, mode, limit)?;
-        let mut metadata = json!({
-            "operation": "quality",
-            "mode": mode,
-            "engine": "native",
-            "findings": findings,
-        });
-        record_scip_meta(&mut metadata, precision, false);
-        add_fallback_metadata(
-            &mut out,
-            &mut metadata,
-            binary.is_none(),
-            failure,
-            stderr_note,
-        );
-        Ok(ToolResult::text(out).with_metadata(metadata))
+        hit.ok_or_else(|| ripwire_failure_error("quality", failure, stderr_note))
     }
 }
 
 async fn try_quality_cli(
     ctx: &ToolContext,
-    binary: Option<&Path>,
+    bin: &Path,
     root: &Path,
     cli_flag: &str,
     mode: &str,
     max_tokens: usize,
     precision: PrecisionMode,
 ) -> Result<(Option<ToolResult>, Option<String>, Option<String>), ToolError> {
-    let Some(bin) = binary else {
-        return Ok((None, None, None));
-    };
     let mut args = vec![OsString::from(root.as_os_str()), OsString::from(cli_flag)];
     let scip = scip_for_mode(root, precision);
     if let Some(scip_path) = scip.as_ref() {
@@ -197,7 +166,7 @@ async fn try_quality_mcp(
     )
     .await?;
     match attempt {
-        Some(McpAttempt::Ok(out)) if !out.text.trim().is_empty() => {
+        McpAttempt::Ok(out) if !out.text.trim().is_empty() => {
             let budgeted = format_quality_json_or_text(&out.text, max_tokens.saturating_mul(4));
             let mut metadata = mcp_metadata("quality", &out.stderr, &json!({ "mode": mode }));
             record_scip_meta(&mut metadata, precision, used_scip);
@@ -207,19 +176,16 @@ async fn try_quality_mcp(
                 None,
             ))
         }
-        Some(McpAttempt::Ok(out)) => Ok((
+        McpAttempt::Ok(out) => Ok((
             None,
             Some(format!("ripwire {mcp_tool} returned empty output")),
             trimmed_stderr(&out.stderr),
         )),
-        Some(McpAttempt::Fallback { error, stderr }) => {
-            Ok((None, Some(error), trimmed_stderr(&stderr)))
-        }
-        Some(McpAttempt::CliOnly { stderr }) => Ok((
+        McpAttempt::Fallback { error, stderr } => Ok((None, Some(error), trimmed_stderr(&stderr))),
+        McpAttempt::CliOnly { stderr } => Ok((
             None,
             Some(format!("ripwire binary does not support MCP {mcp_tool}")),
             trimmed_stderr(&stderr),
         )),
-        None => Ok((None, None, None)),
     }
 }

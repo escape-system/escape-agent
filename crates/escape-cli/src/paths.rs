@@ -85,6 +85,107 @@ pub(crate) fn random_password() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// Locate an executable `ripwire` binary using the same search order as
+/// `escape-tools` (`RIPWIRE_PATH`, managed install path, `$HOME/.local/bin`,
+/// then `PATH`).
+#[must_use]
+pub(crate) fn find_ripwire_binary() -> Option<PathBuf> {
+    let ripwire_path = std::env::var_os("RIPWIRE_PATH");
+    let managed = escape_tools::code_map::managed_ripwire_path();
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
+            } else {
+                None
+            }
+        });
+    let path_var = std::env::var_os("PATH");
+    let pathext = if cfg!(windows) {
+        std::env::var_os("PATHEXT").map(|value| value.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    find_ripwire_binary_in(
+        ripwire_path.as_deref(),
+        Some(managed.as_path()),
+        home.as_deref(),
+        path_var.as_deref(),
+        pathext.as_deref(),
+        cfg!(windows),
+    )
+}
+
+fn find_ripwire_binary_in(
+    ripwire_path: Option<&std::ffi::OsStr>,
+    managed_path: Option<&Path>,
+    home: Option<&std::ffi::OsStr>,
+    path_var: Option<&std::ffi::OsStr>,
+    pathext: Option<&str>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(custom) = ripwire_path.filter(|p| !p.is_empty()) {
+        candidates.push(PathBuf::from(custom));
+    }
+    if let Some(managed) = managed_path {
+        candidates.push(managed.to_path_buf());
+    }
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        push_ripwire_names(
+            &PathBuf::from(home).join(".local").join("bin"),
+            pathext,
+            windows,
+            &mut candidates,
+        );
+    }
+    if let Some(path_var) = path_var {
+        for dir in std::env::split_paths(path_var) {
+            if !dir.as_os_str().is_empty() {
+                push_ripwire_names(&dir, pathext, windows, &mut candidates);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| escape_tools::code_map::is_executable_file(candidate))
+}
+
+fn push_ripwire_names(
+    dir: &Path,
+    pathext: Option<&str>,
+    windows: bool,
+    candidates: &mut Vec<PathBuf>,
+) {
+    if !windows {
+        candidates.push(dir.join("ripwire"));
+        return;
+    }
+    let mut extensions: Vec<String> = pathext
+        .unwrap_or("")
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| {
+            if ext.starts_with('.') {
+                ext.to_owned()
+            } else {
+                format!(".{ext}")
+            }
+        })
+        .collect();
+    if extensions.is_empty() {
+        for ext in [".COM", ".EXE", ".BAT", ".CMD"] {
+            extensions.push(ext.to_owned());
+        }
+    }
+    for ext in extensions {
+        candidates.push(dir.join(format!("ripwire{ext}")));
+    }
+    candidates.push(dir.join("ripwire"));
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -207,5 +308,30 @@ mod tests {
             resolve(&[], true),
             Path::new("fallback-temp").join("escape-agent")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_ripwire_binary_in_checks_order_and_executability() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec = dir.path().join("non-exec");
+        std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let path_bin = bin_dir.join("ripwire");
+        std::fs::write(&path_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let found = super::find_ripwire_binary_in(
+            Some(non_exec.as_os_str()),
+            None,
+            None,
+            Some(bin_dir.as_os_str()),
+            None,
+            false,
+        );
+        assert_eq!(found, Some(path_bin));
     }
 }

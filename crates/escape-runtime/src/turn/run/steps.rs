@@ -9,7 +9,7 @@ use super::super::stall;
 use super::super::stats::TurnStats;
 use super::super::step_grants;
 use super::super::types::{ExecutionOutcome, ResolvedTurn};
-use super::state::{RunState, StepControl};
+use super::state::{PendingContinuation, RunState, StepControl};
 
 impl Runtime {
     #[allow(clippy::too_many_lines)]
@@ -31,7 +31,11 @@ impl Runtime {
         let compacted_at_estimate: Option<u64> = None;
         let auto_compactions = 0_usize;
         let length_continuations = 0_usize;
-        let pending_output_continuation = false;
+        let empty_response_continuations = 0_usize;
+        let stop_hook_blocks = 0_u32;
+        let pending_continuation = PendingContinuation::None;
+        let pending_stop_hook: Option<String> = None;
+        let last_step_had_successful_tool = false;
         let pending_verify_nudge: Option<String> = None;
         let pending_stall_notice: Option<String> = None;
         let stall_guard = stall::StallGuard::default();
@@ -103,7 +107,11 @@ impl Runtime {
             compacted_at_estimate,
             auto_compactions,
             length_continuations,
-            pending_output_continuation,
+            empty_response_continuations,
+            stop_hook_blocks,
+            pending_continuation,
+            pending_stop_hook,
+            last_step_had_successful_tool,
             pending_verify_nudge,
             pending_stall_notice,
             stall_guard,

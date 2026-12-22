@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::http::header::CONTENT_TYPE;
@@ -40,15 +41,54 @@ struct CachedProvidersData {
 }
 
 /// Per-`AppState` cache for extracted catalog provider metadata and pre-filtered
-/// `/api/model` and `/api/provider` JSON payloads.
+/// `/api/model` and `/api/provider` JSON payloads, plus per-provider discovery
+/// debounce state.
 #[derive(Debug, Default)]
 pub(crate) struct ModelCache {
     env_providers: Mutex<Option<(usize, Vec<EnvProviderEntry>)>>,
     models_data: Mutex<Option<CachedModelsData>>,
     providers_data: Mutex<Option<CachedProvidersData>>,
+    discovery_state: Mutex<DiscoveryDebounceState>,
+}
+
+#[derive(Debug, Default)]
+struct DiscoveryDebounceState {
+    in_flight: HashSet<String>,
+    last_started: HashMap<String, Instant>,
 }
 
 impl ModelCache {
+    pub(super) fn try_begin_provider_discovery(
+        &self,
+        provider_id: &str,
+        debounce: Duration,
+    ) -> bool {
+        let now = Instant::now();
+        let mut guard = self
+            .discovery_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.in_flight.contains(provider_id) {
+            return false;
+        }
+        if let Some(last) = guard.last_started.get(provider_id)
+            && now.duration_since(*last) < debounce
+        {
+            return false;
+        }
+        guard.in_flight.insert(provider_id.to_owned());
+        guard.last_started.insert(provider_id.to_owned(), now);
+        true
+    }
+
+    pub(super) fn finish_provider_discovery(&self, provider_id: &str) {
+        let mut guard = self
+            .discovery_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.in_flight.remove(provider_id);
+    }
+
     fn provider_env_list(&self, catalog: &Catalog) -> Vec<EnvProviderEntry> {
         let ptr = std::ptr::from_ref(catalog) as usize;
         {

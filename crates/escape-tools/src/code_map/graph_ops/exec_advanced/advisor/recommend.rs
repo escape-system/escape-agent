@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::super::super::super::CodeMapTool;
-use super::super::super::super::native_index::tree_root_for;
+use super::super::super::super::files::tree_root_for;
 use super::super::super::super::ripwire::{RipwireFailure, find_ripwire_binary, run_ripwire_args};
 use super::xml::{extract_tag_body, extract_xml_attr_local, xml_escape};
 use crate::{ToolContext, ToolError, ToolResult};
@@ -21,7 +21,7 @@ impl CodeMapTool {
         let q = query.trim();
 
         let mut ripwire_route: Option<(String, Option<String>, Option<String>)> = None;
-        let mut ripwire_status = "native_only";
+        let mut ripwire_status = "unavailable";
 
         if let Some(binary) = find_ripwire_binary() {
             let args = vec![

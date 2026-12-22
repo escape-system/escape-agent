@@ -34,8 +34,9 @@ pub use catalog::{
 };
 pub use client::{LlmClient, SharedLlmClient};
 pub use error::{
-    FailureKind, GoogleErrorDetails, LlmError, classify_provider_message, parse_google_duration_ms,
-    parse_google_error_details,
+    FailureKind, GoogleErrorDetails, LlmError, classify_provider_message,
+    is_permanent_thinking_error, parse_google_duration_ms, parse_google_error_details, redact_url,
+    redact_urls,
 };
 pub use event::{
     ContentPart, LlmEvent, LlmMessage, LlmOptions, LlmRequest, LlmStream, Role, Timeouts, ToolDef,
@@ -55,13 +56,14 @@ pub use media::{
     normalize_base64_media, resolve_image_mime, sniff_image_mime, sniff_image_mime_from_base64,
 };
 pub use model_health::{ModelHealth, Unavailable};
+pub use protocols::cache::{CACHE_LOOKBACK_BLOCKS, CacheMode, CacheSemantics};
 pub use quota::{
     ProviderApiSpend, ProviderBalanceSummary, ProviderQuotaProbeResult, ProviderQuotaTarget,
     ProviderRateLimit, QuotaCapability, QuotaWindow, extract_rate_limit, fetch_provider_quota,
     fetch_provider_quotas, parse_reset_timestamp, provider_quota_capability,
 };
 pub use rate_limit::{ProviderRateLimiter, RateLimitDecision, RateLimitPermit, RateLimitPolicy};
-pub use retry::{RetryPolicy, RetryState, parse_retry_after};
+pub use retry::{RetryPolicy, RetryState, parse_openrouter_retry_after_ms, parse_retry_after};
 pub use sse::{SseEvent, SseParser};
 pub use token::{
     CHARS_PER_TOKEN, IMAGE_TOKENS, PDF_TOKENS, estimate_message_tokens, estimate_messages_tokens,

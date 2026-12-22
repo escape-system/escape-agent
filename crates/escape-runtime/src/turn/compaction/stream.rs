@@ -220,41 +220,89 @@ impl Runtime {
         } else {
             0
         };
-        let mut shortened = shorten_messages_for_compaction_to_limit(context, max_input_tokens);
-        shortened.push(instr);
+        let shortened = shorten_messages_for_compaction_to_limit(context, max_input_tokens);
+        let base_for_shedding = shortened.clone();
         let preferred_key = (turn.model_ref.provider_id == model.provider.id)
             .then(|| turn.model_ref.credential_id.clone())
             .flatten();
-        let retry = LlmRequest {
-            model: model.clone(),
-            system: system.to_vec(),
-            messages: shortened,
-            tools: turn.tools.clone(),
-            options: LlmOptions {
-                api_key,
-                credential_id: credential
-                    .as_ref()
-                    .and_then(|entry| entry.credential_id.clone())
-                    .or(preferred_key),
-                tool_choice: (!turn.tools.is_empty()).then(|| "none".to_owned()),
-                cache_key: Some(session.to_owned()),
-                ..LlmOptions::default()
-            },
-        };
-        let retry_result = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            result = self.inner.model.stream(retry) => Some(result),
-        };
-        match retry_result {
-            Some(Ok(stream)) => Ok((stream, credential)),
-            Some(Err(error)) => Err(Box::new(CompactionOutcome::Failed(compaction_failure(
-                Self::classify_compaction_open_error(&error),
-                credential,
-                RecordPolicy::ModelAndKey,
-            )))),
-            None => Err(Box::new(CompactionOutcome::Cancelled)),
+        let mut last_len = usize::MAX;
+        for (idx, &remove_percent) in super::prepare::TOOL_SHED_PERCENTAGES.iter().enumerate() {
+            let candidate = if idx == 0 {
+                shortened.clone()
+            } else {
+                if !super::prepare::has_sheddable_tool_responses(&base_for_shedding) {
+                    return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                        escape_llm::LlmError::InvalidRequest {
+                            message: "Failed to compact: context limit exceeded and there are no tool responses left to remove".to_owned(),
+                        },
+                        credential,
+                        RecordPolicy::ModelAndKey,
+                    ))));
+                }
+                let shed = super::prepare::shed_tool_responses_middle_out(
+                    &base_for_shedding,
+                    remove_percent,
+                );
+                if shed.len() >= last_len {
+                    continue;
+                }
+                shed
+            };
+            last_len = candidate.len();
+            let mut attempt_messages = candidate;
+            attempt_messages.push(instr.clone());
+            let retry = LlmRequest {
+                model: model.clone(),
+                system: system.to_vec(),
+                messages: attempt_messages,
+                tools: turn.tools.clone(),
+                options: LlmOptions {
+                    api_key: api_key.clone(),
+                    credential_id: credential
+                        .as_ref()
+                        .and_then(|entry| entry.credential_id.clone())
+                        .or_else(|| preferred_key.clone()),
+                    tool_choice: (!turn.tools.is_empty()).then(|| "none".to_owned()),
+                    cache_key: Some(session.to_owned()),
+                    ..LlmOptions::default()
+                },
+            };
+            let retry_result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                result = self.inner.model.stream(retry) => Some(result),
+            };
+            match retry_result {
+                Some(Ok(stream)) => return Ok((stream, credential)),
+                Some(Err(error))
+                    if matches!(error, escape_llm::LlmError::Http { status: 413, .. })
+                        || is_compaction_retryable_error(&error.to_string()) =>
+                {
+                    if idx + 1 >= super::prepare::TOOL_SHED_PERCENTAGES.len() {
+                        return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                            Self::classify_compaction_open_error(&error),
+                            credential,
+                            RecordPolicy::ModelAndKey,
+                        ))));
+                    }
+                }
+                Some(Err(error)) => {
+                    return Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+                        Self::classify_compaction_open_error(&error),
+                        credential,
+                        RecordPolicy::ModelAndKey,
+                    ))));
+                }
+                None => return Err(Box::new(CompactionOutcome::Cancelled)),
+            }
         }
+        Err(Box::new(CompactionOutcome::Failed(compaction_failure(
+            escape_llm::LlmError::InvalidRequest {
+                message: "Failed to compact: context limit exceeded even after removing all tool responses".to_owned(),
+            },
+            credential,
+            RecordPolicy::ModelAndKey,
+        ))))
     }
 
     fn classify_compaction_open_error(error: &escape_llm::LlmError) -> escape_llm::LlmError {
@@ -339,6 +387,7 @@ pub(super) async fn read_compaction_summary_with_deltas(
 ) -> CompactionOutcome {
     let mut summary = String::new();
     let mut usage = None;
+    let mut finish = None;
     let mut failure = None;
     loop {
         let event = tokio::select! {
@@ -369,7 +418,13 @@ pub(super) async fn read_compaction_summary_with_deltas(
                 runtime.note_progress_from(session, None, "compaction");
                 summary = text;
             }
-            escape_llm::LlmEvent::Finish { usage: finish, .. } => usage = Some(finish),
+            escape_llm::LlmEvent::Finish {
+                reason,
+                usage: finish_usage,
+            } => {
+                finish = Some(super::super::types::finish_reason(&reason));
+                usage = Some(finish_usage);
+            }
             escape_llm::LlmEvent::ProviderError { message } => {
                 failure = Some(message);
                 break;
@@ -386,6 +441,9 @@ pub(super) async fn read_compaction_summary_with_deltas(
             credential,
             RecordPolicy::KeyOnly,
         ));
+    }
+    if finish == Some(escape_types::message::FinishReason::Length) {
+        return CompactionOutcome::Truncated { usage };
     }
     if summary.trim().is_empty() {
         return CompactionOutcome::Empty;

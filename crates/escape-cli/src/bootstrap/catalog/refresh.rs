@@ -3,7 +3,7 @@ use std::sync::Arc;
 use escape_server::AppState;
 use tokio_util::sync::CancellationToken;
 
-use super::sync::{RefreshOutcome, run_catalog_refresh_sync};
+use super::sync::{RefreshOutcome, is_discovery_due, run_catalog_refresh_sync};
 
 pub(in crate::bootstrap) fn spawn_catalog_refresh_loop(
     cell: Arc<escape_llm::CatalogCell>,
@@ -14,6 +14,7 @@ pub(in crate::bootstrap) fn spawn_catalog_refresh_loop(
         let mut first = true;
         let mut conditional = false;
         let mut last_full = std::time::Instant::now();
+        let mut last_discovery: Option<std::time::Instant> = None;
         loop {
             let delay = if first {
                 escape_llm::catalog::refresh::BOOT_DELAY
@@ -26,11 +27,16 @@ pub(in crate::bootstrap) fn spawn_catalog_refresh_loop(
                 () = tokio::time::sleep(delay) => {}
                 () = shutdown.cancelled() => break,
             }
+            let now = std::time::Instant::now();
             let force_full =
                 first || last_full.elapsed() >= escape_llm::catalog::refresh::REFRESH_INTERVAL;
-            let outcome = refresh_catalog_once(&cell, &state, force_full).await;
+            let discovery_due = is_discovery_due(last_discovery, now);
+            let outcome = refresh_catalog_once(&cell, &state, force_full, discovery_due).await;
             if force_full {
                 last_full = std::time::Instant::now();
+            }
+            if outcome.ran_discovery {
+                last_discovery = Some(std::time::Instant::now());
             }
             if let Some(value) = outcome.conditional {
                 conditional = value;
@@ -46,6 +52,7 @@ async fn refresh_catalog_once(
     cell: &Arc<escape_llm::CatalogCell>,
     state: &AppState,
     force_full: bool,
+    discovery_due: bool,
 ) -> RefreshOutcome {
     let models_url = escape_llm::catalog::refresh::models_url();
     let credentials = match state.store() {
@@ -81,6 +88,7 @@ async fn refresh_catalog_once(
                 antigravity.as_deref(),
                 antigravity_acp.as_deref(),
                 force_full,
+                discovery_due,
             )
         })
     else {

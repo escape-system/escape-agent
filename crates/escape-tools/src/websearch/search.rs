@@ -10,14 +10,14 @@ use crate::ToolError;
 use crate::webfetch::guard::{validate_target, verify_remote};
 use crate::webfetch::{BodyBuffer, MAX_REDIRECTS};
 
-use super::SearchHit;
 use super::parse::{parse_ddg_html, parse_searxng_json};
+use super::{MAX_SEARCH_BODY_BYTES, SearchHit};
 
 pub(super) async fn read_bounded_text(
     mut response: reqwest::Response,
     label: &str,
 ) -> Result<String, ToolError> {
-    let mut buffer = BodyBuffer::new();
+    let mut buffer = BodyBuffer::with_limit(MAX_SEARCH_BODY_BYTES);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -64,6 +64,7 @@ pub(super) async fn search_searxng(
         {
             client
                 .get(current_url.clone())
+                .timeout(timeout)
                 .header(ACCEPT, "application/json")
                 .send()
                 .await
@@ -73,6 +74,7 @@ pub(super) async fn search_searxng(
             let vetted = crate::webfetch::fetch::build_client(timeout, &target)?;
             let resp = vetted
                 .get(target.url.clone())
+                .timeout(timeout)
                 .header(ACCEPT, "application/json")
                 .send()
                 .await
@@ -119,6 +121,7 @@ pub(super) async fn search_ddg(
         let client = crate::webfetch::fetch::build_client(timeout, &target)?;
         let resp = client
             .get(target.url.clone())
+            .timeout(timeout)
             .header(
                 ACCEPT,
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

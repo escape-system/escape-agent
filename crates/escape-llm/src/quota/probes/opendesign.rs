@@ -305,17 +305,27 @@ async fn get_cookie_json(
             .map_err(|_| "OpenDesign workspaceId is not a valid HTTP header value".to_owned())?;
         req = req.header(header_name, header_val);
     }
-    let response = req
-        .send()
-        .await
-        .map_err(|err| format!("request failed: {err}"))?;
+    let response = req.send().await.map_err(|err| {
+        format!(
+            "request failed: {}",
+            crate::error::redact_urls(&err.to_string())
+        )
+    })?;
     let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format!("failed to read response body: {err}"))?;
+    let endpoint = endpoint_path(url);
+    let text = crate::client::read_text_limited(
+        response,
+        crate::client::MAX_JSON_RESPONSE_BYTES,
+        &endpoint,
+    )
+    .await
+    .map_err(|err| {
+        format!(
+            "failed to read response body: {}",
+            crate::error::redact_urls(&err.to_string())
+        )
+    })?;
     if !status.is_success() {
-        let endpoint = endpoint_path(url);
         let scrubbed = if session_token.is_empty() {
             text
         } else {

@@ -14,6 +14,7 @@ mod keep;
 mod mission_state;
 mod prepare;
 mod stream;
+mod structured;
 mod types;
 
 #[cfg(test)]
@@ -28,4 +29,5 @@ pub(in crate::turn) use prepare::{
     is_context_overflow_message, microcompact_stale_tool_results,
     shorten_messages_for_compaction_to_limit,
 };
+pub use structured::{FileActivity, StructuredSummary, format_summary_or_raw};
 pub(in crate::turn) use types::CompactionRequest;

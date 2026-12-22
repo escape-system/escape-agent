@@ -1,6 +1,8 @@
 //! MCP tool registration, schema patching and result mapping.
 
 mod mapping;
+mod schema_normalize;
+mod unicode_tags;
 
 #[cfg(test)]
 mod tests;
@@ -12,6 +14,11 @@ use crate::error::{McpError, McpResult};
 
 pub use mapping::{
     McpContent, McpToolOutput, map_call_result, patch_expectation, strip_expectation,
+};
+pub use schema_normalize::{collapse_const_unions, normalize_input_schema};
+pub use unicode_tags::{
+    TaggedContract, has_unicode_tags, sanitize_tool_definition, sanitize_tool_definitions,
+    strip_unicode_tags,
 };
 
 /// Text from one MCP result is capped at 1 MiB.

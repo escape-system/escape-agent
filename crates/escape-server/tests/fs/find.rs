@@ -103,3 +103,77 @@ async fn find_paths_are_relative_to_the_location_root() {
         assert_eq!(entry["absolute"].as_str().unwrap(), expected.as_str());
     }
 }
+
+#[tokio::test]
+async fn find_returns_lexicographically_first_limit_and_skips_protected_secrets() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("project");
+    // Create entries in reverse/unsorted directory order so a naive walk that
+    // breaks before sorting would return a non-minimal subset.
+    for dir in ["zzz", "mmm", "bbb", "aaa", "ccc"] {
+        let path = root.join(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("item.txt"), dir).unwrap();
+    }
+    // Protected secret files that must be skipped even though they sort first
+    // or match the query.
+    let ssh_dir = root.join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(ssh_dir.join("id_rsa"), "secret-key").unwrap();
+    std::fs::write(root.join("escape.db"), "sqlite-secret").unwrap();
+    std::fs::create_dir_all(root.join("000_secret").join(".ssh")).unwrap();
+    std::fs::write(
+        root.join("000_secret").join(".ssh").join("id_rsa_item.txt"),
+        "secret",
+    )
+    .unwrap();
+
+    let state = escape_server::AppState::new(
+        escape_types::ServerInfo {
+            version: "0.0.0-test".to_owned(),
+            pid: 4242,
+            hostname: Some("127.0.0.1".to_owned()),
+            urls: vec!["http://127.0.0.1:4096".to_owned()],
+            paths: escape_types::ServerPaths {
+                tmp: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            capabilities: None,
+        },
+        None,
+        root,
+    );
+    let app = router(state);
+
+    let (status, _, bytes) = get(&app, "/api/fs/find?query=item.txt&type=file&limit=2").await;
+    assert_eq!(status, StatusCode::OK);
+    let paths: Vec<String> = json(&bytes)["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(paths, vec!["aaa/item.txt", "bbb/item.txt"]);
+
+    // Empty query must also return the true lexicographically first entries and
+    // exclude protected secret files.
+    let (status, _, bytes) = get(&app, "/api/fs/find?query=&type=file&limit=20").await;
+    assert_eq!(status, StatusCode::OK);
+    let all_paths: Vec<String> = json(&bytes)["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        all_paths,
+        vec![
+            "aaa/item.txt",
+            "bbb/item.txt",
+            "ccc/item.txt",
+            "mmm/item.txt",
+            "zzz/item.txt",
+        ]
+    );
+    assert!(all_paths.iter().all(|p| !p.contains(".ssh")));
+    assert!(all_paths.iter().all(|p| p != "escape.db"));
+}

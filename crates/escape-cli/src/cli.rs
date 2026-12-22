@@ -111,6 +111,60 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: DbCommand,
     },
+    /// Inspect Rust toolchain, `RUSTC_WRAPPER` conflicts, project hygiene, config, and workspace manifest.
+    Doctor {
+        /// Project directory to inspect (defaults to current working directory).
+        #[arg(short = 'C', long = "cwd")]
+        cwd: Option<PathBuf>,
+        /// Emit structured JSON output instead of formatted text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect `target/` disk usage and stale crate versions (read-only).
+    Clean {
+        /// Perform read-only `target/` analysis (default behavior; never deletes files).
+        #[arg(long)]
+        analyze: bool,
+        /// Project directory to inspect (defaults to current working directory).
+        #[arg(short = 'C', long = "cwd")]
+        cwd: Option<PathBuf>,
+        /// Maximum number of largest artifacts to report (1..=1000).
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        /// Emit structured JSON output instead of formatted text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Parse, diff, record, and trend Cargo build timing HTML reports.
+    Timings {
+        /// Project directory (defaults to current working directory).
+        #[arg(short = 'C', long = "cwd")]
+        cwd: Option<PathBuf>,
+        /// Compare two Cargo timing HTML reports (`<base.html> <head.html>`).
+        #[arg(long, num_args = 2, value_names = ["BASE", "HEAD"], conflicts_with_all = ["record", "trend"])]
+        diff: Option<Vec<PathBuf>>,
+        /// Fail with exit code 2 when total build time regresses by more than this percentage.
+        #[arg(long, value_name = "PCT")]
+        max_regression_pct: Option<String>,
+        /// Append a Cargo timing HTML report to `.escape-agent/timings-history.jsonl`.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["diff", "trend"])]
+        record: Option<PathBuf>,
+        /// Show recorded build timing trends from `.escape-agent/timings-history.jsonl`.
+        #[arg(long, conflicts_with_all = ["diff", "record"])]
+        trend: bool,
+        /// Maximum number of trend entries to show (default: 20).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Maximum number of slowest crates to show in inspect mode (default: 15).
+        #[arg(long, default_value_t = 15)]
+        top: usize,
+        /// Minimum crate duration in seconds for inspect mode (default: 0.0).
+        #[arg(long, default_value_t = 0.0)]
+        threshold_secs: f64,
+        /// Emit structured JSON output instead of formatted text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check, apply, or roll back self-updates from public GitHub Releases.
     Update {
         #[command(subcommand)]
@@ -563,5 +617,92 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn doctor_clean_and_timings_subcommands_parse() {
+        let doctor = Cli::try_parse_from(["escape-agent", "doctor", "--json"]).unwrap();
+        match doctor.command.unwrap() {
+            Command::Doctor { cwd, json } => {
+                assert!(cwd.is_none());
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let clean = Cli::try_parse_from([
+            "escape-agent",
+            "clean",
+            "--analyze",
+            "--top",
+            "10",
+            "--json",
+        ])
+        .unwrap();
+        match clean.command.unwrap() {
+            Command::Clean {
+                analyze, top, json, ..
+            } => {
+                assert!(analyze);
+                assert_eq!(top, 10);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let diff = Cli::try_parse_from([
+            "escape-agent",
+            "timings",
+            "--diff",
+            "base.html",
+            "head.html",
+            "--max-regression-pct",
+            "12.5",
+            "--json",
+        ])
+        .unwrap();
+        match diff.command.unwrap() {
+            Command::Timings {
+                diff,
+                max_regression_pct,
+                json,
+                ..
+            } => {
+                assert_eq!(
+                    diff,
+                    Some(vec![PathBuf::from("base.html"), PathBuf::from("head.html")])
+                );
+                assert_eq!(max_regression_pct.as_deref(), Some("12.5"));
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let record =
+            Cli::try_parse_from(["escape-agent", "timings", "--record", "latest.html"]).unwrap();
+        assert!(matches!(
+            record.command.unwrap(),
+            Command::Timings {
+                record: Some(_),
+                trend: false,
+                ..
+            }
+        ));
+
+        let trend =
+            Cli::try_parse_from(["escape-agent", "timings", "--trend", "--limit", "5"]).unwrap();
+        assert!(matches!(
+            trend.command.unwrap(),
+            Command::Timings {
+                trend: true,
+                limit: 5,
+                ..
+            }
+        ));
+
+        assert!(
+            Cli::try_parse_from(["escape-agent", "timings", "--record", "a.html", "--trend",])
+                .is_err()
+        );
     }
 }

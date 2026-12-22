@@ -253,8 +253,45 @@ impl Runtime {
             };
             match self.compaction_attempt(&attempt).await {
                 CompactionOutcome::Produced { summary, usage } => {
-                    produced = Some((summary, usage, model_ref));
+                    let rendered = super::structured::format_summary_or_raw(&summary);
+                    produced = Some((rendered, usage, model_ref));
                     break;
+                }
+                CompactionOutcome::Truncated { usage } => {
+                    let (tokens, cost) = match self
+                        .record_compaction_usage(session, &turn.directory, usage.as_ref())
+                        .await
+                    {
+                        Ok(recorded) => recorded,
+                        Err(error) => {
+                            tracing::warn!(
+                                session = %session,
+                                %error,
+                                "failed to persist billing usage for truncated compaction summary"
+                            );
+                            let tokens = usage.as_ref().map(super::super::types::tokens_from_usage);
+                            let cost = usage
+                                .as_ref()
+                                .and_then(|u| u.cost.map(escape_types::serde_helpers::finite_f64));
+                            (tokens, cost)
+                        }
+                    };
+                    *failure_recorded = true;
+                    self.fail_compaction_with_usage(
+                        session,
+                        &turn.directory,
+                        request,
+                        &id,
+                        created,
+                        "CompactionError",
+                        "the model reached its output token limit while summarizing",
+                        cost,
+                        tokens,
+                    )
+                    .await?;
+                    return Err(RuntimeError::Config(
+                        "compaction summary reached output token limit".to_owned(),
+                    ));
                 }
                 CompactionOutcome::Cancelled => {
                     *failure_recorded = true;
@@ -440,44 +477,9 @@ impl Runtime {
                 "could not expire temporary context boxes after compaction"
             );
         }
-        let tokens = usage.as_ref().map(super::super::types::tokens_from_usage);
-        let cost = usage
-            .as_ref()
-            .and_then(|u| u.cost.map(escape_types::serde_helpers::finite_f64));
-        if let Some(ref usage_tokens) = tokens {
-            let cost_val = cost.unwrap_or(0.0);
-            if cost_val > 0.0
-                || usage_tokens.input > 0
-                || usage_tokens.output > 0
-                || usage_tokens.reasoning > 0
-                || usage_tokens.cache.read > 0
-                || usage_tokens.cache.write > 0
-            {
-                self.inner
-                    .config
-                    .store
-                    .add_session_usage(
-                        session,
-                        cost_val,
-                        usage_tokens.input,
-                        usage_tokens.output,
-                        usage_tokens.reasoning,
-                        usage_tokens.cache.read,
-                        usage_tokens.cache.write,
-                    )
-                    .await?;
-                self.emit(
-                    session,
-                    &turn.directory,
-                    SessionUsageUpdated {
-                        session_id: Runtime::session_id(session),
-                        cost: cost_val,
-                        tokens: usage_tokens.clone(),
-                    },
-                )
-                .await?;
-            }
-        }
+        let (tokens, cost) = self
+            .record_compaction_usage(session, &turn.directory, usage.as_ref())
+            .await?;
         self.emit(
             session,
             &turn.directory,
@@ -514,5 +516,50 @@ impl Runtime {
             );
         }
         Ok(())
+    }
+
+    async fn record_compaction_usage(
+        &self,
+        session: &str,
+        directory: &str,
+        usage: Option<&escape_llm::Usage>,
+    ) -> Result<(Option<escape_types::Tokens>, Option<f64>), RuntimeError> {
+        let tokens = usage.map(super::super::types::tokens_from_usage);
+        let cost = usage.and_then(|u| u.cost.map(escape_types::serde_helpers::finite_f64));
+        if let Some(ref usage_tokens) = tokens {
+            let cost_val = cost.unwrap_or(0.0);
+            if cost_val > 0.0
+                || usage_tokens.input > 0
+                || usage_tokens.output > 0
+                || usage_tokens.reasoning > 0
+                || usage_tokens.cache.read > 0
+                || usage_tokens.cache.write > 0
+            {
+                self.inner
+                    .config
+                    .store
+                    .add_session_usage(
+                        session,
+                        cost_val,
+                        usage_tokens.input,
+                        usage_tokens.output,
+                        usage_tokens.reasoning,
+                        usage_tokens.cache.read,
+                        usage_tokens.cache.write,
+                    )
+                    .await?;
+                self.emit(
+                    session,
+                    directory,
+                    SessionUsageUpdated {
+                        session_id: Runtime::session_id(session),
+                        cost: cost_val,
+                        tokens: usage_tokens.clone(),
+                    },
+                )
+                .await?;
+            }
+        }
+        Ok((tokens, cost))
     }
 }

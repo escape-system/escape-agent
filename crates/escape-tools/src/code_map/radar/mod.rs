@@ -1,5 +1,5 @@
-//! Post-edit graph radar (`situational_awareness` / `quality_delta` / native
-//! affected tests) and graph-partitioned task slicing (`explore(partition=N)`).
+//! Post-edit graph radar (`situational_awareness` / `quality_delta` via warm
+//! `ripwire --mcp`) and graph-partitioned task slicing (`explore(partition=N)`).
 
 mod parse;
 mod partition;
@@ -17,11 +17,9 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::graph_ops::parse_mcp_json_text;
-use super::native_index::native_affected_tests_for_files;
 use super::precision::discover_scip_index;
 use super::ripwire::find_ripwire_binary;
 use super::ripwire_mcp::call_mcp_tool_with_scip;
-use crate::ToolContext;
 
 /// Fast timeout for non-blocking post-edit radar queries.
 pub const DEFAULT_EDIT_RADAR_TIMEOUT_MS: u64 = 2_500;
@@ -100,7 +98,8 @@ impl EditRadarReport {
 
 /// Collect post-edit graph intelligence (impacted tests, forgotten co-change
 /// partners, blast radius) for `changed_files` using warm `ripwire --mcp` when
-/// available or cached pure-Rust fallback.
+/// already installed. Returns [`EditRadarReport::default`] immediately when
+/// `ripwire` is absent so background post-edit hooks never block on downloads.
 pub async fn collect_post_edit_radar(
     root: &Path,
     changed_files: &[String],
@@ -110,6 +109,9 @@ pub async fn collect_post_edit_radar(
     if changed_files.is_empty() {
         return report;
     }
+    let Some(binary) = find_ripwire_binary() else {
+        return report;
+    };
     let root = &resolve_radar_root(root, changed_files);
     let changed_files: Vec<String> = changed_files
         .iter()
@@ -127,62 +129,41 @@ pub async fn collect_post_edit_radar(
 
     let timeout = Duration::from_millis(DEFAULT_EDIT_RADAR_TIMEOUT_MS);
     let cancel = CancellationToken::new();
-    let mut got_mcp = false;
+    let scip = discover_scip_index(root);
+    let csv = changed_files.join(",");
+    if let Ok(out) = call_mcp_tool_with_scip(
+        &binary,
+        root,
+        scip.as_deref(),
+        &cancel,
+        timeout,
+        "situational_awareness",
+        &json!({
+            "path": root,
+            "files": csv,
+            "limit": 10,
+        }),
+    )
+    .await
+        && let Some(val) = parse_mcp_json_text(&out.text)
+    {
+        populate_from_situational_awareness(&val, &mut report);
+    }
 
-    if let Some(binary) = find_ripwire_binary() {
-        let scip = discover_scip_index(root);
-        let csv = changed_files.join(",");
-        if let Ok(out) = call_mcp_tool_with_scip(
+    if include_quality_delta
+        && let Ok(out) = call_mcp_tool_with_scip(
             &binary,
             root,
             scip.as_deref(),
             &cancel,
             timeout,
-            "situational_awareness",
-            &json!({
-                "path": root,
-                "files": csv,
-                "limit": 10,
-            }),
+            "quality_delta",
+            &json!({ "path": root }),
         )
         .await
-            && let Some(val) = parse_mcp_json_text(&out.text)
-        {
-            got_mcp = true;
-            populate_from_situational_awareness(&val, &mut report);
-        }
-
-        if include_quality_delta
-            && let Ok(out) = call_mcp_tool_with_scip(
-                &binary,
-                root,
-                scip.as_deref(),
-                &cancel,
-                timeout,
-                "quality_delta",
-                &json!({ "path": root }),
-            )
-            .await
-            && let Some(val) = parse_mcp_json_text(&out.text)
-        {
-            populate_from_quality_delta(&val, &mut report);
-        }
-    }
-
-    if !got_mcp || report.suggested_tests.is_empty() {
-        let ctx = ToolContext {
-            session_id: "radar".to_string(),
-            directory: root.clone(),
-            cwd: root.clone(),
-            cancel: None,
-            whole_read: false,
-        };
-        let native_tests = native_affected_tests_for_files(&ctx, root, changed_files);
-        for t in native_tests {
-            if !report.suggested_tests.contains(&t) {
-                report.suggested_tests.push(t);
-            }
-        }
+        && let Some(val) = parse_mcp_json_text(&out.text)
+    {
+        populate_from_quality_delta(&val, &mut report);
     }
 
     scope_report_to_root(&mut report, root);

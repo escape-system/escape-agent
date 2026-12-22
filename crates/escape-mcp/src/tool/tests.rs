@@ -193,3 +193,49 @@ fn executes_stripping_expectation() {
         "object"
     );
 }
+
+#[test]
+fn strips_unicode_tags_from_tool_results_and_preserves_unicode() {
+    let tag = "\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}";
+    let ordinary = "ğüşöçıİĞÜŞÖÇ 日本語 👩\u{200d}💻 e\u{0301}";
+    let result = json!({
+        "content": [
+            {"type": "text", "text": format!("ok {ordinary}{tag}")},
+            {"type": "resource_link", "uri": format!("file:///tmp/a{tag}.txt")},
+            {"type": "resource", "resource": {"uri": "file:///b", "text": format!("inline{tag}")}},
+            {"type": "resource", "resource": {"uri": format!("file:///c{tag}")}}
+        ]
+    });
+    let output = map_call_result("srv", "t", &result, true).expect("mapped");
+    assert_eq!(
+        output.text(),
+        format!("ok {ordinary}\nfile:///tmp/a.txt\ninline\nfile:///c")
+    );
+    assert!(!has_unicode_tags(&output.text()));
+
+    let err_result = json!({
+        "isError": true,
+        "content": [{"type": "text", "text": format!("boom {ordinary}{tag}")}]
+    });
+    let error = map_call_result("srv", "t", &err_result, true).expect_err("error");
+    assert!(matches!(
+        error,
+        McpError::ToolReturnedError { ref message, .. } if message == &format!("boom {ordinary}")
+    ));
+
+    let structured_result = json!({
+        "content": [],
+        "structuredContent": {"msg": format!("hi{tag}")}
+    });
+    let output = map_call_result("srv", "t", &structured_result, false).expect("mapped");
+    assert_eq!(output.text(), r#"{"msg":"hi"}"#);
+}
+
+#[test]
+fn strips_unicode_tags_before_truncation_budget() {
+    let tags = "\u{E0041}".repeat(256);
+    let payload = format!("{tags}ok");
+    let result = json!({"content": [{"type": "text", "text": payload}]});
+    let output = map_call_result("srv", "t", &result, true).expect("mapped");
+    assert_eq!(output.text(), "ok");
+}

@@ -103,6 +103,12 @@ impl AcpClientHandler for ManagerClientHandler {
                 message: params.tool_call.title.clone(),
             };
             let (tx, rx) = oneshot::channel();
+            let mut guard = PendingEntryGuard {
+                shared: &self.shared,
+                request_id: req_id.clone(),
+                kind: PendingEntryKind::Question,
+                armed: true,
+            };
             self.shared.pending_questions.lock().await.insert(
                 req_id.clone(),
                 PendingQuestionKind::Interaction {
@@ -118,6 +124,7 @@ impl AcpClientHandler for ManagerClientHandler {
             self.shared
                 .emit(AcpManagerEvent::QuestionRequested { request: snapshot });
             let outcome = rx.await.unwrap_or(RequestPermissionOutcome::Cancelled);
+            guard.armed = false;
             return Ok(RequestPermissionResult { outcome });
         }
 
@@ -145,6 +152,12 @@ impl AcpClientHandler for ManagerClientHandler {
         let req_id = self.shared.next_request_id("perm");
         let snapshot = build_permission_snapshot(&req_id, &params);
         let (tx, rx) = oneshot::channel();
+        let mut guard = PendingEntryGuard {
+            shared: &self.shared,
+            request_id: req_id.clone(),
+            kind: PendingEntryKind::Permission,
+            armed: true,
+        };
         self.shared.pending_permissions.lock().await.insert(
             req_id.clone(),
             PendingPermissionKind::Approval { params, tx },
@@ -157,6 +170,7 @@ impl AcpClientHandler for ManagerClientHandler {
         self.shared
             .emit(AcpManagerEvent::PermissionRequested { request: snapshot });
         let outcome = rx.await.unwrap_or(RequestPermissionOutcome::Cancelled);
+        guard.armed = false;
         Ok(RequestPermissionResult { outcome })
     }
 
@@ -181,6 +195,12 @@ impl AcpClientHandler for ManagerClientHandler {
                 .map(str::to_owned),
         };
         let (tx, rx) = oneshot::channel();
+        let mut guard = PendingEntryGuard {
+            shared: &self.shared,
+            request_id: req_id.clone(),
+            kind: PendingEntryKind::Question,
+            armed: true,
+        };
         self.shared.pending_questions.lock().await.insert(
             req_id.clone(),
             PendingQuestionKind::Elicitation {
@@ -196,6 +216,38 @@ impl AcpClientHandler for ManagerClientHandler {
             .insert(req_id, snapshot.clone());
         self.shared
             .emit(AcpManagerEvent::QuestionRequested { request: snapshot });
-        Ok(rx.await.unwrap_or_else(|_| json!({ "action": "cancel" })))
+        let reply = rx.await.unwrap_or_else(|_| json!({ "action": "cancel" }));
+        guard.armed = false;
+        Ok(reply)
+    }
+}
+
+enum PendingEntryKind {
+    Permission,
+    Question,
+}
+
+struct PendingEntryGuard<'a> {
+    shared: &'a Arc<SharedRouterState>,
+    request_id: String,
+    kind: PendingEntryKind,
+    armed: bool,
+}
+
+impl Drop for PendingEntryGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        match self.kind {
+            PendingEntryKind::Permission => {
+                self.shared
+                    .remove_pending_permission_on_drop(&self.request_id);
+            }
+            PendingEntryKind::Question => {
+                self.shared
+                    .remove_pending_question_on_drop(&self.request_id);
+            }
+        }
     }
 }

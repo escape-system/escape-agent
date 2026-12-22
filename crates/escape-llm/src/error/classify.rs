@@ -67,6 +67,38 @@ impl fmt::Display for FailureKind {
     }
 }
 
+/// Lowercased substrings that identify permanent 4xx thinking/reasoning
+/// request rejections which must never be retried unchanged.
+const PERMANENT_THINKING_MARKERS: &[&str] = &[
+    "blocks in the latest assistant message cannot be modified",
+    "must remain as they were in the original response",
+    "reasoning is mandatory for this endpoint",
+    "reasoning is mandatory",
+    "thinking.type.disabled",
+    "thinking blocks cannot be modified",
+    "invalid signature in thinking",
+    "invalid thinking signature",
+    "encrypted_content could not be decrypted",
+    "encrypted content could not be decrypted",
+    "invalid encrypted_content",
+    "invalid encrypted content",
+    "could not verify encrypted reasoning",
+    "unable to decrypt reasoning",
+    "could not decrypt reasoning",
+    "reasoning item was not found",
+    "unknown reasoning item",
+];
+
+/// Return `true` when `message` matches a known permanent thinking/reasoning
+/// rejection that retrying the identical request cannot fix.
+#[must_use]
+pub fn is_permanent_thinking_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    PERMANENT_THINKING_MARKERS
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
 /// Substring rules, in evaluation order: the first group with any matching
 /// entry decides the kind, so earlier groups win over later ones.
 const MESSAGE_RULES: [(&[&str], FailureKind); 8] = [
@@ -176,6 +208,23 @@ const MESSAGE_RULES: [(&[&str], FailureKind); 8] = [
             "request body too large",
             "payload too large",
             "max tokens",
+            "blocks in the latest assistant message cannot be modified",
+            "must remain as they were in the original response",
+            "reasoning is mandatory for this endpoint",
+            "reasoning is mandatory",
+            "thinking.type.disabled",
+            "thinking blocks cannot be modified",
+            "invalid signature in thinking",
+            "invalid thinking signature",
+            "encrypted_content could not be decrypted",
+            "encrypted content could not be decrypted",
+            "invalid encrypted_content",
+            "invalid encrypted content",
+            "could not verify encrypted reasoning",
+            "unable to decrypt reasoning",
+            "could not decrypt reasoning",
+            "reasoning item was not found",
+            "unknown reasoning item",
         ],
         FailureKind::InvalidRequest,
     ),

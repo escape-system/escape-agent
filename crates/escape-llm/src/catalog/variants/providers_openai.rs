@@ -371,7 +371,7 @@ pub(super) fn nvidia_variants(model: &ModelInfo, support: SupportKind<'_>) -> Ve
     if id.contains("kimi-k2.6") || id.contains("kimi-k2-6") {
         return toggle_key("thinking");
     }
-    if id.contains("kimi-k3") {
+    if crate::registry::inference::is_kimi_k3_family(&id) {
         return match support {
             SupportKind::Toggle => toggle_key("thinking"),
             SupportKind::Effort(values) => effort_values(values, &["low", "high", "max"])

@@ -144,3 +144,57 @@ pub(super) fn build_warnings(
     }
     warnings
 }
+
+/// Builds a non-blocking, best-effort audit warning for observed outbound
+/// egress telemetry. This is observational telemetry only and never a sandbox
+/// boundary.
+#[must_use]
+pub fn egress_audit_warning(
+    outbound_count: u64,
+    sample_destinations: &[String],
+) -> Option<AuditWarning> {
+    if outbound_count == 0 {
+        return None;
+    }
+    let suffix = if sample_destinations.is_empty() {
+        String::new()
+    } else {
+        let preview = sample_destinations
+            .iter()
+            .take(3)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" (e.g. {preview})")
+    };
+    Some(AuditWarning::new(
+        "egress_outbound_observed",
+        AuditSeverity::Warn,
+        format!(
+            "best-effort telemetry (not a sandbox boundary): {outbound_count} outbound egress \
+             command(s)/URL(s) observed{suffix}"
+        ),
+        Some(outbound_count),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egress_audit_warning_labels_best_effort_telemetry() {
+        assert!(egress_audit_warning(0, &[]).is_none());
+        let warning = egress_audit_warning(
+            2,
+            &["git push origin main".to_owned(), "npm publish".to_owned()],
+        )
+        .expect("warning");
+        assert_eq!(warning.code, "egress_outbound_observed");
+        assert_eq!(warning.severity, AuditSeverity::Warn);
+        assert_eq!(warning.count, Some(2));
+        assert!(warning.message.contains("best-effort telemetry"));
+        assert!(warning.message.contains("not a sandbox boundary"));
+        assert!(warning.message.contains("git push origin main"));
+    }
+}

@@ -6,7 +6,7 @@ use serde_json::json;
 use tokio::process::Command;
 
 use super::super::super::super::CodeMapTool;
-use super::super::super::super::native_index::{relative_scope, tree_root_for};
+use super::super::super::super::files::{relative_scope, tree_root_for};
 use super::super::super::super::ripwire::trimmed_stderr;
 use super::super::super::exec_batch::truncate_budget;
 use super::xml::xml_escape;

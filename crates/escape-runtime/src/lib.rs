@@ -121,9 +121,10 @@ pub use runtime::update_resume::{
 pub use runtime::{
     CheckpointInfo, EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken,
     HarnessStreamEvent, HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest,
-    LlmClientAdapter, ModelClient, PendingRetryView, PermissionAsk, PermissionDecision,
-    PermissionHandler, PostEditDiagnostics, Runtime, RuntimeConfig, RuntimeError, ScribeError,
-    ScribeFuture, ScribeModel, ToolProvider, TreeRuntimeSnapshot,
+    LlmClientAdapter, MAX_STOP_HOOK_BLOCKS, ModelClient, PendingRetryView, PermissionAsk,
+    PermissionDecision, PermissionHandler, PluginHookSink, PostEditDiagnostics, Runtime,
+    RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, StopHookDecision,
+    ToolHookDecision, ToolHookEvent, ToolHookOutcome, ToolProvider, TreeRuntimeSnapshot,
 };
 pub use skill::SkillTools;
 pub use subagent::SubagentTools;
@@ -133,7 +134,8 @@ pub use tokens::{
     estimate_text, precompute_threshold, reserve, should_compact,
 };
 pub use turn::compaction::{
-    HandoffBoxDraft, HandoffLevel, HandoffSummary, sanitize_box_key, unique_box_key,
+    FileActivity, HandoffBoxDraft, HandoffLevel, HandoffSummary, StructuredSummary,
+    format_summary_or_raw, sanitize_box_key, unique_box_key,
 };
 pub use turn::verify::QueuedVerification;
 pub use turn::{

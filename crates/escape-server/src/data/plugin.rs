@@ -16,10 +16,17 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use std::sync::Arc;
+
 use escape_plugin::{
-    PluginCheckRequest, PluginInfo, PluginListEnvelope, PluginSource, PluginUpdateRequest, RpcError,
+    Hook, PluginCheckRequest, PluginInfo, PluginListEnvelope, PluginRegistry, PluginSource,
+    PluginUpdateRequest, RpcError,
+};
+use escape_runtime::{
+    PluginHookSink, StopHookDecision, ToolHookDecision, ToolHookEvent, ToolHookOutcome,
 };
 use escape_types::ApiError;
+use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -28,6 +35,112 @@ use crate::data::location;
 use crate::data::query_error;
 use crate::data::session::LocationQuery;
 use crate::error::ErrorResponse;
+
+/// Bridges [`escape_plugin::PluginRegistry`] hooks into `escape-runtime`
+/// without creating a crate dependency from `escape-runtime` onto `escape-plugin`.
+#[derive(Debug, Clone)]
+pub struct PluginRegistryHookSink {
+    registry: Arc<PluginRegistry>,
+}
+
+impl PluginRegistryHookSink {
+    /// Wrap a shared [`PluginRegistry`] for runtime hook dispatch.
+    #[must_use]
+    pub fn new(registry: Arc<PluginRegistry>) -> Self {
+        Self { registry }
+    }
+}
+
+impl PluginHookSink for PluginRegistryHookSink {
+    fn before_tool_execute(&self, event: ToolHookEvent) -> BoxFuture<'static, ToolHookDecision> {
+        let registry = Arc::clone(&self.registry);
+        let mut payload = json!({
+            "sessionID": event.session_id,
+            "toolCallID": event.tool_call_id,
+            "tool_call_id": event.tool_call_id,
+            "tool": event.tool_name,
+            "working_dir": event.working_dir,
+            "input": event.input,
+        });
+        Box::pin(async move {
+            match registry.hook(Hook::ToolExecuteBefore, &mut payload) {
+                Ok(()) => {
+                    if payload.get("decision").and_then(Value::as_str) == Some("block") {
+                        let reason = payload
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("blocked by plugin hook")
+                            .to_owned();
+                        ToolHookDecision::Block { reason }
+                    } else {
+                        ToolHookDecision::Allow
+                    }
+                }
+                Err(error) => ToolHookDecision::Block {
+                    reason: error.to_string(),
+                },
+            }
+        })
+    }
+
+    fn after_tool_execute(
+        &self,
+        event: ToolHookEvent,
+        outcome: ToolHookOutcome,
+    ) -> BoxFuture<'static, ()> {
+        let registry = Arc::clone(&self.registry);
+        let mut payload = json!({
+            "sessionID": event.session_id,
+            "toolCallID": event.tool_call_id,
+            "tool_call_id": event.tool_call_id,
+            "tool": event.tool_name,
+            "working_dir": event.working_dir,
+            "input": event.input,
+            "ok": outcome.ok,
+            "durationMs": outcome.duration_ms,
+        });
+        if let Some(output) = outcome.output {
+            payload["output"] = Value::String(output);
+        }
+        if let Some(error) = outcome.error {
+            payload["error"] = Value::String(error);
+        }
+        Box::pin(async move {
+            let _ = registry.hook(Hook::ToolExecuteAfter, &mut payload);
+        })
+    }
+
+    fn on_idle(
+        &self,
+        session_id: String,
+        working_dir: String,
+        stop_hook_blocks: u32,
+    ) -> BoxFuture<'static, StopHookDecision> {
+        let registry = Arc::clone(&self.registry);
+        let mut payload = json!({
+            "sessionID": session_id,
+            "working_dir": working_dir,
+            "stopHookBlocks": stop_hook_blocks,
+        });
+        Box::pin(async move {
+            if registry.hook(Hook::ExperimentalIdle, &mut payload).is_ok()
+                && matches!(
+                    payload.get("decision").and_then(Value::as_str),
+                    Some("block" | "continue")
+                )
+            {
+                let reason = payload
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("plugin stop hook requested continuation")
+                    .to_owned();
+                StopHookDecision::Continue { reason }
+            } else {
+                StopHookDecision::Allow
+            }
+        })
+    }
+}
 
 fn plugins_configured(state: &AppState) -> bool {
     state

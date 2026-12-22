@@ -135,7 +135,7 @@ pub(super) fn code_map_schema() -> Value {
     );
     props.insert(
         "precision".into(),
-        json!({ "type": "string", "enum": ["fast", "scip", "lsp", "hybrid"], "description": "Precision bridge: 'fast' (default tree-sitter/native graph), 'scip' (+discovered .scip overlay), 'lsp' (+live escape-lsp compiler facts), or 'hybrid' (SCIP + LSP)." }),
+        json!({ "type": "string", "enum": ["fast", "scip", "lsp", "hybrid"], "description": "Precision bridge: 'fast' (default ripwire tree-sitter graph), 'scip' (+discovered .scip overlay), 'lsp' (+live escape-lsp compiler facts), or 'hybrid' (SCIP + LSP)." }),
     );
     json!({
         "type": "object",

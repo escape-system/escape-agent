@@ -10,7 +10,7 @@ use crate::{ToolContext, ToolError};
 const MAX_FILE_SIZE_BYTES: u64 = 4 * 1024 * 1024; // 4 MB cap
 
 /// Helper to read a file up to `MAX_FILE_SIZE_BYTES`.
-pub(super) fn read_bounded_file(path: &Path) -> Result<String, ToolError> {
+pub(crate) fn read_bounded_file(path: &Path) -> Result<String, ToolError> {
     if crate::sandbox::is_protected_secret_path(path) {
         return Err(ToolError::new(format!(
             "Access denied: protected credential artifact {}",
@@ -25,21 +25,6 @@ pub(super) fn read_bounded_file(path: &Path) -> Result<String, ToolError> {
         )));
     }
     fs::read_to_string(path).map_err(|e| ToolError::new(e.to_string()))
-}
-
-/// Apply standard read-only hardening flags to `git` commands so malicious
-/// `.git/config` hooks/diff drivers cannot execute arbitrary binaries.
-pub(in crate::code_map) fn harden_git_std_command(cmd: &mut std::process::Command) {
-    cmd.args([
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "diff.external=",
-        "-c",
-        "core.sshCommand=false",
-    ]);
-    #[cfg(windows)]
-    crate::util::hide_console_std(cmd);
 }
 
 /// Apply standard read-only hardening flags to async `tokio::process::Command` `git`.
@@ -58,7 +43,7 @@ pub(in crate::code_map) fn harden_git_tokio_command(cmd: &mut tokio::process::Co
 
 /// Collect source files using live `tools.search` defaults (gitignored excluded
 /// by default for indexing performance; hidden follows `include_hidden`).
-pub(super) fn collect_code_files(
+pub(crate) fn collect_code_files(
     ctx: &ToolContext,
     root: &Path,
 ) -> Result<Vec<PathBuf>, ToolError> {
@@ -120,6 +105,31 @@ pub(crate) fn relative_to(root: &Path, target: &Path) -> String {
         target.to_string_lossy().into_owned()
     };
     raw.replace('\\', "/")
+}
+
+/// Relative scope prefix when `target_path` is nested inside `root`.
+pub(crate) fn relative_scope(root: &Path, target_path: &Path) -> Option<String> {
+    if target_path == root {
+        return None;
+    }
+    let rel = relative_to(root, target_path).replace('\\', "/");
+    let trimmed = rel.trim_matches('/').to_string();
+    if trimmed.is_empty() || trimmed == "." {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Resolves the workspace root directory for `target_path`.
+pub(crate) fn tree_root_for(ctx: &ToolContext, target_path: &Path) -> PathBuf {
+    if target_path.starts_with(&ctx.directory) {
+        ctx.directory.clone()
+    } else if target_path.is_file() {
+        target_path.parent().unwrap_or(target_path).to_path_buf()
+    } else {
+        target_path.to_path_buf()
+    }
 }
 
 /// Escapes XML attribute metacharacters so user queries and file names stay

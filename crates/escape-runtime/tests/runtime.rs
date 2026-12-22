@@ -67,6 +67,8 @@ mod models_policy;
 mod observer;
 #[path = "runtime/observer_advice.rs"]
 mod observer_advice;
+#[path = "runtime/plugin_hooks.rs"]
+mod plugin_hooks;
 #[path = "runtime/project_boxes.rs"]
 mod project_boxes;
 #[path = "runtime/recovery.rs"]

@@ -245,3 +245,134 @@ async fn auto_compaction_tracks_post_compaction_estimate_for_second_compaction()
     );
     assert_eq!(harness.model.calls(), 4);
 }
+
+#[tokio::test]
+async fn truncated_length_compaction_summary_fails_preserves_usage_and_keeps_transcript() {
+    let truncated_usage = escape_llm::Usage {
+        input_tokens: Some(400),
+        output_tokens: Some(128),
+        reasoning_tokens: Some(32),
+        cost: Some(0.05),
+        ..escape_llm::Usage::default()
+    };
+    let harness = Harness::new(
+        vec![
+            Script::Events(vec![
+                LlmEvent::StepStart,
+                LlmEvent::TextStart,
+                LlmEvent::TextDelta {
+                    delta: "## Partial summary cut off mid-sentence".to_owned(),
+                },
+                LlmEvent::TextEnd {
+                    text: "## Partial summary cut off mid-sentence".to_owned(),
+                },
+                LlmEvent::Finish {
+                    reason: "length".to_owned(),
+                    usage: truncated_usage,
+                },
+            ]),
+            // After compaction fails with FinishReason::Length, the turn continues
+            // with the original untouched prompt (no completed summary replacing it).
+            text_script("answered from untouched transcript"),
+        ],
+        Arc::new(AllowAll),
+        json!({"compaction": {"auto": true}}),
+        None,
+    )
+    .await;
+
+    let long_prompt = format!("UNIQUE_ORIGINAL_PROMPT {}", "a".repeat(360_000));
+    harness
+        .store
+        .enqueue(NewInbox {
+            id: MessageId::new().into_inner(),
+            session_id: harness.session.clone(),
+            kind: "user".to_owned(),
+            payload: json!({"text": long_prompt}),
+            delivery: Delivery::Steer,
+        })
+        .await
+        .expect("enqueued");
+    harness
+        .runtime
+        .notify(&harness.session)
+        .await
+        .expect("notify");
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("idle");
+
+    let logged = harness
+        .store
+        .events_after(&harness.session, 0, 1_000)
+        .await
+        .expect("event log");
+    let started_count = logged
+        .iter()
+        .filter(|e| e.kind == "session.compaction.started")
+        .count();
+    let ended_count = logged
+        .iter()
+        .filter(|e| e.kind == "session.compaction.ended")
+        .count();
+    let failed: Vec<_> = logged
+        .iter()
+        .filter(|e| e.kind == "session.compaction.failed")
+        .collect();
+    assert_eq!(started_count, 1, "exactly one compaction.started");
+    assert_eq!(
+        ended_count, 0,
+        "truncated summary must never emit compaction.ended"
+    );
+    assert_eq!(failed.len(), 1, "exactly one compaction.failed");
+    assert!(
+        failed[0].data["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("output token limit")),
+        "unexpected failed message: {}",
+        failed[0].data
+    );
+    assert_eq!(failed[0].data["tokens"]["output"], 128);
+    assert_eq!(failed[0].data["tokens"]["reasoning"], 32);
+    assert_eq!(failed[0].data["cost"], 0.05);
+
+    // Billing usage was persisted on the session even though compaction failed.
+    let session = harness
+        .store
+        .get_session(&harness.session)
+        .await
+        .expect("get session")
+        .expect("session row");
+    assert!(
+        session["cost"].as_f64().unwrap_or(0.0) >= 0.05,
+        "truncated compaction cost must be preserved: {session}"
+    );
+    assert!(
+        session["tokens"]["output"].as_i64().unwrap_or(0) >= 128,
+        "truncated compaction output tokens must be preserved: {session}"
+    );
+
+    // No compaction row is marked completed, and the original user prompt remains untouched.
+    let messages = harness.messages().await;
+    assert!(
+        !messages.iter().any(|m| {
+            m.get("type").and_then(Value::as_str) == Some("compaction")
+                && m.get("status").and_then(Value::as_str) == Some("completed")
+        }),
+        "truncated summary must not persist a completed compaction row"
+    );
+    assert!(
+        messages.iter().any(|m| {
+            m.get("type").and_then(Value::as_str) == Some("compaction")
+                && m.get("status").and_then(Value::as_str) == Some("failed")
+        }),
+        "expected failed compaction row"
+    );
+    let context = harness.model.requests();
+    assert!(
+        context.len() >= 2 && request_contains(&context[1], "UNIQUE_ORIGINAL_PROMPT"),
+        "prior transcript must remain untouched after truncated compaction"
+    );
+}

@@ -49,11 +49,12 @@ pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
                     .collect(),
             ),
         );
-        if let Some(choice) = &request.options.tool_choice {
-            object.insert("tool_choice".to_string(), tool_choice(choice));
-        }
+        let choice = request.options.tool_choice.as_deref().unwrap_or("auto");
+        object.insert("tool_choice".to_string(), tool_choice(choice));
     }
-    if let Some(temperature) = request.options.temperature {
+    if model.model.capabilities.temperature != Some(false)
+        && let Some(temperature) = request.options.temperature
+    {
         object.insert("temperature".to_string(), json!(temperature));
     }
     if let Some(top_p) = request.options.top_p {
@@ -390,5 +391,64 @@ mod tests {
             wire.body["messages"][0]["content"][0]["image_url"]["url"],
             format!("data:image/png;base64,{png_b64}")
         );
+    }
+
+    #[test]
+    fn suppresses_temperature_only_when_explicitly_false_and_defaults_tool_choice_auto() {
+        let mut model = malibu_model();
+        let tools = vec![crate::event::ToolDef::new(
+            "read",
+            "Read a file",
+            serde_json::json!({"type": "object"}),
+        )];
+
+        // Some(true): temperature emitted; unset tool_choice defaults to "auto".
+        model.model.capabilities.temperature = Some(true);
+        let wire_true = request(&LlmRequest {
+            model: model.clone(),
+            system: Vec::new(),
+            messages: vec![LlmMessage::user("hi")],
+            tools: tools.clone(),
+            options: LlmOptions {
+                temperature: Some(1.0),
+                ..LlmOptions::default()
+            },
+        })
+        .expect("wire true");
+        assert_eq!(wire_true.body["temperature"], serde_json::json!(1.0));
+        assert_eq!(wire_true.body["tool_choice"], serde_json::json!("auto"));
+
+        // None: temperature still emitted; explicit tool_choice preserved.
+        model.model.capabilities.temperature = None;
+        let wire_none = request(&LlmRequest {
+            model: model.clone(),
+            system: Vec::new(),
+            messages: vec![LlmMessage::user("hi")],
+            tools: tools.clone(),
+            options: LlmOptions {
+                temperature: Some(0.4),
+                tool_choice: Some("required".to_owned()),
+                ..LlmOptions::default()
+            },
+        })
+        .expect("wire none");
+        assert_eq!(wire_none.body["temperature"], serde_json::json!(0.4));
+        assert_eq!(wire_none.body["tool_choice"], serde_json::json!("required"));
+
+        // Some(false): temperature omitted cleanly.
+        model.model.capabilities.temperature = Some(false);
+        let wire_false = request(&LlmRequest {
+            model,
+            system: Vec::new(),
+            messages: vec![LlmMessage::user("hi")],
+            tools,
+            options: LlmOptions {
+                temperature: Some(0.4),
+                ..LlmOptions::default()
+            },
+        })
+        .expect("wire false");
+        assert!(wire_false.body.get("temperature").is_none());
+        assert_eq!(wire_false.body["tool_choice"], serde_json::json!("auto"));
     }
 }

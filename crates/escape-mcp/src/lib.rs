@@ -28,5 +28,7 @@ pub use config::{
 pub use error::{McpError, McpResult, RpcError};
 pub use tool::{
     MAX_RESULT_MEDIA_BYTES, MAX_RESULT_TEXT_BYTES, McpContent, McpTool, McpToolOutput,
-    effective_name, map_call_result, namespace, patch_expectation, sanitize, strip_expectation,
+    TaggedContract, collapse_const_unions, effective_name, has_unicode_tags, map_call_result,
+    namespace, normalize_input_schema, patch_expectation, sanitize, sanitize_tool_definition,
+    sanitize_tool_definitions, strip_expectation, strip_unicode_tags,
 };

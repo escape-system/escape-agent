@@ -97,7 +97,7 @@ pub(super) async fn execute_native_symbol_edit(
 }
 
 pub(super) fn effective_start_line(
-    target: &crate::code_map::NativeSymbolLocation,
+    target: &super::locate::SymbolLocation,
     op: SymbolOp,
     content_lf: &str,
 ) -> usize {

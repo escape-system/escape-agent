@@ -380,3 +380,106 @@ async fn paged_read_reports_total_lines_and_missing_file_lists_nearby_entries() 
         dir_oob.message
     );
 }
+
+#[tokio::test]
+async fn streams_paginated_slice_from_file_over_10_mib() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("huge.log");
+    {
+        let mut file = File::create(&path).unwrap();
+        let line = format!("{}\n", "a".repeat(120));
+        for i in 0..95_000 {
+            if i < 5 {
+                writeln!(file, "header-{i}").unwrap();
+            } else {
+                file.write_all(line.as_bytes()).unwrap();
+            }
+        }
+    }
+    assert!(fs::metadata(&path).unwrap().len() > MAX_FILE_BYTES);
+
+    let res = ReadTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"path": "huge.log", "offset": 2, "limit": 3}),
+        )
+        .await
+        .expect("paged streaming read should succeed above MAX_FILE_BYTES");
+    let out = res.output.unwrap();
+    assert!(out.contains("Read file huge.log, lines 2-4"), "{out}");
+    assert!(
+        out.contains("2: header-1\n3: header-2\n4: header-3"),
+        "{out}"
+    );
+    assert!(out.contains("Continue reading with offset: 5"), "{out}");
+    assert_eq!(res.metadata.unwrap()["truncated"], true);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn list_directory_handles_symlinks_to_files_dirs_and_broken_links() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let sub = dir.path().join("real_dir");
+    fs::create_dir(&sub).unwrap();
+    fs::write(dir.path().join("real_file.txt"), "hi").unwrap();
+    symlink(&sub, dir.path().join("link_dir")).unwrap();
+    symlink(
+        dir.path().join("real_file.txt"),
+        dir.path().join("link_file"),
+    )
+    .unwrap();
+    symlink(dir.path().join("missing"), dir.path().join("broken_link")).unwrap();
+
+    let res = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "."}))
+        .await
+        .unwrap();
+    let output = res.output.unwrap();
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(
+        &lines[1..],
+        &[
+            "link_dir/",
+            "real_dir/",
+            "broken_link",
+            "link_file",
+            "real_file.txt"
+        ]
+    );
+}
+
+#[test]
+fn cloud_placeholder_predicates_and_svg_ns_ci() {
+    assert!(windows_attributes_are_placeholder(FILE_ATTRIBUTE_OFFLINE));
+    assert!(windows_attributes_are_placeholder(
+        FILE_ATTRIBUTE_RECALL_ON_OPEN
+    ));
+    assert!(windows_attributes_are_placeholder(
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+    ));
+    assert!(!windows_attributes_are_placeholder(0x20 | 0x80));
+    assert!(macos_flags_are_placeholder(SF_DATALESS));
+    assert!(!macos_flags_are_placeholder(0x8000));
+
+    assert!(contains_svg_payload(b"pad HTTP://WWW.W3.ORG/2000/SVG pad"));
+    assert!(contains_svg_payload(b"pad <SvG > pad"));
+    assert!(contains_svg_payload(b"pad </SVG> pad"));
+    assert!(!contains_svg_payload(b"ordinary png payload bytes"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pseudo_file_read_finishes_quickly() {
+    if !Path::new("/proc/self/pagemap").exists() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let started = std::time::Instant::now();
+    let res = ReadTool
+        .execute(&ctx(dir.path()), json!({"path": "/proc/self/pagemap"}))
+        .await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(res.is_err());
+}

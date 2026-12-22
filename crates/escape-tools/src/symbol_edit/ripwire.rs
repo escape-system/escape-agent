@@ -388,11 +388,37 @@ async fn lookup_ripwire_symbol_file(
             files.push(abs);
         }
     }
-    (files.len() == 1).then(|| files.into_iter().next().unwrap())
+    single_unique_file(files)
+}
+
+fn single_unique_file(files: Vec<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    match <[std::path::PathBuf; 1]>::try_from(files) {
+        Ok([only]) => Some(only),
+        Err(_) => None,
+    }
 }
 
 fn canonical_eq(a: &Path, b: &Path) -> bool {
     let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
     let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
     ca == cb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_unique_file;
+    use std::path::PathBuf;
+
+    #[test]
+    fn single_unique_file_handles_empty_single_and_multiple() {
+        assert_eq!(single_unique_file(Vec::new()), None);
+        assert_eq!(
+            single_unique_file(vec![PathBuf::from("only.rs")]),
+            Some(PathBuf::from("only.rs"))
+        );
+        assert_eq!(
+            single_unique_file(vec![PathBuf::from("a.rs"), PathBuf::from("b.rs")]),
+            None
+        );
+    }
 }

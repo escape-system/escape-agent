@@ -110,7 +110,7 @@ pub use session::{
     RetryAction, SessionInfo, SessionListQuery, SessionListResponse, SessionLocation,
     SessionOutcome, SessionRevert, SessionStatus, SessionTimes, Tokens,
 };
-pub use verification::{VerifyScope, VerifyStatus};
+pub use verification::{VerificationReceipt, VerifyScope, VerifyStatus};
 pub use wait::{WaitInfo, WaitKind, WaitStatus};
 
 /// Helper serializers keeping JSON wire invariants (finite costs, required `{}`).

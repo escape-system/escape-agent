@@ -77,7 +77,7 @@ async fn record_shell(
         failure_signature: None,
     };
     runtime
-        .record_session_verification(session_id, command, status == VerifyStatus::Passed, exit)
+        .record_session_verification_status(session_id, command, status, exit)
         .await;
     runtime
         .record_verification_observation(session_id, observation)
@@ -101,8 +101,28 @@ fn shell_status(metadata: Option<&Map<String, Value>>, has_failure: bool) -> Ver
     }
     if has_failure || matches!(status, Some("failed" | "error")) {
         VerifyStatus::Failed
+    } else if metadata.is_some_and(verify::metadata_map_is_degraded) {
+        VerifyStatus::Degraded
     } else {
         VerifyStatus::Passed
+    }
+}
+
+fn job_status(
+    state_name: Option<&str>,
+    job_obj: &Map<String, Value>,
+    metadata: Option<&Map<String, Value>>,
+) -> Option<VerifyStatus> {
+    let degraded = verify::metadata_map_is_degraded(job_obj)
+        || verify::metadata_is_degraded(job_obj.get("metadata"))
+        || metadata.is_some_and(verify::metadata_map_is_degraded);
+    match state_name {
+        Some("degraded") => Some(VerifyStatus::Degraded),
+        Some("succeeded") if degraded => Some(VerifyStatus::Degraded),
+        Some("succeeded") => Some(VerifyStatus::Passed),
+        Some("failed") => Some(VerifyStatus::Failed),
+        Some("cancelled") => Some(VerifyStatus::Cancelled),
+        _ => None,
     }
 }
 
@@ -138,11 +158,8 @@ async fn record_job(
     let state_name = state
         .and_then(|state| state.get("state"))
         .and_then(Value::as_str);
-    let status = match state_name {
-        Some("succeeded") => VerifyStatus::Passed,
-        Some("failed") => VerifyStatus::Failed,
-        Some("cancelled") => VerifyStatus::Cancelled,
-        _ => return,
+    let Some(status) = job_status(state_name, job_obj, metadata) else {
+        return;
     };
     let command = job_obj
         .get("command")
@@ -216,9 +233,12 @@ async fn record_job(
         duration_ms: duration,
         failure_signature: None,
     };
-    if matches!(status, VerifyStatus::Passed | VerifyStatus::Failed) {
+    if matches!(
+        status,
+        VerifyStatus::Passed | VerifyStatus::Failed | VerifyStatus::Degraded
+    ) {
         runtime
-            .record_session_verification(session_id, &command, status == VerifyStatus::Passed, exit)
+            .record_session_verification_status(session_id, &command, status, exit)
             .await;
     }
     runtime
@@ -245,5 +265,51 @@ fn override_parts(
             meta.snapshot_hash,
         ),
         None => (None, None, None, None, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shell_and_job_status_preserve_degraded_without_reporting_passed() {
+        let degraded_shell = json!({ "status": "degraded", "exit": 0 });
+        assert_eq!(
+            shell_status(degraded_shell.as_object(), false),
+            VerifyStatus::Degraded
+        );
+        let degraded_flag = json!({ "verification": { "degraded": true }, "exit": 0 });
+        assert_eq!(
+            shell_status(degraded_flag.as_object(), false),
+            VerifyStatus::Degraded
+        );
+        assert_eq!(
+            shell_status(degraded_shell.as_object(), true),
+            VerifyStatus::Failed
+        );
+
+        let clean_job = json!({ "state": { "state": "succeeded" } });
+        assert_eq!(
+            job_status(Some("succeeded"), clean_job.as_object().expect("obj"), None),
+            Some(VerifyStatus::Passed)
+        );
+        let degraded_job = json!({
+            "state": { "state": "succeeded" },
+            "metadata": { "verification": { "status": "degraded" } }
+        });
+        assert_eq!(
+            job_status(
+                Some("succeeded"),
+                degraded_job.as_object().expect("obj"),
+                None,
+            ),
+            Some(VerifyStatus::Degraded)
+        );
+        assert_eq!(
+            job_status(Some("degraded"), clean_job.as_object().expect("obj"), None),
+            Some(VerifyStatus::Degraded)
+        );
     }
 }

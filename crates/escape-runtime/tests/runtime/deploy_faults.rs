@@ -49,7 +49,7 @@ async fn run_deploy(
         .store
         .get_deploy_run(id)
         .await
-        .unwrap()
+        .expect("get deploy run")
         .expect("row");
     (result, row)
 }

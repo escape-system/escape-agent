@@ -286,10 +286,6 @@ struct ResolvedPlanStep {
     content_lf: String,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Cohesive atomic stage-and-rollback edit plan."
-)]
 pub(super) fn execute_native_edit_plan(
     ctx: &ToolContext,
     root: &Path,

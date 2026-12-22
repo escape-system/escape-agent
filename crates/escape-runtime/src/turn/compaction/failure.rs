@@ -58,6 +58,25 @@ impl Runtime {
         error_kind: &str,
         message: &str,
     ) -> Result<(), RuntimeError> {
+        self.fail_compaction_with_usage(
+            session, directory, request, id, created, error_kind, message, None, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn fail_compaction_with_usage(
+        &self,
+        session: &str,
+        directory: &str,
+        request: CompactionRequest<'_>,
+        id: &MessageId,
+        created: i64,
+        error_kind: &str,
+        message: &str,
+        cost: Option<f64>,
+        tokens: Option<escape_types::Tokens>,
+    ) -> Result<(), RuntimeError> {
         let CompactionRequest {
             trigger, inbox_id, ..
         } = request;
@@ -70,7 +89,7 @@ impl Runtime {
             .update_message(session, id.as_str(), failed)
             .await?;
         self.emit_compaction_failed(
-            session, directory, reason, trigger, inbox_id, id, error_kind, message,
+            session, directory, reason, trigger, inbox_id, id, error_kind, message, cost, tokens,
         )
         .await
     }
@@ -115,6 +134,8 @@ impl Runtime {
             &id,
             error_kind,
             message,
+            None,
+            None,
         )
         .await
     }
@@ -130,6 +151,8 @@ impl Runtime {
         id: &MessageId,
         error_kind: &str,
         message: &str,
+        cost: Option<f64>,
+        tokens: Option<escape_types::Tokens>,
     ) -> Result<(), RuntimeError> {
         self.emit(
             session,
@@ -139,8 +162,8 @@ impl Runtime {
                 reason: reason.to_owned(),
                 error: StructuredError::new(error_kind, message),
                 input_id: Some(id.clone()),
-                cost: None,
-                tokens: None,
+                cost,
+                tokens,
                 inbox_id: inbox_id.map(|id| MessageId::from_wire(id.to_owned())),
                 trigger: Some(trigger),
             },

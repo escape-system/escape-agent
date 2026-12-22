@@ -171,7 +171,7 @@ fn harness_usage(
     }
 }
 
-fn finish_harness_compaction(
+pub(super) fn finish_harness_compaction(
     outcome: crate::runtime::HarnessTurnOutcome,
     summary: String,
     event_usage: Option<escape_llm::Usage>,
@@ -203,6 +203,9 @@ fn finish_harness_compaction(
     } else {
         event_usage
     };
+    if outcome.finish == escape_types::message::FinishReason::Length {
+        return CompactionOutcome::Truncated { usage };
+    }
     if summary.trim().is_empty() {
         return CompactionOutcome::Empty;
     }

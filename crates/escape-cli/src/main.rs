@@ -3,9 +3,11 @@
 mod antigravity_cmd;
 mod auth;
 mod bootstrap;
+mod clean_cmd;
 mod cli;
 mod config_cmd;
 mod db_cmd;
+mod doctor_cmd;
 mod job;
 mod mcp_server;
 mod net;
@@ -15,7 +17,10 @@ mod scribe;
 mod serve;
 mod serve_restart;
 mod service;
+mod timings_cmd;
 mod update;
+
+use std::process::ExitCode;
 
 use clap::Parser;
 use escape_alloc::Yimalloc;
@@ -30,19 +35,33 @@ use crate::cli::{ChatOptions, Cli, Command, RunOptions, ServeOptions, ServiceCom
 use crate::mcp_server::run_mcp;
 use crate::run::{run_chat, run_once};
 use crate::serve::serve;
+use crate::timings_cmd::TimingsOptions;
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
     escape_alloc::configure_low_footprint();
     let workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .max_blocking_threads(32)
         .enable_all()
-        .build()?;
-    runtime.block_on(async_main())
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(async_main()) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("Error: {err:?}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
-async fn async_main() -> anyhow::Result<()> {
+async fn async_main() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     let default_level = match &cli.command {
         Some(Command::Serve { .. } | Command::Service { .. }) => "info",
@@ -53,6 +72,9 @@ async fn async_main() -> anyhow::Result<()> {
             | Command::Mcp { .. }
             | Command::Config { .. }
             | Command::Db { .. }
+            | Command::Doctor { .. }
+            | Command::Clean { .. }
+            | Command::Timings { .. }
             | Command::Update { .. }
             | Command::UpdateWatchdog { .. },
         )
@@ -68,7 +90,7 @@ async fn async_main() -> anyhow::Result<()> {
     dispatch_command(cli.command).await
 }
 
-async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
+async fn dispatch_command(command: Option<Command>) -> anyhow::Result<ExitCode> {
     match command {
         Some(Command::Run {
             prompt,
@@ -90,7 +112,8 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
                 json,
                 ask_permissions,
             })
-            .await
+            .await?;
+            Ok(ExitCode::SUCCESS)
         }
         Some(Command::Chat {
             model,
@@ -108,7 +131,8 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
                 db,
                 ask_permissions,
             })
-            .await
+            .await?;
+            Ok(ExitCode::SUCCESS)
         }
         None => {
             run_chat(ChatOptions {
@@ -119,7 +143,8 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
                 db: None,
                 ask_permissions: false,
             })
-            .await
+            .await?;
+            Ok(ExitCode::SUCCESS)
         }
         Some(Command::Serve {
             hostname,
@@ -141,16 +166,66 @@ async fn dispatch_command(command: Option<Command>) -> anyhow::Result<()> {
                 service_mode: service,
                 db,
             })
-            .await
+            .await?;
+            Ok(ExitCode::SUCCESS)
         }
         Some(Command::Service {
             command: ServiceCommand::Get { key },
-        }) => service_get(&key),
-        Some(Command::Auth(args)) => run_auth(args).await,
-        Some(Command::Mcp(opts)) => run_mcp(opts).await,
+        }) => {
+            service_get(&key)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Auth(args)) => {
+            run_auth(args).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Mcp(opts)) => {
+            run_mcp(opts).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Command::Config { command }) => config_cmd::run_config(command),
-        Some(Command::Db { command }) => db_cmd::run_db(command).await,
-        Some(Command::Update { command }) => update::run_cli(command).await,
-        Some(Command::UpdateWatchdog { state }) => update::run_watchdog_cli(&state),
+        Some(Command::Db { command }) => {
+            db_cmd::run_db(command).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Doctor { cwd, json }) => doctor_cmd::run_doctor(cwd, json).await,
+        Some(Command::Clean {
+            analyze,
+            cwd,
+            top,
+            json,
+        }) => clean_cmd::run_clean(cwd, analyze, top, json),
+        Some(Command::Timings {
+            cwd,
+            diff,
+            max_regression_pct,
+            record,
+            trend,
+            limit,
+            top,
+            threshold_secs,
+            json,
+        }) => {
+            timings_cmd::run_timings(TimingsOptions {
+                cwd,
+                diff,
+                max_regression_pct,
+                record,
+                trend,
+                limit,
+                top,
+                threshold_secs,
+                json,
+            })
+            .await
+        }
+        Some(Command::Update { command }) => {
+            update::run_cli(command).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::UpdateWatchdog { state }) => {
+            update::run_watchdog_cli(&state)?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }

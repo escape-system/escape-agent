@@ -187,3 +187,81 @@ async fn includes_gitignore_by_default_and_filters_when_no_ignore_is_false() {
         .expect("no_ignore=false grep succeeds");
     assert_eq!(ignored.metadata.unwrap()["matches"], 0);
 }
+
+#[tokio::test]
+async fn grep_respects_hidden_max_filesize_cancel_and_parallel_determinism() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(".secret_cfg"), "NEEDLE_HIDDEN\n").unwrap();
+    fs::write(dir.path().join("small.txt"), "NEEDLE_SIZE\n").unwrap();
+    fs::write(
+        dir.path().join("large.txt"),
+        format!("NEEDLE_SIZE {}\n", "x".repeat(4_096)),
+    )
+    .unwrap();
+
+    let with_hidden = GrepTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"pattern": "NEEDLE_HIDDEN", "hidden": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(with_hidden.metadata.unwrap()["matches"], 1);
+
+    let without_hidden = GrepTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"pattern": "NEEDLE_HIDDEN", "hidden": false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(without_hidden.metadata.unwrap()["matches"], 0);
+
+    let capped = GrepTool
+        .execute(
+            &ctx(dir.path()),
+            json!({"pattern": "NEEDLE_SIZE", "max_filesize": 100}),
+        )
+        .await
+        .unwrap();
+    let capped_out = capped.output.unwrap();
+    assert!(capped_out.contains("small.txt"), "{capped_out}");
+    assert!(!capped_out.contains("large.txt"), "{capped_out}");
+
+    // Deterministic sorted order across parallel workers with limit & offset.
+    let det_dir = TempDir::new().unwrap();
+    for i in 0..40 {
+        let sub = det_dir.path().join(format!("pkg_{:02}", i % 8));
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(
+            sub.join(format!("file_{i:02}.rs")),
+            format!("// HIT_{i:02}\n// HIT_SECOND_{i:02}\n"),
+        )
+        .unwrap();
+    }
+    let page = GrepTool
+        .execute(
+            &ctx(det_dir.path()),
+            json!({"pattern": "HIT_", "output_mode": "files_with_matches", "offset": 2, "limit": 3}),
+        )
+        .await
+        .unwrap();
+    let page_out = page.output.unwrap();
+    assert!(
+        page_out.contains("pkg_00/file_16.rs")
+            && page_out.contains("pkg_00/file_24.rs")
+            && page_out.contains("pkg_00/file_32.rs"),
+        "{page_out}"
+    );
+    assert_eq!(page.metadata.unwrap()["truncated"], true);
+
+    let token = tokio_util::sync::CancellationToken::new();
+    token.cancel();
+    let mut cancelled_ctx = ctx(dir.path());
+    cancelled_ctx.cancel = Some(token);
+    let err = GrepTool
+        .execute(&cancelled_ctx, json!({"pattern": "NEEDLE"}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("cancelled"), "{}", err.message);
+}

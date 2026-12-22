@@ -28,8 +28,9 @@ pub use reliability::{PendingRetryView, TreeRuntimeSnapshot};
 pub use traits::{
     EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
     HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
-    ModelClient, PermissionAsk, PermissionDecision, PermissionHandler, PostEditDiagnostics,
-    RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, ToolProvider,
+    MAX_STOP_HOOK_BLOCKS, ModelClient, PermissionAsk, PermissionDecision, PermissionHandler,
+    PluginHookSink, PostEditDiagnostics, RuntimeConfig, RuntimeError, ScribeError, ScribeFuture,
+    ScribeModel, StopHookDecision, ToolHookDecision, ToolHookEvent, ToolHookOutcome, ToolProvider,
 };
 pub(crate) use waits::WaitHandle;
 
@@ -101,6 +102,7 @@ pub(crate) struct Inner {
     pub(crate) scribe: Mutex<Option<Arc<dyn ScribeModel>>>,
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn ToolProvider>>>,
     pub(crate) edit_diagnostics: Mutex<Option<Arc<dyn EditDiagnosticsHook>>>,
+    pub(crate) plugin_hooks: Mutex<Option<Arc<dyn PluginHookSink>>>,
     pub(crate) semantic_oracle: Mutex<Option<Arc<dyn SemanticPrecisionOracle>>>,
     pub(crate) harness_turn: Mutex<Option<Arc<dyn HarnessTurnHook>>>,
     pub(crate) active_harness_sessions: Mutex<std::collections::HashSet<String>>,

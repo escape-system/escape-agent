@@ -289,14 +289,20 @@ pub async fn fetch_live(client: &Client, url: &str) -> Result<String, LlmError> 
         .send()
         .await?;
     let status = response.status();
+    let redacted = crate::error::redact_url(url);
     if !status.is_success() {
         return Err(LlmError::Http {
             status: status.as_u16(),
-            message: format!("model catalog fetch failed for {url}"),
+            message: format!("model catalog fetch failed for {redacted}"),
             retry_after_ms: None,
         });
     }
-    Ok(response.text().await?)
+    crate::client::read_text_limited(
+        response,
+        crate::client::MAX_CATALOG_RESPONSE_BYTES,
+        &redacted,
+    )
+    .await
 }
 
 /// Outcome of a conditional catalog fetch.
@@ -325,13 +331,14 @@ pub async fn fetch_live_conditional(
     }
     let response = request.send().await?;
     let status = response.status();
+    let redacted = crate::error::redact_url(url);
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(LiveFetch::NotModified);
     }
     if !status.is_success() {
         return Err(LlmError::Http {
             status: status.as_u16(),
-            message: format!("model catalog fetch failed for {url}"),
+            message: format!("model catalog fetch failed for {redacted}"),
             retry_after_ms: None,
         });
     }
@@ -343,7 +350,12 @@ pub async fn fetch_live_conditional(
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     Ok(LiveFetch::Modified {
-        body: response.text().await?,
+        body: crate::client::read_text_limited(
+            response,
+            crate::client::MAX_CATALOG_RESPONSE_BYTES,
+            &redacted,
+        )
+        .await?,
         etag,
     })
 }

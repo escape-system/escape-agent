@@ -1,7 +1,4 @@
-#[allow(unused_imports)]
-use std::fs::{self, File};
-#[allow(unused_imports)]
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 #[cfg(unix)]
@@ -40,98 +37,25 @@ pub(super) fn shell_args_pure(kind: ShellKind, pipefail: bool) -> &'static [&'st
     }
 }
 
+/// Reject commands containing `\n` or `\r` when executing under `cmd.exe`,
+/// which silently runs only the first line and exits with status 0.
+pub(super) fn check_cmd_newlines(kind: ShellKind, command: &str) -> Result<(), String> {
+    if kind == ShellKind::Cmd && command.contains(['\n', '\r']) {
+        return Err(
+            "cmd.exe silently truncates commands at newlines — only the first line executes, \
+             with exit code 0. Use `&` to chain commands on one line \
+             (e.g. `echo a & echo b`), or install PowerShell / Git Bash."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn shell_args_for(kind: ShellKind, shell: &Path) -> &'static [&'static str] {
     match kind {
         ShellKind::Posix => shell_args_pure(kind, crate::util::shell_supports_pipefail(shell)),
         ShellKind::PowerShell | ShellKind::Cmd => shell_args_pure(kind, false),
     }
-}
-
-pub(super) fn capture_tail(
-    path: &Path,
-    max_lines: usize,
-    max_bytes: usize,
-) -> io::Result<(String, bool, usize, usize)> {
-    let mut file = File::open(path)?;
-    let mut chunk = vec![0u8; 64 * 1024];
-    let mut total_bytes: u64 = 0;
-    let mut newlines: usize = 0;
-    let mut last_byte: Option<u8> = None;
-    let window_cap = max_bytes.saturating_add(4);
-    let mut tail_buf: Vec<u8> = Vec::with_capacity(window_cap.min(256 * 1024));
-
-    loop {
-        let read = file.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        let slice = &chunk[..read];
-        total_bytes = total_bytes.saturating_add(read as u64);
-        newlines += slice
-            .iter()
-            .fold(0_usize, |acc, b| acc + usize::from(*b == b'\n'));
-        last_byte = slice.last().copied();
-        if window_cap > 0 {
-            if slice.len() >= window_cap {
-                tail_buf.clear();
-                tail_buf.extend_from_slice(&slice[slice.len() - window_cap..]);
-            } else {
-                let overflow = tail_buf
-                    .len()
-                    .saturating_add(slice.len())
-                    .saturating_sub(window_cap);
-                if overflow > 0 {
-                    tail_buf.drain(..overflow);
-                }
-                tail_buf.extend_from_slice(slice);
-            }
-        }
-    }
-
-    let total = newlines + usize::from(last_byte.is_some() && last_byte != Some(b'\n'));
-    let dropped_prefix = total_bytes > u64::try_from(tail_buf.len()).unwrap_or(u64::MAX);
-    // Advance past any leading UTF-8 continuation bytes so lossy decoding never
-    // splits a multi-byte character when tail bytes were trimmed.
-    let mut start = 0_usize;
-    if dropped_prefix {
-        while start < tail_buf.len() && (tail_buf[start] & 0b1100_0000) == 0b1000_0000 {
-            start += 1;
-        }
-    }
-    let mut tail = String::from_utf8_lossy(&tail_buf[start..]).into_owned();
-    if dropped_prefix
-        && let Some(first_nl) = tail.find('\n')
-        && first_nl + 1 < tail.len()
-    {
-        // Drop the partial first line at the byte-cut boundary when full lines follow.
-        tail.drain(..=first_nl);
-    }
-    if tail.len() > max_bytes {
-        let excess = tail.len() - max_bytes;
-        let mut cut = excess;
-        while cut < tail.len() && !tail.is_char_boundary(cut) {
-            cut += 1;
-        }
-        if let Some(nl_rel) = tail[cut..].find('\n')
-            && cut + nl_rel + 1 < tail.len()
-        {
-            cut += nl_rel + 1;
-        }
-        tail.drain(..cut);
-    }
-
-    let mut lines: Vec<&str> = tail.split('\n').collect();
-    if tail.ends_with('\n') {
-        lines.pop();
-    }
-    let shown = lines.len().min(max_lines);
-    let truncated = total_bytes > max_bytes as u64 || total > max_lines;
-    let text = if lines.len() > max_lines {
-        lines[lines.len() - max_lines..].join("\n")
-    } else {
-        tail
-    };
-    Ok((text, truncated, total, shown))
 }
 
 pub(super) async fn kill_tree(child: &mut Child, pid: u32) -> io::Result<ExitStatus> {
@@ -369,6 +293,15 @@ mod tests {
             shell_args_pure(ShellKind::PowerShell, false),
             &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
         );
+    }
+
+    #[test]
+    fn check_cmd_newlines_rejects_multiline_only_for_cmd() {
+        assert!(check_cmd_newlines(ShellKind::Cmd, "echo a\necho b").is_err());
+        assert!(check_cmd_newlines(ShellKind::Cmd, "echo a\recho b").is_err());
+        assert!(check_cmd_newlines(ShellKind::Cmd, "echo a & echo b").is_ok());
+        assert!(check_cmd_newlines(ShellKind::Posix, "echo a\necho b").is_ok());
+        assert!(check_cmd_newlines(ShellKind::PowerShell, "echo a\necho b").is_ok());
     }
 
     #[test]

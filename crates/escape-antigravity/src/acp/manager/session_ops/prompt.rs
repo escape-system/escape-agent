@@ -60,10 +60,11 @@ impl AntigravityAcpManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(effective_id.clone());
-        let _active_turn_guard = ActiveTurnGuard {
-            slot: &self.shared.active_turn_session_id,
+        let mut active_turn_guard = ActiveTurnGuard {
+            shared: &self.shared,
             session_id: effective_id.clone(),
             prev: prev_active_turn,
+            clear_pending_on_drop: self.config.serialize_prompts,
         };
         if self.config.serialize_prompts {
             self.shared.clear_pending_for_session(&effective_id).await;
@@ -109,6 +110,7 @@ impl AntigravityAcpManager {
                 stop_reason: resp.stop_reason.clone(),
             });
         }
+        active_turn_guard.clear_pending_on_drop = false;
         Ok(AcpPromptOutcome {
             session_id: effective_id,
             stop_reason: resp.stop_reason,
@@ -279,19 +281,26 @@ impl AntigravityAcpManager {
 }
 
 struct ActiveTurnGuard<'a> {
-    slot: &'a std::sync::RwLock<Option<String>>,
+    shared: &'a Arc<super::super::handler::SharedRouterState>,
     session_id: String,
     prev: Option<String>,
+    clear_pending_on_drop: bool,
 }
 
 impl Drop for ActiveTurnGuard<'_> {
     fn drop(&mut self) {
         let mut guard = self
-            .slot
+            .shared
+            .active_turn_session_id
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.as_deref() == Some(self.session_id.as_str()) {
             *guard = self.prev.take();
+        }
+        drop(guard);
+        if self.clear_pending_on_drop {
+            self.shared
+                .clear_pending_for_session_on_drop(&self.session_id);
         }
     }
 }
@@ -356,4 +365,154 @@ fn classify_prompt_rpc_error(err: &AcpError) -> Option<TurnOutcomeClassification
         disposition: SessionDisposition::Reusable,
         resume_with: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::manager::AntigravityAcpConfig;
+    use crate::acp::manager::handler::PendingPermissionKind;
+    use crate::acp::manager::types::PendingPermissionSnapshot;
+    use crate::acp::protocol::{
+        PermissionOption, RequestPermissionOutcome, RequestPermissionParams, ToolCallUpdate,
+    };
+    use tokio::sync::oneshot;
+
+    fn sample_params(session_id: &str) -> RequestPermissionParams {
+        RequestPermissionParams {
+            session_id: session_id.to_owned(),
+            tool_call: ToolCallUpdate {
+                tool_call_id: "tc_1".to_owned(),
+                title: Some("Run".to_owned()),
+                name: None,
+                kind: Some("execute".to_owned()),
+                status: None,
+                content: None,
+                locations: None,
+                raw_input: None,
+                raw_output: None,
+                meta: None,
+            },
+            options: vec![PermissionOption {
+                option_id: "allow".to_owned(),
+                name: "Allow".to_owned(),
+                kind: "allow_once".to_owned(),
+                meta: None,
+            }],
+            meta: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn active_turn_guard_drop_cancels_pending_permissions_for_session_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager =
+            AntigravityAcpManager::new(AntigravityAcpConfig::new(dir.path().to_path_buf()));
+        let mut events = manager.subscribe();
+
+        let (tx_drop, rx_drop) = oneshot::channel();
+        let (tx_keep, _rx_keep) = oneshot::channel();
+        {
+            let mut perms = manager.shared.pending_permissions.lock().await;
+            perms.insert(
+                "perm_drop".to_owned(),
+                PendingPermissionKind::Approval {
+                    params: sample_params("ses_drop"),
+                    tx: tx_drop,
+                },
+            );
+            perms.insert(
+                "perm_keep".to_owned(),
+                PendingPermissionKind::Approval {
+                    params: sample_params("ses_keep"),
+                    tx: tx_keep,
+                },
+            );
+        }
+        {
+            let mut snaps = manager.shared.pending_permission_snapshots.lock().await;
+            for (id, sid) in [("perm_drop", "ses_drop"), ("perm_keep", "ses_keep")] {
+                snaps.insert(
+                    id.to_owned(),
+                    PendingPermissionSnapshot {
+                        request_id: id.to_owned(),
+                        session_id: sid.to_owned(),
+                        tool_call_id: "tc_1".to_owned(),
+                        title: None,
+                        kind: None,
+                        command: None,
+                        mcp_server_name: None,
+                        mcp_tool_name: None,
+                        options: Vec::new(),
+                    },
+                );
+            }
+        }
+
+        *manager
+            .shared
+            .active_turn_session_id
+            .write()
+            .expect("write lock") = Some("ses_drop".to_owned());
+        {
+            let _guard = ActiveTurnGuard {
+                shared: &manager.shared,
+                session_id: "ses_drop".to_owned(),
+                prev: Some("ses_prev".to_owned()),
+                clear_pending_on_drop: true,
+            };
+        }
+
+        assert_eq!(
+            manager
+                .shared
+                .active_turn_session_id
+                .read()
+                .expect("read lock")
+                .as_deref(),
+            Some("ses_prev")
+        );
+        assert_eq!(
+            rx_drop.await.expect("cancelled"),
+            RequestPermissionOutcome::Cancelled
+        );
+        assert!(
+            !manager
+                .shared
+                .pending_permissions
+                .lock()
+                .await
+                .contains_key("perm_drop")
+        );
+        assert!(
+            manager
+                .shared
+                .pending_permissions
+                .lock()
+                .await
+                .contains_key("perm_keep")
+        );
+        assert!(
+            !manager
+                .shared
+                .pending_permission_snapshots
+                .lock()
+                .await
+                .contains_key("perm_drop")
+        );
+        assert!(
+            manager
+                .shared
+                .pending_permission_snapshots
+                .lock()
+                .await
+                .contains_key("perm_keep")
+        );
+        match events.recv().await.expect("permission resolved") {
+            AcpManagerEvent::PermissionResolved { request_id } => {
+                assert_eq!(request_id, "perm_drop");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
 }

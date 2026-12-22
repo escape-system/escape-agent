@@ -15,6 +15,7 @@ mod search;
 mod tests;
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -32,12 +33,31 @@ pub use parse::{parse_ddg_html, parse_searxng_json};
 pub const DEFAULT_NUM_RESULTS: usize = 8;
 /// Maximum number of search results returned.
 pub const MAX_NUM_RESULTS: usize = 20;
+/// Maximum response body size retained for search backends (1 MiB).
+pub const MAX_SEARCH_BODY_BYTES: usize = 1024 * 1024;
 /// Default request timeout in seconds.
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 20;
 /// Upper bound for the request timeout in seconds.
 pub const MAX_TIMEOUT_SECONDS: u64 = 60;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+fn shared_search_client() -> Result<Client, ToolError> {
+    static BASE_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    match BASE_CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(client) => Ok(client.clone()),
+        Err(error) => Err(ToolError::new(format!(
+            "Unable to create HTTP client: {error}"
+        ))),
+    }
+}
 
 /// A single extracted search hit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,13 +138,7 @@ impl Tool for WebsearchTool {
         }
         let timeout = Duration::from_secs(timeout_secs);
 
-        let client = Client::builder()
-            .timeout(timeout)
-            .redirect(Policy::none())
-            .no_proxy()
-            .user_agent(USER_AGENT)
-            .build()
-            .map_err(|error| ToolError::new(format!("Unable to create HTTP client: {error}")))?;
+        let client = shared_search_client()?;
 
         let (hits, provider) = if let Ok(searxng) = std::env::var("ESCAPE_SEARXNG_URL")
             && !searxng.trim().is_empty()

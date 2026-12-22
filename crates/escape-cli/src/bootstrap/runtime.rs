@@ -67,6 +67,11 @@ pub(crate) async fn attach_runtime(
         .with_semantic_oracle(Arc::new(
             escape_server::data::lsp_tools::LspSemanticOracle::new(Arc::clone(&extensions.lsp)),
         ));
+    if let Some(plugins) = state.plugins().cloned() {
+        runtime = runtime.with_plugin_hooks(Arc::new(
+            escape_server::data::plugin::PluginRegistryHookSink::new(plugins),
+        ));
+    }
     for provider in &extensions.providers {
         runtime.add_tool_provider(Arc::clone(provider));
     }

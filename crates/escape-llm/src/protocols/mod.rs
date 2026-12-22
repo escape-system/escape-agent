@@ -1,6 +1,7 @@
 //! Provider wire protocols: request construction and stream decoding.
 
 pub(crate) mod anthropic;
+pub mod cache;
 pub(crate) mod gemini;
 pub(crate) mod interactions;
 pub(crate) mod openai;

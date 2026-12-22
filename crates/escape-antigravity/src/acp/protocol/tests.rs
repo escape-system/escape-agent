@@ -169,6 +169,42 @@ fn permission_options_fail_closed() {
         }
     );
 
+    let always_first = RequestPermissionParams {
+        options: vec![
+            PermissionOption {
+                option_id: "always".to_owned(),
+                name: "Allow always".to_owned(),
+                kind: "allow_always".to_owned(),
+                meta: None,
+            },
+            PermissionOption {
+                option_id: "once".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: "allow_once".to_owned(),
+                meta: None,
+            },
+        ],
+        ..params.clone()
+    };
+    assert_eq!(
+        always_first.allow_option().expect("allow_once").option_id,
+        "once"
+    );
+
+    let always_only = RequestPermissionParams {
+        options: vec![PermissionOption {
+            option_id: "always".to_owned(),
+            name: "Allow always".to_owned(),
+            kind: "allow_always".to_owned(),
+            meta: None,
+        }],
+        ..params.clone()
+    };
+    assert_eq!(
+        always_only.allow_option().expect("allow_always").option_id,
+        "always"
+    );
+
     let unknown_only = RequestPermissionParams {
         options: vec![PermissionOption {
             option_id: "x".to_owned(),

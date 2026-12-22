@@ -53,12 +53,13 @@ pub async fn connect_key(
     store
         .create_credential(NewCredential {
             id: None,
-            integration_id: id,
+            integration_id: id.clone(),
             label: Some(label),
             value: json!({ "type": "key", "key": body.key }),
             active: body.active,
         })
         .await?;
+    crate::data::model::spawn_provider_discovery(&state, &id);
     Ok(no_content())
 }
 

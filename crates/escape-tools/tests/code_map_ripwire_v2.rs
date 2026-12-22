@@ -86,6 +86,8 @@ fn run_in_child(
         .arg("--nocapture")
         .arg("--test-threads=1")
         .env("HOME", work)
+        .env("ESCAPE_DATA_DIR", work)
+        .env("ESCAPE_RIPWIRE_AUTO_INSTALL", "0")
         .env("V2_WORK", work)
         .env("V2_TOOL", tool_name)
         .env("V2_INPUT", payload.to_string());
@@ -313,42 +315,26 @@ done
 }
 
 #[tokio::test]
-async fn code_map_and_symbol_edit_v2_native_fallbacks() {
+async fn code_map_requires_ripwire_and_symbol_edit_plan_still_works() {
     let work = TempDir::new().unwrap();
     seed_repo(work.path());
     let missing = work.path().join("no-such-ripwire");
 
-    let recall = run_in_child(
-        work.path(),
-        "code_map",
-        &json!({ "operation": "recall", "query": "KeyPool rotation" }),
-        Some(&missing),
-        Some(""),
-    );
-    assert!(recall["ok"].as_bool().unwrap());
-    assert!(recall["output"].as_str().unwrap().contains("docs/auth.md"));
-
-    let pattern = run_in_child(
-        work.path(),
-        "code_map",
-        &json!({ "operation": "pattern", "query": "grep:helper(", "and": "x", "not": "//" }),
-        Some(&missing),
-        Some(""),
-    );
-    assert!(pattern["ok"].as_bool().unwrap());
-    let pat_out = pattern["output"].as_str().unwrap();
-    assert!(pat_out.contains("helper(x)"));
-    assert!(!pat_out.contains("caller note"));
-
-    let gate = run_in_child(
-        work.path(),
-        "code_map",
-        &json!({ "operation": "verify", "query": "test_gate:lib.rs" }),
-        Some(&missing),
-        Some(""),
-    );
-    assert!(gate["ok"].as_bool().unwrap(), "gate failed: {gate}");
-    assert_eq!(gate["metadata"]["engine"], "native");
+    for payload in [
+        json!({ "operation": "recall", "query": "KeyPool rotation" }),
+        json!({ "operation": "pattern", "query": "grep:helper(", "and": "x", "not": "//" }),
+        json!({ "operation": "verify", "query": "test_gate:lib.rs" }),
+    ] {
+        let res = run_in_child(work.path(), "code_map", &payload, Some(&missing), Some(""));
+        assert!(!res["ok"].as_bool().unwrap(), "expected error: {res}");
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("RIPWIRE_REPO=redhat-et/ripwire"),
+            "missing install guidance: {res}"
+        );
+    }
 
     // Atomic dry-run leaves files untouched.
     let dry = run_in_child(

@@ -36,7 +36,11 @@ pub(in crate::turn) async fn authorize_tool_call(
         profile: &profile,
     };
     match capability::evaluate_pdp(&ctx, &call.name, &call.input) {
-        PdpDecision::Allow => Ok(()),
+        PdpDecision::Allow => {
+            let _ =
+                capability::record_egress_telemetry(turn.info.id.as_ref(), &call.name, &call.input);
+            Ok(())
+        }
         PdpDecision::Deny(denial) => Err(AuthorizationFailure {
             failure: AuthFailure::Denied(StructuredError::new(
                 policy_error_kind(&denial.reason_code),
@@ -64,6 +68,8 @@ pub(in crate::turn) async fn authorize_tool_call(
                 )
                 .await?;
             }
+            let _ =
+                capability::record_egress_telemetry(turn.info.id.as_ref(), &call.name, &call.input);
             Ok(())
         }
     }

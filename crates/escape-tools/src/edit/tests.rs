@@ -70,3 +70,48 @@ async fn reports_line_numbers_on_multiple_matches_and_fuzzy_hint_on_miss() {
         endings.message
     );
 }
+
+#[tokio::test]
+async fn edit_miss_without_fuzzy_anchor_includes_preview_snippet() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("preview.txt");
+    let mut body = String::new();
+    for idx in 1..=30 {
+        use std::fmt::Write as _;
+        let _ = writeln!(body, "entry_{idx:02} = value_{idx:02}");
+    }
+    fs::write(&file, body).unwrap();
+
+    let err = EditTool
+        .execute(
+            &ctx(dir.path()),
+            json!({
+                "path": "preview.txt",
+                "oldString": "zzz_completely_unrelated_xyz",
+                "newString": "replacement"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("No close match found. Preview of preview.txt (first 20 of 30 lines"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("1: entry_01 = value_01"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("20: entry_20 = value_20"),
+        "{}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("21: entry_21 = value_21"),
+        "{}",
+        err.message
+    );
+}

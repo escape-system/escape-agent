@@ -83,8 +83,74 @@ fn provider_list_missing_data() -> LlmError {
 }
 
 fn is_chat_kind(object: &Map<String, Value>) -> bool {
-    let kind = object.get("type").and_then(Value::as_str).unwrap_or("chat");
-    matches!(kind, "chat" | "decision" | "image")
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("chat")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "chat" | "decision" | "image" | "reasoning" | "coding" | "model"
+    ) {
+        return false;
+    }
+    if matches!(kind.as_str(), "model" | "reasoning" | "coding") {
+        return !is_non_chat_model_row(object);
+    }
+    true
+}
+
+fn is_non_chat_model_row(object: &Map<String, Value>) -> bool {
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if [
+        "embed",
+        "embedding",
+        "rerank",
+        "whisper",
+        "tts",
+        "transcri",
+        "text-to-speech",
+        "speech-to-text",
+    ]
+    .iter()
+    .any(|needle| id.contains(needle))
+    {
+        return true;
+    }
+    if let Some(arch) = object.get("architecture").and_then(Value::as_object) {
+        if let Some(modality) = arch.get("modality").and_then(Value::as_str) {
+            let lower = modality.to_ascii_lowercase();
+            if let Some((_, out)) = lower.split_once("->") {
+                let out_lower = out.trim();
+                if (out_lower.contains("embedding")
+                    || out_lower.contains("rerank")
+                    || out_lower.contains("audio"))
+                    && !out_lower.contains("text")
+                {
+                    return true;
+                }
+            }
+        }
+        if let Some(outputs) = arch.get("output_modalities").and_then(Value::as_array) {
+            let has_text = outputs
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|m| m.eq_ignore_ascii_case("text"));
+            let has_non_chat = outputs.iter().filter_map(Value::as_str).any(|m| {
+                let lower = m.to_ascii_lowercase();
+                lower.contains("embedding") || lower.contains("rerank") || lower.contains("audio")
+            });
+            if has_non_chat && !has_text {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn row_has_route(object: &Map<String, Value>) -> bool {

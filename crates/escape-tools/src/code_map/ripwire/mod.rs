@@ -1,5 +1,6 @@
 //! Opportunistic ripwire delegation: binary discovery, invocation flags, and a hard-timeout child process runner.
 
+mod install;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -13,12 +14,16 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+pub use install::{
+    MAX_RIPWIRE_ARCHIVE_BYTES, RIPWIRE_AUTO_INSTALL_ENV, RIPWIRE_GITHUB_REPO,
+    RIPWIRE_PINNED_VERSION, RIPWIRE_RELEASE_BASE_ENV, RipwireInstallError, auto_install_enabled,
+    ensure_ripwire_installed, install_ripwire_from_base, managed_ripwire_path,
+};
 pub(crate) use output::{compact_ripwire_cli_output, trimmed_stderr};
 pub(super) use output::{strip_comments_and_blank_runs, trim_analyze_xml_to_budget};
 
 /// One-line installation command for `redhat-et/ripwire` (zero-dep C++23 graph context engine).
-pub const RIPWIRE_INSTALL_CMD: &str =
-    "curl -fsSL https://raw.githubusercontent.com/redhat-et/ripwire/main/install.sh | sh";
+pub const RIPWIRE_INSTALL_CMD: &str = r#"RIPWIRE_REPO=redhat-et/ripwire bash -c "$(curl -fsSL https://raw.githubusercontent.com/redhat-et/ripwire/main/scripts/install.sh)""#;
 
 /// Environment override for the hard ripwire timeout, in milliseconds.
 pub const RIPWIRE_TIMEOUT_ENV: &str = "ESCAPE_RIPWIRE_TIMEOUT_MS";
@@ -391,12 +396,11 @@ async fn join_reader(task: tokio::task::JoinHandle<Vec<u8>>) -> Vec<u8> {
 /// Resolve candidates for [`find_ripwire_binary`] from explicit env values so
 /// discovery is unit-testable without mutating the process environment.
 ///
-/// Order: explicit `RIPWIRE_PATH`, `$HOME/.local/bin/ripwire` (plus `PATHEXT`
-/// names on Windows), then every `PATH` entry in order. There is no hardcoded
-/// home directory: a fixed `/root/...` candidate is wrong on every non-root
-/// install and on root installs with a different `$HOME`.
+/// Order: explicit `RIPWIRE_PATH`, managed install path, `$HOME/.local/bin/ripwire`
+/// (plus `PATHEXT` names on Windows), then every `PATH` entry in order.
 fn ripwire_candidates(
     ripwire_path: Option<&OsStr>,
+    managed_path: Option<&Path>,
     home: Option<&OsStr>,
     path_var: Option<&OsStr>,
     pathext: Option<&str>,
@@ -405,6 +409,9 @@ fn ripwire_candidates(
     let mut candidates = Vec::new();
     if let Some(custom) = ripwire_path.filter(|path| !path.is_empty()) {
         candidates.push(PathBuf::from(custom));
+    }
+    if let Some(managed) = managed_path {
+        candidates.push(managed.to_path_buf());
     }
     if let Some(home) = home.filter(|home| !home.is_empty()) {
         append_ripwire_names(
@@ -512,12 +519,13 @@ fn has_execute_permission(metadata: &fs::Metadata) -> bool {
 /// environment (which edition 2024 only allows through `unsafe`).
 fn resolve_ripwire_binary_for(
     ripwire_path: Option<&OsStr>,
+    managed_path: Option<&Path>,
     home: Option<&OsStr>,
     path_var: Option<&OsStr>,
     pathext: Option<&str>,
     windows: bool,
 ) -> Option<PathBuf> {
-    ripwire_candidates(ripwire_path, home, path_var, pathext, windows)
+    ripwire_candidates(ripwire_path, managed_path, home, path_var, pathext, windows)
         .into_iter()
         .find(|candidate| is_executable_file(candidate))
 }
@@ -531,6 +539,7 @@ fn resolve_ripwire_binary(
     let pathext = pathext_from_env();
     resolve_ripwire_binary_for(
         ripwire_path,
+        None,
         home,
         path_var,
         pathext.as_deref(),
@@ -548,6 +557,7 @@ fn pathext_from_env() -> Option<String> {
 
 pub(crate) fn find_ripwire_binary() -> Option<PathBuf> {
     let ripwire_path = std::env::var_os("RIPWIRE_PATH");
+    let managed = managed_ripwire_path();
     let home = std::env::var_os("HOME");
     let userprofile = if cfg!(windows) {
         std::env::var_os("USERPROFILE")
@@ -559,6 +569,7 @@ pub(crate) fn find_ripwire_binary() -> Option<PathBuf> {
     let pathext = pathext_from_env();
     resolve_ripwire_binary_for(
         ripwire_path.as_deref(),
+        Some(managed.as_path()),
         home,
         path_var.as_deref(),
         pathext.as_deref(),

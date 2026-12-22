@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::Client;
 
 use super::search::{read_bounded_text, search_searxng};
-use super::{parse_ddg_html, parse_searxng_json};
+use super::{MAX_SEARCH_BODY_BYTES, parse_ddg_html, parse_searxng_json};
 
 #[test]
 fn parses_duckduckgo_html_and_unwraps_uddg_links() {
@@ -78,7 +78,7 @@ async fn search_searxng_rejects_cross_origin_redirect_and_read_bounded_caps_size
                         )
                         .await;
                 } else {
-                    let payload = vec![b'a'; crate::webfetch::MAX_BODY_BYTES + 4096];
+                    let payload = vec![b'a'; MAX_SEARCH_BODY_BYTES + 4096];
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                         payload.len()
@@ -118,6 +118,7 @@ async fn search_searxng_rejects_cross_origin_redirect_and_read_bounded_caps_size
         .await
         .expect("send");
     let text = read_bounded_text(resp, "test").await.expect("bounded");
-    assert_eq!(text.len(), crate::webfetch::MAX_BODY_BYTES);
+    assert_eq!(MAX_SEARCH_BODY_BYTES, 1024 * 1024);
+    assert_eq!(text.len(), MAX_SEARCH_BODY_BYTES);
     let _ = server.await;
 }

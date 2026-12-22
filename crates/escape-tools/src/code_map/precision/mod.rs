@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::files::relative_to;
-use super::native_index::locate_symbol_line_col;
+use crate::symbol_edit::locate_symbol_line_col;
 use crate::{ToolContext, ToolError};
 use lsp::{
     append_lsp_diagnostics, extract_lsp_locations, query_lsp_for_op, resolve_file_line_anchor,

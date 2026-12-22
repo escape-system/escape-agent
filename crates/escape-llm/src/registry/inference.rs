@@ -137,6 +137,35 @@ fn infer_openai_support(base: &str) -> Option<ReasoningSupport> {
     None
 }
 
+fn contains_bounded_token(haystack: &str, token: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + token.len();
+        let before_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + token.len();
+    }
+    false
+}
+
+/// Match Kimi K3 / K3.2 model ids on token boundaries so unrelated ids such as
+/// `rk3288`, `k3.20`, or `kimi-k32` never false-match.
+pub(crate) fn is_kimi_k3_family(lower_id: &str) -> bool {
+    contains_bounded_token(lower_id, "kimi-k3")
+        || contains_bounded_token(lower_id, "k3.2")
+        || contains_bounded_token(lower_id, "k3-2")
+}
+
 fn infer_open_weights_support(base: &str) -> Option<ReasoningSupport> {
     if base.contains("deepseek-r1")
         || base.contains("deepseek-reasoner")
@@ -159,6 +188,9 @@ fn infer_open_weights_support(base: &str) -> Option<ReasoningSupport> {
         || base.starts_with("glm-5")
     {
         return Some(effort_support(&["low", "high", "max"], true));
+    }
+    if is_kimi_k3_family(base) {
+        return Some(effort_support(&["low", "high", "max"], false));
     }
     if base.contains("kimi-k2.5")
         || base.contains("kimi-k2-5")

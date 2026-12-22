@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::code_map::{NativeSymbolLocation, find_native_symbol_locations};
+use super::locate::SymbolLocation;
 use crate::util;
 use crate::{ToolContext, ToolError};
 
@@ -60,7 +60,7 @@ pub(super) fn resolve_unique_candidate_abs(
             return Some(rp);
         }
     }
-    let locs = find_native_symbol_locations(ctx, scope_path, symbol).ok()?;
+    let locs = super::locate::find_symbol_locations(ctx, scope_path, symbol).ok()?;
     if locs.len() == 1 {
         return Some(locs[0].abs_path.clone());
     }
@@ -73,7 +73,7 @@ pub(super) fn resolve_native_target(
     scope_path: &Path,
     symbol: &str,
     path_arg: Option<&str>,
-) -> Result<Vec<NativeSymbolLocation>, ToolError> {
+) -> Result<Vec<SymbolLocation>, ToolError> {
     let query = if let Some(p) = path_arg {
         let stripped = symbol
             .rsplit_once(':')
@@ -86,7 +86,7 @@ pub(super) fn resolve_native_target(
             })
             .map_or(symbol, |(_, rhs)| rhs);
         let scope_target = util::resolve(ctx, p);
-        let locs = find_native_symbol_locations(ctx, &scope_target, stripped)?;
+        let locs = super::locate::find_symbol_locations(ctx, &scope_target, stripped)?;
         if !locs.is_empty() {
             return Ok(locs);
         }
@@ -95,18 +95,18 @@ pub(super) fn resolve_native_target(
         symbol.to_string()
     };
 
-    let mut locs = find_native_symbol_locations(ctx, scope_path, &query)?;
+    let mut locs = super::locate::find_symbol_locations(ctx, scope_path, &query)?;
     if locs.is_empty() && path_arg.is_none() {
-        locs = find_native_symbol_locations(ctx, root, &query)?;
+        locs = super::locate::find_symbol_locations(ctx, root, &query)?;
     }
     Ok(locs)
 }
 
 pub(super) fn pick_single_location<'a>(
     ctx: &ToolContext,
-    locs: &'a [NativeSymbolLocation],
+    locs: &'a [SymbolLocation],
     query: &str,
-) -> Result<&'a NativeSymbolLocation, ToolError> {
+) -> Result<&'a SymbolLocation, ToolError> {
     if locs.is_empty() {
         return Err(ToolError::new(format!(
             "Symbol `{query}` not found. Pass `path` or `@file:line` to target it explicitly."
@@ -118,7 +118,7 @@ pub(super) fn pick_single_location<'a>(
 
     // Prefer exact bare-name matches before rejecting ambiguity.
     let short_query = query.rsplit([':', '.']).next().unwrap_or(query).trim();
-    let exact: Vec<&NativeSymbolLocation> = locs
+    let exact: Vec<&SymbolLocation> = locs
         .iter()
         .filter(|l| l.name.eq_ignore_ascii_case(short_query))
         .collect();

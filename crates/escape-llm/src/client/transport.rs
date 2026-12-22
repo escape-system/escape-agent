@@ -2,16 +2,24 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use reqwest::Response;
-use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 
 use super::LlmClient;
 use crate::catalog::{Protocol, ResolvedModel};
-use crate::error::{LlmError, parse_google_error_details};
+use crate::error::{LlmError, parse_google_error_details, redact_urls};
 use crate::event::{LlmRequest, Timeouts};
 use crate::quota::{extract_rate_limit, now_epoch_ms};
-use crate::retry::{RetryState, parse_retry_after};
+use crate::retry::{RetryState, parse_openrouter_retry_after_ms, parse_retry_after};
 use crate::vertex::is_vertex_target;
+
+/// Maximum catalog response body size accepted from live catalog/discovery fetches (32 MiB).
+pub(crate) const MAX_CATALOG_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum JSON provider response or error body size buffered in memory (16 MiB).
+pub(crate) const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum characters retained from `request-id` / `x-request-id` response headers.
+pub(crate) const MAX_REQUEST_ID_CHARS: usize = 128;
 
 #[derive(Clone, Copy)]
 pub(super) struct SendTarget<'a> {
@@ -344,6 +352,7 @@ impl LlmClient {
             return Ok(response);
         }
         let host = url_host(url).unwrap_or("");
+        let request_id = extract_request_id(response.headers());
         let content_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -355,6 +364,7 @@ impl LlmClient {
             host = %host,
             http_version = ?response.version(),
             status = status.as_u16(),
+            request_id = request_id.as_deref().unwrap_or(""),
             body_bytes = target.map_or(0, |meta| meta.body_bytes),
             media_parts = target.map_or(0, |meta| meta.media_parts),
             media_b64_bytes = target.map_or(0, |meta| meta.media_b64_bytes),
@@ -403,16 +413,23 @@ async fn classify_http_error(response: Response) -> LlmError {
         .get("x-should-retry")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let body = match tokio::time::timeout(Duration::from_secs(10), response.text()).await {
-        Ok(Ok(body)) => body,
-        Ok(Err(_)) | Err(_) => String::new(),
-    };
+    let body = tokio::time::timeout(
+        Duration::from_secs(10),
+        read_text_prefix(response, MAX_JSON_RESPONSE_BYTES),
+    )
+    .await
+    .unwrap_or_default();
     let details = parse_google_error_details(&body);
-    let retry_after = match (header_retry_after, details.retry_after_ms) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
-    };
-    let body = truncate(&body, 2_000);
+    let openrouter_retry_after = parse_openrouter_retry_after_ms(&body);
+    let retry_after = [
+        header_retry_after,
+        details.retry_after_ms,
+        openrouter_retry_after,
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    let body = truncate(&redact_urls(&body), 2_000);
     if details.terminal_quota {
         let reason = if details.violations.is_empty() {
             body.clone()
@@ -464,7 +481,78 @@ pub(crate) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> S
         }
         source = cause.source();
     }
-    out
+    redact_urls(&out)
+}
+
+/// Extract `x-request-id` or `request-id`, removing control characters and
+/// capping length at [`MAX_REQUEST_ID_CHARS`].
+pub(crate) fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    ["x-request-id", "request-id"].iter().find_map(|name| {
+        let raw = headers.get(*name)?.to_str().ok()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let cleaned: String = raw
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(MAX_REQUEST_ID_CHARS)
+            .collect();
+        (!cleaned.is_empty()).then_some(cleaned)
+    })
+}
+
+/// Stream a response body up to `max_bytes` UTF-8 bytes, failing with
+/// [`LlmError::InvalidRequest`] if the server exceeds the limit.
+pub(crate) async fn read_text_limited(
+    response: Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, LlmError> {
+    let safe_label = redact_urls(label);
+    if let Some(len) = response.content_length()
+        && len > u64::try_from(max_bytes).unwrap_or(u64::MAX)
+    {
+        return Err(LlmError::InvalidRequest {
+            message: format!(
+                "response body from {safe_label} exceeds {max_bytes} byte limit (content-length: {len})"
+            ),
+        });
+    }
+    let mut buf = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| LlmError::from(error.without_url()))?;
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(LlmError::InvalidRequest {
+                message: format!("response body from {safe_label} exceeds {max_bytes} byte limit"),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|error| LlmError::Catalog {
+        message: format!("response body from {safe_label} is not valid UTF-8: {error}"),
+    })
+}
+
+/// Stream at most `max_bytes` of an error response body and decode lossily.
+pub(crate) async fn read_text_prefix(response: Response, max_bytes: usize) -> String {
+    let mut buf = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            break;
+        };
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() || buf.len() >= max_bytes {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 pub(super) fn join_url(base: &str, path: &str) -> String {

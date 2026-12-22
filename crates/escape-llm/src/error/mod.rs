@@ -4,13 +4,15 @@
 
 mod classify;
 mod google;
+mod redact;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
-pub use classify::{FailureKind, classify_provider_message};
+pub use classify::{FailureKind, classify_provider_message, is_permanent_thinking_error};
 pub use google::{GoogleErrorDetails, parse_google_duration_ms, parse_google_error_details};
+pub use redact::{redact_url, redact_urls};
 
 /// Error returned by catalog loading, model resolution, and provider calls.
 #[derive(Debug)]
@@ -199,7 +201,7 @@ impl LlmError {
                 message,
                 retry_after_ms,
             } => {
-                if *status == 402 {
+                if *status == 402 || is_permanent_thinking_error(message) {
                     return false;
                 }
                 if *status == 429 {
@@ -219,7 +221,9 @@ impl LlmError {
                 matches!(status, 408 | 409 | 425 | 429) || (500..=599).contains(status)
             }
             LlmError::Transport { .. } => true,
-            LlmError::Failure { kind, .. } => kind.is_retryable(),
+            LlmError::Failure { kind, message } => {
+                !is_permanent_thinking_error(message) && kind.is_retryable()
+            }
             LlmError::Timeout { .. }
             | LlmError::Provider { .. }
             | LlmError::PolicyBlocked { .. }

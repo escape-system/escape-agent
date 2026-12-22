@@ -1,5 +1,6 @@
-//! `shell` tool: foreground command execution with combined, file-backed output.
+//! `shell` tool: foreground command execution with bounded head/tail capture and spill slots.
 
+mod capture;
 mod process;
 
 use std::collections::BTreeMap;
@@ -9,6 +10,7 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,9 +19,18 @@ use serde_json::{Value, json};
 use crate::sandbox::{ShellSandboxMode, build_sandboxed_shell_command};
 use crate::util;
 use crate::{Tool, ToolContext, ToolError, ToolResult};
+use capture::{
+    CaptureBuffer, DEFAULT_CAPTURE_LIMIT_BYTES, OUTPUT_DRAIN_TIMEOUT, drain_output_task,
+    max_segment_bytes, preview_output, save_spill_slot, spawn_stream_collector,
+};
 #[cfg(unix)]
 use process::{ProcessGroupGuard, signal_name};
-use process::{capture_tail, kill_tree, select_shell};
+use process::{check_cmd_newlines, kill_tree, select_shell};
+
+pub use capture::{
+    MAX_SEGMENT_BYTES, MIN_CAPTURE_LIMIT_BYTES, OUTPUT_PREVIEW_BYTES, OUTPUT_SLOTS,
+    RECORD_OVERHEAD_BYTES,
+};
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 2 * 60 * 1_000;
 pub const MAX_LINES: usize = 2_000;
@@ -142,27 +153,8 @@ impl Tool for ShellTool {
         .map_err(|e| ToolError::new(format!("Workdir check failed: {e}")))??;
 
         let (shell, kind) = select_shell();
+        check_cmd_newlines(kind, &command).map_err(ToolError::new)?;
         let shell_id = format!("sh_{:012x}", util::unique() & 0xffff_ffff_ffff);
-        let output_path = util::output_file("");
-        let out_for_open = output_path.clone();
-        let (stdout, stderr) = tokio::task::spawn_blocking(move || {
-            let file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&out_for_open)
-                .map_err(|error| {
-                    ToolError::new(format!("Unable to capture shell output: {error}"))
-                })?;
-            let stdout = file.try_clone().map_err(|error| {
-                ToolError::new(format!("Unable to capture shell output: {error}"))
-            })?;
-            let stderr = file.try_clone().map_err(|error| {
-                ToolError::new(format!("Unable to capture shell output: {error}"))
-            })?;
-            Ok::<_, ToolError>((stdout, stderr))
-        })
-        .await
-        .map_err(|e| ToolError::new(format!("Unable to open spill file: {e}")))??;
 
         // Without pipefail a pipeline reports the *last* segment's status, so
         // `cargo clippy … | tail` looks like a success even when clippy failed.
@@ -184,8 +176,8 @@ impl Tool for ShellTool {
         let sandbox_fallback = run_cfg.sandbox == ShellSandboxMode::Auto && !sandboxed;
         process
             .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr));
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for (key, value) in &run_cfg.env {
             process.env(key, value);
         }
@@ -204,20 +196,31 @@ impl Tool for ShellTool {
         #[cfg(windows)]
         util::hide_console_tokio(&mut process);
 
-        let mut child = match process.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                let _ = fs::remove_file(&output_path);
-                return Err(ToolError::new(format!(
-                    "Unable to execute command: {command}: {error}"
-                )));
-            }
-        };
+        let mut child = process.spawn().map_err(|error| {
+            ToolError::new(format!("Unable to execute command: {command}: {error}"))
+        })?;
         let pid = child.id().unwrap_or(0);
         #[cfg(unix)]
         let mut pg_guard = ProcessGroupGuard { pid };
 
+        let child_stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ToolError::new("Unable to capture shell stdout"))?;
+        let child_stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ToolError::new("Unable to capture shell stderr"))?;
+        let capture = Arc::new(Mutex::new(CaptureBuffer::new(DEFAULT_CAPTURE_LIMIT_BYTES)));
         let cancel = ctx.cancel.clone().unwrap_or_default();
+        let output_task = spawn_stream_collector(
+            child_stdout,
+            child_stderr,
+            Arc::clone(&capture),
+            max_segment_bytes(DEFAULT_CAPTURE_LIMIT_BYTES),
+            cancel.clone(),
+        );
+
         let mut timed_out = false;
         let status = if timeout_ms == 0 {
             tokio::select! {
@@ -225,7 +228,7 @@ impl Tool for ShellTool {
                     let _ = kill_tree(&mut child, pid).await;
                     #[cfg(unix)]
                     pg_guard.defuse();
-                    let _ = fs::remove_file(&output_path);
+                    output_task.abort();
                     return Err(ToolError::new("Tool execution cancelled"));
                 }
                 res = child.wait() => res.map_err(|error| {
@@ -238,13 +241,14 @@ impl Tool for ShellTool {
                     let _ = kill_tree(&mut child, pid).await;
                     #[cfg(unix)]
                     pg_guard.defuse();
-                    let _ = fs::remove_file(&output_path);
+                    output_task.abort();
                     return Err(ToolError::new("Tool execution cancelled"));
                 }
                 res = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
                     match res {
                         Ok(Ok(status)) => status,
                         Ok(Err(error)) => {
+                            output_task.abort();
                             return Err(ToolError::new(format!(
                                 "Unable to execute command: {command}: {error}"
                             )));
@@ -252,6 +256,7 @@ impl Tool for ShellTool {
                         Err(_) => {
                             timed_out = true;
                             kill_tree(&mut child, pid).await.map_err(|error| {
+                                output_task.abort();
                                 ToolError::new(format!("Unable to terminate timed out command: {error}"))
                             })?
                         }
@@ -262,14 +267,23 @@ impl Tool for ShellTool {
         #[cfg(unix)]
         pg_guard.reap_async().await;
 
+        let (output_truncated, output_collection_error) =
+            drain_output_task(output_task, OUTPUT_DRAIN_TIMEOUT).await;
+        let snapshot = capture
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_snapshot();
+
+        let output_to_save = snapshot.interleaved.clone();
+        let output_path = tokio::task::spawn_blocking(move || save_spill_slot(&output_to_save))
+            .await
+            .map_err(|error| ToolError::new(format!("Unable to save shell output: {error}")))?
+            .map_err(|error| ToolError::new(format!("Unable to save shell output: {error}")))?;
+
         let max_lines = run_cfg.max_lines.filter(|v| *v > 0).unwrap_or(MAX_LINES);
         let max_bytes = run_cfg.max_bytes.filter(|v| *v > 0).unwrap_or(MAX_BYTES);
-        let tail_path = output_path.clone();
         let (text, truncated, total, shown) =
-            tokio::task::spawn_blocking(move || capture_tail(&tail_path, max_lines, max_bytes))
-                .await
-                .map_err(|error| ToolError::new(format!("Unable to read shell output: {error}")))?
-                .map_err(|error| ToolError::new(format!("Unable to read shell output: {error}")))?;
+            preview_output(&snapshot.interleaved, max_lines, max_bytes);
 
         let exit = status.code();
         #[cfg(unix)]
@@ -287,6 +301,7 @@ impl Tool for ShellTool {
         } else {
             text
         };
+        let capture_dropped = snapshot.dropped_total();
         if truncated {
             let first = total.saturating_sub(shown) + 1;
             let _ = write!(
@@ -294,6 +309,20 @@ impl Tool for ShellTool {
                 "\n\n[showing lines {first}-{total} of {total}; full output saved to {}]",
                 output_path.display()
             );
+        }
+        if capture_dropped > 0 {
+            let _ = write!(
+                body,
+                "\n\n[Capture limit: {capture_dropped} bytes of output were not captured. The beginning and end of the output are preserved.]"
+            );
+        }
+        if output_truncated {
+            body.push_str(
+                "\n\n[Output may be incomplete because stream draining timed out after process exit.]",
+            );
+        }
+        if let Some(error) = &output_collection_error {
+            let _ = write!(body, "\n\n[Output collection error: {error}]");
         }
 
         let mut parts = vec![body];
@@ -311,14 +340,35 @@ impl Tool for ShellTool {
 
         let mut metadata = json!({
             "status": if timed_out { "timeout" } else { "completed" },
-            "truncated": truncated,
+            "truncated": truncated || capture_dropped > 0 || output_truncated,
             "sandboxed": sandboxed,
             "shellID": shell_id,
             "outputPath": output_path.display().to_string(),
+            "stdoutBytes": snapshot.stdout_bytes,
+            "stderrBytes": snapshot.stderr_bytes,
         });
         if let Some(object) = metadata.as_object_mut() {
             if sandbox_fallback {
                 object.insert("sandboxFallback".to_string(), json!(true));
+            }
+            if capture_dropped > 0 {
+                object.insert("captureDroppedBytes".to_string(), json!(capture_dropped));
+                object.insert(
+                    "captureDroppedStdoutBytes".to_string(),
+                    json!(snapshot.dropped_stdout_bytes),
+                );
+                object.insert(
+                    "captureDroppedStderrBytes".to_string(),
+                    json!(snapshot.dropped_stderr_bytes),
+                );
+            }
+            if output_truncated {
+                object.insert("outputTruncated".to_string(), json!(true));
+            }
+            if !snapshot.stderr.is_empty() {
+                let (stderr_preview, _, _, _) =
+                    preview_output(&snapshot.stderr, max_lines, max_bytes);
+                object.insert("stderrPreview".to_string(), json!(stderr_preview));
             }
             if !timed_out {
                 if let Some(code) = exit {

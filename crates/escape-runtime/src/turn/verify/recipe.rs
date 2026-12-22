@@ -147,6 +147,39 @@ pub(crate) fn parse_verification_job_metadata(
     })
 }
 
+/// Returns `true` when JSON metadata marks a verification/job outcome as
+/// degraded (for example skipped optional verifiers). Never treated as passed.
+#[must_use]
+pub(crate) fn metadata_is_degraded(metadata: Option<&Value>) -> bool {
+    let Some(map) = metadata.and_then(Value::as_object) else {
+        return false;
+    };
+    metadata_map_is_degraded(map)
+}
+
+/// Returns `true` when a metadata object (or its nested `verification` object)
+/// marks a verification/job outcome as degraded.
+#[must_use]
+pub(crate) fn metadata_map_is_degraded(map: &Map<String, Value>) -> bool {
+    if map.get("degraded").and_then(Value::as_bool) == Some(true)
+        || map
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| status.eq_ignore_ascii_case("degraded"))
+    {
+        return true;
+    }
+    map.get("verification")
+        .and_then(Value::as_object)
+        .is_some_and(|verification| {
+            verification.get("degraded").and_then(Value::as_bool) == Some(true)
+                || verification
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status.eq_ignore_ascii_case("degraded"))
+        })
+}
+
 /// Whether tool/result metadata describes a managed async recipe job (its
 /// evidence is recorded by the pipeline watcher, not the foreground tool path).
 #[must_use]

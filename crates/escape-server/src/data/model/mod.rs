@@ -37,6 +37,7 @@ pub(crate) use availability::{
     available_provider_ids_with_credentials, filtered_catalog_models, filtered_providers_json,
     has_direct_google_access_with_credentials, load_credentials, location_envelope_response,
 };
+pub(crate) use discovery::spawn_provider_discovery;
 pub use discovery::{
     ProviderDiscoveryReport, apply_discovery_targets, apply_discovery_targets_skipping,
     discover_provider_models,

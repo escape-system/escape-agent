@@ -182,53 +182,159 @@ pub fn parse_retry_after(value: &str) -> Option<Duration> {
     })
 }
 
+/// Parse OpenRouter-style `error.metadata.retry_after_seconds` from a JSON error body.
+///
+/// Accepts finite, non-negative numbers or numeric strings. Overflowing,
+/// negative, non-finite, or malformed values return `None`.
+#[must_use]
+pub fn parse_openrouter_retry_after_ms(body: &str) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let raw = value.pointer("/error/metadata/retry_after_seconds")?;
+    let seconds = if let Some(num) = raw.as_f64() {
+        num
+    } else {
+        raw.as_str()?.trim().parse::<f64>().ok()?
+    };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    let duration = Duration::try_from_secs_f64(seconds).ok()?;
+    u64::try_from(duration.as_millis()).ok()
+}
+
 /// Seconds between `value` and the epoch, or `0` for a date in the past.
+///
+/// Supports all three HTTP-date grammars from RFC 9110 §5.6.7:
+/// - IMF-fixdate: `Sun, 06 Nov 1994 08:49:37 GMT`
+/// - RFC 850 (obsolete): `Sunday, 06-Nov-94 08:49:37 GMT`
+/// - ANSI C `asctime()`: `Sun Nov  6 08:49:37 1994`
 ///
 /// A past date means "retry immediately", so it yields zero rather than a
 /// negative duration.
 fn parse_http_date(value: &str) -> Option<i64> {
-    let mut parts = value.split_whitespace();
-    let _weekday = parts.next()?;
-    let day = parts.next()?.parse::<i64>().ok()?;
-    let month = match parts.next()? {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    let (year, month, day, time_str) = match parts.as_slice() {
+        // IMF-fixdate: Sun, 06 Nov 1994 08:49:37 GMT
+        [_weekday, day_s, month_s, year_s, time_s, tz] if tz.eq_ignore_ascii_case("GMT") => (
+            year_s.parse::<i64>().ok()?,
+            parse_month(month_s)?,
+            day_s.parse::<i64>().ok()?,
+            *time_s,
+        ),
+        // RFC 850: Sunday, 06-Nov-94 08:49:37 GMT
+        [_weekday, date_s, time_s, tz] if tz.eq_ignore_ascii_case("GMT") => {
+            let mut segs = date_s.split('-');
+            let day = segs.next()?.parse::<i64>().ok()?;
+            let month = parse_month(segs.next()?)?;
+            let short_year = segs.next()?.parse::<i64>().ok()?;
+            if segs.next().is_some() || !(0..=99).contains(&short_year) {
+                return None;
+            }
+            (expand_rfc850_year(short_year)?, month, day, *time_s)
+        }
+        // ANSI C asctime(): Sun Nov  6 08:49:37 1994
+        [_weekday, month_s, day_s, time_s, year_s] => (
+            year_s.parse::<i64>().ok()?,
+            parse_month(month_s)?,
+            day_s.parse::<i64>().ok()?,
+            *time_s,
+        ),
         _ => return None,
     };
-    let year = parts.next()?.parse::<i64>().ok()?;
-    let mut time = parts.next()?.split(':');
+    let mut time = time_str.split(':');
     let hour = time.next()?.parse::<i64>().ok()?;
     let minute = time.next()?.parse::<i64>().ok()?;
     let second = time.next()?.parse::<i64>().ok()?;
-    if !parts.next()?.eq_ignore_ascii_case("GMT") {
+    if time.next().is_some() {
         return None;
     }
-    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    if year < 1970
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
         return None;
     }
     let seconds =
         days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second.min(59);
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs(),
-    )
-    .unwrap_or(i64::MAX);
+    let now = current_epoch_secs()?;
     // A past date means "retry immediately". `saturating_sub` would clamp to
     // `i64::MIN`, which then wraps to `u64::MAX` in the caller, so compare
     // explicitly instead of relying on saturation.
     Some(if seconds > now { seconds - now } else { 0 })
+}
+
+fn parse_month(name: &str) -> Option<i64> {
+    match name {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn current_epoch_secs() -> Option<i64> {
+    Some(
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs(),
+        )
+        .unwrap_or(i64::MAX),
+    )
+}
+
+/// RFC 9110 §5.6.7 two-digit year pivot: if the candidate appears > 50 years
+/// in the future relative to the current year, interpret it in the prior century.
+fn expand_rfc850_year(short_year: i64) -> Option<i64> {
+    let now_days = current_epoch_secs()?.div_euclid(86_400);
+    let current_year = civil_year_from_days(now_days);
+    let century = (current_year / 100) * 100;
+    let mut candidate = century + short_year;
+    if candidate > current_year + 50 {
+        candidate -= 100;
+    } else if candidate < current_year - 50 {
+        candidate += 100;
+    }
+    Some(candidate)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn civil_year_from_days(days_since_epoch: i64) -> i64 {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 { y + 1 } else { y }
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -378,6 +484,55 @@ mod tests {
             parse_retry_after("Fri, 01 Jan 2100 00:00:00 GMT")
                 .is_some_and(|delay| delay > Duration::ZERO)
         );
+    }
+
+    #[test]
+    fn rfc850_and_asctime_http_dates_and_calendar_validation() {
+        // Past RFC 850 and asctime dates yield immediate retry (0).
+        assert_eq!(
+            parse_retry_after("Sunday, 06-Nov-94 08:49:37 GMT"),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            parse_retry_after("Sun Nov  6 08:49:37 1994"),
+            Some(Duration::ZERO)
+        );
+        // Future asctime date yields positive duration.
+        assert!(
+            parse_retry_after("Thu Jan  1 00:00:00 2099")
+                .is_some_and(|delay| delay > Duration::from_secs(60))
+        );
+        // Future RFC 850 date within +50 years pivots forward cleanly.
+        assert!(
+            parse_retry_after("Friday, 01-Jan-49 00:00:00 GMT")
+                .is_some_and(|delay| delay > Duration::from_secs(60))
+        );
+        // Impossible calendar dates are rejected.
+        assert_eq!(parse_retry_after("Thu, 31 Feb 2099 00:00:00 GMT"), None);
+        assert_eq!(parse_retry_after("Sat, 29 Feb 2099 00:00:00 GMT"), None);
+        assert!(
+            parse_retry_after("Sun, 29 Feb 2096 00:00:00 GMT")
+                .is_some_and(|delay| delay > Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn openrouter_retry_after_seconds_parses_safely() {
+        let numeric = r#"{"error":{"metadata":{"retry_after_seconds":12.5}}}"#;
+        assert_eq!(parse_openrouter_retry_after_ms(numeric), Some(12_500));
+
+        let stringy = r#"{"error":{"metadata":{"retry_after_seconds":"3.2"}}}"#;
+        assert_eq!(parse_openrouter_retry_after_ms(stringy), Some(3_200));
+
+        for bad in [
+            r#"{"error":{"metadata":{"retry_after_seconds":-1}}}"#,
+            r#"{"error":{"metadata":{"retry_after_seconds":"NaN"}}}"#,
+            r#"{"error":{"metadata":{"retry_after_seconds":1e300}}}"#,
+            r#"{"error":{"message":"no metadata"}}"#,
+            "not json",
+        ] {
+            assert_eq!(parse_openrouter_retry_after_ms(bad), None, "{bad}");
+        }
     }
 
     #[test]

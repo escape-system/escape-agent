@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::graph_ops::extract_xml_attr;
-use super::super::native_index::{NativePartitionSlice, native_partition_task, tree_root_for};
+use super::super::files::tree_root_for;
+use super::super::graph_ops::{extract_xml_attr, require_ripwire_binary, ripwire_failure_error};
 use super::super::precision::{PrecisionMode, scip_for_mode};
-use super::super::ripwire::{compact_ripwire_cli_output, find_ripwire_binary};
+use super::super::ripwire::{compact_ripwire_cli_output, trimmed_stderr};
 use super::super::ripwire_mcp::call_mcp_tool_with_scip;
 use crate::{ToolContext, ToolError};
 
@@ -151,11 +151,9 @@ fn put_cached_partition(key: PartitionCacheKey, value: PartitionedTask) {
     });
 }
 
-/// Partition `task` into `partitions` disjoint graph slices + shared core.
-///
-/// Uses `ripwire --mcp` (`explore` with `partition: N`) when available, caching
-/// results for a short TTL so parallel spawns stay consistent, and falls back
-/// cleanly to [`native_partition_task`].
+/// Partition `task` into `partitions` disjoint graph slices + shared core via
+/// `ripwire --mcp` (`explore` with `partition: N`), auto-installing `ripwire`
+/// when enabled and returning an honest error if unavailable or unparseable.
 pub async fn partition_task(
     ctx: &ToolContext,
     target_path: &Path,
@@ -195,54 +193,42 @@ pub async fn partition_task_with_precision(
         return Ok(cached);
     }
 
-    if let Some(binary) = find_ripwire_binary() {
-        let cancel = ctx.cancel.clone().unwrap_or_default();
-        let scip = scip_for_mode(&root, precision);
-        let timeout = super::super::ripwire::configured_ripwire_timeout();
-        if let Ok(out) = call_mcp_tool_with_scip(
-            &binary,
-            &root,
-            scip.as_deref(),
-            &cancel,
-            timeout,
-            "explore",
-            &json!({
-                "path": root,
-                "task": task,
-                "partition": count,
-                "budget_tokens": budget_tokens.max(300),
-            }),
+    let binary = require_ripwire_binary(ctx, "pack_task").await?;
+    let cancel = ctx.cancel.clone().unwrap_or_default();
+    let scip = scip_for_mode(&root, precision);
+    let timeout = super::super::ripwire::configured_ripwire_timeout();
+    let out = call_mcp_tool_with_scip(
+        &binary,
+        &root,
+        scip.as_deref(),
+        &cancel,
+        timeout,
+        "explore",
+        &json!({
+            "path": root,
+            "task": task,
+            "partition": count,
+            "budget_tokens": budget_tokens.max(300),
+        }),
+    )
+    .await
+    .map_err(|err| {
+        ripwire_failure_error(
+            "pack_task",
+            Some(format!("ripwire explore failed: {err:?}")),
+            None,
         )
-        .await
-        {
-            let cleaned = compact_ripwire_cli_output(&out.text);
-            if let Some(parsed) = parse_ripwire_partitions(&cleaned, count) {
-                put_cached_partition(key, parsed.clone());
-                return Ok(parsed);
-            }
-        }
-    }
-
-    let (shared_core, native_slices, engine) =
-        native_partition_task(ctx, target_path, task, count, budget_tokens)?;
-    let slices: Vec<PartitionSlice> = native_slices.into_iter().map(from_native_slice).collect();
-    let result = PartitionedTask {
-        shared_core,
-        slices,
-        raw_text: String::new(),
-        engine,
+    })?;
+    let cleaned = compact_ripwire_cli_output(&out.text);
+    let Some(parsed) = parse_ripwire_partitions(&cleaned, count) else {
+        return Err(ripwire_failure_error(
+            "pack_task",
+            Some("ripwire explore did not return partition bundles".to_owned()),
+            trimmed_stderr(&out.stderr),
+        ));
     };
-    put_cached_partition(key, result.clone());
-    Ok(result)
-}
-
-fn from_native_slice(s: NativePartitionSlice) -> PartitionSlice {
-    PartitionSlice {
-        index: s.index,
-        files: s.files,
-        symbols: s.symbols,
-        text: s.text,
-    }
+    put_cached_partition(key, parsed.clone());
+    Ok(parsed)
 }
 
 fn parse_ripwire_partitions(xml: &str, requested: usize) -> Option<PartitionedTask> {
@@ -281,7 +267,16 @@ fn parse_ripwire_partitions(xml: &str, requested: usize) -> Option<PartitionedTa
     }
 
     if slices.is_empty() {
-        return None;
+        // On small repositories `ripwire 0.6.8` emits a valid `<ctx-partitions`
+        // envelope with `partitions="0"` and places every discovered symbol in
+        // `<bundle role="core">`. Split those ripwire-returned entries cleanly
+        // so parallel callers still receive disjoint slices without a native
+        // fallback index.
+        if xml.contains("<ctx-partitions") && !shared_core.is_empty() {
+            slices = split_core_bundle(&shared_core, requested);
+        } else {
+            return None;
+        }
     }
     slices.sort_by_key(|s| s.index);
     if slices.len() > requested {
@@ -293,6 +288,49 @@ fn parse_ripwire_partitions(xml: &str, requested: usize) -> Option<PartitionedTa
         raw_text: xml.to_string(),
         engine: "ripwire".to_string(),
     })
+}
+
+fn split_core_bundle(shared_core: &str, requested: usize) -> Vec<PartitionSlice> {
+    let (files, symbols) = extract_bundle_files_and_symbols(shared_core);
+    let count = requested.max(1);
+    let mut bucket_files: Vec<Vec<String>> = vec![Vec::new(); count];
+    let mut bucket_symbols: Vec<Vec<String>> = vec![Vec::new(); count];
+    for (i, file) in files.iter().enumerate() {
+        bucket_files[i % count].push(file.clone());
+    }
+    for (i, sym) in symbols.iter().enumerate() {
+        bucket_symbols[i % count].push(sym.clone());
+    }
+    let core_snippet = shared_core.trim();
+    (0..count)
+        .map(|index| {
+            let assigned_files = std::mem::take(&mut bucket_files[index]);
+            let assigned_symbols = std::mem::take(&mut bucket_symbols[index]);
+            let text = if assigned_files.is_empty() && assigned_symbols.is_empty() {
+                core_snippet.to_string()
+            } else {
+                format!(
+                    "files: {}\nsymbols: {}",
+                    if assigned_files.is_empty() {
+                        "(shared)".to_string()
+                    } else {
+                        assigned_files.join(", ")
+                    },
+                    if assigned_symbols.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        assigned_symbols.join(", ")
+                    }
+                )
+            };
+            PartitionSlice {
+                index,
+                files: assigned_files,
+                symbols: assigned_symbols,
+                text,
+            }
+        })
+        .collect()
 }
 
 fn extract_bundle_files_and_symbols(inner: &str) -> (Vec<String>, Vec<String>) {
@@ -322,4 +360,20 @@ fn extract_bundle_files_and_symbols(inner: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     (files.into_iter().collect(), symbols)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ripwire_partitions_splits_core_only_envelope() {
+        let xml = r#"<ctx-partitions schema="ripwire.pack-task/v1" partitions="0" requested="2"><bundle role="core" symbols="2"><ctx task="a b"><sigs><d l="1" n="alpha" p="a.rs">pub fn alpha()</d><d l="1" n="beta" p="b.rs">pub fn beta()</d></sigs></ctx></bundle></ctx-partitions>"#;
+        let parsed = parse_ripwire_partitions(xml, 2).expect("core-only partitions parse");
+        assert_eq!(parsed.engine, "ripwire");
+        assert_eq!(parsed.slices.len(), 2);
+        assert_eq!(parsed.slices[0].files, vec!["a.rs"]);
+        assert_eq!(parsed.slices[1].files, vec!["b.rs"]);
+        assert!(parse_ripwire_partitions("not xml at all", 2).is_none());
+    }
 }

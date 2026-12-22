@@ -302,16 +302,21 @@ async fn serves_web_dist_fixture_with_immutable_assets() {
 async fn assert_tool_turn_completes(fake: FakeProvider, config: TestConfig, expected: &str) {
     let mut harness = ServerHarness::start(env!("CARGO_BIN_EXE_escape-agent"), config)
         .await
-        .unwrap();
-    std::fs::write(harness.directory().join("hello.txt"), "hello world").unwrap();
+        .expect("start server harness");
+    std::fs::write(harness.directory().join("hello.txt"), "hello world")
+        .expect("write hello.txt fixture");
     let client = harness.client().clone();
     let base = harness.base_url().to_owned();
 
-    let session = create_session(&client, &base).await.unwrap();
+    let session = create_session(&client, &base)
+        .await
+        .expect("create session");
     prompt(&client, &base, &session, "read hello.txt")
         .await
-        .unwrap();
-    let messages = wait_for_execution(&client, &base, &session).await.unwrap();
+        .expect("send prompt");
+    let messages = wait_for_execution(&client, &base, &session)
+        .await
+        .expect("wait for execution");
 
     assert_eq!(assistant_text(&messages).as_deref(), Some(expected));
     assert_eq!(

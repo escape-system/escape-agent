@@ -44,8 +44,21 @@ and why.
   worktrees. Copying a warm target dir is faster than a cold build.
 - Never `cargo clean`, `rm -rf target`, or change `RUSTFLAGS` without an
   exclusive lane ticket; both invalidate everyone's cache.
+- **Single `RUSTC_WRAPPER` invariant**: never stack `kache`, `sccache`, and
+  `cargo-steward` together across env / `.cargo/config.toml` /
+  `~/.cargo/config.toml`. Run `escape-agent doctor` if builds stall or
+  behave oddly.
+- **Keep `./target` bounded**: use `cargo-gc --unused` (single worktree) or
+  `cargo-steward gc` (multi-worktree CoW), or inspect stale crate versions
+  with `escape-agent clean --analyze`.
+- **Lint & verification honesty**: do not add broad `#[allow(...)]` or
+  `reason = "TODO..."` stubs; prefer `#[expect(..., reason = "...")]`. Never
+  report a missing optional tool (`cargo-nextest`, `cargo-deny`,
+  `cargo-machete`, `cargo-audit`) as `pass` — report it as `degraded`.
 - `cargo update` is a workspace-wide mutation: announce it, run it alone, and
   commit the lockfile change separately.
+- Preserve `.cargo/config.toml`'s Linux `x86-64-v2` target-cpu pin; never
+  substitute `-C target-cpu=native` for release artifacts.
 
 ## 4. Reporting
 

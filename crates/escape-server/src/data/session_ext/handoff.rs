@@ -21,12 +21,7 @@ use crate::data::session::{created_event_data, project_session};
 use crate::data::{require_store, runtime_unavailable, schema_error};
 use crate::error::ErrorResponse;
 
-use super::common::{non_null, require_session};
-
-/// Ephemeral/tree-placement metadata keys that must NOT be copied onto a fresh
-/// top-level handoff session (so a new ACP session starts cleanly and the new
-/// chat is not mistakenly linked as a child or coordinator peer).
-const STRIPPED_METADATA_KEYS: [&str; 4] = ["acpSessionID", "subagent", "coordinatorID", "peerID"];
+use super::common::{STRIPPED_METADATA_KEYS, non_null, require_session};
 
 /// Request body for `POST /api/session/{sid}/handoff`.
 #[derive(Debug, Default, Deserialize)]

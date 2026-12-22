@@ -88,7 +88,9 @@ pub(crate) fn request(request: &LlmRequest) -> Result<WireRequest, LlmError> {
     }
     apply_message_cache_breakpoints(&mut messages, remaining_breakpoints);
     object.insert("messages".to_string(), Value::Array(messages));
-    if let Some(temperature) = request.options.temperature {
+    if model.model.capabilities.temperature != Some(false)
+        && let Some(temperature) = request.options.temperature
+    {
         object.insert("temperature".to_string(), json!(temperature));
     }
     if let Some(top_p) = request.options.top_p {

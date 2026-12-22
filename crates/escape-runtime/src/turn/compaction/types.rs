@@ -173,6 +173,10 @@ pub(super) enum CompactionOutcome {
         summary: String,
         usage: Option<escape_llm::Usage>,
     },
+    /// The stream hit the output token limit (`FinishReason::Length`), making
+    /// the summary unusable even if partial text was emitted. Billing usage is
+    /// preserved so it can still be recorded.
+    Truncated { usage: Option<escape_llm::Usage> },
     /// The execution was cancelled before or during the stream.
     Cancelled,
     /// The stream completed without any text.

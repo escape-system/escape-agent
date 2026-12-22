@@ -55,7 +55,7 @@ pub(super) fn entry_for(
 /// A listing may target a picker directory outside the location; there is no
 /// relative form then, so the absolute path is the fallback (the same text
 /// `absolute` carries).
-fn relative(root: &Path, path: &Path) -> String {
+pub(super) fn relative(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
         Ok(relative) => relative
             .components()

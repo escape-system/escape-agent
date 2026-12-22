@@ -164,6 +164,7 @@ fn windows_search_candidates_follow_pathext_and_home_order() {
 
     let candidates = ripwire_candidates(
         None,
+        None,
         Some(home.as_os_str()),
         Some(path_dir.as_os_str()),
         Some(".EXE;.CMD"),
@@ -196,7 +197,7 @@ fn windows_search_candidates_follow_pathext_and_home_order() {
         "PATHEXT casing is honored"
     );
 
-    let defaults = ripwire_candidates(None, None, Some(path_dir.as_os_str()), None, true);
+    let defaults = ripwire_candidates(None, None, None, Some(path_dir.as_os_str()), None, true);
     let names: Vec<String> = defaults
         .iter()
         .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
@@ -212,7 +213,14 @@ fn windows_search_candidates_follow_pathext_and_home_order() {
         ]
     );
 
-    let posix = ripwire_candidates(None, None, Some(path_dir.as_os_str()), Some(".EXE"), false);
+    let posix = ripwire_candidates(
+        None,
+        None,
+        None,
+        Some(path_dir.as_os_str()),
+        Some(".EXE"),
+        false,
+    );
     assert_eq!(posix, vec![path_dir.join("ripwire")]);
 }
 
@@ -232,6 +240,7 @@ fn windows_pathext_resolution_prefers_first_extension() {
         }
     }
     let resolved = resolve_ripwire_binary_for(
+        None,
         None,
         None,
         Some(path_dir.as_os_str()),

@@ -66,13 +66,11 @@ fn render_html(html: &str, mode: Render) -> String {
     let mut rest = html;
     while !rest.is_empty() {
         if let Some(ref raw_tag) = skip_tag_name {
-            let end_pat = format!("</{raw_tag}");
-            let lower = rest.to_ascii_lowercase();
-            let Some(close_rel) = lower.find(&end_pat) else {
+            let Some(close_rel) = find_closing_tag_ci(rest, raw_tag) else {
                 break;
             };
-            let after_name = &rest[close_rel + end_pat.len()..];
-            if let Some(gt) = after_name.find('>')
+            let after_name = &rest[close_rel + 2 + raw_tag.len()..];
+            if let Some(gt) = memchr::memchr(b'>', after_name.as_bytes())
                 && after_name[..gt].trim().is_empty()
             {
                 rest = &after_name[gt + 1..];
@@ -155,6 +153,26 @@ fn render_html(html: &str, mode: Render) -> String {
     finalize_text(&output)
 }
 
+/// Zero-allocation ASCII case-insensitive search for `</{raw_tag}` where
+/// `raw_tag` is lowercase ASCII.
+fn find_closing_tag_ci(haystack: &str, raw_tag: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let tag = raw_tag.as_bytes();
+    let needle_len = 2 + tag.len();
+    let mut offset = 0usize;
+    while let Some(rel) = memchr::memchr(b'<', &bytes[offset..]) {
+        let pos = offset + rel;
+        if bytes.len() - pos < needle_len {
+            return None;
+        }
+        if bytes[pos + 1] == b'/' && bytes[pos + 2..pos + needle_len].eq_ignore_ascii_case(tag) {
+            return Some(pos);
+        }
+        offset = pos + 1;
+    }
+    None
+}
+
 fn find_tag_end(text: &str) -> Option<usize> {
     let mut quote: Option<u8> = None;
     for (idx, b) in text.bytes().enumerate().skip(1) {
@@ -225,7 +243,9 @@ fn finalize_text(text: &str) -> String {
 /// Decode an HTML entity at the start of `text`; returns the character and the
 /// number of bytes consumed.
 fn decode_entity(text: &str) -> Option<(char, usize)> {
-    let end = text.find(';')?;
+    let bytes = text.as_bytes();
+    let window = &bytes[..bytes.len().min(35)];
+    let end = memchr::memchr(b';', window)?;
     if end > 34 {
         return None;
     }
@@ -309,5 +329,32 @@ mod tests {
     fn decodes_numeric_and_named_entities() {
         let text = html_to_text("<p>&#65;&#x42;&lt;tag&gt; a&mdash;b &copy;</p>");
         assert_eq!(text, "AB<tag> a\u{2014}b \u{a9}");
+    }
+
+    #[test]
+    fn decode_entity_caps_semicolon_scan_safely_with_multibyte_utf8() {
+        let long_non_entity = format!("&{}ééé;", "a".repeat(40));
+        assert_eq!(decode_entity(&long_non_entity), None);
+        let boundary = format!("&{}é;tail", "a".repeat(32));
+        assert_eq!(decode_entity(&boundary), None);
+        let valid = "&amp;rest";
+        assert_eq!(decode_entity(valid), Some(('&', 5)));
+    }
+
+    #[test]
+    fn large_script_with_false_closing_tags_is_linear() {
+        let mut html = String::from("<script>");
+        for _ in 0..5_000 {
+            html.push_str("</scripted>x=1;");
+        }
+        html.push_str("</SCRIPT><p>After script</p>");
+        let started = std::time::Instant::now();
+        let text = html_to_text(&html);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "script skipping took too long: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(text, "After script");
     }
 }

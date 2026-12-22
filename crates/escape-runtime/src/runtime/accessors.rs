@@ -3,7 +3,9 @@ use std::sync::Arc;
 use escape_tools::code_map::SemanticPrecisionOracle;
 use escape_types::SessionInfo;
 
-use super::{EditDiagnosticsHook, HarnessTurnHook, Runtime, ScribeModel, ToolProvider};
+use super::{
+    EditDiagnosticsHook, HarnessTurnHook, PluginHookSink, Runtime, ScribeModel, ToolProvider,
+};
 
 impl Runtime {
     /// Attach the host-supplied scribe model used by the `digest` tool.
@@ -109,6 +111,28 @@ impl Runtime {
             .edit_diagnostics
             .lock()
             .expect("edit diagnostics slot")
+            .clone()
+    }
+
+    /// Attach a plugin lifecycle hook sink (`PreToolUse`, `PostToolUse`, `Stop`).
+    #[must_use]
+    pub fn with_plugin_hooks(self, hooks: Arc<dyn PluginHookSink>) -> Self {
+        *self.inner.plugin_hooks.lock().expect("plugin hooks slot") = Some(hooks);
+        self
+    }
+
+    /// Set or replace the plugin lifecycle hook sink after construction.
+    pub fn set_plugin_hooks(&self, hooks: Arc<dyn PluginHookSink>) {
+        *self.inner.plugin_hooks.lock().expect("plugin hooks slot") = Some(hooks);
+    }
+
+    /// The attached plugin lifecycle hook sink, if any.
+    #[must_use]
+    pub fn plugin_hooks(&self) -> Option<Arc<dyn PluginHookSink>> {
+        self.inner
+            .plugin_hooks
+            .lock()
+            .expect("plugin hooks slot")
             .clone()
     }
 

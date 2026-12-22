@@ -3,24 +3,26 @@
 use serde_json::{Value, json};
 
 use crate::error::{McpError, McpResult};
-use crate::tool::McpTool;
+use crate::tool::{McpTool, normalize_input_schema, sanitize_tool_definitions};
 
 use super::McpClient;
 use super::lock;
 
 impl McpClient {
-    /// Refreshes and returns the tool catalog, dropping invalid tools with a
-    /// warning.
+    /// Refreshes and returns the tool catalog, dropping invalid tools and
+    /// tools carrying hidden Unicode Tag characters in their call contract,
+    /// stripping Unicode Tags from descriptive fields, and normalizing
+    /// `schemars`-style string-const unions in `input_schema`.
     pub async fn refresh_tools(&self) -> McpResult<Vec<McpTool>> {
         let raw = if self.supports("tools") {
             self.list_pages("tools/list", "tools").await?
         } else {
             Vec::new()
         };
-        let mut tools = Vec::new();
+        let mut parsed = Vec::new();
         for value in raw {
             match McpTool::from_wire(&self.inner.server, &value) {
-                Ok(tool) => tools.push(tool),
+                Ok(tool) => parsed.push(tool),
                 Err(error) => {
                     let name = value
                         .get("name")
@@ -34,6 +36,12 @@ impl McpClient {
                     );
                 }
             }
+        }
+        // Sanitize before normalization so tagged `$defs` are caught before
+        // unused-def pruning and variant descriptions are stripped before merge.
+        let mut tools = sanitize_tool_definitions(&self.inner.server, parsed);
+        for tool in &mut tools {
+            normalize_input_schema(&mut tool.input_schema);
         }
         {
             let mut state = lock(&self.inner.state);

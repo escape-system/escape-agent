@@ -4,6 +4,7 @@ pub mod acp;
 mod actions;
 mod delegation;
 mod denial;
+pub mod egress;
 mod manifest;
 mod parse;
 mod pdp;
@@ -18,6 +19,10 @@ mod types;
 mod tests;
 
 pub use actions::tool_action;
+pub use egress::{
+    EgressDestination, EgressDirection, EgressReport, detect_egress_direction,
+    extract_egress_destinations, inspect_tool_egress,
+};
 pub use manifest::WorkspaceManifestPolicy;
 pub use types::{
     CORE_ACTIONS, CapabilityDelegationLayer, CapabilityDenial, CapabilityIntent,
@@ -26,6 +31,7 @@ pub use types::{
 
 pub(crate) use actions::normalize_tool_name;
 pub(crate) use delegation::{CapabilityInputError, parse_capabilities_input, record_delegation};
+pub(crate) use egress::record_egress_telemetry;
 pub(crate) use pdp::{evaluate_pdp, rules_allow_all};
 pub(crate) use profile::{load_profile_or_default, profile_for_session, root_tools_mode_for};
 pub(crate) use target::{

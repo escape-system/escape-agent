@@ -48,14 +48,27 @@ async fn get_json(http: &Client, url: &str, bearer_key: &str) -> Result<Value, S
         .timeout(PROBE_TIMEOUT)
         .send()
         .await
-        .map_err(|err| format!("request failed: {err}"))?;
+        .map_err(|err| {
+            format!(
+                "request failed: {}",
+                crate::error::redact_urls(&err.to_string())
+            )
+        })?;
     let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format!("failed to read response body: {err}"))?;
+    let endpoint = endpoint_path(url);
+    let text = crate::client::read_text_limited(
+        response,
+        crate::client::MAX_JSON_RESPONSE_BYTES,
+        &endpoint,
+    )
+    .await
+    .map_err(|err| {
+        format!(
+            "failed to read response body: {}",
+            crate::error::redact_urls(&err.to_string())
+        )
+    })?;
     if !status.is_success() {
-        let endpoint = endpoint_path(url);
         let excerpt = sanitize_error_excerpt(&text);
         return Err(if excerpt.is_empty() {
             format!("HTTP {} at {endpoint}", status.as_u16())

@@ -8,11 +8,12 @@ pub fn build_verification_nudge_with_radar(
     changed_paths: &[String],
     radar: Option<&escape_tools::code_map::EditRadarReport>,
 ) -> String {
-    render_nudge(changed_paths, radar, None, &[])
+    render_nudge(changed_paths, radar, None, &[], &[])
 }
 
 /// Formats a verification nudge naming the repository root and any failed
 /// verification signatures that block the current snapshot.
+#[allow(dead_code)]
 #[must_use]
 pub fn build_repo_verification_nudge(
     repo_root: &str,
@@ -20,7 +21,32 @@ pub fn build_repo_verification_nudge(
     failed_verifications: &[String],
     radar: Option<&escape_tools::code_map::EditRadarReport>,
 ) -> String {
-    render_nudge(changed_paths, radar, Some(repo_root), failed_verifications)
+    render_nudge(
+        changed_paths,
+        radar,
+        Some(repo_root),
+        failed_verifications,
+        &[],
+    )
+}
+
+/// Formats a verification nudge naming the repository root, hard failures,
+/// and degraded verifications (never treated as passed).
+#[must_use]
+pub fn build_repo_verification_nudge_with_degraded(
+    repo_root: &str,
+    changed_paths: &[String],
+    failed_verifications: &[String],
+    degraded_verifications: &[String],
+    radar: Option<&escape_tools::code_map::EditRadarReport>,
+) -> String {
+    render_nudge(
+        changed_paths,
+        radar,
+        Some(repo_root),
+        failed_verifications,
+        degraded_verifications,
+    )
 }
 
 fn render_nudge(
@@ -28,6 +54,7 @@ fn render_nudge(
     radar: Option<&escape_tools::code_map::EditRadarReport>,
     repo_root: Option<&str>,
     failed_verifications: &[String],
+    degraded_verifications: &[String],
 ) -> String {
     let mut files_list = String::new();
     for path in changed_paths.iter().take(5) {
@@ -44,6 +71,13 @@ fn render_nudge(
             files_list,
             "Blocking failed verification(s): {}",
             failed_verifications.join("; ")
+        );
+    }
+    if !degraded_verifications.is_empty() {
+        let _ = writeln!(
+            files_list,
+            "Degraded verification(s) (not treated as passed; optional verifiers skipped or unavailable): {}",
+            degraded_verifications.join("; ")
         );
     }
 

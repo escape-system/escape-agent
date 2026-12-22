@@ -3,11 +3,13 @@ use std::fmt::Write as _;
 use super::matching::{Line, Span, split_view_lines};
 use crate::util;
 
+pub(super) const NO_MATCH_PREVIEW_LINES: usize = 20;
+
 pub(super) fn match_line_numbers(source: &str, spans: &[Span]) -> String {
     let mut lines = Vec::new();
     for span in spans {
         let offset = span.start.min(source.len());
-        let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
+        let line = memchr::memchr_iter(b'\n', &source.as_bytes()[..offset]).count() + 1;
         if lines.last() != Some(&line) {
             lines.push(line);
         }
@@ -59,7 +61,25 @@ pub(super) fn closest_context_hint(view: &str, old_string: &str, path: &str) -> 
         anchor_idx = fuzzy_anchor_line(&lines, old_string);
     }
 
-    let idx = anchor_idx?;
+    let Some(idx) = anchor_idx else {
+        let end = NO_MATCH_PREVIEW_LINES.min(lines.len());
+        let mut snippet = String::new();
+        for (line_idx, line) in lines[..end].iter().enumerate() {
+            let _ = write!(snippet, "\n{}: {}", line_idx + 1, line.text);
+        }
+        let header = if lines.len() > end {
+            format!("first {end} of {} lines", lines.len())
+        } else {
+            format!(
+                "{} {}",
+                lines.len(),
+                if lines.len() == 1 { "line" } else { "lines" }
+            )
+        };
+        return Some(format!(
+            "\n\nNo close match found. Preview of {path} ({header}, omit the `N: ` prefix when copying):{snippet}"
+        ));
+    };
     let start = idx.saturating_sub(3);
     let end = (idx + 4).min(lines.len());
     let mut snippet = String::new();

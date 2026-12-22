@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
 
-use super::super::error::{AcpError, Result};
-use super::{MAX_ARCHIVE_ENTRIES, safe_dest_path, set_executable_mode, validate_size_budget};
+use super::{
+    ArchiveError, MAX_ARCHIVE_ENTRIES, Result, safe_dest_path, set_executable_mode,
+    validate_size_budget,
+};
 
 pub(super) fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>> {
     let file = File::open(archive_path)?;
@@ -30,7 +32,7 @@ fn extract_tar_stream(reader: &mut dyn Read, dest_dir: &Path) -> Result<Vec<Path
         }
         entries += 1;
         if entries > MAX_ARCHIVE_ENTRIES {
-            return Err(AcpError::Protocol(format!(
+            return Err(ArchiveError::Protocol(format!(
                 "tar archive exceeds {MAX_ARCHIVE_ENTRIES} entries"
             )));
         }
@@ -90,7 +92,7 @@ fn handle_tar_entry(
     extracted: &mut Vec<PathBuf>,
 ) -> Result<()> {
     if matches!(typeflag, b'1' | b'2' | b'3' | b'4' | b'6') {
-        return Err(AcpError::InvalidParams(format!(
+        return Err(ArchiveError::InvalidEntry(format!(
             "tar archive contains disallowed link or special node '{name}'"
         )));
     }
@@ -108,7 +110,7 @@ fn handle_tar_entry(
         return Ok(());
     }
     if !matches!(typeflag, b'0' | 0) {
-        return Err(AcpError::InvalidParams(format!(
+        return Err(ArchiveError::InvalidEntry(format!(
             "tar archive contains unsupported entry type '{}' for '{name}'",
             char::from(typeflag)
         )));
@@ -176,7 +178,7 @@ fn verify_tar_checksum(header: &[u8; 512]) -> Result<()> {
     if u64::try_from(signed_sum).is_ok_and(|s| s == expected) {
         return Ok(());
     }
-    Err(AcpError::Protocol(format!(
+    Err(ArchiveError::Protocol(format!(
         "tar header checksum mismatch (expected {expected}, got {unsigned_sum})"
     )))
 }
@@ -186,26 +188,26 @@ fn parse_tar_number(field: &[u8]) -> Result<u64> {
         && first & 0x80 != 0
     {
         if first & 0x40 != 0 {
-            return Err(AcpError::Protocol(
+            return Err(ArchiveError::Protocol(
                 "negative base-256 tar number is invalid".to_owned(),
             ));
         }
         let mut acc: u64 = u64::from(first & 0x3f);
         for &b in &field[1..] {
             acc = acc.checked_shl(8).ok_or_else(|| {
-                AcpError::Protocol("base-256 tar number overflows u64".to_owned())
+                ArchiveError::Protocol("base-256 tar number overflows u64".to_owned())
             })? | u64::from(b);
         }
         return Ok(acc);
     }
     let text = std::str::from_utf8(field)
-        .map_err(|e| AcpError::Protocol(format!("invalid tar octal header: {e}")))?;
+        .map_err(|e| ArchiveError::Protocol(format!("invalid tar octal header: {e}")))?;
     let trimmed = text.trim_matches(['\0', ' ']);
     if trimmed.is_empty() {
         return Ok(0);
     }
     u64::from_str_radix(trimmed, 8)
-        .map_err(|e| AcpError::Protocol(format!("invalid tar number '{trimmed}': {e}")))
+        .map_err(|e| ArchiveError::Protocol(format!("invalid tar number '{trimmed}': {e}")))
 }
 
 fn parse_ustar_path(header: &[u8; 512]) -> String {
@@ -225,12 +227,12 @@ fn c_string(bytes: &[u8]) -> String {
 
 fn read_tar_payload_bytes(reader: &mut dyn Read, size: u64, limit: u64) -> Result<Vec<u8>> {
     if size > limit {
-        return Err(AcpError::Protocol(
+        return Err(ArchiveError::Protocol(
             "oversized tar metadata record".to_owned(),
         ));
     }
     let len = usize::try_from(size)
-        .map_err(|_| AcpError::Protocol("tar metadata size overflows usize".to_owned()))?;
+        .map_err(|_| ArchiveError::Protocol("tar metadata size overflows usize".to_owned()))?;
     let mut buf = vec![0_u8; len];
     reader.read_exact(&mut buf)?;
     skip_tar_padding(reader, size)?;
@@ -294,7 +296,7 @@ fn copy_exact_bounded(reader: &mut dyn Read, out: &mut dyn Write, size: u64) -> 
         let chunk = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
         let n = reader.read(&mut buf[..chunk])?;
         if n == 0 {
-            return Err(AcpError::Protocol(
+            return Err(ArchiveError::Protocol(
                 "unexpected EOF reading tar file payload".to_owned(),
             ));
         }

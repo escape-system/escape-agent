@@ -341,3 +341,63 @@ fn all_cooling_formats_without_double_prefix_and_routed_stream_is_transport() {
         FailureKind::Unknown
     );
 }
+
+#[test]
+fn url_redaction_strips_userinfo_query_and_fragment_without_corrupting_prose() {
+    assert_eq!(
+        redact_url(
+            "https://user:p@ss@generativelanguage.googleapis.com/v1beta/models?key=AIzaSecret#frag"
+        ),
+        "https://generativelanguage.googleapis.com/v1beta/models"
+    );
+    assert_eq!(
+        redact_url("https://user:pass@[::1]:8443/v1/chat?token=abc"),
+        "https://[::1]:8443/v1/chat"
+    );
+    let err_msg = "error sending request for url (https://bot:secret@api.example.com/v1/stream?key=AIza123#top), retrying later; contact ops@example.com";
+    let redacted = redact_urls(err_msg);
+    assert!(!redacted.contains("secret"), "{redacted}");
+    assert!(!redacted.contains("AIza123"), "{redacted}");
+    assert!(!redacted.contains("#top"), "{redacted}");
+    assert!(
+        redacted.contains("(https://api.example.com/v1/stream), retrying later"),
+        "{redacted}"
+    );
+    assert!(redacted.contains("ops@example.com"), "{redacted}");
+    assert_eq!(
+        redact_urls("plain error without urls"),
+        "plain error without urls"
+    );
+}
+
+#[test]
+fn permanent_thinking_markers_are_never_retryable_even_on_5xx_or_409() {
+    for message in [
+        "thinking blocks in the latest assistant message cannot be modified",
+        "Thinking blocks must remain as they were in the original response.",
+        "Reasoning is mandatory for this endpoint and cannot be disabled.",
+        "thinking.type.disabled is not supported for this model",
+        "Invalid signature in thinking block",
+        "encrypted_content could not be decrypted",
+    ] {
+        assert!(is_permanent_thinking_error(message), "{message}");
+        assert_eq!(
+            classify_provider_message(message),
+            FailureKind::InvalidRequest,
+            "{message}"
+        );
+        for status in [400, 409, 422, 429, 500] {
+            let err = LlmError::Http {
+                status,
+                message: message.to_owned(),
+                retry_after_ms: None,
+            };
+            assert!(!err.is_retryable(), "status={status} msg={message}");
+        }
+        let failure = LlmError::Failure {
+            kind: FailureKind::Transport,
+            message: message.to_owned(),
+        };
+        assert!(!failure.is_retryable(), "{message}");
+    }
+}

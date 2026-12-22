@@ -217,7 +217,14 @@ fn terminal_outcome(job: &Job, command: &str) -> Option<TerminalOutcome> {
             u64::try_from(finished.saturating_sub(started).max(0)).ok()
         });
     let (status, exit_code) = match &job.state {
-        JobState::Succeeded { exit } => (VerifyStatus::Passed, Some(*exit)),
+        JobState::Succeeded { exit } => {
+            let status = if super::recipe::metadata_is_degraded(job.metadata.as_ref()) {
+                VerifyStatus::Degraded
+            } else {
+                VerifyStatus::Passed
+            };
+            (status, Some(*exit))
+        }
         JobState::Failed { exit, message } => {
             if message.contains("interrupted by a restart") {
                 return Some(TerminalOutcome {
@@ -256,4 +263,54 @@ fn failure_signature(status: VerifyStatus, exit: Option<i32>, command: &str) -> 
         exit.map_or_else(|| "none".to_owned(), |code| code.to_string()),
         short
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use escape_jobs::JobKind;
+    use serde_json::json;
+
+    #[test]
+    fn degraded_job_metadata_never_maps_to_passed() {
+        let mut job = Job {
+            id: "job_1".to_owned(),
+            kind: JobKind::Command,
+            lane: "cargo:test".to_owned(),
+            command: "cargo test".to_owned(),
+            cwd: std::path::PathBuf::from("."),
+            priority: 0,
+            owner_session: None,
+            notify_session_id: None,
+            notify_on_finish: false,
+            subscribers: Vec::new(),
+            prompt: None,
+            reason: None,
+            label: None,
+            tree_rev: None,
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            merged_into: None,
+            merged_from: Vec::new(),
+            schedule: None,
+            run_count: 0,
+            queued_ms: 1,
+            started_ms: Some(2),
+            finished_ms: Some(12),
+            output_path: None,
+            metadata: Some(json!({ "verification": { "status": "degraded" } })),
+            state: JobState::Succeeded { exit: 0 },
+        };
+        let degraded = terminal_outcome(&job, "cargo test").expect("outcome");
+        assert_eq!(degraded.status, VerifyStatus::Degraded);
+        assert_eq!(
+            degraded.failure_signature.as_deref(),
+            Some("degraded:exit=0:cmd=cargo test")
+        );
+
+        job.metadata = None;
+        let passed = terminal_outcome(&job, "cargo test").expect("outcome");
+        assert_eq!(passed.status, VerifyStatus::Passed);
+        assert_eq!(passed.failure_signature, None);
+    }
 }

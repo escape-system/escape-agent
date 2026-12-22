@@ -67,6 +67,10 @@ fn set_executable(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the Unix set_executable Result signature"
+)]
 fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }

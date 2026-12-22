@@ -225,6 +225,12 @@ fn prune_old_spill_files(dir: &Path, max_keep: usize) {
     }
 }
 
+/// Bounded worker count for parallel directory walks (`glob`, `grep`),
+/// matching `docs/15-performance.md`.
+pub(crate) fn walk_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8))
+}
+
 pub fn count_lines(path: &Path) -> io::Result<usize> {
     use std::io::Read;
     let mut file = File::open(path)?;
@@ -236,9 +242,7 @@ pub fn count_lines(path: &Path) -> io::Result<usize> {
         if read == 0 {
             break;
         }
-        newlines += buffer[..read]
-            .iter()
-            .fold(0usize, |count, byte| count + usize::from(*byte == b'\n'));
+        newlines += memchr::memchr_iter(b'\n', &buffer[..read]).count();
         last = Some(buffer[read - 1]);
     }
     Ok(newlines + usize::from(last.is_some() && last != Some(b'\n')))

@@ -4,10 +4,13 @@
 //! pure-Rust AST-span fallback, BOM/EOL preservation, and unified diff receipts.
 
 mod file;
+mod locate;
 mod native;
 mod plan;
 mod resolve;
 mod ripwire;
+
+pub(crate) use self::locate::locate_symbol_line_col;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};

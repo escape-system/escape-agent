@@ -1,5 +1,7 @@
-//! `code_map` tool: structural code intelligence, file outlines, symbol definitions,
-//! and task-relevant code maps backed by `ripwire` (+ SCIP/LSP & native fallbacks).
+//! `code_intel` (formerly `code_map`) tool: structural code intelligence, file
+//! outlines, symbol definitions, and task-relevant code maps powered by
+//! `ripwire` (auto-installed on first use unless `ESCAPE_RIPWIRE_AUTO_INSTALL=0`),
+//! plus optional SCIP/LSP precision overlays and read-only `git` / `recommend`.
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -10,7 +12,6 @@ use crate::{Tool, ToolContext, ToolError, ToolResult};
 mod files;
 mod graph_ops;
 mod map;
-mod native_index;
 mod outline;
 mod parsers;
 mod precision;
@@ -29,12 +30,17 @@ pub use radar::{
     partition_task_with_precision,
 };
 pub use ripwire::{
-    DEFAULT_RIPWIRE_TIMEOUT_MS, RIPWIRE_INSTALL_CMD, RIPWIRE_TIMEOUT_ENV, is_executable_file,
+    DEFAULT_RIPWIRE_TIMEOUT_MS, MAX_RIPWIRE_ARCHIVE_BYTES, RIPWIRE_AUTO_INSTALL_ENV,
+    RIPWIRE_GITHUB_REPO, RIPWIRE_INSTALL_CMD, RIPWIRE_PINNED_VERSION, RIPWIRE_RELEASE_BASE_ENV,
+    RIPWIRE_TIMEOUT_ENV, RipwireInstallError, auto_install_enabled, ensure_ripwire_installed,
+    install_ripwire_from_base, is_executable_file, managed_ripwire_path,
 };
 
-pub(crate) use files::{TempScratchFile, relative_to};
+pub(crate) use files::{
+    TempScratchFile, collect_code_files, read_bounded_file, relative_scope, relative_to,
+    tree_root_for,
+};
 pub(crate) use graph_ops::parse_mcp_json_text;
-pub(crate) use native_index::{NativeSymbolLocation, find_native_symbol_locations, tree_root_for};
 pub(crate) use radar::extract_test_paths;
 pub(crate) use ripwire::{
     RipwireFailure, compact_ripwire_cli_output, configured_ripwire_timeout, find_ripwire_binary,
@@ -106,7 +112,8 @@ impl Tool for CodeMapTool {
 
     fn description(&self) -> &str {
         "AI-guided structural code intelligence, call-graph navigation, read-only `git` inspection, \
-         and token-budgeted context packing powered by `ripwire` (+ SCIP/LSP & pure-Rust fallback). \
+         and token-budgeted context packing powered by `ripwire` (auto-installed on first use with \
+         SHA-256 verification unless `ESCAPE_RIPWIRE_AUTO_INSTALL=0`) + optional SCIP/LSP overlays. \
          ALWAYS prefer `code_intel` BEFORE repeated `grep`, `shell` pipes, or whole-file `read` calls:\n\
          - Unsure which op to use? Start with `recommend(query=\"what you need\")`.\n\
          - Read-only git check? Use `git(query=\"status\"|\"log\"|\"diff\"|\"show\")` directly here (never hits shell pipe denials).\n\

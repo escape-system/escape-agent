@@ -12,6 +12,7 @@ pub(crate) struct ReliabilityState {
 pub(super) struct TreeMutationState {
     pub(super) unverified_files: BTreeSet<String>,
     pub(super) failed_verifications: Vec<String>,
+    pub(super) degraded_verifications: Vec<String>,
     pub(super) last_mutation_ms: i64,
     pub(super) last_verified_ms: i64,
 }

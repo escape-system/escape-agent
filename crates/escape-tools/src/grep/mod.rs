@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::util;
 use crate::{Tool, ToolContext, ToolError, ToolResult};
@@ -59,8 +60,10 @@ pub(super) struct FileCount {
 
 pub(super) enum SearchError {
     InvalidPattern(String),
+    Cancelled,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct SearchOptions<'a> {
     pub(super) pattern: &'a str,
     pub(super) include: Option<&'a str>,
@@ -70,9 +73,12 @@ pub(super) struct SearchOptions<'a> {
     pub(super) after: usize,
     pub(super) literal: bool,
     pub(super) case_sensitive: bool,
+    pub(super) hidden: bool,
     pub(super) no_ignore: bool,
+    pub(super) max_filesize: Option<u64>,
     pub(super) offset: usize,
     pub(super) limit: usize,
+    pub(super) cancel: Option<&'a CancellationToken>,
 }
 
 pub(super) enum SearchOutcome {
@@ -151,9 +157,18 @@ impl Tool for GrepTool {
                     "type": "boolean",
                     "description": "Use case-sensitive matching (default: true)."
                 },
+                "hidden": {
+                    "type": "boolean",
+                    "description": "Include hidden files and directories (defaults to server config `tools.search.include_hidden`, which is `true`)."
+                },
                 "no_ignore": {
                     "type": "boolean",
                     "description": "Include gitignored paths such as node_modules or build artifacts (defaults to server config `tools.search.include_gitignored`, which is `true`; pass `false` to respect `.gitignore`)."
+                },
+                "max_filesize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional maximum file size in bytes; files larger than this limit are skipped."
                 },
                 "offset": {
                     "type": "integer",
@@ -193,12 +208,23 @@ impl Tool for GrepTool {
             .min(MAX_CONTEXT_LINES);
         let literal = util::optional_bool(&input, "literal")?.unwrap_or(false);
         let case_sensitive = util::optional_bool(&input, "caseSensitive")?.unwrap_or(true);
+        let hidden = util::optional_bool(&input, "hidden")?
+            .unwrap_or_else(crate::search_defaults::include_hidden);
         let no_ignore = util::optional_bool(&input, "no_ignore")?
             .unwrap_or_else(crate::search_defaults::include_gitignored);
+        let max_filesize = util::optional_u64(&input, "max_filesize")?.map(|bytes| bytes.max(1));
         let offset = util::optional_u64(&input, "offset")?.map_or(0, util::to_usize);
         let limit = util::optional_u64(&input, "limit")?
             .map_or(DEFAULT_LIMIT, util::to_usize)
             .max(1);
+
+        if ctx
+            .cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(ToolError::new("Tool execution cancelled"));
+        }
 
         let display = search.clone().unwrap_or_else(|| ".".to_string());
         let root = util::resolve(ctx, search.as_deref().unwrap_or("."));
@@ -214,6 +240,7 @@ impl Tool for GrepTool {
 
         let directory = ctx.directory.clone();
         let pattern_for_task = pattern.clone();
+        let cancel = ctx.cancel.clone();
         let task = tokio::task::spawn_blocking(move || {
             let options = SearchOptions {
                 pattern: &pattern_for_task,
@@ -224,9 +251,12 @@ impl Tool for GrepTool {
                 after,
                 literal,
                 case_sensitive,
+                hidden,
                 no_ignore,
+                max_filesize,
                 offset,
                 limit,
+                cancel: cancel.as_ref(),
             };
             search_in(&root, is_file, &directory, &options)
         });
@@ -245,6 +275,9 @@ impl Tool for GrepTool {
             Ok(value) => value,
             Err(SearchError::InvalidPattern(message)) => {
                 return Err(ToolError::new(format!("Invalid regex pattern: {message}")));
+            }
+            Err(SearchError::Cancelled) => {
+                return Err(ToolError::new("Tool execution cancelled"));
             }
         };
 

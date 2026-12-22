@@ -16,6 +16,7 @@ pub(in crate::turn) struct UnverifiedState {
     pub(in crate::turn) files: Vec<String>,
     pub(in crate::turn) unverified_files: Vec<String>,
     pub(in crate::turn) failed_verifications: Vec<String>,
+    pub(in crate::turn) degraded_verifications: Vec<String>,
     pub(in crate::turn) blocker_key: String,
 }
 
@@ -225,14 +226,36 @@ impl Runtime {
                     failed.push(key);
                 }
             }
+            let mut degraded: Vec<String> = Vec::new();
+            for row in tree_rows
+                .iter()
+                .filter(|row| row.status == VerifyStatus::Degraded.as_str())
+            {
+                let superseded = passed.iter().any(|ok| {
+                    ok.created >= row.created && (covers_all || ok.command == row.command)
+                });
+                if superseded {
+                    continue;
+                }
+                let key = row
+                    .failure_signature
+                    .clone()
+                    .unwrap_or_else(|| failure_signature_degraded(&row.command));
+                if !degraded.iter().any(|existing| existing == &key) {
+                    degraded.push(key);
+                }
+            }
             failed.sort();
-            if unverified_files.is_empty() && failed.is_empty() {
+            degraded.sort();
+            if unverified_files.is_empty() && failed.is_empty() && degraded.is_empty() {
                 continue;
             }
-            let blocker_key = if failed.is_empty() {
-                format!("unverified:{}", unverified_files.join(","))
-            } else {
+            let blocker_key = if !failed.is_empty() {
                 format!("failed:{}", failed.join("|"))
+            } else if !degraded.is_empty() {
+                format!("degraded:{}", degraded.join("|"))
+            } else {
+                format!("unverified:{}", unverified_files.join(","))
             };
             states.push(UnverifiedState {
                 repo_root,
@@ -240,6 +263,7 @@ impl Runtime {
                 files,
                 unverified_files,
                 failed_verifications: failed,
+                degraded_verifications: degraded,
                 blocker_key,
             });
         }
@@ -364,6 +388,10 @@ fn failure_signature_legacy(command: &str) -> String {
     format!("failed:cmd={}", short_command(command))
 }
 
+fn failure_signature_degraded(command: &str) -> String {
+    format!("degraded:cmd={}", short_command(command))
+}
+
 fn short_command(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -416,4 +444,47 @@ pub(in crate::turn) async fn record_verification_nudge(
         return None;
     }
     Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(status: VerifyStatus) -> escape_store::VerificationRecordRow {
+        escape_store::VerificationRecordRow {
+            id: "ver_1".to_owned(),
+            created: 100,
+            session_id: "ses_1".to_owned(),
+            actor_agent: None,
+            repo_root: "/repo".to_owned(),
+            snapshot_hash: "snap".to_owned(),
+            scope: "root".to_owned(),
+            paths: None,
+            command: "cargo check".to_owned(),
+            recipe_id: None,
+            job_id: None,
+            tool_call_id: None,
+            source: "shell".to_owned(),
+            status: status.as_str().to_owned(),
+            exit_code: Some(0),
+            duration_ms: Some(10),
+            failure_signature: None,
+            event_id: None,
+            mission_id: None,
+        }
+    }
+
+    #[test]
+    fn degraded_status_never_covers_files_and_keeps_distinct_signature() {
+        assert!(!covers(&row(VerifyStatus::Degraded), "src/lib.rs"));
+        assert!(covers(&row(VerifyStatus::Passed), "src/lib.rs"));
+        assert_eq!(
+            failure_signature(VerifyStatus::Degraded, Some(0), "cargo   check"),
+            "degraded:exit=0:cmd=cargo check"
+        );
+        assert_ne!(
+            failure_signature(VerifyStatus::Degraded, Some(0), "cargo check"),
+            failure_signature(VerifyStatus::Failed, Some(0), "cargo check")
+        );
+    }
 }

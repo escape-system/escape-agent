@@ -6,6 +6,7 @@
 //! into the durable `mission_event` ledger. Plan nodes form a DAG validated by
 //! `escape-store`; checkpoints serialize the typed mission state for recovery.
 
+pub mod anti_cheat;
 mod checkpoint_state;
 mod events;
 mod lifecycle;
@@ -13,6 +14,10 @@ mod mutation;
 mod plan;
 mod waits;
 
+pub use anti_cheat::{
+    ClearanceCheck, ClearanceEvidence, case_id_hash, file_sha256_hex, verify_clearance,
+    verify_unchanged_hashes,
+};
 pub(crate) use mutation::record_mutation_group;
 
 use escape_types::{CapabilityAction, CapabilityGrant, CapabilityProfile};

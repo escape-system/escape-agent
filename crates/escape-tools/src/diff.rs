@@ -1,111 +1,28 @@
-//! Minimal unified-diff metadata for `edit` and `patch`.
+//! Unified-diff metadata for `edit`, `patch`, and `symbol_edit`.
 //!
-//! The patch is intentionally simple (one hunk covering the file) but valid
-//! unified diff text; counts come from a line LCS.
-
-use std::fmt::Write as _;
+//! Uses `similar::TextDiff::from_lines` (Myers, linear memory) and emits
+//! standard unified hunks with 3 lines of surrounding context.
 
 use serde_json::{Value, json};
+use similar::{ChangeTag, TextDiff};
 
-fn split(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if text.ends_with('\n') {
-        lines.pop();
-    }
-    lines
-}
-
-/// Hard cap on the LCS matrix cells (e.g. 2,000 x 2,000 lines) to prevent
-/// quadratic memory blowup on massive files.
-const MAX_DIFF_CELLS: usize = 4_000_000;
-
-fn difference(before: &[&str], after: &[&str]) -> (Vec<&'static str>, usize, usize) {
-    let width = after.len() + 1;
-    let cells = (before.len() + 1).saturating_mul(width);
-    if cells > MAX_DIFF_CELLS {
-        let mut ops = Vec::with_capacity(before.len() + after.len());
-        ops.resize(before.len(), "-");
-        ops.resize(before.len() + after.len(), "+");
-        return (ops, after.len(), before.len());
-    }
-    let mut table = vec![0u32; (before.len() + 1) * width];
-    for i in (0..before.len()).rev() {
-        for j in (0..after.len()).rev() {
-            table[i * width + j] = if before[i] == after[j] {
-                table[(i + 1) * width + j + 1] + 1
-            } else {
-                table[(i + 1) * width + j].max(table[i * width + j + 1])
-            };
-        }
-    }
-    let (mut i, mut j) = (0usize, 0usize);
-    let mut ops = Vec::new();
-    while i < before.len() && j < after.len() {
-        if before[i] == after[j] {
-            ops.push(" ");
-            i += 1;
-            j += 1;
-        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
-            ops.push("-");
-            i += 1;
-        } else {
-            ops.push("+");
-            j += 1;
-        }
-    }
-    while i < before.len() {
-        ops.push("-");
-        i += 1;
-    }
-    while j < after.len() {
-        ops.push("+");
-        j += 1;
-    }
-    let additions = ops.iter().filter(|op| **op == "+").count();
-    let deletions = ops.iter().filter(|op| **op == "-").count();
-    (ops, additions, deletions)
-}
+const CONTEXT_RADIUS: usize = 3;
 
 pub fn file_diff(file: &str, before: &str, after: &str, status: &str) -> Value {
-    let before_lines = split(before);
-    let after_lines = split(after);
-    let (ops, additions, deletions) = difference(&before_lines, &after_lines);
-
-    let mut patch = String::new();
-    let _ = write!(patch, "--- {file}\n+++ {file}\n");
-    let _ = writeln!(
-        patch,
-        "@@ -1,{} +1,{} @@",
-        before_lines.len(),
-        after_lines.len()
-    );
-    let (mut left, mut right) = (0usize, 0usize);
-    for op in &ops {
-        match *op {
-            "-" => {
-                patch.push('-');
-                patch.push_str(before_lines[left]);
-                patch.push('\n');
-                left += 1;
-            }
-            "+" => {
-                patch.push('+');
-                patch.push_str(after_lines[right]);
-                patch.push('\n');
-                right += 1;
-            }
-            _ => {
-                patch.push(' ');
-                patch.push_str(before_lines[left]);
-                patch.push('\n');
-                left += 1;
-                right += 1;
-            }
+    let diff = TextDiff::from_lines(before, after);
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => additions += 1,
+            ChangeTag::Delete => deletions += 1,
+            ChangeTag::Equal => {}
         }
     }
+
+    let mut unified = diff.unified_diff();
+    unified.context_radius(CONTEXT_RADIUS).header(file, file);
+    let patch = unified.to_string();
 
     json!({
         "file": file,
@@ -119,14 +36,47 @@ pub fn file_diff(file: &str, before: &str, after: &str, status: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
-    fn difference_caps_quadratic_growth() {
-        let before: Vec<&str> = (0..2005).map(|_| "old").collect();
-        let after: Vec<&str> = (0..2005).map(|_| "new").collect();
-        let (ops, additions, deletions) = difference(&before, &after);
-        assert_eq!(additions, 2005);
-        assert_eq!(deletions, 2005);
-        assert_eq!(ops.len(), 4010);
+    fn emits_multi_hunk_unified_diff_for_large_file() {
+        let mut before = String::new();
+        let mut after = String::new();
+        for idx in 1..=2_600 {
+            let _ = writeln!(before, "line {idx}");
+            if idx == 10 {
+                let _ = writeln!(after, "line 10 changed");
+            } else if idx == 2_500 {
+                let _ = writeln!(after, "line 2500 changed");
+            } else {
+                let _ = writeln!(after, "line {idx}");
+            }
+        }
+        let result = file_diff("big.rs", &before, &after, "modified");
+        assert_eq!(result["file"], "big.rs");
+        assert_eq!(result["status"], "modified");
+        assert_eq!(result["additions"], 2);
+        assert_eq!(result["deletions"], 2);
+        let patch = result["patch"].as_str().expect("patch string");
+        assert!(patch.starts_with("--- big.rs\n+++ big.rs\n"), "{patch}");
+        assert_eq!(
+            patch.matches("@@ ").count(),
+            2,
+            "unchanged stretch should collapse into two hunks: {patch}"
+        );
+        assert!(patch.contains("-line 10\n+line 10 changed\n"), "{patch}");
+        assert!(
+            patch.contains("-line 2500\n+line 2500 changed\n"),
+            "{patch}"
+        );
+        assert!(!patch.contains("line 1000\n"), "{patch}");
+    }
+
+    #[test]
+    fn identical_inputs_report_zero_changes_and_empty_patch() {
+        let result = file_diff("same.rs", "a\nb\n", "a\nb\n", "modified");
+        assert_eq!(result["additions"], 0);
+        assert_eq!(result["deletions"], 0);
+        assert_eq!(result["patch"], "");
     }
 }

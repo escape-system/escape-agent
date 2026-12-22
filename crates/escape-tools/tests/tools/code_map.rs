@@ -99,7 +99,7 @@ fn internal_worker() {
 }
 
 #[tokio::test]
-async fn code_map_native_directory_outline_and_search() {
+async fn code_map_directory_outline_and_search() {
     let dir = TempDir::new().unwrap();
     let sub = dir.path().join("src");
     fs::create_dir_all(&sub).unwrap();

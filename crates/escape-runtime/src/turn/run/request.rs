@@ -10,7 +10,7 @@ use super::super::request_envelope::{self, RequestEnvelopeSeed};
 use super::super::stats::TurnStats;
 use super::super::step_grants;
 use super::super::types::ResolvedTurn;
-use super::state::RunState;
+use super::state::{PendingContinuation, RunState};
 
 pub(super) struct StepRequest {
     pub(super) final_call: bool,
@@ -127,11 +127,32 @@ impl Runtime {
                 supplement.clone(),
             ));
         }
-        if state.pending_output_continuation {
-            messages.push(LlmMessage::user(prompt::CONTINUE_AFTER_OUTPUT_LIMIT_PROMPT));
+        match state.pending_continuation {
+            PendingContinuation::None => {}
+            PendingContinuation::OutputLimit => {
+                messages.push(LlmMessage::user(prompt::CONTINUE_AFTER_OUTPUT_LIMIT_PROMPT));
+                injected.push(RequestInjection::new(
+                    request_envelope::KIND_OUTPUT_CONTINUATION,
+                    prompt::CONTINUE_AFTER_OUTPUT_LIMIT_PROMPT,
+                ));
+            }
+            PendingContinuation::EmptyResponse => {
+                messages.push(LlmMessage::user(prompt::EMPTY_RESPONSE_CONTINUATION_PROMPT));
+                injected.push(RequestInjection::new(
+                    request_envelope::KIND_EMPTY_RESPONSE_CONTINUATION,
+                    prompt::EMPTY_RESPONSE_CONTINUATION_PROMPT,
+                ));
+            }
+        }
+        if let Some(reason) = state.pending_stop_hook.take() {
+            let prompt_text = format!(
+                "[System: Stop hook requested continuation before settling:\n{reason}\n\
+                 Continue working or resolve the issue before finishing.]"
+            );
+            messages.push(LlmMessage::user(prompt_text.clone()));
             injected.push(RequestInjection::new(
-                request_envelope::KIND_OUTPUT_CONTINUATION,
-                prompt::CONTINUE_AFTER_OUTPUT_LIMIT_PROMPT,
+                request_envelope::KIND_STOP_HOOK_CONTINUATION,
+                prompt_text,
             ));
         }
         if let Some(nudge) = state.pending_verify_nudge.take() {

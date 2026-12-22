@@ -148,7 +148,8 @@ pub(super) async fn decide_acp_permission(
     let allow_opt = perm
         .options
         .iter()
-        .find(|o| matches!(o.kind.as_str(), "allow_once" | "allow_always"))
+        .find(|o| o.kind == "allow_once")
+        .or_else(|| perm.options.iter().find(|o| o.kind == "allow_always"))
         .map(|o| o.option_id.clone());
     let reject_opt = perm
         .options

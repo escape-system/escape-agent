@@ -1,13 +1,13 @@
 //! `escape-agent config` subcommand: inspect, locate, and migrate configuration.
 
-use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::Context;
 use escape_config::{ConfigService, LoadOptions};
 
 use crate::cli::ConfigCommand;
 
-pub(crate) fn run_config(command: ConfigCommand) -> anyhow::Result<()> {
+pub(crate) fn run_config(command: ConfigCommand) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("resolve current directory")?;
     let service =
         ConfigService::load(LoadOptions::new(cwd)).context("failed to load configuration")?;
@@ -51,10 +51,28 @@ pub(crate) fn run_config(command: ConfigCommand) -> anyhow::Result<()> {
                 println!("OK: {} (no schema issues)", path.display());
             } else {
                 println!("{}", serde_json::to_string_pretty(&issues)?);
-                std::process::exit(1);
+                return Ok(ExitCode::from(1));
             }
         }
     }
-    let _: Option<PathBuf> = None;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_check_returns_exit_code_one_on_schema_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.jsonc");
+        std::fs::write(&bad, r#"{"permissions":{"default_effect":"bogus"}}"#).unwrap();
+        let code = run_config(ConfigCommand::Check { file: Some(bad) }).unwrap();
+        assert_eq!(code, ExitCode::from(1));
+
+        let good = dir.path().join("good.jsonc");
+        std::fs::write(&good, "{}").unwrap();
+        let code = run_config(ConfigCommand::Check { file: Some(good) }).unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
 }

@@ -1,5 +1,6 @@
 //! Manual redirect loop and the bounded body stream.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
@@ -11,6 +12,23 @@ use super::guard::{Target, dns_pins, validate_target, verify_remote};
 use super::{BodyBuffer, Format, MAX_REDIRECTS};
 
 const USER_AGENT: &str = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OpenCode-User/1.0; +https://opencode.ai";
+
+fn shared_base_client() -> Result<Client, ToolError> {
+    static BASE_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    match BASE_CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(client) => Ok(client.clone()),
+        Err(error) => Err(ToolError::new(format!(
+            "Unable to create HTTP client: {error}"
+        ))),
+    }
+}
 
 pub(super) struct Fetched {
     pub(super) status: u16,
@@ -32,6 +50,7 @@ pub(super) async fn fetch(
         let client = build_client(timeout, &target)?;
         let request = client
             .get(target.url.clone())
+            .timeout(timeout)
             .header(ACCEPT, format.accept())
             .send()
             .await
@@ -99,15 +118,15 @@ pub(super) async fn fetch(
 }
 
 pub(crate) fn build_client(timeout: Duration, target: &Target) -> Result<Client, ToolError> {
-    let mut builder = Client::builder()
+    let Some((domain, pins)) = dns_pins(target) else {
+        return shared_base_client();
+    };
+    Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .user_agent(USER_AGENT);
-    if let Some((domain, pins)) = dns_pins(target) {
-        builder = builder.resolve_to_addrs(domain, &pins);
-    }
-    builder
+        .user_agent(USER_AGENT)
+        .resolve_to_addrs(domain, &pins)
         .build()
         .map_err(|error| ToolError::new(format!("Unable to create HTTP client: {error}")))
 }

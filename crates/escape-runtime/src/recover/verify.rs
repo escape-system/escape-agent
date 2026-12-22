@@ -54,8 +54,11 @@ impl Runtime {
                     // observe its terminal transition.
                     continue;
                 }
-                let (status, exit_code, failure_signature) =
-                    terminal_status(job.as_ref().map(|job| &job.state));
+                let (status, exit_code, failure_signature) = terminal_status(
+                    job.as_ref().map(|job| &job.state),
+                    job.as_ref().and_then(|job| job.metadata.as_ref()),
+                    &row.command,
+                );
                 let directory = self.resolve_session_directory(&row.session_id).await;
                 let payload = VerificationRecorded {
                     session_id: row.session_id.clone(),
@@ -91,10 +94,21 @@ impl Runtime {
 
 fn terminal_status(
     state: Option<&escape_jobs::JobState>,
+    metadata: Option<&Value>,
+    command: &str,
 ) -> (VerifyStatus, Option<i32>, Option<String>) {
     match state {
         Some(escape_jobs::JobState::Succeeded { exit }) => {
-            (VerifyStatus::Passed, Some(*exit), None)
+            if crate::turn::verify::metadata_is_degraded(metadata) {
+                let short = command.split_whitespace().collect::<Vec<_>>().join(" ");
+                (
+                    VerifyStatus::Degraded,
+                    Some(*exit),
+                    Some(format!("degraded:exit={exit}:cmd={short}")),
+                )
+            } else {
+                (VerifyStatus::Passed, Some(*exit), None)
+            }
         }
         Some(escape_jobs::JobState::Failed { exit, message })
             if *exit == -1 || message.contains("interrupted by a restart") =>
@@ -123,5 +137,26 @@ fn parse_scope(scope: &str) -> VerifyScope {
         "subtree" => VerifyScope::Subtree,
         "paths" => VerifyScope::Paths,
         _ => VerifyScope::Root,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recovery_preserves_degraded_job_outcome() {
+        let state = escape_jobs::JobState::Succeeded { exit: 0 };
+        let degraded = json!({ "degraded": true });
+        let (status, exit, sig) = terminal_status(Some(&state), Some(&degraded), "cargo test");
+        assert_eq!(status, VerifyStatus::Degraded);
+        assert_eq!(exit, Some(0));
+        assert_eq!(sig.as_deref(), Some("degraded:exit=0:cmd=cargo test"));
+
+        let (ok_status, ok_exit, ok_sig) = terminal_status(Some(&state), None, "cargo test");
+        assert_eq!(ok_status, VerifyStatus::Passed);
+        assert_eq!(ok_exit, Some(0));
+        assert_eq!(ok_sig, None);
     }
 }

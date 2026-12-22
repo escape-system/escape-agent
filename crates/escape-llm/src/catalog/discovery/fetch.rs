@@ -223,21 +223,23 @@ pub(super) async fn get_body(
         .await
         .map_err(|error| LlmError::from(error.without_url()))?;
     let status = response.status();
+    let redacted = redact_url(url);
     if !status.is_success() {
         return Err(LlmError::Http {
             status: status.as_u16(),
             message: format!(
-                "model discovery for provider `{}` failed at {}",
+                "model discovery for provider `{}` failed at {redacted}",
                 target.provider_id,
-                redact_url(url)
             ),
             retry_after_ms: None,
         });
     }
-    response
-        .text()
-        .await
-        .map_err(|error| LlmError::from(error.without_url()))
+    crate::client::read_text_limited(
+        response,
+        crate::client::MAX_CATALOG_RESPONSE_BYTES,
+        &redacted,
+    )
+    .await
 }
 
 fn build_request(
@@ -304,6 +306,6 @@ fn header_value(value: &str) -> Result<HeaderValue, LlmError> {
     })
 }
 
-pub(super) fn redact_url(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
+pub(super) fn redact_url(url: &str) -> String {
+    crate::error::redact_url(url)
 }

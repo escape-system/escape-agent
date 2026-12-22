@@ -266,3 +266,183 @@ fn compaction_transient_delay_retries_transport_and_5xx_with_clamped_retry_after
     };
     assert_eq!(compaction_transient_delay(&bad_req, 0), None);
 }
+
+#[test]
+fn shed_tool_responses_middle_out_preserves_bounds_and_pairs() {
+    use super::prepare::{has_sheddable_tool_responses, shed_tool_responses_middle_out};
+
+    // Standalone tool results inside protected head/tail match Goose's middle-out order.
+    let mut five = vec![LlmMessage::user("start")];
+    for i in 0..5 {
+        five.push(LlmMessage::tool_result(
+            format!("t{i}"),
+            Some("read".to_owned()),
+            format!("out-{i}"),
+            false,
+        ));
+    }
+    five.push(LlmMessage::user("latest"));
+    assert!(has_sheddable_tool_responses(&five));
+
+    let ids = |msgs: &[LlmMessage]| -> Vec<String> {
+        msgs.iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|p| match p {
+                escape_llm::ContentPart::ToolResult { tool_call_id, .. } => {
+                    Some(tool_call_id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        ids(&shed_tool_responses_middle_out(&five, 0)),
+        ["t0", "t1", "t2", "t3", "t4"]
+    );
+    assert_eq!(
+        ids(&shed_tool_responses_middle_out(&five, 10)),
+        ["t0", "t1", "t3", "t4"]
+    );
+    assert_eq!(
+        ids(&shed_tool_responses_middle_out(&five, 50)),
+        ["t0", "t3", "t4"]
+    );
+    let all_shed = shed_tool_responses_middle_out(&five, 100);
+    assert!(ids(&all_shed).is_empty());
+    assert_eq!(all_shed[0].content[0].as_text(), Some("start"));
+    assert_eq!(
+        all_shed.last().and_then(|m| m.content[0].as_text()),
+        Some("latest")
+    );
+
+    // Paired Assistant(Text + ToolCall) + ToolResult drops only the ToolCall/ToolResult pair.
+    let paired = vec![
+        LlmMessage::user("initial intent"),
+        LlmMessage::new(
+            escape_llm::Role::Assistant,
+            vec![
+                escape_llm::ContentPart::text("checking a"),
+                escape_llm::ContentPart::tool_call("c0", "read", serde_json::json!({"path": "a"})),
+            ],
+        ),
+        LlmMessage::tool_result("c0", Some("read".to_owned()), "payload-0", false),
+        LlmMessage::new(
+            escape_llm::Role::Assistant,
+            vec![escape_llm::ContentPart::tool_call(
+                "c1",
+                "read",
+                serde_json::json!({"path": "b"}),
+            )],
+        ),
+        LlmMessage::tool_result("c1", Some("read".to_owned()), "payload-1", false),
+        LlmMessage::user("latest turn"),
+    ];
+    let shed_half = shed_tool_responses_middle_out(&paired, 50);
+    // Middle of [0, 1] is index 1 (c1), so c0 stays and c1 pair is removed cleanly.
+    let call_ids: std::collections::HashSet<&str> = shed_half
+        .iter()
+        .filter(|m| m.role == escape_llm::Role::Assistant)
+        .flat_map(|m| m.content.iter())
+        .filter_map(|p| match p {
+            escape_llm::ContentPart::ToolCall { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let result_ids: std::collections::HashSet<&str> = shed_half
+        .iter()
+        .filter(|m| m.role == escape_llm::Role::Tool)
+        .flat_map(|m| m.content.iter())
+        .filter_map(|p| match p {
+            escape_llm::ContentPart::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(call_ids, result_ids);
+    assert_eq!(call_ids.len(), 1);
+    assert!(call_ids.contains("c0"));
+
+    let shed_all = shed_tool_responses_middle_out(&paired, 100);
+    assert!(ids(&shed_all).is_empty());
+    assert_eq!(shed_all[0].content[0].as_text(), Some("initial intent"));
+    assert_eq!(shed_all[1].content[0].as_text(), Some("checking a"));
+    assert_eq!(
+        shed_all.last().and_then(|m| m.content[0].as_text()),
+        Some("latest turn")
+    );
+
+    // No sheddable interior tool responses fails fast cleanly.
+    let no_tools = vec![
+        LlmMessage::user("start"),
+        LlmMessage::assistant("reply"),
+        LlmMessage::user("end"),
+    ];
+    assert!(!has_sheddable_tool_responses(&no_tools));
+    assert_eq!(shed_tool_responses_middle_out(&no_tools, 100).len(), 3);
+}
+
+#[test]
+fn shorten_messages_prefers_middle_out_tool_shedding_over_dropping_prose_turns() {
+    let mut msgs = vec![LlmMessage::user("Initial objective")];
+    msgs.push(LlmMessage::assistant("Important architectural decision"));
+    for i in 0..4 {
+        let id = format!("c{i}");
+        msgs.push(LlmMessage::new(
+            escape_llm::Role::Assistant,
+            vec![escape_llm::ContentPart::tool_call(
+                id.clone(),
+                "read",
+                serde_json::json!({"path": format!("f{i}.rs")}),
+            )],
+        ));
+        msgs.push(LlmMessage::tool_result(
+            id,
+            Some("read".to_owned()),
+            "x".repeat(1_800),
+            false,
+        ));
+    }
+    msgs.push(LlmMessage::user("Latest state"));
+
+    let bounded = shorten_messages_for_compaction_to_limit(&msgs, 1_000);
+    assert!(bounded.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|p| p.as_text() == Some("Important architectural decision"))
+    }));
+    assert_eq!(bounded[0].content[0].as_text(), Some("Initial objective"));
+    assert_eq!(
+        bounded.last().and_then(|m| m.content[0].as_text()),
+        Some("Latest state")
+    );
+}
+
+#[test]
+fn harness_compaction_rejects_length_finish_and_preserves_usage() {
+    use super::harness::finish_harness_compaction;
+    use super::types::CompactionOutcome;
+    use crate::runtime::HarnessTurnOutcome;
+
+    let outcome = HarnessTurnOutcome {
+        acp_session_id: None,
+        interrupted: false,
+        finish: escape_types::message::FinishReason::Length,
+        raw_finish: Some("length".to_owned()),
+        error: None,
+        input_tokens: 120,
+        output_tokens: 45,
+        reasoning_tokens: 10,
+        cache_read_tokens: 5,
+        cost: 0.02,
+    };
+    match finish_harness_compaction(outcome, "Partial truncated summary".to_owned(), None) {
+        CompactionOutcome::Truncated { usage } => {
+            let usage = usage.expect("billing usage preserved");
+            assert_eq!(usage.input_tokens, Some(120));
+            assert_eq!(usage.output_tokens, Some(45));
+            assert_eq!(usage.reasoning_tokens, Some(10));
+            assert_eq!(usage.cost, Some(0.02));
+        }
+        _ => panic!("expected CompactionOutcome::Truncated"),
+    }
+}

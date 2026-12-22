@@ -305,3 +305,117 @@ async fn repetition_guard_suppresses_length_continuation_on_loop() {
         harness.sink.kinds()
     );
 }
+
+fn thinking_only_stop_script(thought: &str) -> Script {
+    Script::Events(vec![
+        LlmEvent::StepStart,
+        LlmEvent::ReasoningDelta {
+            delta: thought.to_owned(),
+        },
+        LlmEvent::Finish {
+            reason: "stop".to_owned(),
+            usage: usage(),
+        },
+    ])
+}
+
+#[tokio::test]
+async fn thinking_only_stop_retries_with_hidden_nudge_then_succeeds() {
+    let harness = Harness::new(
+        vec![
+            thinking_only_stop_script("hmm let me think quietly"),
+            text_script("final visible answer"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+
+    harness.prompt("explain the design").await;
+
+    assert_eq!(
+        harness.model.calls(),
+        2,
+        "thinking-only Stop should trigger one bounded continuation nudge"
+    );
+    let requests = harness.model.requests();
+    assert!(
+        request_contains(
+            &requests[1],
+            "ended without any visible answer or tool call"
+        ),
+        "second request should carry hidden empty-response continuation nudge"
+    );
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "events={:?}",
+        harness.sink.kinds()
+    );
+}
+
+#[tokio::test]
+async fn three_consecutive_thinking_only_stops_terminate_boundedly() {
+    let harness = Harness::new(
+        vec![
+            thinking_only_stop_script("thought 1"),
+            thinking_only_stop_script("thought 2"),
+            thinking_only_stop_script("thought 3"),
+            text_script("must never be reached"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+
+    harness.prompt("loop forever?").await;
+
+    assert_eq!(
+        harness.model.calls(),
+        3,
+        "initial attempt + max 2 hidden continuation retries = 3 calls"
+    );
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "events={:?}",
+        harness.sink.kinds()
+    );
+}
+
+#[tokio::test]
+async fn empty_stop_after_successful_tool_call_does_not_retry() {
+    let harness = Harness::new(
+        vec![
+            tool_script(
+                "call_ok",
+                json!({"path": "hello.txt", "expectation": expectation()}),
+            ),
+            Script::Events(vec![
+                LlmEvent::StepStart,
+                LlmEvent::Finish {
+                    reason: "stop".to_owned(),
+                    usage: usage(),
+                },
+            ]),
+            text_script("must never be reached"),
+        ],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+
+    harness.prompt("read hello.txt and stop").await;
+
+    assert_eq!(
+        harness.model.calls(),
+        2,
+        "empty Stop immediately after a successful tool call must not retry"
+    );
+    assert!(
+        harness.sink.has("session.execution.succeeded"),
+        "events={:?}",
+        harness.sink.kinds()
+    );
+}

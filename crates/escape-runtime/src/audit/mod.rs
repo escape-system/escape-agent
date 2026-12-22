@@ -18,6 +18,7 @@ use crate::Runtime;
 use crate::runtime::RuntimeError;
 
 pub use escape_jobs::{ResourceAvailability, ResourceProbe};
+pub use warnings::egress_audit_warning;
 
 /// Maximum sessions included in a `scope=tree` report.
 pub const AUDIT_TREE_SESSION_LIMIT: usize = 200;

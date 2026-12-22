@@ -234,7 +234,7 @@ impl Tool for GoalCompleteTool {
         let (_, unverified) = self.runtime.collect_tree_goal_linkage(&root).await;
         if !unverified.is_empty() {
             return Err(ToolError::new(format!(
-                "VerificationRequiredError: cannot complete goal `{id}` while unverified code changes or failed checks remain: {}. Run passing tests/checks (or delegate via `foreman`/`job`) before calling `goal_complete`.",
+                "VerificationRequiredError: cannot complete goal `{id}` while unverified code changes, degraded checks, or failed checks remain: {}. Run passing tests/checks (or delegate via `foreman`/`job`) before calling `goal_complete`.",
                 unverified.join(", ")
             )));
         }

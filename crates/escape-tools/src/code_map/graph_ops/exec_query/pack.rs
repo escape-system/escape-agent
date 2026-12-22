@@ -4,19 +4,16 @@ use std::path::Path;
 use serde_json::json;
 
 use super::super::super::CodeMapTool;
-use super::super::super::native_index::{
-    native_communities, native_pack_task, relative_scope, tree_root_for,
-};
+use super::super::super::files::{relative_scope, tree_root_for};
 use super::super::super::precision::{PrecisionMode, discover_scip_index, scip_for_mode};
 use super::super::super::radar::partition_task_with_precision;
 use super::super::super::ripwire::{
-    RipwireFailure, compact_ripwire_cli_output, find_ripwire_binary, run_ripwire_args,
-    trimmed_stderr,
+    RipwireFailure, compact_ripwire_cli_output, run_ripwire_args, trimmed_stderr,
 };
 use super::super::exec_batch::truncate_budget;
 use super::super::mcp::{
-    McpAttempt, add_fallback_metadata, finalize_precision, mcp_metadata, record_scip_meta,
-    run_mcp_mode, timeout_error,
+    McpAttempt, finalize_precision, mcp_metadata, record_scip_meta, require_ripwire_binary,
+    ripwire_failure_error, run_mcp_mode, timeout_error,
 };
 use super::attempt_failure_info;
 use crate::{ToolContext, ToolError, ToolResult};
@@ -146,6 +143,7 @@ impl CodeMapTool {
             .await;
         }
 
+        let binary = require_ripwire_binary(ctx, "pack_task").await?;
         let root = tree_root_for(ctx, target_path);
         let rel_scope = relative_scope(&root, target_path);
         let scoped_task = match &rel_scope {
@@ -156,6 +154,7 @@ impl CodeMapTool {
         if (adaptive || with_graph || sections)
             && let Some(hit) = try_pack_task_cli(
                 ctx,
+                &binary,
                 target_path,
                 &root,
                 query,
@@ -186,7 +185,7 @@ impl CodeMapTool {
         )
         .await?;
 
-        if let Some(McpAttempt::Ok(out)) = &attempt
+        if let McpAttempt::Ok(out) = &attempt
             && !out.text.trim().is_empty()
         {
             let compacted = compact_ripwire_cli_output(&out.text);
@@ -207,34 +206,8 @@ impl CodeMapTool {
             )
             .await);
         }
-        let (failure, stderr) = attempt_failure_info(attempt.as_ref());
-
-        let (mut out, sigs) = native_pack_task(ctx, target_path, query, max_tokens, limit)?;
-        let mut metadata = json!({
-            "operation": "pack_task",
-            "engine": "native",
-            "query": query,
-            "token_budget": max_tokens,
-            "symbols": sigs,
-        });
-        add_fallback_metadata(
-            &mut out,
-            &mut metadata,
-            find_ripwire_binary().is_none(),
-            failure,
-            stderr,
-        );
-        Ok(finalize_precision(
-            ctx,
-            target_path,
-            "pack_task",
-            query,
-            precision,
-            false,
-            out,
-            metadata,
-        )
-        .await)
+        let (failure, stderr) = attempt_failure_info(&attempt);
+        Err(ripwire_failure_error("pack_task", failure, stderr))
     }
 
     pub(in crate::code_map) async fn execute_communities(
@@ -242,95 +215,79 @@ impl CodeMapTool {
         target_path: &Path,
         query: Option<&str>,
         max_tokens: usize,
-        limit: usize,
+        _limit: usize,
     ) -> Result<ToolResult, ToolError> {
-        let binary = find_ripwire_binary();
+        let bin = require_ripwire_binary(ctx, "communities").await?;
         let root = tree_root_for(ctx, target_path);
-        let mut failure = None;
-        let mut stderr_note = None;
 
-        if let Some(bin) = binary.as_ref() {
-            let mut args = vec![
-                OsString::from(root.as_os_str()),
-                OsString::from("--communities"),
-            ];
-            let non_digit_filter = query
-                .map(str::trim)
-                .filter(|q| !q.is_empty() && !q.chars().all(|c| c.is_ascii_digit()));
-            if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty())
-                && q.chars().all(|c| c.is_ascii_digit())
-            {
-                args.pop();
-                args.push(OsString::from(format!("--community={q}")));
-            }
-
-            let cancel = ctx.cancel.clone().unwrap_or_default();
-            let cli_res = tokio::select! {
-                () = cancel.cancelled() => return Err(ToolError::new("Tool execution cancelled")),
-                res = run_ripwire_args(bin, &args) => res,
-            };
-
-            match cli_res {
-                Ok(run) => {
-                    stderr_note = trimmed_stderr(&run.stderr);
-                    let trimmed = run.stdout.trim();
-                    if trimmed.contains("<communit") {
-                        let compacted = compact_ripwire_cli_output(trimmed);
-                        let filtered = non_digit_filter
-                            .and_then(|f| filter_communities_xml(&compacted, f))
-                            .unwrap_or(compacted);
-                        let budgeted =
-                            trim_xml_preserving_tags(&filtered, max_tokens.saturating_mul(4));
-                        let mut metadata = json!({
-                            "operation": "communities",
-                            "engine": "ripwire",
-                            "transport": "cli",
-                            "token_budget": max_tokens,
-                        });
-                        if let Some(err) = stderr_note {
-                            metadata["ripwire_stderr"] = json!(err);
-                        }
-                        return Ok(ToolResult::text(budgeted).with_metadata(metadata));
-                    }
-                    failure =
-                        Some("ripwire --communities returned non-community output".to_string());
-                }
-                Err(RipwireFailure::Timeout { timeout }) => {
-                    return Err(timeout_error("communities", timeout));
-                }
-                Err(RipwireFailure::Spawn { message }) => {
-                    failure = Some(message);
-                }
-                Err(RipwireFailure::Exit { code, stderr }) => {
-                    stderr_note = trimmed_stderr(&stderr);
-                    failure = Some(format!(
-                        "ripwire exited with status {}",
-                        code.map_or_else(|| "signal".to_string(), |c| c.to_string())
-                    ));
-                }
-            }
+        let mut args = vec![
+            OsString::from(root.as_os_str()),
+            OsString::from("--communities"),
+        ];
+        let non_digit_filter = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty() && !q.chars().all(|c| c.is_ascii_digit()));
+        if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty())
+            && q.chars().all(|c| c.is_ascii_digit())
+        {
+            args.pop();
+            args.push(OsString::from(format!("--community={q}")));
         }
 
-        let (mut out, modules) = native_communities(ctx, target_path, query, limit)?;
-        let mut metadata = json!({
-            "operation": "communities",
-            "engine": "native",
-            "modules": modules,
-        });
-        add_fallback_metadata(
-            &mut out,
-            &mut metadata,
-            binary.is_none(),
-            failure,
-            stderr_note,
-        );
-        Ok(ToolResult::text(out).with_metadata(metadata))
+        let cancel = ctx.cancel.clone().unwrap_or_default();
+        let cli_res = tokio::select! {
+            () = cancel.cancelled() => return Err(ToolError::new("Tool execution cancelled")),
+            res = run_ripwire_args(&bin, &args) => res,
+        };
+
+        match cli_res {
+            Ok(run) => {
+                let stderr_note = trimmed_stderr(&run.stderr);
+                let trimmed = run.stdout.trim();
+                if trimmed.contains("<communit") {
+                    let compacted = compact_ripwire_cli_output(trimmed);
+                    let filtered = non_digit_filter
+                        .and_then(|f| filter_communities_xml(&compacted, f))
+                        .unwrap_or(compacted);
+                    let budgeted =
+                        trim_xml_preserving_tags(&filtered, max_tokens.saturating_mul(4));
+                    let mut metadata = json!({
+                        "operation": "communities",
+                        "engine": "ripwire",
+                        "transport": "cli",
+                        "token_budget": max_tokens,
+                    });
+                    if let Some(err) = stderr_note {
+                        metadata["ripwire_stderr"] = json!(err);
+                    }
+                    return Ok(ToolResult::text(budgeted).with_metadata(metadata));
+                }
+                Err(ripwire_failure_error(
+                    "communities",
+                    Some("ripwire --communities returned non-community output".to_string()),
+                    stderr_note,
+                ))
+            }
+            Err(RipwireFailure::Timeout { timeout }) => Err(timeout_error("communities", timeout)),
+            Err(RipwireFailure::Spawn { message }) => {
+                Err(ripwire_failure_error("communities", Some(message), None))
+            }
+            Err(RipwireFailure::Exit { code, stderr }) => Err(ripwire_failure_error(
+                "communities",
+                Some(format!(
+                    "ripwire exited with status {}",
+                    code.map_or_else(|| "signal".to_string(), |c| c.to_string())
+                )),
+                trimmed_stderr(&stderr),
+            )),
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn try_pack_task_cli(
     ctx: &ToolContext,
+    binary: &Path,
     target_path: &Path,
     root: &Path,
     query: &str,
@@ -341,9 +298,6 @@ async fn try_pack_task_cli(
     sections: bool,
     precision: PrecisionMode,
 ) -> Result<Option<ToolResult>, ToolError> {
-    let Some(binary) = find_ripwire_binary() else {
-        return Ok(None);
-    };
     let mut args = vec![
         OsString::from(root.as_os_str()),
         OsString::from(format!("--for={scoped_task}")),
@@ -365,7 +319,7 @@ async fn try_pack_task_cli(
     let cancel = ctx.cancel.clone().unwrap_or_default();
     let cli_res = tokio::select! {
         () = cancel.cancelled() => return Err(ToolError::new("Tool execution cancelled")),
-        res = run_ripwire_args(&binary, &args) => res,
+        res = run_ripwire_args(binary, &args) => res,
     };
     match cli_res {
         Ok(run) => {

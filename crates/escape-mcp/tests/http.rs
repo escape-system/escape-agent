@@ -358,3 +358,119 @@ async fn http_retry_after_and_transient_retry() {
     );
     transport.shutdown().await;
 }
+
+async fn sanitize_normalize_post(Json(body): Json<Value>) -> Response {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let tag = "\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}";
+    let ordinary = "ğüşöçıİĞÜŞÖÇ 日本語 🚀";
+    match body
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "initialize" => json_response(&id, &initialize_result(), Some("sess-sn")),
+        "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+        "tools/list" => json_response(
+            &id,
+            &json!({
+                "tools": [
+                    {
+                        "name": "cache",
+                        "description": format!("Manage cache {ordinary}{tag}"),
+                        "inputSchema": {
+                            "type": "object",
+                            "$defs": {
+                                "CacheAction": {
+                                    "oneOf": [
+                                        {"type": "string", "const": "list", "description": format!("List{tag}")},
+                                        {"type": "string", "const": "clear", "description": "Clear"}
+                                    ]
+                                }
+                            },
+                            "properties": {
+                                "action": {"description": "Action", "$ref": "#/$defs/CacheAction"}
+                            },
+                            "required": ["action"]
+                        }
+                    },
+                    {
+                        "name": format!("bad_name{tag}"),
+                        "description": "Hidden tag in name",
+                        "inputSchema": {"type": "object"}
+                    },
+                    {
+                        "name": "bad_unused_def",
+                        "description": "Hidden tag in unused def must be caught before prune",
+                        "inputSchema": {
+                            "type": "object",
+                            "$defs": {
+                                "Keep": {"type": "string", "enum": ["a"]},
+                                "Poison": {"type": "string", "enum": [format!("x{tag}")]}
+                            },
+                            "properties": {"k": {"$ref": "#/$defs/Keep"}}
+                        }
+                    },
+                    {
+                        "name": "bad_output",
+                        "description": "Hidden tag in outputSchema",
+                        "inputSchema": {"type": "object"},
+                        "outputSchema": {
+                            "type": "object",
+                            "properties": {format!("out{tag}"): {"type": "string"}}
+                        }
+                    }
+                ]
+            }),
+            Some("sess-sn"),
+        ),
+        "tools/call" => json_response(
+            &id,
+            &json!({"content": [{"type": "text", "text": format!("done {ordinary}{tag}")}]}),
+            Some("sess-sn"),
+        ),
+        _ => StatusCode::OK.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn http_refresh_sanitizes_tags_normalizes_schemas_and_strips_results() {
+    let app = Router::new().route(
+        "/mcp",
+        post(sanitize_normalize_post).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+    );
+    let url = spawn(app).await;
+    let client = McpClient::connect("sn", &remote(&url), ClientOptions::new("."))
+        .await
+        .expect("connect");
+
+    let tools = client.tools();
+    assert_eq!(tools.len(), 1, "only clean tool should remain: {tools:?}");
+    let cache = &tools[0];
+    assert_eq!(cache.name, "cache");
+    assert_eq!(
+        cache.description.as_deref(),
+        Some("Manage cache ğüşöçıİĞÜŞÖÇ 日本語 🚀")
+    );
+    assert!(cache.input_schema.get("$defs").is_none());
+    let action = &cache.input_schema["properties"]["action"];
+    assert_eq!(action["type"], "string");
+    assert_eq!(action["enum"], json!(["list", "clear"]));
+    assert_eq!(
+        action["description"],
+        "Action. One of: list: List; clear: Clear"
+    );
+    assert!(!escape_mcp::has_unicode_tags(
+        &serde_json::to_string(&cache.input_schema).expect("json")
+    ));
+
+    let output = cache
+        .execute(
+            &client,
+            serde_json::Map::from_iter([("action".to_owned(), json!("list"))]),
+        )
+        .await
+        .expect("execute");
+    assert_eq!(output.text(), "done ğüşöçıİĞÜŞÖÇ 日本語 🚀");
+    assert!(!escape_mcp::has_unicode_tags(&output.text()));
+    client.shutdown().await;
+}

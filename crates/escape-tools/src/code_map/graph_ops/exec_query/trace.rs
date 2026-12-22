@@ -3,15 +3,13 @@ use std::path::Path;
 use serde_json::json;
 
 use super::super::super::CodeMapTool;
-use super::super::super::native_index::{
-    native_affected, native_connect, native_trace, tree_root_for,
-};
+use super::super::super::files::tree_root_for;
 use super::super::super::precision::{PrecisionMode, append_lsp_precision};
-use super::super::super::ripwire::{compact_ripwire_cli_output, find_ripwire_binary};
+use super::super::super::ripwire::compact_ripwire_cli_output;
 use super::super::exec_batch::{detect_git_changed_csv, parse_connect_endpoints_list};
 use super::super::mcp::{
-    McpAttempt, add_fallback_metadata, build_mcp_result, finalize_precision, mcp_metadata,
-    record_scip_meta, run_mcp_mode,
+    McpAttempt, build_mcp_result, finalize_precision, mcp_metadata, record_scip_meta,
+    ripwire_failure_error, run_mcp_mode,
 };
 use super::attempt_failure_info;
 use crate::{ToolContext, ToolError, ToolResult};
@@ -40,7 +38,7 @@ impl CodeMapTool {
         }
         let (attempt, used_scip) =
             run_mcp_mode(ctx, &root, precision, "connect", "connect", &args).await?;
-        if let Some(McpAttempt::Ok(out)) = &attempt
+        if let McpAttempt::Ok(out) = &attempt
             && !out.text.trim().is_empty()
         {
             let mut metadata = mcp_metadata(
@@ -75,55 +73,15 @@ impl CodeMapTool {
             }
             return Ok(ToolResult::text(text).with_metadata(metadata));
         }
-        let (failure, stderr) = attempt_failure_info(attempt.as_ref());
-
-        let (mut text, hops) = native_connect(ctx, target_path, &from, &to)?;
-        let mut metadata = json!({
-            "operation": "connect",
-            "engine": "native",
-            "from": from,
-            "to": to,
-            "hops": hops,
-        });
-        add_fallback_metadata(
-            &mut text,
-            &mut metadata,
-            find_ripwire_binary().is_none(),
-            failure,
-            stderr,
-        );
-        record_scip_meta(&mut metadata, precision, false);
-        append_lsp_precision(
-            ctx,
-            target_path,
-            "connect",
-            &from,
-            precision,
-            &mut text,
-            &mut metadata,
-        )
-        .await;
-        if to != from {
-            let mut second_meta = json!({});
-            append_lsp_precision(
-                ctx,
-                target_path,
-                "connect",
-                &to,
-                precision,
-                &mut text,
-                &mut second_meta,
-            )
-            .await;
-        }
-        Ok(ToolResult::text(text).with_metadata(metadata))
+        let (failure, stderr) = attempt_failure_info(&attempt);
+        Err(ripwire_failure_error("connect", failure, stderr))
     }
 
     pub(in crate::code_map) async fn execute_affected(
         ctx: &ToolContext,
         target_path: &Path,
         query: Option<&str>,
-        limit: usize,
+        _limit: usize,
         precision: PrecisionMode,
     ) -> Result<ToolResult, ToolError> {
         let root = tree_root_for(ctx, target_path);
@@ -138,7 +96,7 @@ impl CodeMapTool {
             )
             .with_metadata(json!({
                 "operation": "affected",
-                "engine": "native",
+                "engine": "ripwire",
                 "tests": 0,
             })));
         }
@@ -152,7 +110,7 @@ impl CodeMapTool {
             &json!({ "path": root, "files": seed_csv }),
         )
         .await?;
-        if let Some(McpAttempt::Ok(out)) = &attempt
+        if let McpAttempt::Ok(out) = &attempt
             && !out.text.trim().is_empty()
         {
             let mut res = build_mcp_result(
@@ -166,24 +124,8 @@ impl CodeMapTool {
             }
             return Ok(res);
         }
-        let (failure, stderr) = attempt_failure_info(attempt.as_ref());
-
-        let (mut text, tests) = native_affected(ctx, target_path, &seed_csv, limit)?;
-        let mut metadata = json!({
-            "operation": "affected",
-            "engine": "native",
-            "seeds": seed_csv,
-            "tests": tests,
-        });
-        record_scip_meta(&mut metadata, precision, false);
-        add_fallback_metadata(
-            &mut text,
-            &mut metadata,
-            find_ripwire_binary().is_none(),
-            failure,
-            stderr,
-        );
-        Ok(ToolResult::text(text).with_metadata(metadata))
+        let (failure, stderr) = attempt_failure_info(&attempt);
+        Err(ripwire_failure_error("affected", failure, stderr))
     }
 
     pub(in crate::code_map) async fn execute_trace(
@@ -203,7 +145,7 @@ impl CodeMapTool {
             &json!({ "path": root, "trace": query, "budget_tokens": max_tokens }),
         )
         .await?;
-        if let Some(McpAttempt::Ok(out)) = &attempt
+        if let McpAttempt::Ok(out) = &attempt
             && !out.text.trim().is_empty()
         {
             let metadata =
@@ -220,31 +162,7 @@ impl CodeMapTool {
             )
             .await);
         }
-        let (failure, stderr) = attempt_failure_info(attempt.as_ref());
-
-        let (mut text, resolved) = native_trace(ctx, target_path, query, max_tokens)?;
-        let mut metadata = json!({
-            "operation": "trace",
-            "engine": "native",
-            "resolved": resolved,
-        });
-        add_fallback_metadata(
-            &mut text,
-            &mut metadata,
-            find_ripwire_binary().is_none(),
-            failure,
-            stderr,
-        );
-        Ok(finalize_precision(
-            ctx,
-            target_path,
-            "trace",
-            query,
-            precision,
-            false,
-            text,
-            metadata,
-        )
-        .await)
+        let (failure, stderr) = attempt_failure_info(&attempt);
+        Err(ripwire_failure_error("trace", failure, stderr))
     }
 }

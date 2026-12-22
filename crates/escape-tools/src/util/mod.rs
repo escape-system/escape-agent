@@ -5,6 +5,7 @@ mod fs;
 mod path;
 mod text;
 
+pub(crate) use fs::walk_threads;
 pub use fs::{
     atomic_write, canonicalize_with_ancestor, count_lines, io_message, lock_file, lock_files,
     output_file, read_file, read_file_in, tool_output_dir,

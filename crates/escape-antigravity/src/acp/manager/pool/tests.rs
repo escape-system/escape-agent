@@ -234,3 +234,81 @@ async fn handler_enforces_active_session_confinement_and_policy_in_yolo_mode() {
         }
     );
 }
+
+#[tokio::test]
+async fn dropped_request_permission_future_clears_pending_maps() {
+    use super::super::super::client::AcpClientHandler;
+    use super::super::super::protocol::{
+        PermissionOption, RequestPermissionParams, ToolCallUpdate,
+    };
+    use super::super::handler::ManagerClientHandler;
+    use super::super::types::AcpManagerEvent;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = AntigravityAcpManager::new(AntigravityAcpConfig::new(dir.path().to_path_buf()));
+    let mut events = manager.subscribe();
+    let handler = ManagerClientHandler {
+        shared: Arc::clone(&manager.shared),
+    };
+    let params = RequestPermissionParams {
+        session_id: "ses_drop".to_owned(),
+        tool_call: ToolCallUpdate {
+            tool_call_id: "tc_drop".to_owned(),
+            title: Some("Run shell".to_owned()),
+            name: Some("run_command".to_owned()),
+            kind: Some("execute".to_owned()),
+            status: None,
+            content: None,
+            locations: None,
+            raw_input: None,
+            raw_output: None,
+            meta: None,
+        },
+        options: vec![PermissionOption {
+            option_id: "allow_1".to_owned(),
+            name: "Allow".to_owned(),
+            kind: "allow_once".to_owned(),
+            meta: None,
+        }],
+        meta: None,
+    };
+
+    let req_id = {
+        let fut = handler.request_permission(params);
+        tokio::pin!(fut);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut fut)
+                .await
+                .is_err()
+        );
+        assert_eq!(manager.shared.pending_permissions.lock().await.len(), 1);
+        assert_eq!(
+            manager
+                .shared
+                .pending_permission_snapshots
+                .lock()
+                .await
+                .len(),
+            1
+        );
+        match events.recv().await.expect("permission requested") {
+            AcpManagerEvent::PermissionRequested { request } => request.request_id,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    };
+
+    assert!(manager.shared.pending_permissions.lock().await.is_empty());
+    assert!(
+        manager
+            .shared
+            .pending_permission_snapshots
+            .lock()
+            .await
+            .is_empty()
+    );
+    match events.recv().await.expect("permission resolved") {
+        AcpManagerEvent::PermissionResolved { request_id } => assert_eq!(request_id, req_id),
+        other => panic!("unexpected event: {other:?}"),
+    }
+}
