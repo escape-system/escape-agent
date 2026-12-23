@@ -167,8 +167,8 @@ impl Tool for GrepTool {
                 },
                 "max_filesize": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Optional maximum file size in bytes; files larger than this limit are skipped."
+                    "minimum": 0,
+                    "description": "Optional maximum file size in bytes; files larger than this limit are skipped (0 or omitted means no limit)."
                 },
                 "offset": {
                     "type": "integer",
@@ -177,8 +177,8 @@ impl Tool for GrepTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum number of matches (or matching files) to return (default: 100)"
+                    "minimum": 0,
+                    "description": "Maximum number of matches (or matching files) to return (0 or omitted uses default 100)"
                 }
             },
             "required": ["pattern"],
@@ -192,18 +192,20 @@ impl Tool for GrepTool {
         if pattern.is_empty() {
             return Err(ToolError::new("Pattern must not be empty"));
         }
-        let search = util::optional_string(&input, "path")?;
-        let include = util::optional_string(&input, "include")?;
-        let exclude = util::optional_string(&input, "exclude")?;
-        let mode_raw = util::optional_string(&input, "output_mode")?;
-        let output_mode = OutputMode::parse(mode_raw.as_deref())?;
+        let search = util::optional_nonempty_string(&input, "path")?.map(str::to_owned);
+        let include = util::optional_nonempty_string(&input, "include")?.map(str::to_owned);
+        let exclude = util::optional_nonempty_string(&input, "exclude")?.map(str::to_owned);
+        let output_mode =
+            OutputMode::parse(util::optional_nonempty_string(&input, "output_mode")?)?;
         let context = util::optional_u64(&input, "context")?
             .map_or(0, util::to_usize)
             .min(MAX_CONTEXT_LINES);
         let before = util::optional_u64(&input, "before")?
+            .filter(|v| *v > 0)
             .map_or(context, util::to_usize)
             .min(MAX_CONTEXT_LINES);
         let after = util::optional_u64(&input, "after")?
+            .filter(|v| *v > 0)
             .map_or(context, util::to_usize)
             .min(MAX_CONTEXT_LINES);
         let literal = util::optional_bool(&input, "literal")?.unwrap_or(false);
@@ -212,11 +214,11 @@ impl Tool for GrepTool {
             .unwrap_or_else(crate::search_defaults::include_hidden);
         let no_ignore = util::optional_bool(&input, "no_ignore")?
             .unwrap_or_else(crate::search_defaults::include_gitignored);
-        let max_filesize = util::optional_u64(&input, "max_filesize")?.map(|bytes| bytes.max(1));
+        let max_filesize = util::optional_u64(&input, "max_filesize")?.filter(|bytes| *bytes > 0);
         let offset = util::optional_u64(&input, "offset")?.map_or(0, util::to_usize);
         let limit = util::optional_u64(&input, "limit")?
-            .map_or(DEFAULT_LIMIT, util::to_usize)
-            .max(1);
+            .filter(|v| *v > 0)
+            .map_or(DEFAULT_LIMIT, util::to_usize);
 
         if ctx
             .cancel

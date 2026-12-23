@@ -1,10 +1,11 @@
 import { onCleanup } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
-import { serverMessage, useAgenticRequest } from "@/settings/agentic/config"
+import { isConfigObject, serverMessage, useAgenticRequest } from "@/settings/agentic/config"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import { sessionParentID, sessionPeerID } from "@/shell/routes/session"
 import {
+  asText,
   parseGoal,
   parseLaneStatuses,
   parseObserverRepairs,
@@ -12,8 +13,8 @@ import {
   parseSubagentTree,
   type Goal,
   type LaneStatus,
-  type ObserverBudget,
   type ObserverRepair,
+  type ObserverState,
   type SubagentTree,
 } from "./agent-wire"
 
@@ -150,6 +151,7 @@ export function useSubagentTreeQuery(sessionID: () => string | undefined) {
       raw.type !== "session.updated" &&
       raw.type !== "session.renamed" &&
       raw.type !== "session.status" &&
+      !raw.type.startsWith("session.retry.") &&
       !raw.type.startsWith("session.execution.")
     ) {
       return
@@ -242,29 +244,59 @@ export function useObserverRepairsQuery(sessionID: () => string | undefined) {
   }))
 }
 
-export function useObserverStateQuery(sessionID: () => string | undefined) {
+export function useObserverStateQuery(
+  sessionID: () => string | undefined,
+  rootID?: () => string | undefined,
+) {
   const sdk = useServerSDK()
   const request = useAgenticRequest()
 
-  return useQuery(() => ({
+  const query = useQuery(() => ({
     queryKey: [sdk.scope, "agent-panels", "observer", sessionID()],
-    queryFn: async ({ signal }): Promise<Fetched<{ budget?: ObserverBudget }>> => {
+    queryFn: async ({ signal }): Promise<Fetched<ObserverState>> => {
       const id = sessionID()
       if (!id) return { available: false, reason: "no session" }
 
-      const result = await readExperimental(request, `/api/experimental/observer?sessionID=${encodeURIComponent(id)}`, signal)
+      const result = await readExperimental(
+        request,
+        `/api/experimental/observer?sessionID=${encodeURIComponent(id)}`,
+        signal,
+      )
       if (result.kind === "unavailable") return { available: false, reason: result.reason }
 
       return { available: true, value: parseObserverState(result.value) }
     },
     enabled: !!sessionID() && sdk.connection.status() === "connected",
-    refetchOnMount: false,
-    // Only `observer.escalated` is published; the used/limit counter changes on
-    // every repair with no matching event, so this one keeps a slow poll.
-    refetchInterval: 15_000,
-    staleTime: 30_000,
+    refetchOnMount: true,
+    // SSE invalidates immediately on `observer.repaired` and `observer.escalated`;
+    // keep a gentle background poll so sliding-window budget decay updates automatically.
+    refetchInterval: 30_000,
+    staleTime: 10_000,
     retry: false,
+    placeholderData: (previous: Fetched<ObserverState> | undefined) => previous,
   }))
+
+  const matches = (candidate: string | undefined) => {
+    if (!candidate) return false
+    const current = sessionID()
+    const root = rootID?.()
+    return candidate === current || (!!root && candidate === root)
+  }
+
+  const stop = sdk.event.listen((event) => {
+    const raw = event as unknown as { type?: string; data?: unknown }
+    if (!sessionID() || !raw.type) return
+    if (raw.type === "server.connected") {
+      void query.refetch()
+      return
+    }
+    if (raw.type !== "observer.repaired" && raw.type !== "observer.escalated") return
+    if (!isConfigObject(raw.data) || !matches(asText(raw.data.rootID))) return
+    void query.refetch()
+  })
+  onCleanup(stop)
+
+  return query
 }
 
 export function useSessionGoalQuery(sessionID: () => string | undefined) {

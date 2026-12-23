@@ -6,20 +6,6 @@ import { useJobSnapshotQuery } from "./agent-queries"
 
 const TERMINAL_DEPLOY_PHASES = new Set<DeployPhase>(["succeeded", "failed", "rolled_back", "rollback_failed"])
 
-const DEPLOY_PHASE_LABELS: Record<DeployPhase, string> = {
-  pending: "pending",
-  staging: "staging",
-  staged: "staged",
-  swapping: "swapping",
-  restarting: "restarting",
-  verifying: "verifying",
-  succeeded: "succeeded",
-  failed: "failed",
-  rolling_back: "rolling back",
-  rolled_back: "rolled back",
-  rollback_failed: "rollback failed",
-}
-
 /**
  * Live Safe Deploy phase pill (`job.deploy.phase` ephemeral SSE).
  * Shows active phases (`staging` -> `swapping` -> `restarting` -> `verifying`)
@@ -27,6 +13,7 @@ const DEPLOY_PHASE_LABELS: Record<DeployPhase, string> = {
  * clears itself after 12 seconds.
  */
 export function SessionDeployPill(props: { sessionID: string }) {
+  const language = useLanguage()
   const events = createAgentEvents({ sessionID: () => props.sessionID, root: () => props.sessionID })
   const current = createMemo(() => events.deploy())
   const isTerminal = createMemo(() => {
@@ -79,16 +66,16 @@ export function SessionDeployPill(props: { sessionID: string }) {
               "text-v2-state-fg-danger": tone() === "danger",
             }}
           >
-            {DEPLOY_PHASE_LABELS[deploy().phase]}
+            {language.t(`session.agentPanels.deploy.phase.${deploy().phase}`)}
           </span>
           <Show when={isTerminal()}>
             <button
               type="button"
-              aria-label="Dismiss deploy status"
+              aria-label={language.t("session.agentPanels.deploy.dismiss")}
               class="ms-0.5 inline-flex shrink-0 items-center justify-center rounded text-v2-text-text-faint transition-colors hover:text-v2-text-text-base"
               onClick={() => events.clearDeploy()}
             >
-              <Icon name="close" size="small" class="size-3" />
+              <Icon name="outline-xmark" size="small" class="size-3" />
             </button>
           </Show>
         </span>
@@ -144,7 +131,7 @@ export function SessionJobPill(props: { sessionID: string }) {
           title={current().command || current().lane}
         >
           <Icon name="outline-console" size="small" class="shrink-0 text-v2-icon-icon-faint" />
-          <span class="shrink-0 font-mono text-v2-text-text-strong">{laneName()}</span>
+          <span class="shrink-0 font-mono text-v2-text-text-base">{laneName()}</span>
           <span class="shrink-0">{language.t(`session.agentPanels.lane.state.${current().state}`)}</span>
           <Show when={queueDepth()}>
             {(count) => (

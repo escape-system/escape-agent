@@ -95,6 +95,15 @@ impl Tool for TalkTool {
             && to != coord
             && let Ok(Some(coord_row)) = runtime.inner.config.store.get_session(coord).await
             && coord_row.pointer("/time/archived").is_none()
+            && !runtime
+                .inner
+                .config
+                .store
+                .session_node(coord)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|node| matches!(node.status.as_str(), "failed" | "interrupted"))
         {
             return Err(ToolError::new(format!(
                 "SiblingScopeError: workers managed by coordinator {coord} must report to {coord} via `talk` instead of messaging parent session {to} directly"
@@ -126,8 +135,8 @@ impl Tool for TalkTool {
             &to_node,
         )
         .await?;
-        if let Err(error) =
-            Policy::new(settings.limits.clone()).can_message(&from_node, &to_node, &tree)
+        if let Err(error) = Policy::new(settings.limits.clone())
+            .can_message_with_kind(&from_node, &to_node, &kind, &tree)
         {
             return Err(super::rules::message_denial(
                 runtime, &caller, &directory, "talk", error, &to,
@@ -177,12 +186,19 @@ impl Tool for TalkTool {
             "from": caller,
             "agent": from_node.agent,
             "kind": kind,
+            "messageID": message_id,
         });
+        if request_reply {
+            metadata["requestReply"] = json!(true);
+        }
         if let Some(reply_to) = &reply_to {
             // Caller-supplied correlation only: the answer names the question's
             // message id, and the timeline pairs the two. Absent means absent —
             // never `null` (optional fields are omitted).
             metadata["replyTo"] = json!(reply_to);
+        }
+        if let Some(topic) = &topic {
+            metadata["topic"] = json!(topic);
         }
         let enqueued_ms = escape_types::now_millis();
         runtime
@@ -223,6 +239,9 @@ impl Tool for TalkTool {
             .await
             .map_err(|error| runtime_error(&error))?;
         let caller_owns_target = to_node.parent_id.as_deref() == Some(caller.as_str());
+        let is_sibling = from_node.parent_id.is_some()
+            && from_node.parent_id == to_node.parent_id
+            && !caller_owns_target;
         let coordinator_reports_up = from_node.role == escape_subagents::Role::Coordinator
             && from_node.parent_id.as_deref() == Some(to.as_str());
         let should_wake = settings.siblings_wake || caller_owns_target || coordinator_reports_up;
@@ -232,15 +251,18 @@ impl Tool for TalkTool {
                 .await
                 .map_err(|error| runtime_error(&error))?;
         }
-        // If a logical parent wakes its coordinator or asks a child/coordinator
-        // for a reply via `talk`, watch the target turn so completion still wakes
-        // the caller if the target finishes with final text instead of `talk`.
-        if should_wake
-            && caller_owns_target
+        // Watch the target turn so completion still wakes the caller if the
+        // target finishes with final text instead of sending an explicit `talk`
+        // answer: covers parent->child/coordinator AND sibling Q&A with
+        // `request_reply: true` (keyed by `(caller, to)`, never clobbering
+        // the parent's `(parent, to)` completion watcher).
+        let should_watch_parent = caller_owns_target
             && (to_node.role == escape_subagents::Role::Coordinator
                 || kind == "question"
-                || request_reply)
-        {
+                || request_reply);
+        let should_watch_sibling =
+            is_sibling && (request_reply || kind == "question") && kind != "answer";
+        if should_wake && (should_watch_parent || should_watch_sibling) {
             let child_timeout =
                 super::wait::effective_child_timeout(settings.timeout, to_node.role);
             let description = to_info.title.unwrap_or_else(|| to.clone());
@@ -250,11 +272,27 @@ impl Tool for TalkTool {
                 to.clone(),
                 to_node.agent,
                 description,
-                message_id,
+                message_id.clone(),
                 enqueued_ms,
                 child_timeout,
             );
         }
-        Ok(ToolResult::text(format!("{kind} delivered to {to}")))
+        let mut res_meta = serde_json::Map::new();
+        res_meta.insert("messageID".to_owned(), Value::String(message_id.clone()));
+        res_meta.insert("deliveredTo".to_owned(), Value::String(to.clone()));
+        res_meta.insert("kind".to_owned(), Value::String(kind.clone()));
+        res_meta.insert("woke".to_owned(), Value::Bool(should_wake));
+        if let Some(topic) = topic {
+            res_meta.insert("topic".to_owned(), Value::String(topic));
+        }
+        if let Some(reply_to) = reply_to {
+            res_meta.insert("replyTo".to_owned(), Value::String(reply_to));
+        }
+        let output = if request_reply || kind == "question" {
+            format!("{kind} delivered to {to} (messageID: {message_id})")
+        } else {
+            format!("{kind} delivered to {to}")
+        };
+        Ok(ToolResult::text(output).with_metadata(Value::Object(res_meta)))
     }
 }

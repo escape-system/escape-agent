@@ -98,13 +98,27 @@ async fn webfetch_rejects_non_http_and_credential_urls() {
 async fn webfetch_validates_input_bounds() {
     let session = ctx("ses_webfetch_bounds");
     for input in [
-        json!({ "url": "http://127.0.0.1/", "timeout": 0 }),
         json!({ "url": "http://127.0.0.1/", "timeout": MAX_TIMEOUT_SECONDS + 1 }),
         json!({ "url": "http://127.0.0.1/", "timeout": "30" }),
     ] {
         let error = WebfetchTool.execute(&session, input).await.unwrap_err();
         assert!(error.message.contains("timeout"), "{}", error.message);
     }
+
+    // Grammar-LLM default-filled payload (`timeout: 0`, `format: ""`) falls back
+    // to defaults (30s, markdown) and reaches target validation cleanly.
+    let blocked = WebfetchTool
+        .execute(
+            &session,
+            json!({ "url": "http://127.0.0.1/", "format": "", "timeout": 0 }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        blocked.message.contains("blocked"),
+        "timeout:0 & format:'' should fall back to defaults and hit SSRF guard: {}",
+        blocked.message
+    );
 
     for input in [
         json!({ "url": "http://127.0.0.1/", "format": "pdf" }),

@@ -146,17 +146,52 @@ describe("agent events", () => {
     }
   })
 
-  test("sets the escalation reason and budget for this tree", () => {
+  test("sets the escalation reason and budget for this tree (object and legacy numeric) and clears cleanly", () => {
     const panel = events(() => sessionID, () => rootID)
     try {
       server.emit("observer.escalated", { rootID: "ses_sibling", reason: "sibling", budget: 9 })
       expect(panel.escalation()).toBeUndefined()
 
+      // Legacy numeric budget stays supported.
       server.emit("observer.escalated", { rootID, reason: "budget exhausted", budget: 3 })
       expect(panel.escalation()).toEqual({ reason: "budget exhausted", budget: 3 })
 
-      server.emit("observer.escalated", { rootID })
-      expect(panel.escalation()).toEqual({ reason: "", budget: undefined })
+      // Modern BudgetState object payload.
+      server.emit("observer.escalated", {
+        rootID,
+        reason: "root cap reached",
+        budget: {
+          root_used: 5,
+          root_limit: 5,
+          exhausted: true,
+          target_exhausted: true,
+          window_ms: 600_000,
+          next_reset_ms: 180_000,
+          targets: [{ target: "ses_child", used: 5, limit: 5 }],
+        },
+      })
+      expect(panel.escalation()).toEqual({
+        reason: "root cap reached",
+        budget: {
+          used: 5,
+          limit: 5,
+          exhausted: true,
+          targetExhausted: true,
+          windowMs: 600_000,
+          nextResetMs: 180_000,
+          targets: [{ target: "ses_child", used: 5, limit: 5 }],
+        },
+      })
+
+      // Explicit clearEscalation resets the latch.
+      panel.clearEscalation()
+      expect(panel.escalation()).toBeUndefined()
+
+      // Reconnect clears any stale escalation latch.
+      server.emit("observer.escalated", { rootID, reason: "stale" })
+      expect(panel.escalation()).toEqual({ reason: "stale", budget: undefined })
+      server.emit("server.connected", {})
+      expect(panel.escalation()).toBeUndefined()
     } finally {
       panel.dispose()
     }
@@ -423,7 +458,7 @@ describe("peer feed", () => {
       type: "assistant",
       agent: "explore",
       model: { id: "m", providerID: "p" },
-      content: [{ type: "text", text: "Found 2 matches" }],
+      content: [{ type: "text", text: "Found 2 matches" }] as unknown[],
       time: { created: 2 },
     }
     state.setMessages("ses_child", [

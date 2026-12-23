@@ -68,6 +68,7 @@ fn is_suppressed_during_wait(
     if wait_all && source == Some("peer") {
         let request_reply = item
             .pointer("/payload/metadata/requestReply")
+            .or_else(|| item.pointer("/payload/request_reply"))
             .and_then(Value::as_bool)
             == Some(true);
         if request_reply {
@@ -78,6 +79,9 @@ fn is_suppressed_during_wait(
             .or_else(|| item.pointer("/payload/kind"))
             .and_then(Value::as_str)
             .unwrap_or("note");
+        if kind == "question" {
+            return false;
+        }
         let routine_kind = matches!(kind, "note" | "report" | "progress");
         let from_active = item
             .pointer("/payload/metadata/from")

@@ -143,9 +143,7 @@ impl Tool for SymbolEditTool {
 
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let op = SymbolOp::parse(&util::required_string(&input, "operation")?)?;
-        let path_arg = util::optional_string(&input, "path")?
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty());
+        let path_arg = util::optional_nonempty_string(&input, "path")?.map(str::to_owned);
         let post_check = util::optional_bool(&input, "post_check")?.unwrap_or(true);
         let scope_path = match path_arg.as_deref() {
             Some(p) => util::resolve(ctx, p),
@@ -189,7 +187,7 @@ impl Tool for SymbolEditTool {
         let content = util::optional_string(&input, "content")?;
 
         let body_text = match op {
-            SymbolOp::Preview => content,
+            SymbolOp::Preview => content.filter(|s| !s.trim().is_empty()),
             SymbolOp::Plan => None,
             SymbolOp::Replace => {
                 let text = content.ok_or_else(|| {

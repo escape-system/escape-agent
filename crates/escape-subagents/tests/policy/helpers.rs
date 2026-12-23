@@ -20,6 +20,9 @@ pub(super) fn node(
         model: None,
         state: NodeState::Idle,
         allow_peers: Vec::new(),
+        coordinator_id: None,
+        peer_id: None,
+        group: None,
     }
 }
 

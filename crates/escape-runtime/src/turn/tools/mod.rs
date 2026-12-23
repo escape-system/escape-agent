@@ -16,6 +16,7 @@ use super::permissions::is_auto_allowed;
 use super::types::{PendingToolCall, ResolvedTurn, ToolOutcome};
 
 mod outcome;
+pub(in crate::turn) mod repair;
 mod run;
 mod spill;
 
@@ -101,6 +102,8 @@ struct StripStartContext {
 pub(in crate::turn) struct EagerToolBatch {
     observer: Option<Arc<escape_observer::ObserverEngine>>,
     root_id: String,
+    session_id: String,
+    agent_id: String,
     depth: u32,
     open: Arc<std::sync::Mutex<Vec<String>>>,
     set: tokio::task::JoinSet<(usize, ToolOutcome)>,
@@ -127,20 +130,22 @@ impl EagerToolBatch {
         parent_cancel: &Arc<CancelToken>,
     ) -> Result<Self, RuntimeError> {
         let observer = runtime.observer();
-        let (root_id, depth) = if observer.is_some() {
+        let (root_id, agent_id, depth) = if observer.is_some() {
             match runtime.inner.config.store.session_node(session).await {
-                Ok(Some(node)) => (node.root_id, node.depth),
-                Ok(None) => (session.to_owned(), 0),
+                Ok(Some(node)) => (node.root_id, node.agent, node.depth),
+                Ok(None) => (session.to_owned(), String::new(), 0),
                 Err(error) => return Err(error.into()),
             }
         } else {
-            (String::new(), 0)
+            (String::new(), String::new(), 0)
         };
         let (progress_tx, progress_rx) =
             mpsc::unbounded_channel::<(usize, String, Map<String, Value>)>();
         Ok(Self {
             observer,
             root_id,
+            session_id: session.to_owned(),
+            agent_id,
             depth,
             open: Arc::new(std::sync::Mutex::new(Vec::new())),
             set: tokio::task::JoinSet::new(),
@@ -222,8 +227,8 @@ impl EagerToolBatch {
                 settle_flight_strip(
                     self.observer.as_deref(),
                     &self.root_id,
-                    calls.first().map(|_| "").unwrap_or_default(),
-                    "",
+                    &self.session_id,
+                    &self.agent_id,
                     self.depth,
                     calls,
                     &self.open,
@@ -402,8 +407,9 @@ impl Runtime {
         Ok(())
     }
 }
-pub(in crate::turn) fn strip_expectation(
+pub(in crate::turn) fn strip_expectation_with_schema(
     tool: &str,
+    schema: Option<&Value>,
     input: Value,
 ) -> (
     Map<String, Value>,
@@ -440,21 +446,16 @@ pub(in crate::turn) fn strip_expectation(
         },
         other => other,
     };
-    match expectation::extract(&mut value, tool) {
-        Ok(expectation) => (
-            value.as_object().cloned().unwrap_or_default(),
-            Some(expectation),
-            None,
-        ),
+    let expectation = match expectation::extract(&mut value, tool) {
+        Ok(expectation) => expectation,
         Err(error) => {
             tracing::warn!(tool = %tool, error = %error, "invalid expectation; falling back to derived");
-            (
-                value.as_object().cloned().unwrap_or_default(),
-                Some(Expectation::derived(tool)),
-                None,
-            )
+            Expectation::derived(tool)
         }
-    }
+    };
+    let mut map = value.as_object().cloned().unwrap_or_default();
+    repair::repair_tool_input(tool, schema, &mut map);
+    (map, Some(expectation), None)
 }
 
 #[cfg(test)]

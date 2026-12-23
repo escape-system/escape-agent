@@ -85,12 +85,13 @@ pub(crate) async fn attach_runtime(
         runtime = runtime.with_scribe(Arc::new(scribe));
     }
     let mut observer_engine = None;
-    if let Some(handle) = escape_server::observer_host::build_for_state(
+    if let Some(handle) = escape_server::observer_host::build_for_state_with_key_pool(
         &state,
         Arc::clone(&services.store),
         services.config.as_ref(),
         catalog_generation.as_ref(),
         Arc::clone(&client),
+        Some(Arc::clone(runtime.key_pool())),
     ) {
         let engine = Arc::clone(&handle.engine);
         observer_engine = Some(engine);

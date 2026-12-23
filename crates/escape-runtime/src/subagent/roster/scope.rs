@@ -42,6 +42,21 @@ pub(in crate::subagent) async fn has_busy_coordinated_child(
         .is_some_and(|scope| !scope.all_active.is_empty())
 }
 
+/// Minimum recent progress age across a coordinator's actively running
+/// children/workers, so healthy worker activity prevents coordinator inactivity
+/// timeouts while the coordinator awaits its wave.
+pub(in crate::subagent) async fn coordinator_min_progress_age(
+    runtime: &Runtime,
+    caller: &str,
+) -> Option<std::time::Duration> {
+    let scope = coordinator_busy_scope(runtime, caller, None).await?;
+    scope
+        .all_active
+        .iter()
+        .filter_map(|id| runtime.last_progress_age(id))
+        .min()
+}
+
 pub(in crate::subagent) async fn has_busy_harness_child(
     runtime: &Runtime,
     caller: &str,

@@ -35,22 +35,6 @@ pub(crate) fn allow_peers_from_metadata(metadata: Option<&Value>) -> Vec<String>
         .unwrap_or_default()
 }
 
-pub(crate) async fn allow_peers_for_session(
-    runtime: &Runtime,
-    session: &str,
-) -> Result<Vec<String>, ToolError> {
-    let row = runtime
-        .inner
-        .config
-        .store
-        .get_session(session)
-        .await
-        .map_err(|error| store_error(&error))?;
-    Ok(allow_peers_from_metadata(
-        row.as_ref().and_then(|value| value.get("metadata")),
-    ))
-}
-
 /// Store `subagent.allowPeers` in a metadata object (removing it when empty).
 pub(crate) fn write_allow_peers_metadata(metadata: &mut Map<String, Value>, peers: &[String]) {
     metadata.remove("subagent.allowPeers");
@@ -96,10 +80,15 @@ pub(crate) async fn parse_allow_peers(
     };
     let items = raw.as_array().ok_or_else(|| {
         ToolError::new(
-            "InvalidToolInput: allow_peers must be an array of session ids (`ses_...`), `agent:<id>`, or `*`",
+            "InvalidToolInput: allow_peers must be an array of session ids (`ses_...`), `agent:<id>`, `group:<name>`, or `*`",
         )
     })?;
     if !can_grant_allow_peers(caller_node) {
+        if items.is_empty() {
+            // Strict/grammar LLMs often auto-populate optional array fields
+            // with `[]`; treat an empty list from a non-coordinator as absent.
+            return Ok(None);
+        }
         let denial = PolicyDenial::new(
             "peer_messaging_denied",
             "subagent.spawn",
@@ -121,7 +110,7 @@ pub(crate) async fn parse_allow_peers(
     for item in items {
         let raw = item.as_str().map(str::trim).ok_or_else(|| {
             ToolError::new(
-                "InvalidToolInput: allow_peers entries must be strings (`ses_...`, `agent:<id>`, or `*`)",
+                "InvalidToolInput: allow_peers entries must be strings (`ses_...`, `agent:<id>`, `group:<name>`, or `*`)",
             )
         })?;
         if raw.is_empty() {
@@ -145,6 +134,14 @@ pub(crate) async fn parse_allow_peers(
                 )));
             }
             format!("agent:{canonical}")
+        } else if let Some(group) = raw.strip_prefix("group:") {
+            let trimmed = group.trim();
+            if trimmed.is_empty() {
+                return Err(ToolError::new(
+                    "InvalidToolInput: allow_peers group target must name a group label",
+                ));
+            }
+            format!("group:{trimmed}")
         } else if raw.starts_with("ses_") && raw.len() > 4 {
             let node = runtime
                 .inner
@@ -168,7 +165,7 @@ pub(crate) async fn parse_allow_peers(
             }
         } else {
             return Err(ToolError::new(format!(
-                "InvalidToolInput: allow_peers entry `{raw}` must be a session id (`ses_...`), `agent:<id>`, or `*`"
+                "InvalidToolInput: allow_peers entry `{raw}` must be a session id (`ses_...`), `agent:<id>`, `group:<name>`, or `*`"
             )));
         };
         if !peers.contains(&normalized) {

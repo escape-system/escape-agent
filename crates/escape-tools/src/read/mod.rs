@@ -94,12 +94,12 @@ impl Tool for ReadTool {
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "The line or directory entry to start reading from (1-based)"
+                    "description": "The line or directory entry to start reading from (1-based; 0 or omitted starts at 1)"
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "The maximum number of lines or directory entries to read (defaults to and capped at 2000 unless reading whole)"
+                    "description": "The maximum number of lines or directory entries to read (0 or omitted defaults to and caps at 2000 unless reading whole)"
                 },
                 "whole": {
                     "type": "boolean",
@@ -114,15 +114,16 @@ impl Tool for ReadTool {
     #[allow(clippy::too_many_lines)] // Read dispatch plus formatting stays in one place.
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let path = util::required_string(&input, "path")?;
-        let offset = util::optional_u64(&input, "offset")?;
-        let limit = util::optional_u64(&input, "limit")?;
+        let offset = util::optional_u64(&input, "offset")?.filter(|v| *v > 0);
+        let limit = util::optional_u64(&input, "limit")?.filter(|v| *v > 0);
         let requested_whole = match input.get("whole") {
             None | Some(Value::Null) => None,
             Some(Value::Bool(flag)) => Some(*flag),
             Some(_) => return Err(ToolError::new("`whole` must be a boolean")),
         };
-        let whole_mode =
-            offset.is_none() && limit.is_none() && requested_whole.unwrap_or(ctx.whole_read);
+        let whole_mode = offset.is_none()
+            && limit.is_none()
+            && (ctx.whole_read || requested_whole.unwrap_or(false));
         let directory = ctx.directory.clone();
         let absolute = util::resolve(ctx, &path);
         if crate::sandbox::is_protected_secret_path(&absolute) {

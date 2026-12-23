@@ -72,7 +72,19 @@ async fn subagent_schemas_match_the_documented_keys() {
     );
     assert_eq!(
         keys("digest"),
-        ["max_tokens", "question", "session_id", "tool_call_id"]
+        [
+            "limit",
+            "max_tokens",
+            "offset",
+            "question",
+            "raw",
+            "session_id",
+            "tool_call_id"
+        ]
+    );
+    assert_eq!(
+        keys("subagent_model"),
+        ["agent", "apply_to_existing", "key", "model", "session_ids"]
     );
     let subagent = registry.get("subagent").expect("subagent").schema();
     assert_eq!(subagent["required"], json!(["prompt"]));

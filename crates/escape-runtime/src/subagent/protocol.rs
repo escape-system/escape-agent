@@ -124,23 +124,45 @@ pub(super) fn message_text(message: &Value) -> String {
 }
 
 pub(super) fn final_assistant_text(messages: &[Value]) -> String {
+    let mut non_empty_texts: Vec<String> = Vec::new();
+    let mut last_error: Option<String> = None;
     for message in messages.iter().rev() {
         if message.get("type").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
         let text = message_text(message);
         if !text.trim().is_empty() {
-            return text;
+            non_empty_texts.push(text);
+            if non_empty_texts.len() >= 2 {
+                break;
+            }
+            continue;
         }
-        if let Some(error) = message
-            .get("error")
-            .and_then(|error| error.get("message"))
-            .and_then(Value::as_str)
+        if last_error.is_none()
+            && non_empty_texts.is_empty()
+            && let Some(error) = message
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Value::as_str)
         {
-            return error.to_owned();
+            last_error = Some(error.to_owned());
         }
     }
-    String::new()
+    match non_empty_texts.as_slice() {
+        [] => last_error.unwrap_or_default(),
+        [only] => only.clone(),
+        [last, prev, ..] => {
+            // If a worker produced a substantive report in one step and then
+            // ended with a tiny trailing acknowledgment ("Done.", "Completed."),
+            // preserve the substantive report alongside the closing line so
+            // parents never lose the real output.
+            if last.trim().chars().count() <= 80 && prev.trim().chars().count() >= 200 {
+                format!("{}\n\n{}", prev.trim(), last.trim())
+            } else {
+                last.clone()
+            }
+        }
+    }
 }
 
 fn outcome_state(outcome: Option<&str>) -> Option<&'static str> {

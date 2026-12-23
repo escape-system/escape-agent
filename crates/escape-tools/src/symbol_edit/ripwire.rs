@@ -153,7 +153,7 @@ pub(super) async fn try_ripwire_symbol_edit(
 fn handle_mcp_err(op: &str, err: McpCallError) -> Result<Option<ToolResult>, ToolError> {
     match err {
         McpCallError::Cancelled => Err(ToolError::new("Tool execution cancelled")),
-        McpCallError::Timeout { timeout } => Err(ToolError::new(format!(
+        McpCallError::Timeout { timeout, .. } => Err(ToolError::new(format!(
             "symbol_edit ({op}) timed out after {} ms",
             timeout.as_millis()
         ))),

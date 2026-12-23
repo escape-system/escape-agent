@@ -22,7 +22,9 @@ mod selections;
 #[cfg(test)]
 mod tests;
 
-use escape_tools::key_health::{KeyHealthKey, KeyHealthProvider, KeyHealthReport, KeyHealthSource};
+use escape_tools::key_health::{
+    KeyHealthKey, KeyHealthProvider, KeyHealthQuery, KeyHealthReport, KeyHealthSource,
+};
 
 use crate::runtime::Runtime;
 
@@ -77,24 +79,14 @@ impl KeyHealthSource for RuntimeKeyHealth {
         include_models: bool,
         now_ms: i64,
     ) -> Result<KeyHealthReport, String> {
-        let providers = self.providers(provider, now_ms).await?;
-        if !include_models {
-            return Ok(KeyHealthReport {
-                providers,
-                ..KeyHealthReport::default()
-            });
-        }
-        let inventory =
-            inventory::collect_model_inventory(&self.runtime, &providers, provider, now_ms).await;
-        Ok(KeyHealthReport {
-            providers,
-            provider_models: inventory.by_provider,
-            agent_models: inventory.agent_models,
-            chain: inventory.chain,
-            chains: inventory.chains,
-            favorites: inventory.favorites,
-            ..KeyHealthReport::default()
-        })
+        let query = KeyHealthQuery {
+            provider: provider.map(str::to_owned),
+            query: None,
+            include_models,
+            curated_only: false,
+        };
+        self.report_for_session_with_query(None, &query, now_ms)
+            .await
     }
 
     async fn report_for_session(
@@ -104,8 +96,62 @@ impl KeyHealthSource for RuntimeKeyHealth {
         include_models: bool,
         now_ms: i64,
     ) -> Result<KeyHealthReport, String> {
-        let mut report = self.report(provider, include_models, now_ms).await?;
-        if include_models && let Some(session_id) = session_id {
+        let query = KeyHealthQuery {
+            provider: provider.map(str::to_owned),
+            query: None,
+            include_models,
+            curated_only: false,
+        };
+        self.report_for_session_with_query(session_id, &query, now_ms)
+            .await
+    }
+
+    async fn report_for_session_with_query(
+        &self,
+        session_id: Option<&str>,
+        query: &KeyHealthQuery,
+        now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        let providers = self.providers(query.provider.as_deref(), now_ms).await?;
+        let (current_session, subagent_model_overrides) = match session_id {
+            Some(sid) => {
+                selections::collect_current_session_and_overrides(&self.runtime, sid).await
+            }
+            None => (None, None),
+        };
+        if !query.include_models {
+            return Ok(KeyHealthReport {
+                providers,
+                current_session,
+                subagent_model_overrides,
+                ..KeyHealthReport::default()
+            });
+        }
+        let active_model_ref = current_session
+            .as_ref()
+            .and_then(|curr| curr.model.as_deref());
+        let inventory = inventory::collect_model_inventory(
+            &self.runtime,
+            &providers,
+            query,
+            active_model_ref,
+            subagent_model_overrides.as_ref(),
+            now_ms,
+        )
+        .await;
+        let mut report = KeyHealthReport {
+            providers,
+            provider_models: inventory.by_provider,
+            provider_model_stats: inventory.provider_stats,
+            agent_models: inventory.agent_models,
+            chain: inventory.chain,
+            chains: inventory.chains,
+            favorites: inventory.favorites,
+            current_session,
+            subagent_model_overrides,
+            ..KeyHealthReport::default()
+        };
+        if let Some(session_id) = session_id {
             let collected = selections::collect_agent_selections(
                 &self.runtime,
                 session_id,

@@ -27,8 +27,12 @@ pub const RIPWIRE_INSTALL_CMD: &str = r#"RIPWIRE_REPO=redhat-et/ripwire bash -c 
 
 /// Environment override for the hard ripwire timeout, in milliseconds.
 pub const RIPWIRE_TIMEOUT_ENV: &str = "ESCAPE_RIPWIRE_TIMEOUT_MS";
-/// Default hard timeout for a single ripwire invocation.
+/// Default hard timeout for a single warm ripwire invocation.
 pub const DEFAULT_RIPWIRE_TIMEOUT_MS: u64 = 30_000;
+/// Environment override for a cold-start ripwire parse + first RPC timeout, in milliseconds.
+pub const RIPWIRE_COLD_TIMEOUT_ENV: &str = "ESCAPE_RIPWIRE_COLD_TIMEOUT_MS";
+/// Default timeout for a cold-start ripwire daemon (initial full-repo parse + first RPC).
+pub const DEFAULT_RIPWIRE_COLD_TIMEOUT_MS: u64 = 120_000;
 
 /// Arguments passed to ripwire, plus the parsed form of the caller's request.
 ///
@@ -93,19 +97,42 @@ pub(crate) enum RipwireFailure {
     Exit { code: Option<i32>, stderr: Vec<u8> },
 }
 
-/// Hard timeout for one ripwire run, overridable with
-/// [`RIPWIRE_TIMEOUT_ENV`]. A non-numeric or zero value falls back to the
-/// default rather than disabling the guard.
-fn ripwire_timeout_ms(raw: Option<&OsStr>) -> u64 {
+fn parse_positive_ms(raw: Option<&OsStr>) -> Option<u64> {
     raw.and_then(OsStr::to_str)
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
-        .unwrap_or(DEFAULT_RIPWIRE_TIMEOUT_MS)
+}
+
+/// Hard timeout for one warm ripwire run, overridable with
+/// [`RIPWIRE_TIMEOUT_ENV`]. A non-numeric or zero value falls back to the
+/// default rather than disabling the guard.
+fn ripwire_timeout_ms(raw: Option<&OsStr>) -> u64 {
+    parse_positive_ms(raw).unwrap_or(DEFAULT_RIPWIRE_TIMEOUT_MS)
+}
+
+/// Cold-start timeout for initial full-repo parse + first RPC.
+///
+/// Precedence: explicit [`RIPWIRE_COLD_TIMEOUT_ENV`], then explicit
+/// [`RIPWIRE_TIMEOUT_ENV`] (so short test timeouts remain honored), else
+/// [`DEFAULT_RIPWIRE_COLD_TIMEOUT_MS`].
+fn ripwire_cold_timeout_ms(cold_raw: Option<&OsStr>, warm_raw: Option<&OsStr>) -> u64 {
+    parse_positive_ms(cold_raw)
+        .or_else(|| parse_positive_ms(warm_raw))
+        .unwrap_or(DEFAULT_RIPWIRE_COLD_TIMEOUT_MS)
 }
 
 pub(crate) fn configured_ripwire_timeout() -> Duration {
     let raw = std::env::var_os(RIPWIRE_TIMEOUT_ENV);
     Duration::from_millis(ripwire_timeout_ms(raw.as_deref()))
+}
+
+pub(crate) fn configured_ripwire_cold_timeout() -> Duration {
+    let cold_raw = std::env::var_os(RIPWIRE_COLD_TIMEOUT_ENV);
+    let warm_raw = std::env::var_os(RIPWIRE_TIMEOUT_ENV);
+    Duration::from_millis(ripwire_cold_timeout_ms(
+        cold_raw.as_deref(),
+        warm_raw.as_deref(),
+    ))
 }
 
 pub(in crate::code_map) const ALLOWED_RIPWIRE_ENV_VARS: &[&str] = &[
@@ -297,10 +324,12 @@ async fn spawn_ripwire_child<S: AsRef<OsStr>>(
     }
 }
 
-async fn run_ripwire_args_with_allowed_exit_cancellable<S: AsRef<OsStr>>(
+/// Run `ripwire` with explicit CLI arguments, explicit timeout, and optional cancellation.
+pub(in crate::code_map) async fn run_ripwire_args_with_timeout_cancellable<S: AsRef<OsStr>>(
     binary: &Path,
     args: &[S],
     allowed_exit_codes: &[i32],
+    timeout: Duration,
     cancel: Option<&CancellationToken>,
 ) -> Result<RipwireOutput, RipwireFailure> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
@@ -309,7 +338,6 @@ async fn run_ripwire_args_with_allowed_exit_cancellable<S: AsRef<OsStr>>(
         });
     }
 
-    let timeout = configured_ripwire_timeout();
     let mut child = spawn_ripwire_child(binary, args, cancel).await?;
 
     let stdout = child.stdout.take().ok_or_else(|| RipwireFailure::Spawn {
@@ -375,6 +403,22 @@ async fn run_ripwire_args_with_allowed_exit_cancellable<S: AsRef<OsStr>>(
             stderr,
         })
     }
+}
+
+async fn run_ripwire_args_with_allowed_exit_cancellable<S: AsRef<OsStr>>(
+    binary: &Path,
+    args: &[S],
+    allowed_exit_codes: &[i32],
+    cancel: Option<&CancellationToken>,
+) -> Result<RipwireOutput, RipwireFailure> {
+    run_ripwire_args_with_timeout_cancellable(
+        binary,
+        args,
+        allowed_exit_codes,
+        configured_ripwire_timeout(),
+        cancel,
+    )
+    .await
 }
 
 async fn read_to_end(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {

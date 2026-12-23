@@ -408,7 +408,27 @@ fn build_walker(root: &Path, options: &SearchOptions<'_>) -> ignore::WalkBuilder
         .hidden(!options.hidden)
         .follow_links(false)
         .max_filesize(options.max_filesize)
-        .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new(".git"));
+        .filter_entry(|entry| {
+            let name = entry.file_name();
+            if name == std::ffi::OsStr::new(".git") {
+                return false;
+            }
+            // Skip spilled tool output scratch dirs unless searched directly.
+            if entry.depth() > 0
+                && name == std::ffi::OsStr::new("tool-output")
+                && entry
+                    .path()
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|p| {
+                        p == std::ffi::OsStr::new(".escape-agent")
+                            || p == std::ffi::OsStr::new(".opencode")
+                    })
+            {
+                return false;
+            }
+            true
+        });
     builder
 }
 

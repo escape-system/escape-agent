@@ -399,8 +399,9 @@ unusable ticket.
 | GET `/api/debug/location`; DELETE | loc | B / — | DELETE answers 501 (no cache) |
 | POST `/api/debug/heap-dump` | — | — | 501 |
 | GET `/api/experimental/migration/v1` | — | — | 501 (reads no v1 data) |
-| GET `/api/experimental/observer` | `sessionID` | D | audit, budget, repairs; 400 missing |
+| GET `/api/experimental/observer` | `sessionID` | D | audit, live model, budget (`target_exhausted`, `window_ms`, `next_reset_ms`), repairs; 400 missing |
 | POST `/api/experimental/observer/check` | `{sessionID}` | N | forced pass; 400 missing sessionID, 503 without runtime/observer |
+| POST `/api/experimental/observer/reset` | `{sessionID}` | D | resets root repair budget, snooze/escalation state & runtime liveness ladder, publishes `observer.reset` |
 | GET `/api/experimental/observer/repairs` | `sessionID`, `limit?` | D | durable repairs |
 | GET `/api/experimental/goal` | `sessionID` | D | root-resolved; 400 missing, 409 one active goal |
 | POST `/api/experimental/goal` | `{sessionID,objective,criteria?,model?}` | D | 409 one active goal |

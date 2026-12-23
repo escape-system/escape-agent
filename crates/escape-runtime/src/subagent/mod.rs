@@ -27,6 +27,7 @@ use crate::runtime::Runtime;
 pub(crate) mod allow_peers;
 mod digest;
 pub(crate) mod flags;
+pub(crate) mod model_control;
 pub(crate) mod protocol;
 mod roster;
 pub(crate) mod rules;
@@ -45,6 +46,7 @@ pub(crate) use wait::deliver_subagent_result;
 use std::sync::atomic::AtomicBool;
 
 use digest::DigestTool;
+use model_control::SubagentModelTool;
 use roster::RosterTool;
 use spawn::SubagentTool;
 use talk::TalkTool;
@@ -99,6 +101,9 @@ impl SubagentTools {
             runtime: self.runtime.clone(),
         }));
         registry.register(Arc::new(DigestTool {
+            runtime: self.runtime.clone(),
+        }));
+        registry.register(Arc::new(SubagentModelTool {
             runtime: self.runtime.clone(),
         }));
         registry

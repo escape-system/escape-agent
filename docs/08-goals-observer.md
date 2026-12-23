@@ -32,22 +32,16 @@ Rules:
   **a tool's derived `intervene_after_seconds` must be ≥ that tool's own
   maximum blocking duration + `GRACE_SECONDS` (2 s)**, otherwise the observer is
   asked to look while the call is still guaranteed to be inside its normal
-  runtime and every such call is reported overdue. Concretely: `roster`
-  300 s (`MAX_ROSTER_WAIT_SECONDS`) → intervene 302 s; `shell` 300 s → 302 s
-  (its default foreground timeout is 120 s, `timeout: 0` disables it — a
-  caller that disables the timeout must supply its own expectation);
-  `subagent`/`talk`/`session_write` 600 s → 602 s; `lane` 600 s → 602 s (its
-  `timeout_ms` defaults to 300 s and `0` waits until the ticket is terminal);
-  `code_map` 30 s (ripwire timeout) → 32 s; `webfetch` 120 s (the request
-  timeout cap) → 122 s; `websearch` 60 s (the timeout cap) → 62 s. Reads,
-  globs, greps, `skill*`, `box_*` and `lsp*` stay at 10 s, writes/edits at
-  20 s, `skill_write`/goal tools at 30 s. This is the effective contract, not
-  the historical table: `Expectation::derived` in
-  `crates/escape-runtime/src/expectation.rs` still groups `roster`, `code_map` and
-  the web tools with the 10 s read class, which is the violation above. Until
-  those rows are re-derived, the invariant is the rule and the table below is
-  what it must produce; the `derived_table_matches_the_documented_classes` unit
-  test is where the two are pinned together.
+  runtime and every such call is reported overdue. Concretely (`Expectation::derived`
+  in `crates/escape-runtime/src/expectation.rs`): `roster` 900 s (`MAX_ROSTER_WAIT_SECONDS`) →
+  intervene 902 s; `shell` 300 s → 330 s (explicit `timeout` > 0 floors both clocks up to `MAX_SECONDS`);
+  `subagent`/`subagent_model`/`talk`/`session_write` 600 s → 630 s; `job`/`lane` 600 s → 630 s
+  (explicit `timeout_ms` floors both clocks); `glob`/`grep` 60 s (`SEARCH_TIMEOUT`) → 75 s;
+  `code_intel`/`code_map` 45 s → 60 s; `write`/`edit`/`patch`/`symbol_edit` 45 s → 60 s (covers
+  post-edit LSP/radar hooks); `webfetch` 120 s → 135 s; `websearch`/`google_search` 60 s → 75 s;
+  `read`/`lsp*`/`digest`/`box_{list,read,search}`/`skill`/`skill_lint` 15 s → 25 s;
+  `box_{write,edit,meta,delete}` 20 s → 30 s; `skill_write`/`goal_*` 30 s → 40 s.
+  The `derived_table_matches_the_documented_classes` unit test pins these classes.
 - The same tool call may be retried by the observer; the retry keeps the
   original `why` and gets a new strip with `retry_of`.
 
@@ -58,10 +52,13 @@ Two-stage semantics — a deadline is not a cancellation:
   tool call. It marks the strip `overdue` and wakes the observer, which may then
   choose `nudge`, `inspect`, `repair.cancel_tool` or nothing. The tool keeps
   running until it finishes or something explicitly cancels it.
-- A strip that is waiting on a live (busy) direct child is **not** treated as
-  overdue, for any waiting tool — not just `subagent`. Otherwise a parent that
-  is correctly waiting for its own child would be flagged on every tick of the
-  child's work.
+- A strip that is waiting on a live (`busy`, `waiting_permission`, or `retrying`)
+  direct child is **not** treated as overdue, for any waiting tool (`subagent`,
+  `roster`, `talk`, `job`, `lane`). Child heartbeats propagate to ancestors via
+  `ObserverEngine::note_ancestor_progress`, which refreshes only wait-class
+  strips on the ancestor without resetting local tool snoozes/deadlines.
+- Explicit `note_progress(session, Some(call_id))` updates strictly `call_id`
+  and never masks a hung parallel tool call in the same session.
 
 Why a schema field rather than a side channel: standard function-calling
 providers cannot emit out-of-band metadata reliably, and MCP schemas can be
@@ -107,14 +104,14 @@ Wake conditions:
 - a goal is set/changed/completed;
 - a manual request from the UI (`POST /api/experimental/observer/check`);
 - a stall: no strip settled and no step event for `observer.stall_seconds`
-  (default 120) while execution is busy.
+  (default 120) while execution is busy (exempts `waiting_permission`,
+  `retrying`, and `GoalStatus::Blocked`).
 
-The host adviser (see *Compaction advice* below) also runs once per tick over
-the active sessions; that pass is deterministic and does not call the LLM, so
-it never counts against the coalescing/rate limits above.
-
-Coalescing: at most one LLM call per `min_interval_ms` (2000), at most
-`max_calls_per_min` (12). If more events arrive, one call carries all of them.
+Coalescing & backoff: at most one LLM call per `min_interval_ms` (2000), at most
+`max_calls_per_min` (12). Overdue snoozes are stamped *after* `model.judge`
+returns with exponential backoff (`60..120s`, up to `240s` on repeated checks),
+and identical-stage `notify`/`steer` verdicts in the same progress epoch are
+suppressed without burning budget.
 
 Input (hard cap `max_input_tokens`, default 600):
 
@@ -124,12 +121,14 @@ Input (hard cap `max_input_tokens`, default 600):
   "goal": {"id":"gol_…","objective":"…","status":"active","criteria":["…"],"done":0,"total":3},
   "root": {"id":"ses_…","agent":"engineer","model":"…","step":7,"state":"busy",
            "stepCap":50,"stepsRemaining":43},
+  "budget": {"root_used":1,"root_limit":5,"target_limit":2,"exhausted":false,"target_exhausted":false},
   "active": [
     {"sid":"ses_…","agent":"general","tool":"subagent","why":"20 workers; pass/fail list",
-     "age_s":95,"expect_s":90,"intervene_s":150,"state":"running"}
+     "age_s":95,"expect_s":90,"intervene_s":150,"state":"running",
+     "prior_repairs":1,"last_repair_kind":"notify"}
   ],
   "recent": [
-    {"sid":"ses_…","tool":"shell","outcome":"exit 1","took_s":12,"why":"run focused test"}
+    {"sid":"ses_…","tool":"shell","state":"error","outcome":"exit 1","took_s":12,"why":"run focused test"}
   ],
   "tree": [{"sid":"ses_…","parent":"ses_…","agent":"general","state":"busy","depth":2}]
 }
@@ -210,9 +209,18 @@ Rules (fixed constants `ADVICE_THRESHOLD_PERCENT = 70`,
 - The cooldown map is process-local, so a restart forgets the clock but never
   the message; the advisory row is durable.
 
-Repair budget: `max_repairs_per_10min` per root (default 5), plus per-target 2.
-On exhaustion the observer emits `observer.escalated` and stops acting
-automatically; the UI shows a banner.
+Repair budget: `max_repairs_per_10min` per root (default 5), plus per-target 2
+(canonicalized to the owning session/target so alternating `call_id` and
+`session_id` cannot double the cap). `BudgetState` reports `exhausted` (root
+only), `target_exhausted` (at least one target at cap while root still has
+budget), `window_ms`, and `next_reset_ms`. Stale race refusals (`[stale]`)
+release their budget reservation cleanly. On root exhaustion the observer emits
+`observer.escalated` and pauses automatic repairs until the sliding window
+expires or an operator resets it via `POST /api/experimental/observer/reset`
+(which clears engine budget/snooze state, per-root runtime liveness ladder, and
+publishes `observer.reset`). `compact_context` is exempt from the prior-ladder
+attempt gate; `LlmObserverModel` hot-reloads on config changes, enforces a 25 s
+per-call stream timeout, and shares `KeyPool` cooldown rotation.
 
 ## 5. User stop is terminal
 

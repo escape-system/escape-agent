@@ -70,6 +70,25 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// Compact sliding-window repair budget summary shown to the judge so it knows
+/// remaining root and per-target headroom and avoids re-targeting capped calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ObserverBudgetSummary {
+    /// Repairs consumed for the root in the current window.
+    pub used: u32,
+    /// Root repair limit per window.
+    pub limit: u32,
+    /// Per-target repair limit per window.
+    #[serde(rename = "perTargetLimit")]
+    pub per_target_limit: u32,
+}
+
 /// Optional root metadata the host feeds once per change.
 ///
 /// [`ObserverInput::root`] needs the model and step, which are not derivable
@@ -119,8 +138,19 @@ pub struct ActiveStrip {
     /// Running state (normally `running`).
     pub state: StripState,
     /// True when elapsed time since `max(started, last_progress)` is at least
-    /// `intervene_s` (or the strip is waiting on a busy child).
+    /// `intervene_s` and the strip is not waiting on a live child session.
     pub overdue: bool,
+    /// Prior repairs already applied to this strip in the current budget window.
+    #[serde(rename = "priorRepairs", default, skip_serializing_if = "is_zero_u32")]
+    pub prior_repairs: u32,
+    /// Most recent repair kind applied to this strip in the current progress
+    /// epoch (`notify`, `steer`, …); omitted when none.
+    #[serde(
+        rename = "lastRepairKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_repair_kind: Option<String>,
 }
 
 /// One settled strip.
@@ -133,6 +163,9 @@ pub struct RecentStrip {
     pub sid: String,
     /// Tool name.
     pub tool: String,
+    /// Settled state (`ok`, `error`, `cancelled`); omitted when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StripState>,
     /// One-line result; omitted when the tool produced none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
@@ -175,6 +208,9 @@ pub struct ObserverInput {
     pub goal: Option<GoalInput>,
     /// Root session header.
     pub root: RootInput,
+    /// Sliding-window repair budget summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<ObserverBudgetSummary>,
     /// Running strips, most urgent first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub active: Vec<ActiveStrip>,
@@ -261,6 +297,8 @@ mod tests {
             intervene_s: 150,
             state: StripState::Running,
             overdue: false,
+            prior_repairs: 0,
+            last_repair_kind: None,
         }
     }
 
@@ -277,6 +315,7 @@ mod tests {
                 state: "busy".to_owned(),
                 stopped_by_user: false,
             },
+            budget: None,
             active: vec![active(0)],
             recent: Vec::new(),
             tree: vec![TreeRow {
@@ -303,6 +342,7 @@ mod tests {
                 id: None,
                 sid: "ses_child".to_owned(),
                 tool: "shell".to_owned(),
+                state: Some(StripState::Error),
                 outcome: Some("exit 1".to_owned()),
                 took_s: 12,
                 why: format!("run focused test {index}"),

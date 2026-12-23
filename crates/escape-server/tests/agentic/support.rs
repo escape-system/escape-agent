@@ -12,6 +12,7 @@ use tower::ServiceExt;
 pub(crate) struct Harness {
     _db: tempfile::TempDir,
     pub(crate) app: axum::Router,
+    pub(crate) state: AppState,
     pub(crate) store: Arc<Store>,
     pub(crate) root: String,
     pub(crate) child: String,
@@ -56,11 +57,12 @@ pub(crate) async fn harness() -> Harness {
         db.path().to_path_buf(),
     )
     .with_store(Arc::clone(&store));
-    let app = router(state);
+    let app = router(state.clone());
 
     Harness {
         _db: db,
         app,
+        state,
         store,
         root,
         child,

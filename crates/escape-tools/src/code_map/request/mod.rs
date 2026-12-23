@@ -42,12 +42,15 @@ pub(super) struct CodeMapRequest {
 impl CodeMapRequest {
     pub(super) fn parse(ctx: &ToolContext, input: &Value) -> Result<Self, ToolError> {
         let operation = util::required_string(input, "operation")?;
-        let rel_path = util::optional_string(input, "path")?;
-        let query = util::optional_string(input, "query")?;
-        let limit = util::optional_u64(input, "limit")?.map_or(DEFAULT_LIMIT, util::to_usize);
-        let max_tokens =
-            util::optional_u64(input, "max_tokens")?.map_or(DEFAULT_MAX_TOKENS, util::to_usize);
-        let rank_by = util::optional_string(input, "rank_by")?;
+        let rel_path = util::optional_nonempty_string(input, "path")?.map(str::to_owned);
+        let query = util::optional_nonempty_string(input, "query")?.map(str::to_owned);
+        let limit = util::optional_u64(input, "limit")?
+            .filter(|v| *v > 0)
+            .map_or(DEFAULT_LIMIT, util::to_usize);
+        let max_tokens = util::optional_u64(input, "max_tokens")?
+            .filter(|v| *v > 0)
+            .map_or(DEFAULT_MAX_TOKENS, util::to_usize);
+        let rank_by = util::optional_nonempty_string(input, "rank_by")?.map(str::to_owned);
         let start_line = util::optional_u64(input, "start_line")?
             .map(util::to_usize)
             .filter(|v| *v >= 1);
@@ -61,29 +64,33 @@ impl CodeMapRequest {
             sections: util::optional_bool(input, "sections")?.unwrap_or(false),
         };
         let queries = optional_string_list(input, "queries")?;
-        let partitions = util::optional_u64(input, "partitions")?.map(util::to_usize);
-        let and = util::optional_string(input, "and")?;
-        let not = util::optional_string(input, "not")?;
-        let grep_in = util::optional_string(input, "grep_in")?;
-        let context_lines = util::optional_u64(input, "context_lines")?.map(util::to_usize);
-        let var = util::optional_string(input, "var")?;
-        let flow = util::optional_string(input, "flow")?;
-        let depth = util::optional_u64(input, "depth")?.map(util::to_usize);
-        let precision =
-            PrecisionMode::parse(util::optional_string(input, "precision")?.as_deref())?;
+        let partitions = util::optional_u64(input, "partitions")?
+            .filter(|v| *v >= 2)
+            .map(util::to_usize);
+        let and = util::optional_nonempty_string(input, "and")?.map(str::to_owned);
+        let not = util::optional_nonempty_string(input, "not")?.map(str::to_owned);
+        let grep_in = util::optional_nonempty_string(input, "grep_in")?.map(str::to_owned);
+        let raw_context_lines = util::optional_u64(input, "context_lines")?.map(util::to_usize);
+        let var = util::optional_nonempty_string(input, "var")?.map(str::to_owned);
+        let flow = util::optional_nonempty_string(input, "flow")?.map(str::to_owned);
+        let depth = util::optional_u64(input, "depth")?
+            .filter(|v| *v >= 1)
+            .map(util::to_usize);
+        let precision = PrecisionMode::parse(util::optional_nonempty_string(input, "precision")?)?;
 
         validate_request_options(
             limit,
             max_tokens,
             start_line,
             end_line,
-            context_lines,
+            raw_context_lines,
             partitions,
             depth,
             flow.as_deref(),
             grep_in.as_deref(),
             rank_by.as_deref(),
         )?;
+        let context_lines = raw_context_lines.filter(|c| *c > 0);
 
         let target_path = resolve_target_path(ctx, rel_path.as_deref())?;
 
@@ -249,7 +256,10 @@ fn optional_string_list(input: &Value, key: &str) -> Result<Option<Vec<String>>,
                 "Invalid arguments: `{key}` must contain only strings"
             ))
         })?;
-        out.push(s.to_string());
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
     }
-    Ok(Some(out))
+    Ok((!out.is_empty()).then_some(out))
 }

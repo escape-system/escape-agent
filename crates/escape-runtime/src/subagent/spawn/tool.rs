@@ -116,26 +116,26 @@ impl Tool for SubagentTool {
                 "group": { "type": "string", "description": "Optional group label recorded in session metadata (docs/21-grouping.md)." },
                 "partitions": {
                     "type": "integer",
-                    "minimum": 2,
+                    "minimum": 0,
                     "maximum": 16,
-                    "description": "Batch mode: automatically partition the task via `code_intel` graph clustering into N disjoint slices and launch N parallel workers in one call. Do not pass `partition_index` unless launching a single slice instead."
+                    "description": "Batch mode (2..=16; 0 or omitted disables partitioning): automatically partition the task via `code_intel` graph clustering into N disjoint slices and launch N parallel workers in one call. Do not pass `partition_index` unless launching a single slice instead."
                 },
                 "partition_index": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 15,
-                    "description": "Single-worker manual slice: 0-based slice index (pair with `partition_count`; omit `partitions` for clarity)."
+                    "description": "Single-worker manual slice: 0-based slice index (pair with `partition_count` >= 2; omit `partitions` for clarity)."
                 },
                 "partition_count": {
                     "type": "integer",
-                    "minimum": 2,
+                    "minimum": 0,
                     "maximum": 16,
-                    "description": "Single-worker manual slice: total slice count paired with `partition_index` (omit when using `partitions`)."
+                    "description": "Single-worker manual slice (2..=16; 0 or omitted disables): total slice count paired with `partition_index` (omit when using `partitions`)."
                 },
                 "allow_peers": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Organizer/coordinator/root only: explicit sibling-messaging grants for the child (`ses_...`, `agent:<id>`, or `*`); stored in child metadata `subagent.allowPeers`."
+                    "description": "Organizer/coordinator/root only: explicit sibling-messaging grants for the child (`ses_...`, `agent:<id>`, `group:<name>`, or `*`); stored in child metadata `subagent.allowPeers`."
                 },
                 "capabilities": {
                     "type": "array",
@@ -190,7 +190,10 @@ impl Tool for SubagentTool {
         let partition_count = parse_optional_usize(&input, "partition_count")?;
 
         if let Some(target) = target {
-            if partitions.is_some() || partition_index.is_some() || partition_count.is_some() {
+            let has_active_partition = partitions.is_some_and(|n| n > 1)
+                || partition_count.is_some_and(|n| n > 1)
+                || partition_index.is_some_and(|idx| idx > 0);
+            if has_active_partition {
                 return Err(ToolError::new(
                     "partition parameters cannot be combined with sessionID",
                 ));
@@ -400,9 +403,17 @@ async fn check_duplicate_retry_spawn(
     description: &str,
 ) -> Result<(), ToolError> {
     let store = &runtime.inner.config.store;
-    let Ok(children) = store.children(owner).await else {
+    let mut children = store.children(owner).await.unwrap_or_default();
+    if let Ok(peers) = store.peers(owner).await {
+        for peer in peers {
+            if !children.iter().any(|c| c.id == peer.id) {
+                children.push(peer);
+            }
+        }
+    }
+    if children.is_empty() {
         return Ok(());
-    };
+    }
     let (base_desc, is_retry_label) = normalize_retry_title(description);
     if base_desc.is_empty() {
         return Ok(());

@@ -161,7 +161,7 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
       data-peer-role="answer"
       class="mr-auto w-fit max-w-[92%] rounded-lg border border-v2-border-border-base/70 bg-v2-background-bg-layer-01/70 p-2.5"
     >
-      <div class="mb-1 flex items-center gap-1.5 text-11-regular text-v2-text-text-muted">
+      <div class="mb-1 flex items-center gap-1.5 text-[11px] leading-4 text-v2-text-text-muted">
         <span class="rounded-full bg-v2-background-bg-layer-02 px-1.5 py-px font-[530] text-v2-text-text-base">
           {language.t("session.peer.answer")}
         </span>
@@ -207,24 +207,24 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
       >
         <div class="mb-1.5 flex items-center gap-1.5">
           <span
-            class="shrink-0 rounded-full px-1.5 py-px text-11-regular"
+            class="shrink-0 rounded-full px-1.5 py-px text-[11px] leading-4"
             classList={{
               "bg-v2-background-bg-layer-02 text-v2-text-text-accent": !message.own && message.origin !== "user",
-              "bg-v2-surface-surface-muted text-v2-text-text-muted": message.own || message.origin === "user",
+              "bg-v2-background-bg-layer-02 text-v2-text-text-muted": message.own || message.origin === "user",
             }}
           >
             {message.origin === "user"
               ? language.t("session.peer.initialPrompt")
               : language.t(message.own ? "session.peer.you" : "session.peer.badge")}
           </span>
-          <span class="min-w-0 flex-1 truncate text-11-regular text-v2-text-text-faint" dir="auto">
+          <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-v2-text-text-faint" dir="auto">
             {sender(message)}
           </span>
           <Show when={message.origin !== "user" && message.status}>
             {(status) => (
               <span
                 data-peer-status={status()}
-                class="shrink-0 rounded-full bg-v2-surface-surface-muted px-1.5 py-px text-11-regular"
+                class="shrink-0 rounded-full bg-v2-background-bg-layer-02 px-1.5 py-px text-[11px] leading-4"
                 classList={{
                   "text-v2-text-text-accent font-medium": status() === "queued",
                   "text-v2-text-text-muted": status() !== "queued",
@@ -238,11 +238,11 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
           </Show>
           <Show when={message.agent}>
             {(agent) => (
-              <span class="shrink-0 text-11-regular capitalize text-v2-text-text-faint">{agent()}</span>
+              <span class="shrink-0 text-[11px] leading-4 capitalize text-v2-text-text-faint">{agent()}</span>
             )}
           </Show>
           <Show when={message.kind}>
-            {(kind) => <span class="shrink-0 text-11-regular text-v2-text-text-faint">{kind()}</span>}
+            {(kind) => <span class="shrink-0 text-[11px] leading-4 text-v2-text-text-faint">{kind()}</span>}
           </Show>
         </div>
         <div class="whitespace-pre-wrap break-words text-12-regular leading-5 text-v2-text-text-base" dir="auto">
@@ -312,7 +312,7 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
           <Show when={props.feed.queued().length > 0}>
             <span
               data-testid="session-peer-queued-count"
-              class="shrink-0 rounded-full bg-v2-background-bg-layer-02 px-2 text-11-regular tabular-nums text-v2-text-text-muted"
+              class="shrink-0 rounded-full bg-v2-background-bg-layer-02 px-2 text-[11px] leading-4 tabular-nums text-v2-text-text-muted"
             >
               {language.t("session.peer.queued")} {props.feed.queued().length}
             </span>
@@ -330,7 +330,7 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
         <div ref={list} class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2">
           <Show
             when={deliveredThread().length > 0 || props.feed.queued().length > 0}
-            fallback={<div class="text-11-regular text-v2-text-text-faint">{language.t("session.peer.empty")}</div>}
+            fallback={<div class="text-[11px] leading-4 text-v2-text-text-faint">{language.t("session.peer.empty")}</div>}
           >
             <ol data-peer-section="delivered" class="flex flex-col gap-2">
               <For each={deliveredThread()}>
@@ -338,7 +338,7 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
               </For>
             </ol>
             <Show when={props.feed.queued().length > 0}>
-              <div class="mt-3 mb-1 text-11-regular font-medium uppercase tracking-wide text-v2-text-text-faint">
+              <div class="mt-3 mb-1 text-[11px] leading-4 font-medium uppercase tracking-wide text-v2-text-text-faint">
                 {language.t("session.peer.queuedSection")}
               </div>
               <ol data-peer-section="queued" class="flex flex-col gap-2">
@@ -367,7 +367,7 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
           />
           <Show when={error()}>
             {(message) => (
-              <div role="alert" class="text-11-regular text-v2-state-fg-danger">
+              <div role="alert" class="text-[11px] leading-4 text-v2-state-fg-danger">
                 {language.t("session.peer.error", { message: message() })}
               </div>
             )}

@@ -32,6 +32,16 @@ pub trait ObserverModel: Send + Sync {
     ) -> BoxFuture<'a, Result<String, ObserverError>> {
         self.judge(input, cfg)
     }
+
+    /// Active resolved model reference (`provider/id[#variant]`) currently used
+    /// by this observer judge, if any.
+    fn model_ref(&self) -> Option<String> {
+        None
+    }
+
+    /// Re-resolve the active judge model from live config/catalog sources after
+    /// a hot-reload (`config_sync`). Default is a no-op for static/test models.
+    fn refresh(&self) {}
 }
 
 /// Host-side execution of a validated repair command.

@@ -1,7 +1,15 @@
 use std::collections::{BTreeMap, HashSet};
 
 use escape_llm::{Activation, ModelInfo, ModelStatus, Protocol};
-use escape_tools::key_health::{KeyHealthModel, KeyHealthProvider};
+use escape_tools::key_health::{
+    KeyHealthModel, KeyHealthProvider, KeyHealthProviderModelStats, KeyHealthQuery,
+    KeyHealthSubagentModelOverrides,
+};
+
+/// Soft cap on models returned per provider when neither `provider` nor `query`
+/// filters are supplied, keeping unfiltered `key_health` output compact while
+/// advertising `totalModels` + `truncated: true`.
+const MAX_UNFILTERED_MODELS_PER_PROVIDER: usize = 30;
 
 use crate::runtime::Runtime;
 use crate::subagent::settings::normalize_model_ref;
@@ -190,6 +198,7 @@ fn sort_provider_models(
 
 pub(super) struct ModelInventory {
     pub(super) by_provider: BTreeMap<String, Vec<KeyHealthModel>>,
+    pub(super) provider_stats: BTreeMap<String, KeyHealthProviderModelStats>,
     pub(super) agent_models: BTreeMap<String, String>,
     pub(super) chain: Vec<String>,
     pub(super) chains: BTreeMap<String, Vec<String>>,
@@ -199,9 +208,17 @@ pub(super) struct ModelInventory {
 pub(super) async fn collect_model_inventory(
     runtime: &Runtime,
     providers: &[KeyHealthProvider],
-    provider_filter: Option<&str>,
+    query: &KeyHealthQuery,
+    active_model_ref: Option<&str>,
+    overrides: Option<&KeyHealthSubagentModelOverrides>,
     now_ms: i64,
 ) -> ModelInventory {
+    let provider_filter = query.provider.as_deref();
+    let search_needle = query
+        .query
+        .as_deref()
+        .map(|q| q.trim().to_ascii_lowercase())
+        .filter(|q| !q.is_empty());
     let config = &runtime.inner.config.config;
     let catalog = runtime.inner.config.catalog.current();
     let settings = crate::subagent::load_settings(config);
@@ -274,31 +291,113 @@ pub(super) async fn collect_model_inventory(
         if hidden.contains(&norm) {
             continue;
         }
-        by_provider
-            .entry(matched_provider)
-            .or_default()
-            .push(build_key_health_model(
-                &model,
-                reference,
-                &norm,
-                &favorites,
-                &notes,
-                unavail_map.get(&norm),
-                settings.models.quota.as_ref(),
-                usage.as_deref(),
-            ));
+        let built = build_key_health_model(
+            &model,
+            reference,
+            &norm,
+            &favorites,
+            &notes,
+            unavail_map.get(&norm),
+            settings.models.quota.as_ref(),
+            usage.as_deref(),
+        );
+        if let Some(needle) = search_needle.as_deref()
+            && !model_matches_query(&matched_provider, &built, needle)
+        {
+            continue;
+        }
+        by_provider.entry(matched_provider).or_default().push(built);
+    }
+    let mut pinned_top: HashSet<String> = HashSet::new();
+    if let Some(active) = active_model_ref {
+        pinned_top.insert(normalize_model_ref(active));
+    }
+    if let Some(ov) = overrides {
+        if let Some(def) = ov.default_model.as_deref() {
+            pinned_top.insert(normalize_model_ref(def));
+        }
+        for m in ov.agents.values() {
+            pinned_top.insert(normalize_model_ref(m));
+        }
     }
     sort_provider_models(&mut by_provider, &chain_order);
     let agent_models = collect_agent_models(config, &settings);
-    let role_allowlists = collect_role_allowlists(config, &settings);
-    scope_to_curated_models(&mut by_provider, &role_allowlists);
+    let use_curated_scope = query.curated_only || settings.models.restrict_coordinators;
+    if use_curated_scope {
+        let role_allowlists = collect_role_allowlists(config, &settings, query.curated_only);
+        scope_to_curated_models(&mut by_provider, &role_allowlists);
+    }
+
+    let mut provider_stats = BTreeMap::new();
+    let should_cap = provider_filter.is_none() && search_needle.is_none() && !query.curated_only;
+    if should_cap {
+        for (provider_id, models) in &mut by_provider {
+            let total = models.len();
+            if total > MAX_UNFILTERED_MODELS_PER_PROVIDER {
+                // Keep active session / override / favorite / chain / noted
+                // entries before alphabetical overflow so the user's active
+                // model is never truncated away.
+                let mut prioritized = Vec::with_capacity(total);
+                let mut rest = Vec::new();
+                for m in std::mem::take(models) {
+                    let norm = normalize_model_ref(&m.reference);
+                    if pinned_top.contains(&norm)
+                        || m.favorite
+                        || chain_order.contains_key(&norm)
+                        || m.note.is_some()
+                    {
+                        prioritized.push(m);
+                    } else {
+                        rest.push(m);
+                    }
+                }
+                prioritized.extend(rest);
+                prioritized.truncate(MAX_UNFILTERED_MODELS_PER_PROVIDER);
+                *models = prioritized;
+                provider_stats.insert(
+                    provider_id.clone(),
+                    KeyHealthProviderModelStats {
+                        total_models: total,
+                        truncated: true,
+                    },
+                );
+            }
+        }
+    }
+
     build_curated_inventory(
         agent_models,
         &settings,
         &selectable_refs,
         by_provider,
+        provider_stats,
         favorite_list,
     )
+}
+
+fn model_matches_query(provider_id: &str, model: &KeyHealthModel, needle: &str) -> bool {
+    let haystack = [
+        provider_id,
+        model.model_id.as_str(),
+        model.reference.as_str(),
+        model.name.as_str(),
+        model.note.as_deref().unwrap_or(""),
+    ];
+    if haystack
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(needle))
+    {
+        return true;
+    }
+    // Also match multi-token queries (e.g. "fireworks deepseek flash") when every
+    // whitespace-separated token appears in at least one field.
+    let tokens: Vec<&str> = needle.split_whitespace().collect();
+    tokens.len() > 1
+        && tokens.iter().all(|tok| {
+            haystack
+                .iter()
+                .any(|field| field.to_ascii_lowercase().contains(tok))
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -344,16 +443,19 @@ fn build_key_health_model(
 fn collect_role_allowlists(
     config: &escape_config::ConfigService,
     settings: &crate::subagent::settings::SubagentSettings,
+    curated_only: bool,
 ) -> Vec<(&'static str, Option<HashSet<String>>)> {
     SUBAGENT_ROLES
         .iter()
         .map(|&role| {
             let defaults =
                 crate::subagent::settings::model_defaults_for_agent(config, settings, role);
-            let allowed = settings
-                .models
-                .coordinator_allowlist_for(role, &defaults)
-                .map(|list| list.into_iter().map(|r| normalize_model_ref(&r)).collect());
+            let allowed = if curated_only {
+                settings.models.curated_models_for(role, &defaults)
+            } else {
+                settings.models.coordinator_allowlist_for(role, &defaults)
+            }
+            .map(|list| list.into_iter().map(|r| normalize_model_ref(&r)).collect());
             (role, allowed)
         })
         .collect()
@@ -395,6 +497,7 @@ fn build_curated_inventory(
     settings: &crate::subagent::settings::SubagentSettings,
     selectable_refs: &HashSet<String>,
     by_provider: BTreeMap<String, Vec<KeyHealthModel>>,
+    provider_stats: BTreeMap<String, KeyHealthProviderModelStats>,
     favorite_list: Vec<String>,
 ) -> ModelInventory {
     let is_listed_usable =
@@ -432,6 +535,7 @@ fn build_curated_inventory(
 
     ModelInventory {
         by_provider,
+        provider_stats,
         agent_models,
         chain,
         chains,

@@ -15,6 +15,7 @@ mod lifecycle;
 mod messaging;
 mod models_keys;
 mod partitions_roster;
+mod rework_regressions;
 
 pub(super) async fn session_messages(store: &Store, session: &str) -> Vec<Value> {
     let mut cursor = None;

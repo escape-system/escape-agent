@@ -15,19 +15,35 @@ export type SubagentNode = {
   id: string
   parentID?: string
   peerID?: string
+  coordinatorID?: string
   agent: string
   model?: string
   /** Derived lifecycle state; see `Store::session_node`. */
   state: SubagentState
+  /** Runtime liveness flag from `tree_runtime_snapshot.busy_sessions`. */
+  busy?: boolean
   depth: number
   role: string
   spawnAllowed: boolean
   childCount: number
 }
 
-export type SubagentTree = { root: string; nodes: SubagentNode[] }
+export type SubagentRetry = {
+  sessionID: string
+  attempt: number
+  at: number
+  message?: string
+}
 
-/** One observer repair, from `GET /api/experimental/observer/repairs` or `observer.repaired`. */
+export type SubagentTree = {
+  root: string
+  nodes: SubagentNode[]
+  treeBusy?: boolean
+  waitingUser?: boolean
+  retries?: SubagentRetry[]
+}
+
+/** One observer repair, from `GET /api/experimental/observer` or `observer.repaired`. */
 export type ObserverRepair = {
   id?: string
   kind: string
@@ -38,13 +54,29 @@ export type ObserverRepair = {
   created?: number
 }
 
+export type ObserverTargetBudget = {
+  target: string
+  used: number
+  limit: number
+}
+
 export type ObserverBudget = {
   used: number
   limit: number
   exhausted: boolean
+  targetExhausted: boolean
+  windowMs: number
+  nextResetMs?: number
+  targets: ObserverTargetBudget[]
 }
 
-export type ObserverState = { budget?: ObserverBudget }
+export type ObserverState = {
+  enabled?: boolean
+  model?: string
+  activeStrips?: number
+  budget?: ObserverBudget
+  repairs?: ObserverRepair[]
+}
 
 export type Goal = {
   id: string
@@ -117,7 +149,30 @@ export function parseSubagentTree(value: unknown): SubagentTree | undefined {
   const root = asText(value.root)
   if (!root) return undefined
 
-  return { root, nodes: list(value.nodes).flatMap((node) => parseSubagentNode(node) ?? []) }
+  const retries = Array.isArray(value.retries)
+    ? value.retries.flatMap((row): SubagentRetry[] => {
+        if (!isConfigObject(row)) return []
+        const sessionID = asText(row.sessionID ?? row.session_id)
+        if (!sessionID) return []
+        const message = asText(row.message)
+        return [
+          {
+            sessionID,
+            attempt: asCount(row.attempt) ?? 0,
+            at: asCount(row.at ?? row.at_ms) ?? 0,
+            ...(message ? { message } : {}),
+          },
+        ]
+      })
+    : undefined
+
+  return {
+    root,
+    nodes: list(value.nodes).flatMap((node) => parseSubagentNode(node) ?? []),
+    ...(typeof value.treeBusy === "boolean" ? { treeBusy: value.treeBusy } : {}),
+    ...(typeof value.waitingUser === "boolean" ? { waitingUser: value.waitingUser } : {}),
+    ...(retries && retries.length > 0 ? { retries } : {}),
+  }
 }
 
 function parseSubagentNode(value: unknown): SubagentNode | undefined {
@@ -125,14 +180,17 @@ function parseSubagentNode(value: unknown): SubagentNode | undefined {
   const id = asText(value.id)
   if (!id) return undefined
   const peerID = asText(value.peerID)
+  const coordinatorID = asText(value.coordinatorID ?? value.coordinator_id)
 
   return {
     id,
     parentID: asText(value.parentID),
     ...(peerID ? { peerID } : {}),
+    ...(coordinatorID ? { coordinatorID } : {}),
     agent: asText(value.agent) ?? "build",
     model: asText(value.model),
     state: subagentState(value.state),
+    ...(typeof value.busy === "boolean" ? { busy: value.busy } : {}),
     depth: asCount(value.depth) ?? 0,
     role: asText(value.role) ?? "primary",
     spawnAllowed: value.spawnAllowed === true,
@@ -189,18 +247,50 @@ export function parseObserverRepaired(value: unknown): ObserverRepair | undefine
   }
 }
 
+export function parseObserverBudget(value: unknown): ObserverBudget | undefined {
+  if (!isConfigObject(value)) return undefined
+
+  const targets = list(value.targets).flatMap((row): ObserverTargetBudget[] => {
+    if (!isConfigObject(row)) return []
+    const target = asText(row.target)
+    if (!target) return []
+
+    return [
+      {
+        target,
+        used: asCount(row.used) ?? 0,
+        limit: asCount(row.limit) ?? 0,
+      },
+    ]
+  })
+
+  const nextResetMs = asCount(value.nextResetMs ?? value.next_reset_ms)
+
+  return {
+    used: asCount(value.rootUsed ?? value.root_used ?? value.used) ?? 0,
+    limit: asCount(value.rootLimit ?? value.root_limit ?? value.limit) ?? 0,
+    exhausted: value.exhausted === true,
+    targetExhausted: (value.targetExhausted ?? value.target_exhausted) === true,
+    windowMs: asCount(value.windowMs ?? value.window_ms) ?? 0,
+    ...(nextResetMs !== undefined ? { nextResetMs } : {}),
+    targets,
+  }
+}
+
 export function parseObserverState(value: unknown): ObserverState {
   if (!isConfigObject(value)) return {}
 
-  const budget = isConfigObject(value.budget)
-    ? {
-        used: asCount(value.budget.rootUsed ?? value.budget.root_used) ?? 0,
-        limit: asCount(value.budget.rootLimit ?? value.budget.root_limit) ?? 0,
-        exhausted: value.budget.exhausted === true,
-      }
-    : undefined
+  const state: ObserverState = {}
+  if (typeof value.enabled === "boolean") state.enabled = value.enabled
+  const model = asText(value.model)
+  if (model) state.model = model
+  const activeStrips = asCount(value.activeStrips ?? value.active_strips)
+  if (activeStrips !== undefined) state.activeStrips = activeStrips
+  const budget = parseObserverBudget(value.budget)
+  if (budget) state.budget = budget
+  if (Array.isArray(value.repairs)) state.repairs = parseObserverRepairs(value.repairs)
 
-  return { budget }
+  return state
 }
 
 export function parseGoal(value: unknown): Goal | undefined {

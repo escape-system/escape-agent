@@ -9,7 +9,7 @@ use crate::instructions::InstructionSet;
 use crate::prompt;
 use crate::runtime::{ActorHandle, Runtime, RuntimeError};
 
-use super::super::types::{ResolvedTurn, SessionInstructionsUpdated};
+use super::super::types::{ResolvedTurn, SessionInstructionsUpdated, apply_model_body_overlay};
 use super::instructions::{is_root_restricted_tool_for, session_rules, team_role_instructions};
 use super::resolve::HEAVY_PRIMARY_MIN_STEPS;
 
@@ -33,6 +33,49 @@ impl Runtime {
             };
             turn.info = latest_info.clone();
             turn.session_rules = session_rules(&turn.info);
+            // Live mid-turn model reload: if `subagent_model`, the UI picker,
+            // or observer `switch_model` patched `session_v2.model` while this
+            // session was running, adopt the new model on the very next step.
+            if let Some(mut next_model) = latest_info.model.clone() {
+                next_model.variant = next_model
+                    .variant
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
+                    .map(str::to_owned);
+                if next_model != turn.model_ref {
+                    let catalog = self.inner.config.catalog.current();
+                    let resolved = match self
+                        .inner
+                        .config
+                        .client
+                        .resolve_model(&catalog, &next_model.to_reference())
+                    {
+                        Ok(resolved) => Some(resolved),
+                        Err(err) => {
+                            if let Some(hook) = self.harness_turn()
+                                && hook.handles(&next_model)
+                            {
+                                hook.resolve_model(&catalog, &next_model.to_reference())
+                            } else {
+                                tracing::warn!(
+                                    session = %session,
+                                    model = %next_model.to_reference(),
+                                    error = %err,
+                                    "could not hot-reload patched session model mid-turn; keeping active model"
+                                );
+                                None
+                            }
+                        }
+                    };
+                    if let Some(mut resolved) = resolved {
+                        apply_model_body_overlay(&mut resolved, &turn.agent_request.body);
+                        turn.context_window = resolved.model.limit.context;
+                        turn.model_ref = next_model;
+                        turn.model = resolved;
+                    }
+                }
+            }
             self.refresh_instructions(session, turn, &latest_info, &handle)
                 .await?;
         }
@@ -243,6 +286,15 @@ impl Runtime {
             has_project_boxes,
             &initial,
         );
+        let session_identity_block =
+            build_session_identity_block(self, session, &root, turn, info, policy.node.as_ref())
+                .await;
+        if let Some(last) = turn.system.last_mut() {
+            last.push_str("\n\n");
+            last.push_str(&session_identity_block);
+        } else {
+            turn.system.push(session_identity_block);
+        }
         let is_harness = self
             .harness_turn()
             .is_some_and(|hook| hook.handles(&turn.model_ref));
@@ -289,4 +341,63 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+async fn build_session_identity_block(
+    runtime: &Runtime,
+    session: &str,
+    root: &str,
+    turn: &ResolvedTurn,
+    info: &SessionInfo,
+    node: Option<&escape_store::SessionNodeRow>,
+) -> String {
+    use std::fmt::Write as _;
+
+    let role = node.map_or("primary", |n| n.role.as_str());
+    let model_ref = turn.model_ref.to_reference();
+    let mut out = format!(
+        "[Session Identity]\n\
+         - session_id: `{session}` | agent: `{}` | role: `{role}` | active_model: `{model_ref}`",
+        turn.agent_id
+    );
+    if let Some(cred) = turn.model_ref.credential_id.as_deref() {
+        let _ = write!(out, " (credential: `{cred}`)");
+    }
+    if let Some(coord) = info
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("coordinatorID"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = write!(out, "\n- coordinator_id: `{coord}`");
+    }
+    if let Some(group) = info
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("group"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = write!(out, "\n- group: `{group}`");
+    }
+    let allow_peers = crate::subagent::allow_peers::allow_peers_from_metadata(
+        info.metadata
+            .as_ref()
+            .map(|m| Value::Object(m.clone()))
+            .as_ref(),
+    );
+    if !allow_peers.is_empty() {
+        let _ = write!(out, "\n- allow_peers: `{}`", allow_peers.join(", "));
+    }
+    if role == "primary" || role == "coordinator" {
+        let overrides =
+            crate::subagent::model_control::load_tree_model_overrides(runtime, root).await;
+        if !overrides.is_empty() {
+            let _ = write!(out, "\n- subagent_model_overrides: {}", overrides.to_json());
+        }
+    }
+    out
 }

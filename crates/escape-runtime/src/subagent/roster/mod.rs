@@ -3,7 +3,9 @@ mod inbox;
 mod scope;
 mod wait;
 
-pub(in crate::subagent) use scope::{has_busy_coordinated_child, has_busy_harness_child};
+pub(in crate::subagent) use scope::{
+    coordinator_min_progress_age, has_busy_coordinated_child, has_busy_harness_child,
+};
 
 use escape_tools::{Tool, ToolContext, ToolError, ToolResult};
 use serde_json::{Value, json};

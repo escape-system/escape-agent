@@ -8,10 +8,12 @@ import {
   asText,
   parseGoal,
   parseLaneTicket,
+  parseObserverBudget,
   parseObserverRepaired,
   parsePeerMessage,
   type Goal,
   type LaneTicket,
+  type ObserverBudget,
   type ObserverRepair,
   type PeerMessage,
 } from "./agent-wire"
@@ -53,12 +55,19 @@ const DEPLOY_PHASES = new Set<string>([
   "rollback_failed",
 ])
 
+export type ObserverEscalation = {
+  reason: string
+  budget?: number | ObserverBudget
+}
+
 /** Live extension state for one session tree, merged into the fetched rows. */
 export interface AgentEvents {
   /** `observer.repaired` rows, newest first. */
   repairs: Accessor<ObserverRepair[]>
   /** Set when the server says the repair budget ran out (`observer.escalated`). */
-  escalation: Accessor<{ reason: string; budget?: number } | undefined>
+  escalation: Accessor<ObserverEscalation | undefined>
+  /** Clear any active or stale escalation notice. */
+  clearEscalation(): void
   /** `goal.updated` for this tree. */
   goal: Accessor<Goal | undefined>
   /** Queued or running lane tickets owned by this session. */
@@ -113,10 +122,21 @@ export function createAgentEvents(input: {
 }): AgentEvents {
   const sdk = useServerSDK()
   const [repairs, setRepairs] = createSignal<ObserverRepair[]>([])
-  const [escalation, setEscalation] = createSignal<{ reason: string; budget?: number }>()
+  const [escalation, setEscalation] = createSignal<ObserverEscalation>()
   const [goal, setGoal] = createSignal<Goal>()
   const [tickets, setTickets] = createStore<Record<string, LaneTicket>>({})
   const [deploy, setDeploy] = createSignal<DeployPhaseEvent>()
+
+  let lastSessionID = input.sessionID()
+  createEffect(() => {
+    const nextSessionID = input.sessionID()
+    if (nextSessionID !== lastSessionID) {
+      lastSessionID = nextSessionID
+      setEscalation(undefined)
+      setRepairs([])
+      setGoal(undefined)
+    }
+  })
 
   const ours = (rootID: string | undefined) => !!rootID && (rootID === input.sessionID() || rootID === input.root())
 
@@ -127,6 +147,11 @@ export function createAgentEvents(input: {
     const data = raw.data
 
     switch (raw.type) {
+      case "server.connected": {
+        setEscalation(undefined)
+
+        return
+      }
       case "observer.repaired": {
         if (!isConfigObject(data) || !ours(asText(data.rootID))) return
         const repair = parseObserverRepaired(data)
@@ -137,7 +162,8 @@ export function createAgentEvents(input: {
       }
       case "observer.escalated": {
         if (!isConfigObject(data) || !ours(asText(data.rootID))) return
-        setEscalation({ reason: asText(data.reason) ?? "", budget: asCount(data.budget) })
+        const budget = parseObserverBudget(data.budget) ?? asCount(data.budget)
+        setEscalation({ reason: asText(data.reason) ?? "", budget })
 
         return
       }
@@ -200,7 +226,15 @@ export function createAgentEvents(input: {
     ),
   )
 
-  return { repairs, escalation, goal, activeTickets, deploy, clearDeploy: () => setDeploy(undefined) }
+  return {
+    repairs,
+    escalation,
+    clearEscalation: () => setEscalation(undefined),
+    goal,
+    activeTickets,
+    deploy,
+    clearDeploy: () => setDeploy(undefined),
+  }
 }
 
 /**

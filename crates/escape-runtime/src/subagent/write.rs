@@ -27,7 +27,7 @@ impl Tool for WriteSessionTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write text into a descendant session (or self). Siblings and parents are rejected by policy: use `talk` for them. `delivery:\"steer\"` (default) wakes an idle target or joins an active turn at its next step boundary; `delivery:\"queue\"` wakes an idle target or queues for the next turn after an active turn completes (never injects mid-turn). Returns a confirmation naming the target and delivery mode."
+        "Write text into a descendant session (or self), or cleanly stop a running descendant with `interrupt: true` (omitting `text`). Siblings and parents are rejected by policy: use `talk` for them. `delivery:\"steer\"` (default) wakes an idle target or joins an active turn at its next step boundary; `delivery:\"queue\"` wakes an idle target or queues for the next turn after an active turn completes (never injects mid-turn). Returns a confirmation naming the target and delivery mode."
     }
 
     fn schema(&self) -> Value {
@@ -35,14 +35,14 @@ impl Tool for WriteSessionTool {
             "type": "object",
             "properties": {
                 "session_id": { "type": "string", "description": "Target session id." },
-                "text": { "type": "string" },
+                "text": { "type": "string", "description": "Message text to deliver. Optional when `interrupt: true` (omitting `text` cleanly stops the target without starting a new turn)." },
                 "delivery": { "type": "string", "enum": ["steer", "queue"], "description": "steer (default) wakes the target or joins its active turn at the next step boundary; queue wakes an idle target or runs as the next turn after a busy turn finishes." },
-                "interrupt": { "type": "boolean", "description": "Interrupt the target's current execution first." },
+                "interrupt": { "type": "boolean", "description": "Interrupt the target's current execution first. When true with no `text`, stops the target without waking it." },
                 "kind": { "type": "string", "enum": ["note", "question", "answer"], "description": "Peer message kind (default `note`), matching `talk`'s vocabulary." },
                 "topic": { "type": "string", "enum": ["build", "test", "conveyor", "deploy", "verification", "job"], "description": "Required structured topic for organizer<->foreman conveyor work; ignored for other targets." },
                 "reply_to": { "type": "string", "description": "Message id of the peer message this one answers. Echoed into the row's metadata as `metadata.replyTo`, which the timeline uses to pair an answer with its question." }
             },
-            "required": ["session_id", "text"],
+            "required": ["session_id"],
             "additionalProperties": false
         })
     }
@@ -58,7 +58,13 @@ impl Tool for WriteSessionTool {
             Some(target) => target,
             None => required_str(&input, "session_id")?,
         };
-        let text = required_str(&input, "text")?;
+        let interrupt = optional_bool(&input, "interrupt").unwrap_or(false);
+        let text = optional_str(&input, "text");
+        if !interrupt && text.is_none() {
+            return Err(ToolError::new(
+                "InvalidToolInput: text is required unless interrupt=true",
+            ));
+        }
         let kind = match optional_str(&input, "kind").as_deref() {
             None | Some("note") => "note".to_owned(),
             Some("question") => "question".to_owned(),
@@ -95,17 +101,19 @@ impl Tool for WriteSessionTool {
         )
         .await?;
         let topic = optional_str(&input, "topic");
-        super::rules::check_conveyor_topic(
-            runtime,
-            &caller,
-            &directory,
-            "session_write",
-            "WriteScopeError",
-            topic.as_deref(),
-            &from_node,
-            &to_node,
-        )
-        .await?;
+        if text.is_some() {
+            super::rules::check_conveyor_topic(
+                runtime,
+                &caller,
+                &directory,
+                "session_write",
+                "WriteScopeError",
+                topic.as_deref(),
+                &from_node,
+                &to_node,
+            )
+            .await?;
+        }
         Policy::new(settings.limits.clone())
             .can_write(&from_node, &to_node, &tree)
             .map_err(|error| write_error(&error))?;
@@ -141,23 +149,40 @@ impl Tool for WriteSessionTool {
             }
         }
 
-        if optional_bool(&input, "interrupt").unwrap_or(false) {
-            runtime
+        if interrupt {
+            let stopped = runtime
                 .interrupt_with_reason(&to, escape_types::InterruptReason::Superseded)
                 .await
                 .map_err(|error| runtime_error(&error))?;
+            if text.is_none() {
+                let meta = json!({
+                    "sessionID": to,
+                    "interrupted": stopped,
+                });
+                let notice = if stopped {
+                    format!("interrupted {to} without re-prompting")
+                } else {
+                    format!("{to} had no running turn to interrupt")
+                };
+                return Ok(ToolResult::text(notice).with_metadata(meta));
+            }
         }
+        let text = text.expect("checked non-empty above");
         let item_id = MessageId::new().into_inner();
         let mut metadata = json!({
             "source": "peer",
             "from": caller,
             "agent": from_node.agent,
             "kind": kind,
+            "messageID": item_id,
         });
         if let Some(reply_to) = &reply_to {
             // Same caller-supplied correlation `talk` records; omitted, never
             // `null`, when the caller names no reply target.
             metadata["replyTo"] = json!(reply_to);
+        }
+        if let Some(topic) = &topic {
+            metadata["topic"] = json!(topic);
         }
         // Materialised at admission (same as `talk`), so a queued write is
         // readable in the target's history before it is delivered.
@@ -211,32 +236,44 @@ impl Tool for WriteSessionTool {
                 .and_then(|meta| meta.get("coordinatorID"))
                 .and_then(Value::as_str)
                 .map_or_else(|| caller.clone(), str::to_owned);
-            let description = to_info
-                .and_then(|info| info.title)
-                .unwrap_or_else(|| to.clone());
-            let child_timeout =
-                super::wait::effective_child_timeout(settings.timeout, to_node.role);
-            if to_node.role == escape_subagents::Role::Coordinator {
-                super::wait::spawn_talk_reply_watcher(
-                    runtime.clone(),
-                    report_target,
-                    to.clone(),
-                    to_node.agent,
-                    description,
-                    item_id,
-                    escape_types::now_millis(),
-                    child_timeout,
-                );
-            } else {
-                super::wait::spawn_watcher(
-                    runtime.clone(),
-                    report_target,
-                    to.clone(),
-                    to_node.agent,
-                    description,
-                    item_id,
-                    child_timeout,
-                );
+            // Do not clobber an active `subagent(...)` watcher on a non-interrupting
+            // mid-turn steer/queue note; only attach a watcher when superseding via
+            // `interrupt: true` or when no watcher is already active for this child.
+            let has_active_watcher = runtime
+                .inner
+                .subagents
+                .lock()
+                .expect("subagent state")
+                .active_watchers
+                .contains_key(&(report_target.clone(), to.clone()));
+            if interrupt || !has_active_watcher {
+                let description = to_info
+                    .and_then(|info| info.title)
+                    .unwrap_or_else(|| to.clone());
+                let child_timeout =
+                    super::wait::effective_child_timeout(settings.timeout, to_node.role);
+                if to_node.role == escape_subagents::Role::Coordinator {
+                    super::wait::spawn_talk_reply_watcher(
+                        runtime.clone(),
+                        report_target,
+                        to.clone(),
+                        to_node.agent,
+                        description,
+                        item_id.clone(),
+                        escape_types::now_millis(),
+                        child_timeout,
+                    );
+                } else {
+                    super::wait::spawn_watcher(
+                        runtime.clone(),
+                        report_target,
+                        to.clone(),
+                        to_node.agent,
+                        description,
+                        item_id.clone(),
+                        child_timeout,
+                    );
+                }
             }
         }
         let notice = match delivery {
@@ -245,6 +282,14 @@ impl Tool for WriteSessionTool {
                 "queued for {to} (delivery: queue); runs immediately if idle or after the current turn finishes"
             ),
         };
-        Ok(ToolResult::text(notice))
+        Ok(ToolResult::text(notice).with_metadata(json!({
+            "sessionID": to,
+            "messageID": item_id,
+            "delivery": match delivery {
+                Delivery::Steer => "steer",
+                Delivery::Queue => "queue",
+            },
+            "interrupted": interrupt,
+        })))
     }
 }

@@ -43,6 +43,13 @@ pub(super) async fn maybe_attach_post_edit_intelligence(
         .await;
     }
 
+    let mut progress_meta = Map::new();
+    progress_meta.insert(
+        "phase".to_owned(),
+        Value::String("post_edit_intelligence".to_owned()),
+    );
+    crate::turn::report_tool_progress(progress_meta);
+
     let hook = runtime.edit_diagnostics();
     let lsp_fut = async {
         match hook {

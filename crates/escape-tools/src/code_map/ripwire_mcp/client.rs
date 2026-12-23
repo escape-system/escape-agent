@@ -7,6 +7,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
+use super::super::ripwire::configured_ripwire_cold_timeout;
 use super::daemon::McpDaemon;
 use super::pool::{acquire_slot, mark_cli_only};
 use super::{McpCallError, McpToolOutput};
@@ -88,7 +89,8 @@ pub(super) async fn drain_stderr_pipe(
     }
 }
 
-/// Execute an MCP tool call on a persistent `ripwire <root> --mcp` daemon.
+/// Execute an MCP tool call on a persistent `ripwire <root> --mcp` daemon
+/// using a strict explicit timeout for both cold start and warm calls (tests).
 #[cfg(all(test, unix))]
 pub(in crate::code_map) async fn call_mcp_tool(
     binary: &Path,
@@ -98,10 +100,16 @@ pub(in crate::code_map) async fn call_mcp_tool(
     tool_name: &str,
     arguments: &Value,
 ) -> Result<McpToolOutput, McpCallError> {
-    call_mcp_tool_with_scip(binary, root, None, cancel, timeout, tool_name, arguments).await
+    call_mcp_tool_with_timeouts(
+        binary, root, None, cancel, timeout, timeout, tool_name, arguments,
+    )
+    .await
 }
 
 /// Execute an MCP tool call on a persistent `ripwire <root> [--scip=...] --mcp` daemon.
+///
+/// Cold starts (daemon spawn + initial full-repo parse + first RPC) use
+/// [`configured_ripwire_cold_timeout`], while warm daemon calls use `timeout`.
 pub(crate) async fn call_mcp_tool_with_scip(
     binary: &Path,
     root: &Path,
@@ -111,19 +119,76 @@ pub(crate) async fn call_mcp_tool_with_scip(
     tool_name: &str,
     arguments: &Value,
 ) -> Result<McpToolOutput, McpCallError> {
+    let cold_timeout = configured_ripwire_cold_timeout().max(timeout);
+    call_mcp_tool_with_timeouts(
+        binary,
+        root,
+        scip_path,
+        cancel,
+        timeout,
+        cold_timeout,
+        tool_name,
+        arguments,
+    )
+    .await
+}
+
+/// Execute an MCP tool call with explicit `warm_timeout` (already-warm daemon)
+/// and `cold_timeout` (initial spawn + full-repo parse + first RPC).
+///
+/// Waiting on `slot.daemon.lock()` is cancellation-aware and bounded separately
+/// from the per-RPC deadline, so concurrent callers queuing behind an active
+/// query never eat into their own RPC deadline and never kill a live daemon.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_mcp_tool_with_timeouts(
+    binary: &Path,
+    root: &Path,
+    scip_path: Option<&Path>,
+    cancel: &CancellationToken,
+    warm_timeout: Duration,
+    cold_timeout: Duration,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<McpToolOutput, McpCallError> {
     let (fingerprint, slot) = match acquire_slot(binary, root, scip_path) {
         Ok(pair) => pair,
         Err(stderr) => return Err(McpCallError::CliOnly { stderr }),
     };
 
+    // Wait for the per-root daemon lock without charging queue wait against
+    // the RPC timeout and without touching or killing the live daemon if the
+    // queue wait itself times out.
+    let lock_wait_budget = cold_timeout.max(warm_timeout).saturating_add(warm_timeout);
     let mut guard = tokio::select! {
         () = cancel.cancelled() => return Err(McpCallError::Cancelled),
+        () = tokio::time::sleep(lock_wait_budget) => {
+            return Err(McpCallError::Timeout {
+                timeout: lock_wait_budget,
+                cold: false,
+            });
+        }
         g = slot.daemon.lock() => g,
     };
 
     let was_already_warm = guard.is_some();
-    if guard.is_none() {
-        match McpDaemon::spawn_and_init(binary, root, scip_path, cancel, timeout).await {
+    let (effective_timeout, rpc_deadline, is_cold) = if was_already_warm {
+        (
+            warm_timeout,
+            tokio::time::Instant::now() + warm_timeout,
+            false,
+        )
+    } else {
+        let cold_deadline = tokio::time::Instant::now() + cold_timeout;
+        match McpDaemon::spawn_and_init(
+            binary,
+            root,
+            scip_path,
+            cancel,
+            cold_deadline,
+            cold_timeout,
+        )
+        .await
+        {
             Ok(daemon) => {
                 *guard = Some(daemon);
             }
@@ -133,12 +198,20 @@ pub(crate) async fn call_mcp_tool_with_scip(
             }
             Err(err) => return Err(err),
         }
-    }
+        (cold_timeout, cold_deadline, true)
+    };
 
     let first_attempt = guard
         .as_mut()
         .expect("daemon initialized")
-        .call_tool(tool_name, arguments, cancel, timeout)
+        .call_tool(
+            tool_name,
+            arguments,
+            cancel,
+            rpc_deadline,
+            effective_timeout,
+            is_cold,
+        )
         .await;
 
     match first_attempt {
@@ -152,18 +225,37 @@ pub(crate) async fn call_mcp_tool_with_scip(
             Err(err)
         }
         Err(McpCallError::Io { .. }) if was_already_warm => {
-            // Broken pipe / restarted child: respawn once transparently.
+            // Broken pipe / restarted child: respawn once transparently using
+            // the cold-start budget since the fresh child must re-index.
             guard.take();
-            let mut fresh =
-                match McpDaemon::spawn_and_init(binary, root, scip_path, cancel, timeout).await {
-                    Ok(daemon) => daemon,
-                    Err(McpCallError::CliOnly { stderr }) => {
-                        mark_cli_only(fingerprint, root, scip_path);
-                        return Err(McpCallError::CliOnly { stderr });
-                    }
-                    Err(err) => return Err(err),
-                };
-            let retry_res = fresh.call_tool(tool_name, arguments, cancel, timeout).await;
+            let respawn_deadline = tokio::time::Instant::now() + cold_timeout;
+            let mut fresh = match McpDaemon::spawn_and_init(
+                binary,
+                root,
+                scip_path,
+                cancel,
+                respawn_deadline,
+                cold_timeout,
+            )
+            .await
+            {
+                Ok(daemon) => daemon,
+                Err(McpCallError::CliOnly { stderr }) => {
+                    mark_cli_only(fingerprint, root, scip_path);
+                    return Err(McpCallError::CliOnly { stderr });
+                }
+                Err(err) => return Err(err),
+            };
+            let retry_res = fresh
+                .call_tool(
+                    tool_name,
+                    arguments,
+                    cancel,
+                    respawn_deadline,
+                    cold_timeout,
+                    true,
+                )
+                .await;
             match retry_res {
                 Ok(out) => {
                     *guard = Some(fresh);

@@ -16,6 +16,7 @@ pub(in crate::code_map) use self::exec_batch::extract_xml_attr;
 pub(crate) use self::mcp::parse_mcp_json_text;
 pub(in crate::code_map) use self::mcp::{
     McpAttempt, require_ripwire_binary, ripwire_failure_error, run_mcp_mode, timeout_error,
+    timeout_error_with_phase,
 };
 
 #[cfg(test)]

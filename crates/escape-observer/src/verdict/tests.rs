@@ -132,15 +132,24 @@ fn rejects_invalid_verdicts() {
     assert!(text.ends_with('…'));
     assert!(text.starts_with("0123456789"));
     let long_reason = "word ".repeat(21);
-    assert!(matches!(
-        parse_verdict(
-            &json!({"action": "nudge", "target": "ses_1", "message": "go",
-                    "reason": long_reason})
-            .to_string(),
-            &cfg()
-        ),
-        Err(VerdictError::ReasonTooManyWords(21))
-    ));
+    let truncated = parse_verdict(
+        &json!({"action": "nudge", "target": "ses_1", "message": "go",
+                "reason": long_reason})
+        .to_string(),
+        &cfg(),
+    )
+    .expect("over-long reason is truncated instead of triggering observer.unavailable");
+    assert!(truncated.reason.split_whitespace().count() <= MAX_REASON_WORDS);
+    assert!(truncated.reason.ends_with('…'));
+
+    // Multiple / uppercase `<think>` blocks, prose `{braces}`, and `args: null`.
+    let noisy = parse_verdict(
+        "Intro with {not json} <THINK>step 1</THINK>\n<think>step 2</think>\n{\"action\":\"repair\",\"target\":\"tc_1\",\"reason\":\"hung call\",\"repair\":{\"kind\":\"notify\",\"args\":null}}",
+        &cfg(),
+    )
+    .expect("noisy thinking + args: null parses cleanly");
+    assert_eq!(noisy.action, ObserverAction::Repair);
+    assert_eq!(noisy.repair.as_ref().unwrap().args, json!({}));
     assert!(matches!(
         parse_verdict(r#"{"action":"none","repair":{"kind":"repost"}}"#, &cfg()),
         Err(VerdictError::RepairNotAllowed)

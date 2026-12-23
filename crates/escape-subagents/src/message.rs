@@ -11,7 +11,7 @@ use crate::{Limits, MessageError, WriteError};
 /// Guards the ancestor walks below against corrupt trees (cycles).
 const MAX_ANCESTOR_STEPS: usize = 1024;
 
-/// Parent relationships for policy checks.
+/// Parent and coordinator ownership relationships for policy checks.
 pub trait TreeLookup {
     /// Whether the session exists in the tree.
     fn contains(&self, id: &str) -> bool;
@@ -19,12 +19,25 @@ pub trait TreeLookup {
     /// The parent of `id`, or `None` for a root or an unknown id (combine with
     /// [`TreeLookup::contains`] to distinguish).
     fn parent_id(&self, id: &str) -> Option<&str>;
+
+    /// The coordinator owning `id`, when attached onto a parent session via
+    /// `metadata.coordinatorID`.
+    fn coordinator_id(&self, _id: &str) -> Option<&str> {
+        None
+    }
+
+    /// Policy role of `id`, when available.
+    fn role(&self, _id: &str) -> Option<Role> {
+        None
+    }
 }
 
 /// Simple in-memory tree, used by tests and by the server for tree endpoints.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionTree {
     parents: HashMap<String, Option<String>>,
+    coordinators: HashMap<String, Option<String>>,
+    roles: HashMap<String, Role>,
 }
 
 impl SessionTree {
@@ -35,6 +48,9 @@ impl SessionTree {
 
     pub fn insert(&mut self, node: &SessionNode) {
         self.parents.insert(node.id.clone(), node.parent_id.clone());
+        self.coordinators
+            .insert(node.id.clone(), node.coordinator_id.clone());
+        self.roles.insert(node.id.clone(), node.role);
     }
 
     pub fn from_nodes<'a>(nodes: impl IntoIterator<Item = &'a SessionNode>) -> Self {
@@ -64,6 +80,14 @@ impl TreeLookup for SessionTree {
     fn parent_id(&self, id: &str) -> Option<&str> {
         self.parents.get(id).and_then(Option::as_deref)
     }
+
+    fn coordinator_id(&self, id: &str) -> Option<&str> {
+        self.coordinators.get(id).and_then(Option::as_deref)
+    }
+
+    fn role(&self, id: &str) -> Option<Role> {
+        self.roles.get(id).copied()
+    }
 }
 
 impl<S: std::hash::BuildHasher> TreeLookup for HashMap<String, SessionNode, S> {
@@ -74,6 +98,14 @@ impl<S: std::hash::BuildHasher> TreeLookup for HashMap<String, SessionNode, S> {
     fn parent_id(&self, id: &str) -> Option<&str> {
         self.get(id).and_then(|node| node.parent_id.as_deref())
     }
+
+    fn coordinator_id(&self, id: &str) -> Option<&str> {
+        self.get(id).and_then(|node| node.coordinator_id.as_deref())
+    }
+
+    fn role(&self, id: &str) -> Option<Role> {
+        self.get(id).map(|node| node.role)
+    }
 }
 
 impl TreeLookup for BTreeMap<String, SessionNode> {
@@ -83,6 +115,14 @@ impl TreeLookup for BTreeMap<String, SessionNode> {
 
     fn parent_id(&self, id: &str) -> Option<&str> {
         self.get(id).and_then(|node| node.parent_id.as_deref())
+    }
+
+    fn coordinator_id(&self, id: &str) -> Option<&str> {
+        self.get(id).and_then(|node| node.coordinator_id.as_deref())
+    }
+
+    fn role(&self, id: &str) -> Option<Role> {
+        self.get(id).map(|node| node.role)
     }
 }
 
@@ -99,22 +139,70 @@ fn has_ancestor(tree: &dyn TreeLookup, start: &str, ancestor: &str) -> bool {
     false
 }
 
-/// The coordinator scope is the subtree rooted at the coordinator's parent
-/// (`docs/05-subagents.md`). The parent itself is in scope for messages but is
-/// excluded from writes.
+/// Returns the first non-empty `coordinator_id` on `start` or its ancestors
+/// strictly below `stop_before`.
+fn owning_coordinator_below<'a>(
+    tree: &'a dyn TreeLookup,
+    start: &'a str,
+    stop_before: &str,
+) -> Option<&'a str> {
+    let mut cursor = start;
+    for _ in 0..MAX_ANCESTOR_STEPS {
+        if cursor == stop_before {
+            return None;
+        }
+        if let Some(owner) = tree.coordinator_id(cursor) {
+            return Some(owner);
+        }
+        cursor = tree.parent_id(cursor)?;
+    }
+    None
+}
+
+/// The coordinator scope isolates multiple coordinators sharing a root
+/// (`docs/05-subagents.md`):
+/// - Direct descendants of `coordinator` are always in scope.
+/// - Sessions managed by a *different* coordinator (`coordinator_id != coordinator`)
+///   are never in scope (prevents Organizer A from writing/messaging Organizer B's
+///   workers or foreman).
+/// - A managed sub-coordinator (e.g. a class `foreman` with `coordinator_id = Some(org)`)
+///   may message its owning coordinator and parent root when `include_parent` is true,
+///   but may only write/manage its own descendants or sessions explicitly owned by it.
+/// - For writes (`!include_parent`), a top-level coordinator may not write to another
+///   sibling `Role::Coordinator` that it does not own.
 fn in_coordinator_scope(
     tree: &dyn TreeLookup,
     coordinator: &str,
     target: &str,
     include_parent: bool,
 ) -> bool {
+    if has_ancestor(tree, target, coordinator) {
+        return true;
+    }
     let Some(root) = tree.parent_id(coordinator) else {
         return false;
     };
     if target == root {
         return include_parent;
     }
-    has_ancestor(tree, target, root)
+    if let Some(my_owner) = tree.coordinator_id(coordinator) {
+        if target == my_owner {
+            return include_parent;
+        }
+        return has_ancestor(tree, target, root)
+            && owning_coordinator_below(tree, target, root) == Some(coordinator);
+    }
+    if !has_ancestor(tree, target, root) {
+        return false;
+    }
+    if let Some(target_owner) = owning_coordinator_below(tree, target, root)
+        && target_owner != coordinator
+    {
+        return false;
+    }
+    include_parent
+        || tree.role(target) != Some(Role::Coordinator)
+        || owning_coordinator_below(tree, target, root) == Some(coordinator)
 }
 
 /// Canonical agent id for grant matching (`builder` is the legacy alias of
@@ -142,9 +230,23 @@ fn peer_grant_matches(from: &SessionNode, to: &SessionNode) -> bool {
         if grant.eq_ignore_ascii_case(&to.id) {
             return true;
         }
-        grant
-            .strip_prefix("agent:")
-            .is_some_and(|agent| canonical_agent(agent) == target_agent)
+        if let Some(agent) = grant.strip_prefix("agent:")
+            && canonical_agent(agent) == target_agent
+        {
+            return true;
+        }
+        if let Some(group) = grant.strip_prefix("group:") {
+            let wanted = group.trim();
+            if !wanted.is_empty()
+                && to
+                    .group
+                    .as_deref()
+                    .is_some_and(|g| g.trim().eq_ignore_ascii_case(wanted))
+            {
+                return true;
+            }
+        }
+        false
     })
 }
 
@@ -152,6 +254,16 @@ pub(crate) fn message_decision(
     limits: &Limits,
     from: &SessionNode,
     to: &SessionNode,
+    tree: &dyn TreeLookup,
+) -> Result<(), MessageError> {
+    message_decision_for_kind(limits, from, to, "note", tree)
+}
+
+pub(crate) fn message_decision_for_kind(
+    limits: &Limits,
+    from: &SessionNode,
+    to: &SessionNode,
+    kind: &str,
     tree: &dyn TreeLookup,
 ) -> Result<(), MessageError> {
     if !tree.contains(&from.id) {
@@ -193,13 +305,16 @@ pub(crate) fn message_decision(
     }
     // Siblings share a non-null parent. Subagent <-> subagent messaging is
     // default-deny: the organizer must explicitly grant it through the
-    // child's `allow_peers` metadata.
+    // child's `allow_peers` metadata. When `from` is replying with `kind == "answer"`,
+    // allow the reply if `to` had an explicit `allow_peers` grant targeting `from`.
     let from_parent = tree.parent_id(&from.id);
     if from_parent.is_some() && from_parent == tree.parent_id(&to.id) {
         if !limits.siblings_enabled {
             return Err(MessageError::SiblingsDisabled);
         }
-        return if peer_grant_matches(from, to) {
+        let reply_authorized =
+            kind.trim().eq_ignore_ascii_case("answer") && peer_grant_matches(to, from);
+        return if peer_grant_matches(from, to) || reply_authorized {
             Ok(())
         } else {
             Err(MessageError::PeerMessagingDenied {
@@ -320,6 +435,69 @@ mod tests {
         assert_eq!(
             message_decision(&limits, &worker, &coord, &tree),
             Err(MessageError::SiblingsDisabled)
+        );
+    }
+
+    #[test]
+    fn multiple_coordinators_are_isolated_by_coordinator_id() {
+        let root = SessionNode::primary("root", "engineer");
+        let org_a = SessionNode::child("org_a", &root, Role::Coordinator, "organizer");
+        let org_b = SessionNode::child("org_b", &root, Role::Coordinator, "organizer");
+        let mut worker_a = SessionNode::child("worker_a", &root, Role::Subagent, "general");
+        worker_a.coordinator_id = Some("org_a".to_owned());
+        let mut worker_b = SessionNode::child("worker_b", &root, Role::Subagent, "general");
+        worker_b.coordinator_id = Some("org_b".to_owned());
+        let mut foreman_a = SessionNode::child("foreman_a", &root, Role::Coordinator, "foreman");
+        foreman_a.coordinator_id = Some("org_a".to_owned());
+        let mut foreman_b = SessionNode::child("foreman_b", &root, Role::Coordinator, "foreman");
+        foreman_b.coordinator_id = Some("org_b".to_owned());
+        let tree = SessionTree::from_nodes([
+            &root, &org_a, &org_b, &worker_a, &worker_b, &foreman_a, &foreman_b,
+        ]);
+        let limits = Limits::default();
+
+        // Org A owns worker_a and foreman_a, never Org B's workers/foreman or Org B itself for writes.
+        assert!(write_decision(&org_a, &worker_a, &tree).is_ok());
+        assert!(write_decision(&org_a, &foreman_a, &tree).is_ok());
+        assert!(write_decision(&org_a, &worker_b, &tree).is_err());
+        assert!(write_decision(&org_a, &foreman_b, &tree).is_err());
+        assert!(write_decision(&org_a, &org_b, &tree).is_err());
+
+        // Org A may message its own workers/foreman and peer org_b, never Org B's workers/foreman.
+        assert!(message_decision(&limits, &org_a, &worker_a, &tree).is_ok());
+        assert!(message_decision(&limits, &org_a, &foreman_a, &tree).is_ok());
+        assert!(message_decision(&limits, &foreman_a, &org_a, &tree).is_ok());
+        assert!(message_decision(&limits, &org_a, &org_b, &tree).is_ok());
+        assert!(message_decision(&limits, &org_a, &worker_b, &tree).is_err());
+        assert!(message_decision(&limits, &org_a, &foreman_b, &tree).is_err());
+        assert!(message_decision(&limits, &foreman_a, &foreman_b, &tree).is_err());
+        assert!(write_decision(&foreman_a, &foreman_b, &tree).is_err());
+    }
+
+    #[test]
+    fn allow_peers_supports_group_grants_and_answer_replies() {
+        let root = SessionNode::primary("root", "engineer");
+        let mut a = SessionNode::child("ses_a", &root, Role::Subagent, "general");
+        a.group = Some("wave-1".to_owned());
+        a.allow_peers = vec!["group:wave-1".to_owned()];
+        let mut b = SessionNode::child("ses_b", &root, Role::Subagent, "general");
+        b.group = Some("wave-1".to_owned());
+        let mut c = SessionNode::child("ses_c", &root, Role::Subagent, "general");
+        c.group = Some("wave-2".to_owned());
+        let tree = SessionTree::from_nodes([&root, &a, &b, &c]);
+        let limits = Limits::default();
+
+        assert!(message_decision_for_kind(&limits, &a, &b, "question", &tree).is_ok());
+        assert!(message_decision_for_kind(&limits, &a, &c, "question", &tree).is_err());
+        // Asymmetric reply: B can send `answer` back to A because A granted B,
+        // while unsolicited `note` from B to A remains denied.
+        assert!(message_decision_for_kind(&limits, &b, &a, "answer", &tree).is_ok());
+        assert_eq!(
+            message_decision_for_kind(&limits, &b, &a, "note", &tree),
+            Err(MessageError::PeerMessagingDenied {
+                from: "ses_b".to_owned(),
+                to: "ses_a".to_owned(),
+            })
         );
     }
 }

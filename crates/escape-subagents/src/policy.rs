@@ -1,6 +1,6 @@
 //! The policy object: one immutable [`Limits`] snapshot, explicit decisions.
 
-use crate::message::{TreeLookup, message_decision, write_decision};
+use crate::message::{TreeLookup, message_decision, message_decision_for_kind, write_decision};
 use crate::node::SessionNode;
 use crate::spawn::{ChildPlan, spawn_decision};
 use crate::{Limits, MessageError, SpawnError, WriteError};
@@ -74,6 +74,20 @@ impl Policy {
         tree: &dyn TreeLookup,
     ) -> Result<(), MessageError> {
         message_decision(&self.limits, from, to, tree)
+    }
+
+    /// Authorize a `talk` message with an explicit `kind` (`note`, `question`, `answer`).
+    ///
+    /// When `kind == "answer"`, a sibling target may reply back to a peer whose
+    /// `allow_peers` granted messaging to it without requiring symmetric grants.
+    pub fn can_message_with_kind(
+        &self,
+        from: &SessionNode,
+        to: &SessionNode,
+        kind: &str,
+        tree: &dyn TreeLookup,
+    ) -> Result<(), MessageError> {
+        message_decision_for_kind(&self.limits, from, to, kind, tree)
     }
 
     /// Authorize a `session_write` from `from` to `to`.

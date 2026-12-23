@@ -50,8 +50,8 @@ impl Tool for BoxEditTool {
                 },
                 "expected_revision": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Optimistic lock against current box revision."
+                    "minimum": 0,
+                    "description": "Optimistic lock against current box revision (0 or omitted disables lock)."
                 }
             },
             "required": ["key", "find", "replace"]
@@ -76,7 +76,7 @@ impl Tool for BoxEditTool {
             &BOX_SCOPES,
             "`scope` must be `tree`, `session`, or `project`",
         )?;
-        let expected_revision = optional_i64(&input, "expected_revision")?;
+        let expected_revision = optional_i64(&input, "expected_revision")?.filter(|rev| *rev > 0);
         let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let updated = self

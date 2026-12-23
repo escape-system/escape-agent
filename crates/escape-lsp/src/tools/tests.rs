@@ -90,3 +90,33 @@ fn input_requires_file_path_for_positional_operations() {
         "invalid LSP arguments: `filePath` is required for hover"
     );
 }
+
+#[test]
+fn from_value_normalizes_strict_schema_empty_strings_and_zero_positions() {
+    let parsed = LspToolInput::from_value(json!({
+        "operation": "workspaceSymbol",
+        "filePath": "   ",
+        "query": "",
+        "line": 0,
+        "character": 0
+    }))
+    .expect("valid workspaceSymbol input");
+    assert_eq!(parsed.operation, "workspaceSymbol");
+    assert!(parsed.file_path.is_none());
+    assert!(parsed.query.is_none());
+    assert!(parsed.line.is_none());
+    assert!(parsed.character.is_none());
+
+    let positional = LspToolInput::from_value(json!({
+        "operation": "hover",
+        "filePath": "src/lib.rs",
+        "line": 4,
+        "character": 9,
+        "query": "alpha"
+    }))
+    .expect("valid hover input");
+    assert_eq!(positional.file_path.as_deref(), Some("src/lib.rs"));
+    assert_eq!(positional.line, Some(4));
+    assert_eq!(positional.character, Some(9));
+    assert_eq!(positional.query.as_deref(), Some("alpha"));
+}

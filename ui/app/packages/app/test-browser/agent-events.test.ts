@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test"
-import { createRoot } from "solid-js"
+import { createRoot, createSignal } from "solid-js"
 
 // Runs under the browser build: `activeTickets` is a memo that the server build evaluates once.
 
@@ -68,6 +68,29 @@ describe("active lane tickets", () => {
         sessionID: "ses_other",
       })
       expect(panel.activeTickets()).toEqual([])
+    } finally {
+      panel.dispose()
+    }
+  })
+
+  test("clears stale escalation and repairs when switching to another session", () => {
+    const [sessionID, setSessionID] = createSignal("ses_a")
+    const [rootID, setRootID] = createSignal("ses_a")
+    const panel = createRoot((dispose) => ({
+      ...createAgentEvents({ sessionID, root: rootID }),
+      dispose,
+    }))
+
+    try {
+      emit("observer.repaired", { rootID: "ses_a", kind: "steer", reason: "stalled", attempt: 1 })
+      emit("observer.escalated", { rootID: "ses_a", reason: "budget exhausted", budget: 5 })
+      expect(panel.repairs()).toHaveLength(1)
+      expect(panel.escalation()).toEqual({ reason: "budget exhausted", budget: 5 })
+
+      setSessionID("ses_b")
+      setRootID("ses_b")
+      expect(panel.escalation()).toBeUndefined()
+      expect(panel.repairs()).toEqual([])
     } finally {
       panel.dispose()
     }

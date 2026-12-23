@@ -256,7 +256,26 @@ pub fn find_entries_parallel(opts: &FindOptions<'_>) -> Result<FindResult, Strin
         .hidden(!opts.hidden)
         .follow_links(false)
         .max_depth(opts.max_depth)
-        .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new(".git"));
+        .filter_entry(|entry| {
+            let name = entry.file_name();
+            if name == std::ffi::OsStr::new(".git") {
+                return false;
+            }
+            if entry.depth() > 0
+                && name == std::ffi::OsStr::new("tool-output")
+                && entry
+                    .path()
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|p| {
+                        p == std::ffi::OsStr::new(".escape-agent")
+                            || p == std::ffi::OsStr::new(".opencode")
+                    })
+            {
+                return false;
+            }
+            true
+        });
 
     let shared_total = Arc::new(AtomicUsize::new(0));
     let shared_top = Arc::new(Mutex::new(TopK::new(opts.sort_by, opts.limit)));
@@ -389,8 +408,8 @@ impl Tool for GlobTool {
                 },
                 "max_depth": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum directory depth to traverse from `path` (e.g. 1 lists immediate entries)."
+                    "minimum": 0,
+                    "description": "Maximum directory depth to traverse from `path` (e.g. 1 lists immediate entries; 0 or omitted means unlimited)."
                 },
                 "sort_by": {
                     "type": "string",
@@ -399,8 +418,8 @@ impl Tool for GlobTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum number of matching files to return (default: 100)"
+                    "minimum": 0,
+                    "description": "Maximum number of matching files to return (0 or omitted uses default 100)"
                 }
             },
             "required": ["pattern"],
@@ -410,18 +429,20 @@ impl Tool for GlobTool {
 
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let pattern = util::required_string(&input, "pattern")?;
-        let search = util::optional_string(&input, "path")?;
-        let exclude = util::optional_string(&input, "exclude")?;
+        let search = util::optional_nonempty_string(&input, "path")?.map(str::to_owned);
+        let exclude = util::optional_nonempty_string(&input, "exclude")?.map(str::to_owned);
         let hidden = util::optional_bool(&input, "hidden")?
             .unwrap_or_else(crate::search_defaults::include_hidden);
         let no_ignore = util::optional_bool(&input, "no_ignore")?
             .unwrap_or_else(crate::search_defaults::include_gitignored);
         let include_dirs = util::optional_bool(&input, "include_dirs")?.unwrap_or(false);
-        let max_depth = util::optional_u64(&input, "max_depth")?.map(|d| util::to_usize(d.max(1)));
-        let sort_by = GlobSortBy::parse(util::optional_string(&input, "sort_by")?.as_deref())?;
+        let max_depth = util::optional_u64(&input, "max_depth")?
+            .filter(|d| *d > 0)
+            .map(util::to_usize);
+        let sort_by = GlobSortBy::parse(util::optional_nonempty_string(&input, "sort_by")?)?;
         let limit = util::optional_u64(&input, "limit")?
-            .map_or(DEFAULT_LIMIT, util::to_usize)
-            .max(1);
+            .filter(|v| *v > 0)
+            .map_or(DEFAULT_LIMIT, util::to_usize);
 
         let display = search.clone().unwrap_or_else(|| ".".to_string());
         let root = util::resolve(ctx, search.as_deref().unwrap_or("."));

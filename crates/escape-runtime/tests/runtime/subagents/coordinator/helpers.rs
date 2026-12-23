@@ -195,6 +195,7 @@ pub(super) fn curated_test_config() -> Value {
             "organizer": { "model": "test/beta" }
         },
         "models": {
+            "restrict_coordinators": true,
             "chain": ["test/beta"],
             "favorites": ["test/alpha"],
             "notes": {

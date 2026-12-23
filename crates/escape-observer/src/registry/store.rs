@@ -168,6 +168,37 @@ impl ExpectationRegistry {
         updated
     }
 
+    /// Record a progress heartbeat ONLY on wait-class running strips
+    /// (`subagent`, `roster`, `talk`, `job`, `lane`) of `session_id`.
+    ///
+    /// Used when propagating child activity up to an ancestor session so active
+    /// children keep parent wait strips fresh without masking a genuinely hung
+    /// local tool (`shell`, `grep`, `edit`, …) on that ancestor.
+    pub fn note_wait_progress(&self, session_id: &str, now_mono_ms: i64) -> Vec<FlightStrip> {
+        if session_id.is_empty() {
+            return Vec::new();
+        }
+        let mut data = self.data.lock();
+        let mut updated = Vec::new();
+        for strip in data.strips.values_mut() {
+            if strip.state != StripState::Running || strip.session_id != session_id {
+                continue;
+            }
+            if !matches!(
+                strip.tool.as_str(),
+                "subagent" | "roster" | "talk" | "job" | "lane"
+            ) {
+                continue;
+            }
+            let next = strip
+                .last_progress_ms
+                .map_or(now_mono_ms, |last| last.max(now_mono_ms));
+            strip.last_progress_ms = Some(next);
+            updated.push(strip.clone());
+        }
+        updated
+    }
+
     /// Roots that own any retained strip of `session_id` (running or settled).
     #[must_use]
     pub fn roots_for_session(&self, session_id: &str) -> Vec<String> {

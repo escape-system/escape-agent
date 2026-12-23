@@ -11,7 +11,7 @@ use escape_types::payload::{
 use crate::runtime::{CancelToken, Runtime, RuntimeError};
 
 use super::super::assistant::{AssistantState, ordinal_u32};
-use super::super::tools::{EagerToolBatch, strip_expectation};
+use super::super::tools::{EagerToolBatch, strip_expectation_with_schema};
 use super::super::types::{PendingToolCall, ResolvedTurn, finish_reason, tokens_from_usage};
 
 /// `true` when `base_request` is the tool-less final call of a step budget.
@@ -294,7 +294,9 @@ impl Runtime {
         self.mark_streamed(session, turn, state).await?;
         let created_tool = state.tool_index(&call_id).is_none();
         let index = state.ensure_tool(&call_id, &name);
-        let (clean, expectation, invalid) = strip_expectation(&name, input);
+        let schema = turn.registry.get(&name).map(|tool| tool.schema());
+        let (clean, expectation, invalid) =
+            strip_expectation_with_schema(&name, schema.as_ref(), input);
         if created_tool {
             let input_text = serde_json::to_string(&clean).unwrap_or_else(|_| "{}".to_owned());
             self.emit(

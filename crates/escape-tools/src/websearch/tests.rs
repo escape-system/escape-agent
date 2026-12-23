@@ -3,7 +3,39 @@ use std::time::Duration;
 use reqwest::Client;
 
 use super::search::{read_bounded_text, search_searxng};
-use super::{MAX_SEARCH_BODY_BYTES, parse_ddg_html, parse_searxng_json};
+use super::{
+    DEFAULT_NUM_RESULTS, DEFAULT_TIMEOUT_SECONDS, MAX_NUM_RESULTS, MAX_SEARCH_BODY_BYTES,
+    MAX_TIMEOUT_SECONDS, parse_ddg_html, parse_search_args, parse_searxng_json,
+};
+
+#[test]
+fn parse_search_args_treats_zero_as_defaults_and_rejects_out_of_range() {
+    let (query, count, timeout) = parse_search_args(&serde_json::json!({
+        "query": "  rust async  ",
+        "numResults": 0,
+        "timeout": 0
+    }))
+    .expect("zero optional bounds fall back to defaults");
+    assert_eq!(query, "rust async");
+    assert_eq!(count, DEFAULT_NUM_RESULTS);
+    assert_eq!(timeout, Duration::from_secs(DEFAULT_TIMEOUT_SECONDS));
+
+    assert!(
+        parse_search_args(&serde_json::json!({
+            "query": "rust",
+            "numResults": MAX_NUM_RESULTS + 1
+        }))
+        .is_err()
+    );
+    assert!(
+        parse_search_args(&serde_json::json!({
+            "query": "rust",
+            "timeout": MAX_TIMEOUT_SECONDS + 1
+        }))
+        .is_err()
+    );
+    assert!(parse_search_args(&serde_json::json!({ "query": "   " })).is_err());
+}
 
 #[test]
 fn parses_duckduckgo_html_and_unwraps_uddg_links() {

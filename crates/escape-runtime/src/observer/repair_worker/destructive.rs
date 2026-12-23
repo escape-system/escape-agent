@@ -60,6 +60,7 @@ impl Runtime {
     /// require a prior non-destructive ladder attempt in the current epoch,
     /// and write a durable checkpoint before the action. A failed checkpoint
     /// aborts the action and falls back to a durable `Notify`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn destructive_guard(
         &self,
         kind: &'static str,
@@ -68,6 +69,7 @@ impl Runtime {
         _call_id: Option<&str>,
         keys: &[String],
         check_active_descendant: bool,
+        require_prior_attempt: bool,
     ) -> Result<CheckpointInfo, RepairOutcome> {
         if let Some(outcome) = self.duplicate_destructive_guard(kind, target, keys) {
             return Err(outcome);
@@ -77,17 +79,19 @@ impl Runtime {
                 "cannot apply {kind} to {target}: session {session_id} has active child/descendant sessions; only the offending child may be targeted"
             )));
         }
-        let now = process_mono_ms();
-        let window = self.repair_budget_window_ms();
-        let has_attempt = {
-            let mut state = self.inner.liveness.lock().expect("liveness");
-            state.prune(now, window);
-            state.has_attempt(keys, now, window)
-        };
-        if !has_attempt {
-            return Err(refused(format!(
-                "destructive repair {kind} rejected: requires a prior non-destructive attempt (notify/steer/requeue/checkpoint) for {target} in the current epoch"
-            )));
+        if require_prior_attempt {
+            let now = process_mono_ms();
+            let window = self.repair_budget_window_ms();
+            let has_attempt = {
+                let mut state = self.inner.liveness.lock().expect("liveness");
+                state.prune(now, window);
+                state.has_attempt(keys, now, window)
+            };
+            if !has_attempt {
+                return Err(refused(format!(
+                    "destructive repair {kind} rejected: requires a prior non-destructive attempt (notify/steer/requeue/checkpoint) for {target} in the current epoch"
+                )));
+            }
         }
         let step = self.current_step(session_id).filter(|step| *step > 0);
         match self
@@ -155,7 +159,10 @@ impl Runtime {
                 if !seen.insert(row.id.clone()) {
                     continue;
                 }
-                if matches!(row.status.as_str(), "busy" | "waiting_permission")
+                if matches!(
+                    row.status.as_str(),
+                    "busy" | "waiting_permission" | "retrying"
+                ) || row.idle_reason.as_deref() == Some("retry")
                     || self.is_actor_running(&row.id)
                 {
                     return true;
@@ -176,13 +183,15 @@ impl Runtime {
             .session_root(session)
             .await
             .unwrap_or_else(|_| session.to_owned());
+        let mut extra = serde_json::Map::new();
+        extra.insert("fallback".to_owned(), serde_json::Value::Bool(true));
         self.deliver_observer_note(
             session,
             &root,
             text,
             escape_store::Delivery::Queue,
             "notify",
-            None,
+            Some(extra),
         )
         .await
         .map(|_| ())

@@ -1,6 +1,8 @@
-//! Persistent `ripwire <root> [--scip=...] --mcp` child: spawn/initialize,
-//! JSON-RPC request/response pairing and tool invocation.
+//! Persistent `ripwire <root> [--scip=...] [--exclude=...] --mcp` child:
+//! spawn/initialize, JSON-RPC request/response pairing and tool invocation.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -18,6 +20,99 @@ use super::wire::{extract_mcp_text, truncate_snippet};
 use super::{McpCallError, McpToolOutput};
 
 const MAX_MCP_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_AUTO_EXCLUDES: usize = 16;
+
+const DIRECT_ASSET_DIRS: &[&str] = &[
+    "static/assets",
+    "web/dist",
+    "web/build",
+    "ui/dist",
+    "public/assets",
+    "assets/dist",
+];
+
+const WORKSPACE_PARENT_ASSET_DIRS: &[(&str, &[&str])] = &[
+    ("crates", &["static/assets", "web/dist", "public/assets"]),
+    ("packages", &["dist", "build", "static/assets"]),
+    ("apps", &["dist", "build", "static/assets"]),
+    ("ui", &["dist", "build", "static/assets"]),
+    ("web", &["dist", "build", "static/assets"]),
+];
+
+fn is_js_bundle_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("js")
+                || ext.eq_ignore_ascii_case("mjs")
+                || ext.eq_ignore_ascii_case("cjs")
+                || ext.eq_ignore_ascii_case("map")
+        })
+}
+
+fn dir_contains_js_bundle(dir: &Path, depth_remaining: u8) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_file() && is_js_bundle_file(&path) {
+            return true;
+        }
+        if depth_remaining > 0
+            && file_type.is_dir()
+            && dir_contains_js_bundle(&path, depth_remaining - 1)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detect known built/minified web asset directories under `root` that actually
+/// exist on disk and contain `.js`/`.mjs`/`.cjs`/`.map` artifacts.
+///
+/// Small repositories and test fixtures without real JS asset bundles receive an
+/// empty list so zero extra `--exclude=` flags are emitted.
+pub(in crate::code_map) fn discover_asset_bundle_excludes(root: &Path) -> Vec<String> {
+    let mut found = BTreeSet::new();
+
+    for rel in DIRECT_ASSET_DIRS {
+        let candidate = root.join(rel);
+        if candidate.is_dir() && dir_contains_js_bundle(&candidate, 1) {
+            found.insert(format!("{rel}/"));
+        }
+    }
+
+    for &(parent, suffixes) in WORKSPACE_PARENT_ASSET_DIRS {
+        let parent_dir = root.join(parent);
+        let Ok(children) = fs::read_dir(&parent_dir) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let Ok(ft) = child.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let Some(child_name) = child.file_name().to_str().map(ToOwned::to_owned) else {
+                continue;
+            };
+            for suffix in suffixes {
+                let candidate = child.path().join(suffix);
+                if candidate.is_dir() && dir_contains_js_bundle(&candidate, 1) {
+                    found.insert(format!("{parent}/{child_name}/{suffix}/"));
+                }
+            }
+        }
+    }
+
+    found.into_iter().take(MAX_AUTO_EXCLUDES).collect()
+}
 
 #[derive(Debug)]
 pub(super) struct McpDaemon {
@@ -42,10 +137,14 @@ impl McpDaemon {
         root: &Path,
         scip_path: Option<&Path>,
         cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
         timeout: Duration,
     ) -> Result<Self, McpCallError> {
         let mut cmd = Command::new(binary);
         cmd.arg(root);
+        for exclude in discover_asset_bundle_excludes(root) {
+            cmd.arg(format!("--exclude={exclude}"));
+        }
         if let Some(scip) = scip_path {
             cmd.arg(format!("--scip={}", scip.display()));
         }
@@ -93,7 +192,7 @@ impl McpDaemon {
             next_id: 1,
         };
 
-        daemon.initialize_session(cancel, timeout).await?;
+        daemon.initialize_session(cancel, deadline, timeout).await?;
 
         // Drain startup diagnostics before serving real tool calls.
         let _ = daemon.take_stderr();
@@ -103,9 +202,9 @@ impl McpDaemon {
     async fn initialize_session(
         &mut self,
         cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
         timeout: Duration,
     ) -> Result<(), McpCallError> {
-        let deadline = tokio::time::Instant::now() + timeout;
         let init_id = self.take_id();
         let init_req = json!({
             "jsonrpc": "2.0",
@@ -130,7 +229,7 @@ impl McpDaemon {
         }
 
         match self
-            .read_response_for_id(init_id, cancel, deadline, timeout, true)
+            .read_response_for_id(init_id, cancel, deadline, timeout, true, true)
             .await
         {
             Ok(val) if val.get("result").is_some() => {}
@@ -160,7 +259,7 @@ impl McpDaemon {
         });
         self.write_json(&dict_req).await?;
         let _ = self
-            .read_response_for_id(dict_id, cancel, deadline, timeout, false)
+            .read_response_for_id(dict_id, cancel, deadline, timeout, true, false)
             .await?;
 
         Ok(())
@@ -237,6 +336,7 @@ impl McpDaemon {
         cancel: &CancellationToken,
         deadline: tokio::time::Instant,
         timeout: Duration,
+        cold: bool,
         allow_cli_fallback_on_non_json: bool,
     ) -> Result<Value, McpCallError> {
         let mut raw_line = Vec::new();
@@ -246,7 +346,7 @@ impl McpDaemon {
                     return Err(McpCallError::Cancelled);
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    return Err(McpCallError::Timeout { timeout });
+                    return Err(McpCallError::Timeout { timeout, cold });
                 }
                 res = self.read_bounded_line(&mut raw_line) => res,
             };
@@ -316,7 +416,9 @@ impl McpDaemon {
         tool_name: &str,
         arguments: &Value,
         cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
         timeout: Duration,
+        cold: bool,
     ) -> Result<McpToolOutput, McpCallError> {
         let req_id = self.take_id();
         let req = json!({
@@ -328,10 +430,9 @@ impl McpDaemon {
                 "arguments": arguments,
             }
         });
-        let deadline = tokio::time::Instant::now() + timeout;
         self.write_json(&req).await?;
         let resp = self
-            .read_response_for_id(req_id, cancel, deadline, timeout, false)
+            .read_response_for_id(req_id, cancel, deadline, timeout, cold, false)
             .await?;
         let stderr = self.take_stderr();
 

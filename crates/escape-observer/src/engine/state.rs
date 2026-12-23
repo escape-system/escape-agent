@@ -51,10 +51,17 @@ pub(crate) struct RootState {
     /// The deadline is monotonic on purpose: a backward wall-clock jump must
     /// not suppress a genuinely overdue strip.
     pub(super) snoozed: HashMap<String, i64>,
+    /// Number of consecutive overdue evaluations per strip without new
+    /// progress, used for exponential snooze backoff (`60s -> 120s -> 240s`).
+    pub(super) snooze_counts: HashMap<String, u32>,
+    /// Most recent applied repair kind per target key in the current progress
+    /// epoch `(kind, mono_ms)`, preventing amnesia-driven duplicate `notify`/`steer`
+    /// loops on the same tool call.
+    pub(super) last_repair_kind: HashMap<String, (RepairKind, i64)>,
 }
 
-/// Minimum re-evaluation backoff for an overdue strip.
-pub(super) const MIN_OVERDUE_BACKOFF_MS: i64 = 30_000;
+/// Minimum re-evaluation backoff for an overdue strip on its first snooze.
+pub(super) const MIN_OVERDUE_BACKOFF_MS: i64 = 60_000;
 
 pub(super) fn prune_all(state: &mut RootState, now: i64, cfg: &ObserverConfig) {
     prune_vec(&mut state.calls, now, 60_000);
@@ -82,6 +89,9 @@ pub(super) fn prune_all(state: &mut RootState, now: i64, cfg: &ObserverConfig) {
     state
         .destructive_attempts
         .retain(|_, attempts| !attempts.is_empty());
+    state
+        .last_repair_kind
+        .retain(|_, (_, at)| now.saturating_sub(*at) < cfg.budget_window_ms);
     // Escalation is a budget state: it ends when the window rolls over.
     if state.escalated
         && u32::try_from(state.repairs.len()).unwrap_or(u32::MAX) < cfg.max_repairs_per_10min

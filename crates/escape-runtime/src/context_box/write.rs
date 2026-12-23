@@ -66,8 +66,8 @@ impl Tool for BoxWriteTool {
                 },
                 "expected_revision": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Optimistic lock: fail if the live box revision differs."
+                    "minimum": 0,
+                    "description": "Optimistic lock: fail if the live box revision differs (0 or omitted disables lock)."
                 }
             },
             "required": ["key", "content"]
@@ -104,7 +104,7 @@ impl Tool for BoxWriteTool {
         )?;
         let append = optional_bool(&input, "append")?.unwrap_or(false);
         let tags = optional_string_array(&input, "tags")?;
-        let expected_revision = optional_i64(&input, "expected_revision")?;
+        let expected_revision = optional_i64(&input, "expected_revision")?.filter(|rev| *rev > 0);
         let session = load_session_info(&self.runtime, &ctx.session_id).await?;
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let written = self

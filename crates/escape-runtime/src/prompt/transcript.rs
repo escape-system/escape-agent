@@ -90,13 +90,22 @@ fn is_peer(message: &Value) -> bool {
         .is_some_and(|source| source == "peer")
 }
 
-/// Renders a peer note as `<peer from=… agent=… kind=…>text</peer>`.
+fn escape_xml_attr(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+}
+
+/// Renders a peer note as `<peer from=… agent=… kind=… [id=…] [topic=…] [reply_to=…] [request_reply="true"]>text</peer>`.
 ///
 /// `talk` writes the sender on the payload top level; `session_write` only
 /// records `metadata.from`, so both are read. Missing fields fall back to the
 /// same placeholders the legacy `peer` branch used, keeping the model-visible
 /// shape identical across the storage change.
 fn peer_text(message: &Value) -> Option<String> {
+    use std::fmt::Write as _;
+
     let text = message.get("text").and_then(Value::as_str)?;
     if text.is_empty() {
         return None;
@@ -122,11 +131,45 @@ fn peer_text(message: &Value) -> Option<String> {
                 .and_then(Value::as_str)
         })
         .unwrap_or("note");
-    Some(format!(
-        "<peer from=\"{}\" agent=\"{}\" kind=\"{kind}\">{text}</peer>",
-        field("from"),
-        field("agent")
-    ))
+    let mut out = format!(
+        "<peer from=\"{}\" agent=\"{}\" kind=\"{}\"",
+        escape_xml_attr(field("from")),
+        escape_xml_attr(field("agent")),
+        escape_xml_attr(kind)
+    );
+    if let Some(msg_id) = metadata
+        .and_then(|meta| meta.get("messageID"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = write!(out, " id=\"{}\"", escape_xml_attr(msg_id));
+    }
+    if let Some(topic) = metadata
+        .and_then(|meta| meta.get("topic"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = write!(out, " topic=\"{}\"", escape_xml_attr(topic));
+    }
+    if let Some(reply_to) = metadata
+        .and_then(|meta| meta.get("replyTo"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = write!(out, " reply_to=\"{}\"", escape_xml_attr(reply_to));
+    }
+    if metadata
+        .and_then(|meta| meta.get("requestReply"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        out.push_str(" request_reply=\"true\"");
+    }
+    let _ = write!(out, ">{text}</peer>");
+    Some(out)
 }
 
 fn user_parts(message: &Value) -> Vec<ContentPart> {

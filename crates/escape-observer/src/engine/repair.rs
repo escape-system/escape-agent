@@ -62,6 +62,9 @@ enum Receipt {
     /// The host answered and refused (catalog-unknown model, nothing to
     /// cancel, …).
     Refused(String),
+    /// The target settled or changed state while the judge call was in flight;
+    /// nothing was repaired and the budget reservation is returned cleanly.
+    Stale(String),
     /// The host gave no usable answer: executor error, dropped reply channel
     /// or a receipt that never arrived inside `repair_ack_timeout_ms`.
     Unconfirmed(String),
@@ -92,9 +95,16 @@ impl ObserverEngine {
         };
         match answer {
             Ok(outcome) if outcome.applied => Receipt::Applied(outcome),
-            Ok(outcome) => Receipt::Refused(outcome.detail.unwrap_or_else(|| {
-                "the host did not apply the repair and gave no reason".to_owned()
-            })),
+            Ok(outcome) => {
+                let detail = outcome.detail.unwrap_or_else(|| {
+                    "the host did not apply the repair and gave no reason".to_owned()
+                });
+                if detail.starts_with("[stale]") {
+                    Receipt::Stale(detail)
+                } else {
+                    Receipt::Refused(detail)
+                }
+            }
             Err(error) => Receipt::Unconfirmed(error.to_string()),
         }
     }
@@ -178,6 +188,29 @@ impl ObserverEngine {
         }
     }
 
+    /// Canonical per-target budget key: if `target` names a running strip (or a
+    /// session with a single running strip), normalize to that strip's
+    /// `tool_call_id` so alternating `call_id` and `session_id` cannot bypass
+    /// `max_repairs_per_target_10min`.
+    fn canonical_budget_target(&self, root_id: &str, target: &str) -> String {
+        if let Some(strip) = self.registry.strip(target)
+            && !strip.tool_call_id.is_empty()
+            && (strip.tool_call_id == target || strip.state == StripState::Running)
+        {
+            return strip.tool_call_id;
+        }
+        let session_active: Vec<FlightStrip> = self
+            .registry
+            .active(root_id)
+            .into_iter()
+            .filter(|s| s.session_id == target)
+            .collect();
+        if session_active.len() == 1 && !session_active[0].tool_call_id.is_empty() {
+            return session_active[0].tool_call_id.clone();
+        }
+        target.to_owned()
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) async fn apply_repair(
         &self,
@@ -197,6 +230,7 @@ impl ObserverEngine {
             }
         };
         let target_keys = self.target_keys(&target);
+        let budget_target = self.canonical_budget_target(root_id, &target);
 
         let cfg = self.config();
         let reserve = self.with_root(root_id, |state| {
@@ -205,7 +239,7 @@ impl ObserverEngine {
             let target_used = u32::try_from(
                 state
                     .target_repairs
-                    .get(&target)
+                    .get(&budget_target)
                     .map_or(0, std::vec::Vec::len),
             )
             .unwrap_or(u32::MAX);
@@ -221,13 +255,13 @@ impl ObserverEngine {
                 state.escalated = true;
                 return Reserve::Exhausted {
                     reason: "repair budget for this root is exhausted".to_owned(),
-                    budget: budget_from(state, &cfg),
+                    budget: budget_from(state, &cfg, now),
                 };
             }
             state.repairs.push(now);
             state
                 .target_repairs
-                .entry(target.clone())
+                .entry(budget_target.clone())
                 .or_default()
                 .push(now);
             if kind == RepairKind::CompactContext {
@@ -273,8 +307,8 @@ impl ObserverEngine {
             // audit row and `observer.repaired` be published, because the host
             // notifier writes them from this notice.
             Receipt::Applied(outcome) => {
-                if kind.is_ladder_non_destructive() {
-                    self.with_root(root_id, |state| {
+                self.with_root(root_id, |state| {
+                    if kind.is_ladder_non_destructive() {
                         for key in &target_keys {
                             state
                                 .ladder_attempts
@@ -282,8 +316,14 @@ impl ObserverEngine {
                                 .or_default()
                                 .push(now);
                         }
-                    });
-                }
+                    }
+                    state
+                        .last_repair_kind
+                        .insert(budget_target.clone(), (kind, now));
+                    for key in &target_keys {
+                        state.last_repair_kind.insert(key.clone(), (kind, now));
+                    }
+                });
                 self.notifier.notify(ObserverNotice::Repaired {
                     root_id: root_id.to_owned(),
                     target,
@@ -295,6 +335,15 @@ impl ObserverEngine {
                 ObserverRun::Repair {
                     verdict: verdict.clone(),
                     outcome,
+                }
+            }
+            // The target settled while the judge call was in flight: release
+            // the reservation cleanly without charging budget or alarming UI.
+            Receipt::Stale(reason) => {
+                self.release_reservation(root_id, &budget_target, &target_keys, kind, now);
+                ObserverRun::Rejected {
+                    action: verdict.action,
+                    reason,
                 }
             }
             // The host answered and refused. The attempt is still charged: a
@@ -319,7 +368,7 @@ impl ObserverEngine {
             // returned, so an unavailable host cannot escalate the root on its
             // own. This is reported as a failure, never as a repair.
             Receipt::Unconfirmed(reason) => {
-                self.release_reservation(root_id, &target, &target_keys, kind, now);
+                self.release_reservation(root_id, &budget_target, &target_keys, kind, now);
                 self.notifier.notify(ObserverNotice::RepairFailed {
                     root_id: root_id.to_owned(),
                     target,
@@ -358,8 +407,7 @@ impl ObserverEngine {
                 return Err("restart_subagent cannot target the root session".to_owned());
             }
             match tree.iter().find(|row| row.sid == target) {
-                Some(row) if row.depth > 0 => {}
-                Some(_) => return Err("restart_subagent requires a child session".to_owned()),
+                Some(_) => {}
                 None => {
                     return Err(format!(
                         "restart_subagent requires a known child session: {target}"
@@ -385,13 +433,62 @@ impl ObserverEngine {
                     return Err("retry_tool refused: the tool call is not idempotent".to_owned());
                 }
             }
-            RepairKind::Notify
-            | RepairKind::Steer
-            | RepairKind::Checkpoint
-            | RepairKind::RestartSubagent
-            | RepairKind::Repost => {}
+            RepairKind::Notify | RepairKind::Steer => {
+                // Re-check strip liveness after `model.judge`: if the target is
+                // a tool call that already settled, drop cleanly instead of
+                // sending a stale note or charging repair budget.
+                if let Some(strip) = self.registry.strip(target)
+                    && strip.tool_call_id == target
+                    && strip.state != StripState::Running
+                {
+                    return Err(format!(
+                        "[stale] {} skipped: tool call {target} already settled ({:?})",
+                        kind.as_str(),
+                        strip.state
+                    ));
+                }
+                // Suppress repeated identical-stage `notify` or `steer` on the
+                // same target within the current progress epoch (prevents
+                // reworded LLM notes from burning 2/2 target budget).
+                let budget_target = self.canonical_budget_target(root_id, target);
+                let duplicate_stage = self.with_root(root_id, |state| {
+                    state
+                        .last_repair_kind
+                        .get(&budget_target)
+                        .is_some_and(|(prev, at)| {
+                            *prev == kind
+                                && now.saturating_sub(*at) < self.config().budget_window_ms
+                        })
+                });
+                if duplicate_stage {
+                    return Err(format!(
+                        "duplicate {} suppressed for {target} in current progress epoch; wait or escalate to next ladder step",
+                        kind.as_str()
+                    ));
+                }
+            }
+            RepairKind::Checkpoint | RepairKind::RestartSubagent => {}
+            RepairKind::Repost => {
+                if tree.iter().any(|row| {
+                    row.sid == target
+                        && matches!(
+                            row.state.as_str(),
+                            "busy" | "waiting_permission" | "retrying"
+                        )
+                }) {
+                    return Err(format!(
+                        "[stale] repost skipped: session {target} is not idle"
+                    ));
+                }
+            }
             RepairKind::Requeue => {
                 if let Some(strip) = self.registry.strip(target) {
+                    if strip.tool_call_id == target && !strip.state.is_failure() {
+                        return Err(format!(
+                            "requeue requires a failed tool call: {target} is {:?}",
+                            strip.state
+                        ));
+                    }
                     if !strip.retryable {
                         return Err("requeue refused: the tool call is not idempotent".to_owned());
                     }
@@ -561,6 +658,8 @@ impl ObserverEngine {
 
         // (b) A non-destructive ladder attempt must be recorded for the same
         // target/epoch, unless an explicitly configured hard deadline expired.
+        // `compact_context` is exempt so active high-pressure sessions can
+        // compact without wasting a fake prior `notify`.
         let deadline_expired = cfg
             .hard_deadline_ms()
             .is_some_and(|deadline| silence_ms >= deadline);
@@ -573,7 +672,7 @@ impl ObserverEngine {
                 })
             })
         });
-        if !deadline_expired && !has_attempt {
+        if kind != RepairKind::CompactContext && !deadline_expired && !has_attempt {
             return Err(format!(
                 "destructive repair {} rejected: requires a prior non-destructive attempt (notify/steer/requeue/checkpoint) for {target} or an expired hard deadline",
                 kind.as_str()

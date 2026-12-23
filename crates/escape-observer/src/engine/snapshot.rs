@@ -3,9 +3,12 @@
 
 use crate::clock::EngineNow;
 use crate::goal::GoalSnapshot;
-use crate::input::{ActiveStrip, ObserverInput, RecentStrip, RootInput, TreeRow};
+use crate::input::{
+    ActiveStrip, ObserverBudgetSummary, ObserverInput, RecentStrip, RootInput, TreeRow,
+};
 
 use super::ObserverEngine;
+use super::state::prune_all;
 use super::wake::is_strip_overdue;
 
 impl ObserverEngine {
@@ -16,6 +19,30 @@ impl ObserverEngine {
         goal: Option<&GoalSnapshot>,
         now: EngineNow,
     ) -> ObserverInput {
+        let cfg = self.config();
+        let (budget_summary, target_counts, last_kinds) = self.with_root(root_id, |state| {
+            prune_all(state, now.mono_ms, &cfg);
+            let used = u32::try_from(state.repairs.len()).unwrap_or(u32::MAX);
+            let target_counts: std::collections::HashMap<String, u32> = state
+                .target_repairs
+                .iter()
+                .map(|(k, v)| (k.clone(), u32::try_from(v.len()).unwrap_or(u32::MAX)))
+                .collect();
+            let last_kinds: std::collections::HashMap<String, String> = state
+                .last_repair_kind
+                .iter()
+                .map(|(k, (kind, _))| (k.clone(), kind.as_str().to_owned()))
+                .collect();
+            (
+                ObserverBudgetSummary {
+                    used,
+                    limit: cfg.max_repairs_per_10min,
+                    per_target_limit: cfg.max_repairs_per_target_10min,
+                },
+                target_counts,
+                last_kinds,
+            )
+        });
         let mut active: Vec<ActiveStrip> = self
             .registry
             .active(root_id)
@@ -24,6 +51,15 @@ impl ObserverEngine {
                 let age_s = strip.elapsed_s(now.mono_ms);
                 let last_progress_age_s = strip.progress_elapsed_mono_ms(now.mono_ms) / 1_000;
                 let overdue = is_strip_overdue(&strip, tree, now);
+                let prior_repairs = target_counts
+                    .get(&strip.tool_call_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(target_counts.get(&strip.session_id).copied().unwrap_or(0));
+                let last_repair_kind = last_kinds
+                    .get(&strip.tool_call_id)
+                    .or_else(|| last_kinds.get(&strip.session_id))
+                    .cloned();
                 let id = (!strip.tool_call_id.is_empty()).then_some(strip.tool_call_id);
                 ActiveStrip {
                     id,
@@ -37,6 +73,8 @@ impl ObserverEngine {
                     intervene_s: strip.intervene_s,
                     state: strip.state,
                     overdue,
+                    prior_repairs,
+                    last_repair_kind,
                 }
             })
             .collect();
@@ -58,6 +96,7 @@ impl ObserverEngine {
                     id,
                     sid: strip.session_id,
                     tool: strip.tool,
+                    state: Some(strip.state),
                     outcome: strip.outcome,
                     took_s,
                     why: strip.why,
@@ -94,6 +133,7 @@ impl ObserverEngine {
         ObserverInput {
             goal: goal.map(GoalSnapshot::to_input),
             root,
+            budget: Some(budget_summary),
             active,
             recent,
             tree: tree.to_vec(),

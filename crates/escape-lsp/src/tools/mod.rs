@@ -111,9 +111,26 @@ pub struct LspToolInput {
 }
 
 impl LspToolInput {
-    /// Parse from a JSON object.
+    /// Parse from a JSON object, normalizing grammar-filled empty optional
+    /// strings (`""`) and zero 1-based positions (`0`) into `None`.
     pub fn from_value(value: Value) -> Result<Self, LspError> {
-        serde_json::from_value(value).map_err(|error| LspError::InvalidParams(error.to_string()))
+        let mut parsed: Self = serde_json::from_value(value)
+            .map_err(|error| LspError::InvalidParams(error.to_string()))?;
+        parsed.file_path = parsed
+            .file_path
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        parsed.query = parsed
+            .query
+            .map(|q| q.trim().to_owned())
+            .filter(|q| !q.is_empty());
+        if parsed.line == Some(0) {
+            parsed.line = None;
+        }
+        if parsed.character == Some(0) {
+            parsed.character = None;
+        }
+        Ok(parsed)
     }
 }
 

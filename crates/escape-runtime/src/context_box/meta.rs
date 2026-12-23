@@ -71,8 +71,8 @@ impl Tool for BoxMetaTool {
                 },
                 "expected_revision": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Optimistic lock against current revision."
+                    "minimum": 0,
+                    "description": "Optimistic lock against current revision (0 or omitted disables lock)."
                 }
             },
             "required": ["key"]
@@ -113,7 +113,7 @@ impl Tool for BoxMetaTool {
         )?;
         let tags = optional_string_array(&input, "tags")?;
         let revive = optional_bool(&input, "revive")?.unwrap_or(false);
-        let expected_revision = optional_i64(&input, "expected_revision")?;
+        let expected_revision = optional_i64(&input, "expected_revision")?.filter(|rev| *rev > 0);
         let root = self.runtime.box_root(&ctx.session_id).await?;
         let updated = self
             .runtime

@@ -5,6 +5,7 @@ import {
   parseGoal,
   parseLaneStatuses,
   parseLaneTicket,
+  parseObserverBudget,
   parseObserverRepaired,
   parseObserverRepairs,
   parseObserverState,
@@ -138,23 +139,121 @@ describe("parseObserverRepaired", () => {
   })
 })
 
-describe("parseObserverState", () => {
-  test("maps the root budget fields", () => {
-    expect(parseObserverState({ budget: { rootUsed: 4, rootLimit: 10, exhausted: true, other: 1 } })).toEqual({
-      budget: { used: 4, limit: 10, exhausted: true },
+describe("parseObserverBudget", () => {
+  test("parses full snake_case and camelCase budget payloads with targets and countdown", () => {
+    expect(
+      parseObserverBudget({
+        root_used: 3,
+        root_limit: 12,
+        exhausted: false,
+        target_exhausted: true,
+        window_ms: 600_000,
+        next_reset_ms: 420_000,
+        targets: [
+          { target: "ses_worker", used: 5, limit: 5 },
+          { target: "", used: 1, limit: 5 },
+          null,
+        ],
+      }),
+    ).toEqual({
+      used: 3,
+      limit: 12,
+      exhausted: false,
+      targetExhausted: true,
+      windowMs: 600_000,
+      nextResetMs: 420_000,
+      targets: [{ target: "ses_worker", used: 5, limit: 5 }],
     })
-    expect(parseObserverState({ budget: { root_used: 7, root_limit: 12, exhausted: true } })).toEqual({
-      budget: { used: 7, limit: 12, exhausted: true },
-    })
-    expect(parseObserverState({ budget: { rootUsed: 0, rootLimit: 0 } })).toEqual({
-      budget: { used: 0, limit: 0, exhausted: false },
+
+    expect(
+      parseObserverBudget({
+        rootUsed: 4,
+        rootLimit: 10,
+        exhausted: true,
+        targetExhausted: false,
+        windowMs: 300_000,
+        nextResetMs: 90_000,
+      }),
+    ).toEqual({
+      used: 4,
+      limit: 10,
+      exhausted: true,
+      targetExhausted: false,
+      windowMs: 300_000,
+      nextResetMs: 90_000,
+      targets: [],
     })
   })
 
-  test("omits a missing or malformed budget without throwing", () => {
-    expect(parseObserverState({})).toEqual({ budget: undefined })
-    expect(parseObserverState({ budget: null })).toEqual({ budget: undefined })
-    expect(parseObserverState({ budget: [] })).toEqual({ budget: undefined })
+  test("returns undefined for non-object budgets", () => {
+    expect(parseObserverBudget(undefined)).toBeUndefined()
+    expect(parseObserverBudget(null)).toBeUndefined()
+    expect(parseObserverBudget([])).toBeUndefined()
+    expect(parseObserverBudget(3)).toBeUndefined()
+  })
+})
+
+describe("parseObserverState", () => {
+  test("maps enabled, model, activeStrips, budget, and repairs from one response", () => {
+    expect(
+      parseObserverState({
+        enabled: true,
+        model: "anthropic/claude-sonnet-4-5",
+        activeStrips: 2,
+        budget: {
+          root_used: 7,
+          root_limit: 12,
+          exhausted: false,
+          target_exhausted: true,
+          window_ms: 600_000,
+          next_reset_ms: 120_000,
+          targets: [{ target: "ses_a", used: 5, limit: 5 }],
+        },
+        repairs: [
+          {
+            id: "obr_1",
+            kind: "steer",
+            reason: "stalled worker",
+            targetID: "ses_a",
+            attempt: 1,
+            time: { created: 1_700_000_000_000 },
+          },
+        ],
+      }),
+    ).toEqual({
+      enabled: true,
+      model: "anthropic/claude-sonnet-4-5",
+      activeStrips: 2,
+      budget: {
+        used: 7,
+        limit: 12,
+        exhausted: false,
+        targetExhausted: true,
+        windowMs: 600_000,
+        nextResetMs: 120_000,
+        targets: [{ target: "ses_a", used: 5, limit: 5 }],
+      },
+      repairs: [
+        {
+          id: "obr_1",
+          kind: "steer",
+          reason: "stalled worker",
+          target: "ses_a",
+          attempt: 1,
+          created: 1_700_000_000_000,
+        },
+      ],
+    })
+
+    expect(parseObserverState({ budget: { rootUsed: 0, rootLimit: 0 } })).toEqual({
+      budget: { used: 0, limit: 0, exhausted: false, targetExhausted: false, windowMs: 0, targets: [] },
+    })
+  })
+
+  test("omits missing or malformed fields without throwing", () => {
+    expect(parseObserverState({})).toEqual({})
+    expect(parseObserverState({ budget: null })).toEqual({})
+    expect(parseObserverState({ budget: [] })).toEqual({})
     expect(parseObserverState("state")).toEqual({})
   })
 })
@@ -210,16 +309,46 @@ describe("parseSubagentTree", () => {
     expect(tree?.nodes[0]?.state).toBe("idle")
   })
 
-  test("preserves optional peerID on peer coordinator nodes", () => {
+  test("preserves optional peerID, coordinatorID, busy, treeBusy, waitingUser, and retries", () => {
     const tree = parseSubagentTree({
       root: "ses_root",
+      treeBusy: true,
+      waitingUser: false,
+      retries: [
+        { sessionID: "ses_worker", attempt: 2, at: 1_700_000_010_000, message: "503 Service Unavailable" },
+        { attempt: 1 },
+      ],
       nodes: [
-        { id: "ses_org", peerID: "ses_root", agent: "organizer", depth: 0, role: "coordinator" },
+        {
+          id: "ses_org",
+          peerID: "ses_root",
+          agent: "organizer",
+          depth: 0,
+          role: "coordinator",
+          busy: true,
+        },
+        {
+          id: "ses_worker",
+          parentID: "ses_root",
+          coordinatorID: "ses_org",
+          agent: "general",
+          depth: 1,
+          role: "subagent",
+          busy: false,
+        },
       ],
     })
+    expect(tree?.treeBusy).toBe(true)
+    expect(tree?.waitingUser).toBe(false)
+    expect(tree?.retries).toEqual([
+      { sessionID: "ses_worker", attempt: 2, at: 1_700_000_010_000, message: "503 Service Unavailable" },
+    ])
     expect(tree?.nodes[0]?.peerID).toBe("ses_root")
     expect(tree?.nodes[0]?.parentID).toBeUndefined()
     expect(tree?.nodes[0]?.depth).toBe(0)
+    expect(tree?.nodes[0]?.busy).toBe(true)
+    expect(tree?.nodes[1]?.coordinatorID).toBe("ses_org")
+    expect(tree?.nodes[1]?.busy).toBe(false)
   })
 
   test("keeps every documented state", () => {

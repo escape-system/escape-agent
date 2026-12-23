@@ -332,6 +332,35 @@ fn timeout_override_rejects_zero_and_garbage() {
 }
 
 #[test]
+fn cold_timeout_override_precedence_and_validation() {
+    assert_eq!(
+        ripwire_cold_timeout_ms(None, None),
+        DEFAULT_RIPWIRE_COLD_TIMEOUT_MS,
+        "unset cold and warm env uses 120s cold default"
+    );
+    assert_eq!(
+        ripwire_cold_timeout_ms(Some(OsStr::new("45000")), Some(OsStr::new("5000"))),
+        45_000,
+        "explicit cold override wins over warm override"
+    );
+    assert_eq!(
+        ripwire_cold_timeout_ms(None, Some(OsStr::new("250"))),
+        250,
+        "explicit warm override bounds cold timeout when cold env is unset"
+    );
+    assert_eq!(
+        ripwire_cold_timeout_ms(Some(OsStr::new("0")), Some(OsStr::new("300"))),
+        300,
+        "zero cold override falls through to valid warm override"
+    );
+    assert_eq!(
+        ripwire_cold_timeout_ms(Some(OsStr::new("bad")), Some(OsStr::new("0"))),
+        DEFAULT_RIPWIRE_COLD_TIMEOUT_MS,
+        "garbage and zero fall back to cold default"
+    );
+}
+
+#[test]
 fn stderr_is_trimmed_and_bounded() {
     assert_eq!(trimmed_stderr(b""), None);
     assert_eq!(trimmed_stderr(b"   \n\t"), None, "whitespace is not text");

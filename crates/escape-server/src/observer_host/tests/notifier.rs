@@ -117,6 +117,9 @@ async fn escalated_publishes_budget() {
             root_limit: 5,
             targets: Vec::new(),
             exhausted: true,
+            target_exhausted: false,
+            window_ms: 600_000,
+            next_reset_ms: Some(600_000),
         },
     });
     let event = next_event(&mut rx).await;

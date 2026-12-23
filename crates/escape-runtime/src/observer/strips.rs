@@ -47,6 +47,8 @@ fn build_tree_rows(
     let row_of = |node: escape_store::SessionNodeRow, parent: Option<String>| {
         let state = if node.status == "busy" && is_waiting_permission(&node.id) {
             "waiting_permission".to_owned()
+        } else if node.status == "interrupted" && node.idle_reason.as_deref() == Some("retry") {
+            "retrying".to_owned()
         } else {
             node.status
         };

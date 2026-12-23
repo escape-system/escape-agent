@@ -10,7 +10,7 @@ use crate::runtime::Runtime;
 use super::protocol::message_text;
 use super::settings::settings_for_session;
 use super::state::SubagentState;
-use super::tree::{authorize_digest, load_info, optional_str, store_error};
+use super::tree::{authorize_digest, load_info, optional_bool, optional_str, store_error};
 
 /// Digest cache capacity per runtime.
 pub(super) const DIGEST_CACHE_CAPACITY: usize = 128;
@@ -50,17 +50,20 @@ impl Tool for DigestTool {
     }
 
     fn description(&self) -> &'static str {
-        "Summarize a session transcript (completed, failed, or timed-out) with the scribe model. Use this to recover or inspect an existing child's report instead of spawning a forwarding subagent. Never returns raw tool output."
+        "Summarize a session transcript (completed, failed, or timed-out) with the scribe model, OR pass `raw: true` to read verbatim final output / `tool_call_id` details (paginated via `offset`/`limit`) without requiring a scribe model. Use this to recover or inspect an existing child's report instead of spawning a forwarding subagent."
     }
 
     fn schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "session_id": { "type": "string", "description": "Session to summarize; defaults to this session." },
+                "session_id": { "type": "string", "description": "Session to summarize or inspect; defaults to this session." },
                 "tool_call_id": { "type": "string", "description": "Focus on one tool call." },
-                "question": { "type": "string", "description": "What to answer about the transcript." },
-                "max_tokens": { "type": "integer", "minimum": 1, "description": "Answer budget, default 1200." }
+                "question": { "type": "string", "description": "What to answer about the transcript (used when `raw` is false)." },
+                "max_tokens": { "type": "integer", "minimum": 0, "description": "Summary answer budget (0 or omitted uses default 1200)." },
+                "raw": { "type": "boolean", "description": "When true, return verbatim final answer / focused tool call details paginated by `offset` and `limit` without invoking the scribe model." },
+                "offset": { "type": "integer", "minimum": 0, "description": "Character offset when `raw: true` (default 0)." },
+                "limit": { "type": "integer", "minimum": 0, "description": "Maximum characters to return when `raw: true` (0 or omitted uses default/cap 24000)." }
             },
             "additionalProperties": false
         })
@@ -77,19 +80,72 @@ impl Tool for DigestTool {
             .unwrap_or_else(|| "Summarize what this session did and any errors.".to_owned());
         let tool_call_id =
             optional_str(&input, "tool_call_id").or_else(|| optional_str(&input, "toolCallID"));
+        let raw_mode = optional_bool(&input, "raw").unwrap_or(false);
         let max_tokens = input
             .get("max_tokens")
             .and_then(Value::as_u64)
+            .filter(|n| *n > 0)
             .unwrap_or(1200)
             .clamp(1, 4096);
         let settings = settings_for_session(runtime, &caller).await;
+        if raw_mode {
+            load_info(runtime, &target).await?;
+            authorize_digest(runtime, &caller, &target).await?;
+            {
+                let mut state = runtime.inner.subagents.lock().expect("subagent state");
+                check_digest_rate(&mut state, &caller)?;
+            }
+            let page = runtime
+                .inner
+                .config
+                .store
+                .list_messages(MessageQuery {
+                    session_id: target.clone(),
+                    limit: DIGEST_MESSAGES,
+                    order: Order::Desc,
+                    cursor: None,
+                    kind: None,
+                })
+                .await
+                .map_err(|error| store_error(&error))?;
+            let offset = input
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map_or(0, |v| usize::try_from(v).unwrap_or(usize::MAX));
+            let limit = input
+                .get("limit")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0)
+                .map_or(24_000, |v| usize::try_from(v).unwrap_or(24_000))
+                .clamp(1, 24_000);
+            let full = raw_transcript_text(&page.items, tool_call_id.as_deref());
+            let total = full.chars().count();
+            let start = offset.min(total);
+            let chunk: String = full.chars().skip(start).take(limit).collect();
+            let end = start + chunk.chars().count();
+            let mut out = chunk;
+            if end < total {
+                let _ = write!(
+                    out,
+                    "\n\n[{} chars remain; call digest(session_id=\"{target}\", raw=true, offset={end})]",
+                    total - end
+                );
+            }
+            return Ok(ToolResult::text(out).with_metadata(json!({
+                "raw": true,
+                "sessionID": target,
+                "total": total,
+                "offset": start,
+                "returned": end - start,
+            })));
+        }
         let scribe = runtime.scribe_model().ok_or_else(|| {
             let configured = settings
                 .digest_model
                 .as_deref()
                 .map_or(String::new(), |model| format!(" (configured {model})"));
             ToolError::new(format!(
-                "DigestUnavailableError: digest requires a scribe model{configured}"
+                "DigestUnavailableError: digest requires a scribe model{configured} (or pass `raw: true` for verbatim transcript inspection)"
             ))
         })?;
         load_info(runtime, &target).await?;
@@ -194,6 +250,31 @@ fn truncate_tokens(text: &str, max_tokens: u64) -> String {
         .unwrap_or(usize::MAX)
         .saturating_mul(CHARS_PER_TOKEN);
     text.chars().take(limit).collect()
+}
+
+fn raw_transcript_text(messages: &[Value], focus_tool_call_id: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(focus_id) = focus_tool_call_id {
+        if let Some(detail) = focus_tool_detail(messages, focus_id) {
+            return detail;
+        }
+        let _ = writeln!(out, "(tool call `{focus_id}` not found in recent messages)");
+    }
+    let final_index = messages.iter().position(|message| {
+        message.get("type").and_then(Value::as_str) == Some("assistant")
+            && !message_text(message).trim().is_empty()
+    });
+    if let Some(index) = final_index {
+        out.push_str(message_text(&messages[index]).trim());
+        return out;
+    }
+    let fallback = digest_excerpts(messages, focus_tool_call_id);
+    if fallback.trim().is_empty() {
+        "(no assistant output recorded yet)".to_owned()
+    } else {
+        out.push_str(&fallback);
+        out
+    }
 }
 
 fn digest_excerpts(messages: &[Value], focus_tool_call_id: Option<&str>) -> String {

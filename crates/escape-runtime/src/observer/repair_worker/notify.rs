@@ -32,6 +32,19 @@ impl Runtime {
                 return Ok(false);
             }
         }
+        self.observer_synthetic_force(session, text, root).await?;
+        Ok(true)
+    }
+
+    /// Unconditionally enqueue an observer synthetic message and wake `session`
+    /// (used by `restart_subagent` after interrupting a child so a stale pending
+    /// nudge cannot prevent the child from restarting).
+    pub(super) async fn observer_synthetic_force(
+        &self,
+        session: &str,
+        text: &str,
+        root: &str,
+    ) -> Result<(), RuntimeError> {
         let payload = json!({
             "text": text,
             "metadata": { "observer": true, "target": root, "sessionID": session },
@@ -46,7 +59,7 @@ impl Runtime {
         })
         .await?;
         self.notify_local(session).await?;
-        Ok(true)
+        Ok(())
     }
 
     pub(super) async fn observer_compaction(
@@ -116,6 +129,9 @@ impl Runtime {
     }
 
     /// Whether the session has input the runner would deliver.
+    ///
+    /// Queued `"observer"` notes are excluded so an earlier non-interrupting
+    /// observer note never permanently blocks `repost`.
     pub(super) async fn has_pending_deliverable(
         &self,
         session: &str,
@@ -124,7 +140,7 @@ impl Runtime {
         Ok(items.iter().any(|item| {
             matches!(
                 item.get("type").and_then(Value::as_str),
-                Some("user" | "synthetic" | "peer" | "observer" | "compaction")
+                Some("user" | "synthetic" | "peer" | "compaction")
             )
         }))
     }

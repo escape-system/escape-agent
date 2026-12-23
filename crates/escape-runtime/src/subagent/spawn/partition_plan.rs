@@ -11,10 +11,14 @@ pub(super) fn normalize_partition_args(
     partition_index: Option<usize>,
     partition_count: Option<usize>,
 ) -> Result<PartitionPlan, ToolError> {
+    let partitions = partitions.filter(|n| *n > 0);
+    let partition_count = partition_count.filter(|n| *n > 0);
+    let partition_index = match (partitions, partition_index, partition_count) {
+        (None | Some(1), Some(0), None | Some(1)) => None,
+        (_, idx, _) => idx,
+    };
     match (partitions, partition_index, partition_count) {
-        (Some(1), None, None | Some(1)) | (None, Some(0), Some(1)) | (None, None, None) => {
-            Ok(PartitionPlan::None)
-        }
+        (Some(1) | None, None, None | Some(1)) => Ok(PartitionPlan::None),
         (Some(p), Some(idx), count) => {
             if let Some(c) = count
                 && c != p

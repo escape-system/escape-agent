@@ -75,11 +75,16 @@ impl Tool for GoogleSearchTool {
                 "google_search `query` must not be empty".to_owned(),
             ));
         }
+        let urls: Vec<String> = parsed
+            .urls
+            .into_iter()
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .collect();
 
-        let output =
-            execute_google_search(&self.service, &parsed.query, &parsed.urls, parsed.thinking)
-                .await
-                .map_err(|err| ToolError::new(err.to_string()))?;
+        let output = execute_google_search(&self.service, &parsed.query, &urls, parsed.thinking)
+            .await
+            .map_err(|err| ToolError::new(err.to_string()))?;
 
         let max_results = self.service.config().web_search.max_results;
         let rendered = output.to_markdown(max_results);

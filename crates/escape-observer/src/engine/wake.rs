@@ -27,7 +27,10 @@ pub(super) fn is_strip_overdue(strip: &FlightStrip, tree: &[TreeRow], now: Engin
         "subagent" | "roster" | "talk" | "job" | "lane"
     ) && tree.iter().any(|row| {
         row.parent.as_deref() == Some(strip.session_id.as_str())
-            && matches!(row.state.as_str(), "busy" | "waiting_permission")
+            && matches!(
+                row.state.as_str(),
+                "busy" | "waiting_permission" | "retrying"
+            )
     }) {
         return false;
     }

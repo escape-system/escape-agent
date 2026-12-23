@@ -27,7 +27,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use escape_config::ConfigService;
-use escape_llm::{Catalog, Protocol, ResolvedModel, SharedLlmClient};
+use escape_llm::{Catalog, KeyPool, Protocol, ResolvedModel, SharedLlmClient};
 use escape_observer::{GoalConfig, GoalStore, ObserverConfig, ObserverEngine, SystemClock};
 use escape_runtime::{RepairChannel, RepairCommand, StoreGoalStore};
 use escape_store::Store;
@@ -76,6 +76,23 @@ pub fn build_for_state(
     catalog: &Catalog,
     client: Arc<SharedLlmClient>,
 ) -> Option<ObserverHandle> {
+    let key_pool = state
+        .runtime()
+        .map(|runtime| Arc::clone(runtime.key_pool()));
+    build_for_state_with_key_pool(state, store, config, catalog, client, key_pool)
+}
+
+/// Build the observer host with an explicit shared [`KeyPool`] when the
+/// runtime has been constructed but not yet attached to [`AppState`].
+#[must_use]
+pub fn build_for_state_with_key_pool(
+    state: &AppState,
+    store: Arc<Store>,
+    config: &ConfigService,
+    catalog: &Catalog,
+    client: Arc<SharedLlmClient>,
+    key_pool: Option<Arc<KeyPool>>,
+) -> Option<ObserverHandle> {
     let observer_config = parse_observer_config(config)?;
     let model = resolve_model(config, catalog, &client, &observer_config)?;
     let (executor, repairs) = RepairChannel::new();
@@ -85,10 +102,18 @@ pub fn build_for_state(
         Arc::clone(&store),
         Arc::from(directory.as_str()),
     ));
+    let mut observer_model = LlmObserverModel::new(client, model, Arc::clone(&store));
+    if let Some(key_pool) = key_pool {
+        observer_model = observer_model.with_key_pool(key_pool);
+    }
+    if let (Some(live_config), Some(live_catalog)) = (state.config(), state.catalog_cell()) {
+        observer_model =
+            observer_model.with_live_sources(Arc::clone(live_config), Arc::clone(live_catalog));
+    }
     let engine = Arc::new(ObserverEngine::new(
         observer_config,
         Arc::new(SystemClock),
-        Arc::new(LlmObserverModel::new(client, model, Arc::clone(&store))),
+        Arc::new(observer_model),
         executor,
         notifier,
     ));

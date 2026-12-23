@@ -67,6 +67,7 @@ impl BusObserverNotifier {
             "rootID": root_id,
             "target": target,
             "kind": kind,
+            "applied": true,
             "reason": reason,
             "attempt": attempt,
             "budgetLeft": budget_left,
@@ -235,13 +236,27 @@ impl ObserverNotifier for BusObserverNotifier {
                 target,
                 kind,
                 reason,
-            } => tracing::warn!(
-                root = %root_id,
-                target = %target,
-                kind = kind.as_str(),
-                %reason,
-                "observer repair failed"
-            ),
+            } => {
+                tracing::warn!(
+                    root = %root_id,
+                    target = %target,
+                    kind = kind.as_str(),
+                    %reason,
+                    "observer repair failed"
+                );
+                publish(
+                    &self.tx,
+                    &self.directory,
+                    "observer.repair_failed",
+                    json!({
+                        "rootID": root_id,
+                        "target": target,
+                        "kind": kind.as_str(),
+                        "applied": false,
+                        "reason": reason,
+                    }),
+                );
+            }
         }
     }
 }

@@ -85,7 +85,7 @@
 }
 
 .session-header-fade {
-  top: 48px;
+  top: var(--session-header-height, 48px);
 }
 
 .session-header-separator {

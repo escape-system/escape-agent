@@ -79,7 +79,7 @@ pub(crate) fn team_role_instructions(
         return Some(format!(
             "[Team Coordinator: {coord}]\n\
              - You were dispatched by team coordinator `{coord}` onto the main session's tree.\n\
-             - Route all progress updates, blocker questions, and escalations via `talk(to=\"{coord}\", ...)` and do NOT message the root session directly unless `{coord}` is unavailable."
+             - Route all progress updates, blocker questions, and escalations via `talk(to=\"{coord}\", ...)` and do NOT message the root session directly unless `{coord}` is archived, failed, or interrupted."
         ));
     }
     let node = node?;

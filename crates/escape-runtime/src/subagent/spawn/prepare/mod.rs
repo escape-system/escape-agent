@@ -310,6 +310,7 @@ pub(super) async fn prepare_spawn_context(
     let placement = match input.pointer("/spawn/attach") {
         None | Some(Value::Null) => {
             if caller_node.role == escape_subagents::Role::Coordinator
+                && caller_node.coordinator_id.is_none()
                 && caller_node.parent_id.is_some()
                 && (role != escape_subagents::Role::Coordinator
                     || (agent == "foreman" && caller_node.agent != "foreman"))
@@ -325,9 +326,11 @@ pub(super) async fn prepare_spawn_context(
         }
         Some(Value::String(val)) => match val.trim() {
             "parent" => {
-                if caller_node.role != escape_subagents::Role::Coordinator {
+                if caller_node.role != escape_subagents::Role::Coordinator
+                    || caller_node.coordinator_id.is_some()
+                {
                     return Err(ToolError::new(
-                        "SpawnForbiddenError: only coordinator sessions may attach workers to their parent session",
+                        "SpawnForbiddenError: only top-level coordinator sessions may attach workers to their parent session",
                     ));
                 }
                 if caller_node.parent_id.is_none() {

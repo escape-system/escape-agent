@@ -23,6 +23,11 @@ pub struct ModelsPolicy {
     pub(crate) chain: Vec<String>,
     /// `models.favorites`.
     pub(crate) favorites: Vec<String>,
+    /// `models.restrict_coordinators`: opt-in operator policy restricting
+    /// coordinators (and `key_health` default view) to curated `chain`/`favorites`
+    /// allowlists. Defaults to `false` so `models.chain`/`favorites` act purely as
+    /// preference ordering, never a visibility filter.
+    pub(crate) restrict_coordinators: bool,
     /// `models.quota`; `None` reproduces the pre-quota behavior exactly.
     pub(crate) quota: Option<QuotaPolicy>,
     /// `models.fallback`.
@@ -53,10 +58,26 @@ impl ModelsPolicy {
         self.chain.as_slice()
     }
 
-    /// Curated models allowed when a coordinator spawns `agent`, or `None`
-    /// when neither `chain_for(agent)` nor `favorites` is configured.
+    /// Curated models allowed when a coordinator spawns `agent` under opt-in
+    /// `models.restrict_coordinators: true`, or `None` when unrestricted (the
+    /// default) or when neither `chain_for(agent)` nor `favorites` is configured.
     #[must_use]
     pub(crate) fn coordinator_allowlist_for(
+        &self,
+        agent: &str,
+        defaults: &ModelDefaults,
+    ) -> Option<Vec<String>> {
+        if !self.restrict_coordinators {
+            return None;
+        }
+        self.curated_models_for(agent, defaults)
+    }
+
+    /// Curated model preference list for `agent` (favorites + chain + configured
+    /// defaults), regardless of `restrict_coordinators`. Used by `key_health`
+    /// when `curated_only: true` is requested.
+    #[must_use]
+    pub(crate) fn curated_models_for(
         &self,
         agent: &str,
         defaults: &ModelDefaults,
@@ -274,6 +295,10 @@ fn parse_models_policy_inner(
         }
     }
     policy.favorites = parse_favorites(object.get("favorites"));
+    policy.restrict_coordinators = object
+        .get("restrict_coordinators")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     policy.fallback = parse_fallback(object.get("fallback"))?;
     if let Some(value) = object.get("quota").filter(|value| !value.is_null()) {
         policy.quota = Some(parse_quota(value)?);

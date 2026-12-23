@@ -50,6 +50,32 @@ pub(in crate::code_map) fn timeout_error(operation: &str, timeout: Duration) -> 
     }))
 }
 
+pub(in crate::code_map) fn timeout_error_with_phase(
+    operation: &str,
+    timeout: Duration,
+    cold: bool,
+) -> ToolError {
+    let (phase, env_hint) = if cold {
+        (
+            "cold start",
+            "ESCAPE_RIPWIRE_COLD_TIMEOUT_MS or ESCAPE_RIPWIRE_TIMEOUT_MS",
+        )
+    } else {
+        ("warm daemon", "ESCAPE_RIPWIRE_TIMEOUT_MS")
+    };
+    ToolError::new(format!(
+        "ripwire did not finish within {} ms ({phase}); raise {env_hint} \
+         or pass `query` to narrow the scan",
+        timeout.as_millis()
+    ))
+    .with_metadata(json!({
+        "operation": operation,
+        "engine": "ripwire",
+        "timeout_ms": timeout.as_millis(),
+        "cold_start": cold,
+    }))
+}
+
 pub(in crate::code_map) fn ripwire_failure_error(
     operation: &str,
     failure: Option<String>,
@@ -101,7 +127,9 @@ pub(super) async fn run_mcp_with_scip(
     .await
     {
         Ok(out) => Ok(McpAttempt::Ok(out)),
-        Err(McpCallError::Timeout { timeout }) => Err(timeout_error(operation, timeout)),
+        Err(McpCallError::Timeout { timeout, cold }) => {
+            Err(timeout_error_with_phase(operation, timeout, cold))
+        }
         Err(McpCallError::Cancelled) => Err(ToolError::new("Tool execution cancelled")),
         Err(McpCallError::CliOnly { stderr }) => Ok(McpAttempt::CliOnly { stderr }),
         Err(McpCallError::Tool { message, stderr } | McpCallError::Io { message, stderr }) => {

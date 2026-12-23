@@ -22,7 +22,43 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
+use crate::util;
 use crate::{Tool, ToolContext, ToolError, ToolResult};
+
+/// Query parameters accepted by [`KeyHealthSource::report_for_session_with_query`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHealthQuery {
+    pub provider: Option<String>,
+    pub query: Option<String>,
+    pub include_models: bool,
+    pub curated_only: bool,
+}
+
+/// Active model and credential identity of the calling session itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHealthCurrentSession {
+    pub session_id: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub credential_id: Option<String>,
+    pub credential_label: Option<String>,
+    pub credential_source: Option<String>,
+}
+
+/// Model-list cardinality and truncation metadata for one provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHealthProviderModelStats {
+    pub total_models: usize,
+    pub truncated: bool,
+}
+
+/// Configured subagent model override settings surfaced alongside model defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHealthSubagentModelOverrides {
+    pub default_model: Option<String>,
+    pub key: Option<String>,
+    pub agents: BTreeMap<String, String>,
+}
 
 /// One credential of a provider, already joined with its rotation state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -114,6 +150,7 @@ pub struct KeyHealthSessionSelection {
 pub struct KeyHealthReport {
     pub providers: Vec<KeyHealthProvider>,
     pub provider_models: BTreeMap<String, Vec<KeyHealthModel>>,
+    pub provider_model_stats: BTreeMap<String, KeyHealthProviderModelStats>,
     pub agent_models: BTreeMap<String, String>,
     pub chain: Vec<String>,
     pub chains: BTreeMap<String, Vec<String>>,
@@ -122,6 +159,10 @@ pub struct KeyHealthReport {
     pub agent_selections: BTreeMap<String, KeyHealthSelection>,
     /// All non-archived `organizer`/`foreman` sessions in the caller's tree.
     pub session_selections: Vec<KeyHealthSessionSelection>,
+    /// Calling session's active model and credential identity when available.
+    pub current_session: Option<KeyHealthCurrentSession>,
+    /// Configured `subagents` model/key override defaults when non-empty.
+    pub subagent_model_overrides: Option<KeyHealthSubagentModelOverrides>,
 }
 
 /// Host-supplied credential state for `key_health`.
@@ -169,6 +210,23 @@ pub trait KeyHealthSource: Send + Sync {
         let _ = session_id;
         self.report(provider, include_models, now_ms).await
     }
+
+    /// Full report enriched for the calling session honoring [`KeyHealthQuery`]
+    /// (`provider`, substring `query`, `include_models`, and `curated_only`).
+    async fn report_for_session_with_query(
+        &self,
+        session_id: Option<&str>,
+        query: &KeyHealthQuery,
+        now_ms: i64,
+    ) -> Result<KeyHealthReport, String> {
+        self.report_for_session(
+            session_id,
+            query.provider.as_deref(),
+            query.include_models,
+            now_ms,
+        )
+        .await
+    }
 }
 
 tokio::task_local! {
@@ -215,9 +273,17 @@ impl Tool for KeyHealthTool {
                     "type": "string",
                     "description": "Exact provider id to filter by, for example `opencode-go`."
                 },
+                "query": {
+                    "type": "string",
+                    "description": "Optional substring filter across provider id, model id, model ref, model name, or note; implies `include_models: true`."
+                },
                 "include_models": {
                     "type": "boolean",
                     "description": "Include selectable chat models (excluding hidden, deprecated, non-tool, and unconfigured direct entries), limits, costs, unavailability windows, quotas (`remainingPercent`, `remainingRequests`, `reservePercent`, `limited`), favorites/notes, `allowedAgents` when per-role allowlists differ, configured agent model defaults, and live coordinator `agentSelections`/`sessionSelections`."
+                },
+                "curated_only": {
+                    "type": "boolean",
+                    "description": "Restrict returned models to favorites, chain entries, and configured defaults only (default: false)."
                 }
             },
             "additionalProperties": false
@@ -225,32 +291,26 @@ impl Tool for KeyHealthTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
-        let provider = match input.get("provider") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(value)) if !value.trim().is_empty() => Some(value.trim().to_owned()),
-            Some(Value::String(_)) => {
-                return Err(ToolError::new("`provider` must be a non-empty provider id"));
-            }
-            Some(_) => return Err(ToolError::new("`provider` must be a string")),
-        };
-        let include_models = match input.get("include_models") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(flag)) => *flag,
-            Some(_) => return Err(ToolError::new("`include_models` must be a boolean")),
-        };
+        let provider = util::optional_nonempty_string(&input, "provider")?.map(str::to_owned);
+        let query = util::optional_nonempty_string(&input, "query")?.map(str::to_owned);
+        let curated_only = util::optional_bool(&input, "curated_only")?.unwrap_or(false);
+        let include_models =
+            util::optional_bool(&input, "include_models")?.unwrap_or(false) || query.is_some();
+
         let Some(source) = current_source() else {
             return Err(ToolError::new(
                 "key_health is unavailable: no runtime key pool is attached to this session, so no credential state can be reported",
             ));
         };
+        let kh_query = KeyHealthQuery {
+            provider: provider.clone(),
+            query,
+            include_models,
+            curated_only,
+        };
         let now = now_ms();
         let mut report = source
-            .report_for_session(
-                Some(&ctx.session_id),
-                provider.as_deref(),
-                include_models,
-                now,
-            )
+            .report_for_session_with_query(Some(&ctx.session_id), &kh_query, now)
             .await
             .map_err(ToolError::new)?;
         report
@@ -274,12 +334,32 @@ impl Tool for KeyHealthTool {
                 } else {
                     None
                 };
-                provider_json(entry, models)
+                let stats = if include_models {
+                    report
+                        .provider_model_stats
+                        .get(&entry.provider_id)
+                        .or_else(|| {
+                            report
+                                .provider_model_stats
+                                .get(&entry.provider_id.to_ascii_lowercase())
+                        })
+                } else {
+                    None
+                };
+                provider_json(entry, models, stats)
             })
             .collect();
         let mut payload = Map::new();
         payload.insert("summary".to_owned(), Value::String(summary));
         payload.insert("providers".to_owned(), Value::Array(providers_json));
+        if let Some(current) = &report.current_session {
+            payload.insert("currentSession".to_owned(), current_session_json(current));
+        }
+        if let Some(overrides) = &report.subagent_model_overrides
+            && let Some(overrides_val) = subagent_model_overrides_json(overrides)
+        {
+            payload.insert("subagentModelOverrides".to_owned(), overrides_val);
+        }
         if include_models {
             insert_model_report(&mut payload, &report);
         }
@@ -340,7 +420,93 @@ fn insert_model_report(payload: &mut Map<String, Value>, report: &KeyHealthRepor
     }
 }
 
-fn provider_json(provider: &KeyHealthProvider, models: Option<&[KeyHealthModel]>) -> Value {
+fn current_session_json(current: &KeyHealthCurrentSession) -> Value {
+    let mut map = Map::new();
+    map.insert(
+        "sessionID".to_owned(),
+        Value::String(current.session_id.clone()),
+    );
+    map.insert("agent".to_owned(), Value::String(current.agent.clone()));
+    if let Some(model) = current
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("model".to_owned(), Value::String(model.to_owned()));
+    }
+    if let Some(credential_id) = current
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            "credentialID".to_owned(),
+            Value::String(credential_id.to_owned()),
+        );
+    }
+    if let Some(label) = current
+        .credential_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            "credentialLabel".to_owned(),
+            Value::String(label.to_owned()),
+        );
+    }
+    if let Some(source) = current
+        .credential_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            "credentialSource".to_owned(),
+            Value::String(source.to_owned()),
+        );
+    }
+    Value::Object(map)
+}
+
+fn subagent_model_overrides_json(overrides: &KeyHealthSubagentModelOverrides) -> Option<Value> {
+    let mut map = Map::new();
+    if let Some(default_model) = overrides
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            "defaultModel".to_owned(),
+            Value::String(default_model.to_owned()),
+        );
+    }
+    if let Some(key) = overrides
+        .key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("key".to_owned(), Value::String(key.to_owned()));
+    }
+    if !overrides.agents.is_empty() {
+        let mut agents = Map::new();
+        for (agent, model_ref) in &overrides.agents {
+            agents.insert(agent.clone(), Value::String(model_ref.clone()));
+        }
+        map.insert("agents".to_owned(), Value::Object(agents));
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
+}
+
+fn provider_json(
+    provider: &KeyHealthProvider,
+    models: Option<&[KeyHealthModel]>,
+    stats: Option<&KeyHealthProviderModelStats>,
+) -> Value {
     let mut map = Map::new();
     map.insert(
         "providerID".to_owned(),
@@ -357,6 +523,12 @@ fn provider_json(provider: &KeyHealthProvider, models: Option<&[KeyHealthModel]>
             "models".to_owned(),
             Value::Array(models.iter().map(model_json).collect()),
         );
+    }
+    if let Some(stats) = stats
+        && stats.truncated
+    {
+        map.insert("totalModels".to_owned(), json!(stats.total_models));
+        map.insert("truncated".to_owned(), Value::Bool(true));
     }
     Value::Object(map)
 }

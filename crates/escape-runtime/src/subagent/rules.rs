@@ -234,18 +234,33 @@ pub(crate) async fn check_foreman_direct(
     if from_is_root || is_organizer_agent(&from.agent) {
         return Ok(());
     }
+    let (flags, _) =
+        super::flags::session_flags_and_mode(runtime, session, None, Some(&from.root_id)).await;
+    let (delegate_agent, alt_desc, detail) = if flags.complex.allows_organizer() {
+        (
+            "organizer",
+            "Message your organizer; organizer relays to foreman.",
+            format!(
+                "session {} ({}) may not message foreman {} directly; workers report to their organizer",
+                from.id, from.agent, to.id
+            ),
+        )
+    } else {
+        (
+            "engineer",
+            "Report to your parent/root session; root coordinates with foreman.",
+            format!(
+                "session {} ({}) may not message foreman {} directly; report to your parent/root session",
+                from.id, from.agent, to.id
+            ),
+        )
+    };
     let denial = PolicyDenial::new(
         "foreman_direct_denied",
         tool,
         to.id.clone(),
-        PolicyAlternative::delegate(
-            "organizer",
-            "Message your organizer; organizer relays to foreman.",
-        ),
-        format!(
-            "session {} ({}) may not message foreman {} directly; workers report to their organizer",
-            from.id, from.agent, to.id
-        ),
+        PolicyAlternative::delegate(delegate_agent, alt_desc),
+        detail,
         "builtin",
     )
     .with_tool(tool);
@@ -295,6 +310,4 @@ pub(crate) async fn check_conveyor_topic(
     Err(deny(runtime, session, directory, prefix, denial).await)
 }
 
-pub(crate) use super::allow_peers::{
-    allow_peers_for_session, parse_allow_peers, write_allow_peers_metadata,
-};
+pub(crate) use super::allow_peers::{parse_allow_peers, write_allow_peers_metadata};

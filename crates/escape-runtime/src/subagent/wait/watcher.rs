@@ -135,9 +135,15 @@ async fn has_peer_reply_since(
     since_ms: i64,
     prompt_id: &str,
 ) -> bool {
-    let matches_reply = |source: Option<&str>, from: Option<&str>, kind: Option<&str>| {
-        source == Some("peer") && from == Some(child) && kind != Some("question")
-    };
+    // Only an explicit `kind == "answer"` (or direct `replyTo == prompt_id`)
+    // suppresses the fallback `<subagent state="completed">` wake; interim
+    // progress `note` updates must NEVER silence the coordinator's final report.
+    let matches_reply =
+        |source: Option<&str>, from: Option<&str>, kind: Option<&str>, reply_to: Option<&str>| {
+            source == Some("peer")
+                && from == Some(child)
+                && (kind == Some("answer") || reply_to == Some(prompt_id))
+        };
     if let Ok(messages) = runtime.list_all_messages(parent).await
         && messages.iter().rev().any(|msg| {
             let created = msg
@@ -150,6 +156,7 @@ async fn has_peer_reply_since(
                     msg.pointer("/metadata/source").and_then(Value::as_str),
                     msg.pointer("/metadata/from").and_then(Value::as_str),
                     msg.pointer("/metadata/kind").and_then(Value::as_str),
+                    msg.pointer("/metadata/replyTo").and_then(Value::as_str),
                 )
         })
     {
@@ -163,15 +170,25 @@ async fn has_peer_reply_since(
         .await
         .is_ok_and(|rows| {
             rows.iter().any(|row| {
-                row.get("type").and_then(Value::as_str) == Some("peer")
-                    && row
-                        .pointer("/payload/metadata/from")
-                        .and_then(Value::as_str)
-                        == Some(child)
-                    && row
-                        .pointer("/payload/metadata/kind")
-                        .and_then(Value::as_str)
-                        != Some("question")
+                let kind_type = row.get("type").and_then(Value::as_str);
+                let is_peer_row = kind_type == Some("peer")
+                    || (kind_type == Some("synthetic")
+                        && row
+                            .pointer("/payload/metadata/source")
+                            .and_then(Value::as_str)
+                            == Some("peer"));
+                is_peer_row
+                    && matches_reply(
+                        Some("peer"),
+                        row.pointer("/payload/metadata/from")
+                            .or_else(|| row.pointer("/payload/from"))
+                            .and_then(Value::as_str),
+                        row.pointer("/payload/metadata/kind")
+                            .or_else(|| row.pointer("/payload/kind"))
+                            .and_then(Value::as_str),
+                        row.pointer("/payload/metadata/replyTo")
+                            .and_then(Value::as_str),
+                    )
             })
         })
 }

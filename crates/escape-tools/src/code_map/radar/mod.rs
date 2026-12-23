@@ -11,7 +11,8 @@ use std::time::Duration;
 pub(crate) use parse::extract_test_paths;
 use parse::{populate_from_quality_delta, populate_from_situational_awareness};
 pub use partition::{
-    PartitionSlice, PartitionedTask, partition_task, partition_task_with_precision,
+    PartitionSlice, PartitionedTask, condense_partition_task, partition_task,
+    partition_task_with_precision,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::graph_ops::parse_mcp_json_text;
 use super::precision::discover_scip_index;
 use super::ripwire::find_ripwire_binary;
-use super::ripwire_mcp::call_mcp_tool_with_scip;
+use super::ripwire_mcp::call_mcp_tool_with_timeouts;
 
 /// Fast timeout for non-blocking post-edit radar queries.
 pub const DEFAULT_EDIT_RADAR_TIMEOUT_MS: u64 = 2_500;
@@ -131,11 +132,12 @@ pub async fn collect_post_edit_radar(
     let cancel = CancellationToken::new();
     let scip = discover_scip_index(root);
     let csv = changed_files.join(",");
-    if let Ok(out) = call_mcp_tool_with_scip(
+    if let Ok(out) = call_mcp_tool_with_timeouts(
         &binary,
         root,
         scip.as_deref(),
         &cancel,
+        timeout,
         timeout,
         "situational_awareness",
         &json!({
@@ -151,11 +153,12 @@ pub async fn collect_post_edit_radar(
     }
 
     if include_quality_delta
-        && let Ok(out) = call_mcp_tool_with_scip(
+        && let Ok(out) = call_mcp_tool_with_timeouts(
             &binary,
             root,
             scip.as_deref(),
             &cancel,
+            timeout,
             timeout,
             "quality_delta",
             &json!({ "path": root }),

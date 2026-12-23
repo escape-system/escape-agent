@@ -95,10 +95,18 @@ pub struct SessionNode {
     pub agent: String,
     pub model: Option<String>,
     pub state: NodeState,
-    /// Explicit sibling-messaging grants (`ses_...`, `agent:<id>`, or `*`)
+    /// Explicit sibling-messaging grants (`ses_...`, `agent:<id>`, `group:<name>`, or `*`)
     /// recorded by the spawning organizer/coordinator/root in session metadata
     /// (`subagent.allowPeers`). Empty means siblings cannot message this sender.
     pub allow_peers: Vec<String>,
+    /// Coordinator session (`organizer` / `foreman`) managing this session when
+    /// attached onto a parent session (`metadata.coordinatorID`).
+    pub coordinator_id: Option<String>,
+    /// Peer session this coordinator runs beside (`metadata.peerID`).
+    pub peer_id: Option<String>,
+    /// Optional grouping label (`metadata.group`), matched by `group:<name>` in
+    /// `allow_peers`.
+    pub group: Option<String>,
 }
 
 impl SessionNode {
@@ -118,6 +126,9 @@ impl SessionNode {
             model: None,
             state: NodeState::Idle,
             allow_peers: Vec::new(),
+            coordinator_id: None,
+            peer_id: None,
+            group: None,
         }
     }
 
@@ -141,6 +152,9 @@ impl SessionNode {
             model: None,
             state: NodeState::Idle,
             allow_peers: Vec::new(),
+            coordinator_id: None,
+            peer_id: None,
+            group: None,
         }
     }
 

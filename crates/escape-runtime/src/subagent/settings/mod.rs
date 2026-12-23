@@ -391,7 +391,7 @@ pub(super) fn requested_role(
     input: &Value,
     settings: &SubagentSettings,
     agent: &str,
-    caller_role: Role,
+    _caller_role: Role,
 ) -> Role {
     optional_str(input, "role")
         .or_else(|| {
@@ -402,8 +402,7 @@ pub(super) fn requested_role(
         })
         .map_or_else(
             || {
-                if agent == "organizer" || (agent == "foreman" && caller_role != Role::Coordinator)
-                {
+                if agent == "organizer" || agent == "foreman" {
                     Role::Coordinator
                 } else {
                     Role::Subagent

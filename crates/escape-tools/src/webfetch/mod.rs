@@ -173,9 +173,9 @@ impl Tool for WebfetchTool {
                 },
                 "timeout": {
                     "type": "integer",
-                    "minimum": 1,
+                    "minimum": 0,
                     "maximum": MAX_TIMEOUT_SECONDS,
-                    "description": "Optional timeout in seconds (default 30, maximum 120)"
+                    "description": "Optional timeout in seconds (0 or omitted uses default 30, maximum 120)"
                 }
             },
             "required": ["url"],
@@ -185,7 +185,7 @@ impl Tool for WebfetchTool {
 
     async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let raw_url = util::required_string(&input, "url")?;
-        let format = Format::parse(util::optional_string(&input, "format")?.as_deref())?;
+        let format = Format::parse(util::optional_nonempty_string(&input, "format")?)?;
         let timeout = timeout_from(util::optional_u64(&input, "timeout")?)?;
 
         let parsed = url::Url::parse(&raw_url)
@@ -236,10 +236,10 @@ impl Tool for WebfetchTool {
 }
 
 fn timeout_from(value: Option<u64>) -> Result<Duration, ToolError> {
-    let seconds = value.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
-    if seconds == 0 || seconds > MAX_TIMEOUT_SECONDS {
+    let seconds = value.filter(|s| *s > 0).unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    if seconds > MAX_TIMEOUT_SECONDS {
         return Err(ToolError::new(format!(
-            "Invalid arguments: `timeout` must be between 1 and {MAX_TIMEOUT_SECONDS} seconds"
+            "Invalid arguments: `timeout` must be between 1 and {MAX_TIMEOUT_SECONDS} seconds (or 0 for default)"
         )));
     }
     Ok(Duration::from_secs(seconds))

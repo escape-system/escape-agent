@@ -135,11 +135,26 @@
     min-height: 44px;
   }
 
+  :root [data-component="session-agent-tree"] [data-slot="subagent-row-actions"] button {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+
   :root [data-component="session-agent-tree"] button[class~="rounded-full"] {
     min-height: 44px;
   }
 
   :root [data-component="session-agent-tree"] input[type="search"] {
+    min-height: 44px;
+  }
+
+  :root [data-component="session-observer-repairs"] button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  :root [data-component="session-agent-panels-mobile-tabs"] button {
     min-height: 44px;
   }
 

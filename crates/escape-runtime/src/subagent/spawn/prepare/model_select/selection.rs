@@ -44,17 +44,38 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
     let call_model = optional_str(input, "model")
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    let tree_overrides =
+        crate::subagent::model_control::load_tree_model_overrides(runtime, &caller_node.root_id)
+            .await;
+    let root_model =
+        crate::subagent::model_control::root_session_model_ref(runtime, &caller_node.root_id).await;
+    let tree_override_model = if call_model.is_none() {
+        tree_overrides.for_agent(agent).map(str::to_owned)
+    } else {
+        None
+    };
 
     if let Some(requested) = call_model.as_deref() {
-        enforce_coordinator_allowlist(caller_node, agent, requested, models, &defaults)?;
+        enforce_coordinator_allowlist(
+            caller_node,
+            agent,
+            requested,
+            models,
+            &defaults,
+            root_model.as_deref(),
+            &tree_overrides,
+        )?;
     }
 
     // Candidate resolution without model fallback:
     // - An explicit `model:` call argument is strict: only that single reference
     //   is evaluated, and any error/denial fails the spawn instead of falling back.
-    // - When `model` is omitted, resolve the configured hierarchy (`Agent` ->
+    // - Otherwise a session-tree override set via `subagent_model` takes precedence
+    //   over static agent/default/parent settings.
+    // - When neither is set, resolve the configured hierarchy (`Agent` ->
     //   `Default` -> `Parent`) without consulting `models.chain` or blocking
     //   on transient `model_health` cooldowns.
+    let explicit_override = call_model.as_deref().or(tree_override_model.as_deref());
     let mut ordered: Vec<(String, escape_subagents::ModelSource)> = Vec::new();
     let push_ordered =
         |list: &mut Vec<(String, escape_subagents::ModelSource)>, reference: &str, source| {
@@ -66,7 +87,7 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
             }
             list.push((reference.to_owned(), source));
         };
-    let organizer_chain: Vec<String> = if call_model.is_none()
+    let organizer_chain: Vec<String> = if explicit_override.is_none()
         && agent == "organizer"
         && !defaults.agent_models.contains_key("organizer")
         && !defaults.policy_models.contains_key("organizer")
@@ -89,6 +110,12 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
 
     if let Some(reference) = call_model.as_deref() {
         push_ordered(&mut ordered, reference, escape_subagents::ModelSource::Call);
+    } else if let Some(reference) = tree_override_model.as_deref() {
+        push_ordered(
+            &mut ordered,
+            reference,
+            escape_subagents::ModelSource::Default,
+        );
     } else {
         if let Some(reference) = defaults.agent_models.get(agent) {
             push_ordered(
@@ -170,6 +197,17 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
             &available,
             Some(&filter),
         )
+    } else if let Some(reference) = tree_override_model.as_deref() {
+        let mut override_defaults = escape_subagents::model::ModelDefaults::new();
+        override_defaults.default_model = Some(reference.to_owned());
+        escape_subagents::model::resolve_model_with(
+            None,
+            None,
+            override_defaults,
+            "",
+            &available,
+            Some(&filter),
+        )
     } else {
         escape_subagents::model::resolve_model_with(
             None,
@@ -212,7 +250,9 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
         &runtime.inner.config.client,
         harness.as_deref(),
     )?;
-    let requested_key = optional_str(input, "key").or_else(|| optional_str(input, "credentialID"));
+    let requested_key = optional_str(input, "key")
+        .or_else(|| optional_str(input, "credentialID"))
+        .or_else(|| tree_override_model.as_ref().and(tree_overrides.key.clone()));
     let chosen_provider = model_value
         .get("providerID")
         .and_then(Value::as_str)

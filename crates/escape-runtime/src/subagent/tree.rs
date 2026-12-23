@@ -9,7 +9,6 @@ use serde_json::Value;
 use crate::runtime::Runtime;
 
 use super::digest::{DIGEST_ANCESTOR_STEPS, MAX_ANCESTOR_STEPS};
-use super::rules::allow_peers_for_session;
 
 fn node_from_row(row: &SessionNodeRow) -> escape_subagents::SessionNode {
     escape_subagents::SessionNode {
@@ -24,6 +23,9 @@ fn node_from_row(row: &SessionNodeRow) -> escape_subagents::SessionNode {
         model: row.model.clone(),
         state: NodeState::from_status(&row.status).unwrap_or(NodeState::Idle),
         allow_peers: Vec::new(),
+        coordinator_id: row.coordinator_id.clone(),
+        peer_id: row.peer_id.clone(),
+        group: None,
     }
 }
 
@@ -44,7 +46,39 @@ pub(crate) async fn load_node(
             ToolError::new(format!("SessionNotFoundError: session {id} does not exist"))
         })?;
     let mut node = row;
-    node.allow_peers = allow_peers_for_session(runtime, id).await?;
+    if let Some(session_row) = runtime
+        .inner
+        .config
+        .store
+        .get_session(id)
+        .await
+        .map_err(|error| store_error(&error))?
+    {
+        let meta = session_row.get("metadata");
+        node.allow_peers = super::allow_peers::allow_peers_from_metadata(meta);
+        if node.coordinator_id.is_none() {
+            node.coordinator_id = meta
+                .and_then(|m| m.get("coordinatorID"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        if node.peer_id.is_none() {
+            node.peer_id = meta
+                .and_then(|m| m.get("peerID"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        node.group = meta
+            .and_then(|m| m.get("group"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
     Ok(node)
 }
 

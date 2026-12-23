@@ -15,6 +15,8 @@ import {
   createContext,
   createMemo,
   For,
+  onCleanup,
+  onMount,
   Show,
   useContext,
   type ComponentProps,
@@ -48,16 +50,53 @@ import "./session-identity-header.css"
 const SessionHeaderCollapse = createContext<() => number>(() => 0)
 
 export function SessionTitleHeader(props: ParentProps<{ below?: JSX.Element }>) {
+  let titleRef: HTMLDivElement | undefined
+  let barContentRef: HTMLDivElement | undefined
+
+  onMount(() => {
+    const content = barContentRef
+    const root = titleRef
+    if (!content || !root) return
+
+    const resolveHost = () =>
+      root.closest<HTMLElement>('[data-slot="session-timeline-scroll"]') ?? root.parentElement
+
+    let host = resolveHost()
+
+    const publish = () => {
+      host = resolveHost()
+      if (!host) return
+      const height = Math.round(content.getBoundingClientRect().height)
+      if (height > 0) host.style.setProperty("--session-header-height", `${height}px`)
+    }
+
+    publish()
+
+    if (typeof ResizeObserver === "undefined") {
+      onCleanup(() => host?.style.removeProperty("--session-header-height"))
+      return
+    }
+
+    const observer = new ResizeObserver(publish)
+    observer.observe(content)
+    onCleanup(() => {
+      observer.disconnect()
+      host?.style.removeProperty("--session-header-height")
+    })
+  })
+
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
-      <div data-session-title class="pointer-events-none sticky top-0 z-30 w-full pb-4">
-        <div class="pointer-events-auto flex items-center bg-v2-background-bg-base pe-3 ps-2.5">
-          <CollapsedSidebarToggleSpace />
-          <div class="min-w-0 flex-1">{props.children}</div>
+      <div ref={titleRef} data-session-title class="pointer-events-none sticky top-0 z-30 w-full pb-4">
+        <div ref={barContentRef}>
+          <div class="pointer-events-auto flex items-center bg-v2-background-bg-base pe-3 ps-2.5">
+            <CollapsedSidebarToggleSpace />
+            <div class="min-w-0 flex-1">{props.children}</div>
+          </div>
+          {/* Session-level panels that belong to the bar: they scroll with it and stay under its actions. */}
+          <Show when={props.below}>{(below) => <div class="pointer-events-auto">{below()}</div>}</Show>
         </div>
-        {/* Session-level panels that belong to the bar: they scroll with it and stay under its actions. */}
-        <Show when={props.below}>{(below) => <div class="pointer-events-auto">{below()}</div>}</Show>
       </div>
       {/* Stuck timeline headers stack above this fade, so it only fades content scrolling under the bar. */}
       <div

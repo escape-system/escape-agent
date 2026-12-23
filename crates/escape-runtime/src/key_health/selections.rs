@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use escape_tools::key_health::{KeyHealthSelection, KeyHealthSessionSelection};
+use escape_tools::key_health::{
+    KeyHealthCurrentSession, KeyHealthSelection, KeyHealthSessionSelection,
+    KeyHealthSubagentModelOverrides,
+};
 use serde_json::Value;
 
 use crate::runtime::Runtime;
@@ -158,6 +161,62 @@ fn model_from_session(
         model = fallback.map(str::to_owned);
     }
     (model.filter(|value| !value.trim().is_empty()), pinned)
+}
+
+pub(super) async fn collect_current_session_and_overrides(
+    runtime: &Runtime,
+    session_id: &str,
+) -> (
+    Option<KeyHealthCurrentSession>,
+    Option<KeyHealthSubagentModelOverrides>,
+) {
+    let store = &runtime.inner.config.store;
+    let node = store.session_node(session_id).await.ok().flatten();
+    let doc = store.get_session(session_id).await.ok().flatten();
+    let root_id = node
+        .as_ref()
+        .map_or_else(|| session_id.to_owned(), |n| n.root_id.clone());
+    let agent = doc
+        .as_ref()
+        .and_then(|d| d.get("agent"))
+        .and_then(Value::as_str)
+        .or_else(|| node.as_ref().map(|n| n.agent.as_str()))
+        .map_or_else(
+            || runtime.inner.config.config.default_agent(),
+            |a| escape_config::normalize_agent_id(a).to_owned(),
+        );
+    let config_fallback = runtime.inner.config.config.model();
+    let (model, pinned) = model_from_session(
+        doc.as_ref(),
+        node.as_ref().and_then(|n| n.model.as_deref()),
+        config_fallback.as_deref(),
+    );
+    let (credential_id, credential_label, credential_source) = match model.as_deref() {
+        Some(reference) => {
+            let provider = reference
+                .split_once('/')
+                .map_or("", |(provider, _)| provider);
+            resolve_credential(runtime, provider, pinned.as_deref()).await
+        }
+        None => (None, None, None),
+    };
+    let current = Some(KeyHealthCurrentSession {
+        session_id: session_id.to_owned(),
+        agent,
+        model,
+        credential_id,
+        credential_label,
+        credential_source,
+    });
+
+    let tree_ov =
+        crate::subagent::model_control::load_tree_model_overrides(runtime, &root_id).await;
+    let overrides = (!tree_ov.is_empty()).then_some(KeyHealthSubagentModelOverrides {
+        default_model: tree_ov.default_model,
+        key: tree_ov.key,
+        agents: tree_ov.agents,
+    });
+    (current, overrides)
 }
 
 pub(super) async fn collect_agent_selections(

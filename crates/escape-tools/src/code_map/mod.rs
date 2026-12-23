@@ -26,14 +26,15 @@ pub use precision::{
     PrecisionMode, SemanticPrecisionOracle, SemanticRequest, with_semantic_oracle,
 };
 pub use radar::{
-    EditRadarReport, PartitionSlice, PartitionedTask, collect_post_edit_radar, partition_task,
-    partition_task_with_precision,
+    EditRadarReport, PartitionSlice, PartitionedTask, collect_post_edit_radar,
+    condense_partition_task, partition_task, partition_task_with_precision,
 };
 pub use ripwire::{
-    DEFAULT_RIPWIRE_TIMEOUT_MS, MAX_RIPWIRE_ARCHIVE_BYTES, RIPWIRE_AUTO_INSTALL_ENV,
-    RIPWIRE_GITHUB_REPO, RIPWIRE_INSTALL_CMD, RIPWIRE_PINNED_VERSION, RIPWIRE_RELEASE_BASE_ENV,
-    RIPWIRE_TIMEOUT_ENV, RipwireInstallError, auto_install_enabled, ensure_ripwire_installed,
-    install_ripwire_from_base, is_executable_file, managed_ripwire_path,
+    DEFAULT_RIPWIRE_COLD_TIMEOUT_MS, DEFAULT_RIPWIRE_TIMEOUT_MS, MAX_RIPWIRE_ARCHIVE_BYTES,
+    RIPWIRE_AUTO_INSTALL_ENV, RIPWIRE_COLD_TIMEOUT_ENV, RIPWIRE_GITHUB_REPO, RIPWIRE_INSTALL_CMD,
+    RIPWIRE_PINNED_VERSION, RIPWIRE_RELEASE_BASE_ENV, RIPWIRE_TIMEOUT_ENV, RipwireInstallError,
+    auto_install_enabled, ensure_ripwire_installed, install_ripwire_from_base, is_executable_file,
+    managed_ripwire_path,
 };
 
 pub(crate) use files::{

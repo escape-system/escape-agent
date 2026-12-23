@@ -196,6 +196,7 @@ async fn coordinator_spawns_distribute_healthy_keys_and_continue_rotates_model_a
                 "organizer": { "model": "test/alpha" }
             },
             "models": {
+                "restrict_coordinators": true,
                 "chain": ["test/beta", "test/alpha"]
             }
         }),

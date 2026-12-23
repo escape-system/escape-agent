@@ -240,3 +240,62 @@ async fn judge_uses_stored_credential_and_prefers_the_active_row() {
     );
     provider.shutdown().await;
 }
+
+#[tokio::test]
+async fn judge_skips_cooling_credential_in_key_pool_and_reports_model_ref() {
+    assert!(
+        std::env::var_os("ESCAPE_OBSERVER_TEST_API_KEY").is_none(),
+        "test requires the provider credential to stay unset"
+    );
+    let root = TempDir::new().expect("tempdir");
+    let store = store_at(root.path()).await;
+
+    store
+        .create_credential(NewCredential {
+            id: Some("cred_primary".to_owned()),
+            integration_id: "test".to_owned(),
+            label: Some("Primary".to_owned()),
+            value: json!({"type": "key", "key": "cooling-key"}),
+            active: Some(true),
+        })
+        .await
+        .expect("primary credential");
+    store
+        .create_credential(NewCredential {
+            id: Some("cred_backup".to_owned()),
+            integration_id: "test".to_owned(),
+            label: Some("Backup".to_owned()),
+            value: json!({"type": "key", "key": "backup-key"}),
+            active: Some(false),
+        })
+        .await
+        .expect("backup credential");
+
+    let key_pool = escape_llm::KeyPool::new();
+    key_pool.mark(
+        "test",
+        Some("cred_primary"),
+        escape_llm::FailureKind::RateLimit,
+        escape_types::now_millis(),
+    );
+
+    let mut provider = VerdictProvider::start("Bearer backup-key").await;
+    let catalog = catalog_pointed_at(provider.base_url());
+    let model = catalog.resolve("test/alpha").expect("model resolves");
+    let client = Arc::new(SharedLlmClient::new(
+        escape_llm::LlmClient::new().expect("client"),
+    ));
+    let observer = LlmObserverModel::new(client, model, Arc::clone(&store)).with_key_pool(key_pool);
+
+    assert_eq!(observer.model_ref().as_deref(), Some("test/alpha"));
+    let verdict = observer
+        .judge("{}", &ObserverConfig::default())
+        .await
+        .expect("judge rotates directly to healthy backup credential");
+    assert_eq!(verdict.trim(), r#"{"action":"none"}"#);
+    assert_eq!(
+        provider.authorizations(),
+        vec![Some("Bearer backup-key".to_owned())]
+    );
+    provider.shutdown().await;
+}

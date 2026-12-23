@@ -38,7 +38,23 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
     if let Some(requested) = call_model.as_deref() {
         let defaults =
             model_defaults_for_agent(&runtime.inner.config.config, settings, effective_agent);
-        enforce_coordinator_allowlist(caller_node, effective_agent, requested, models, &defaults)?;
+        let root_model =
+            crate::subagent::model_control::root_session_model_ref(runtime, &caller_node.root_id)
+                .await;
+        let tree_overrides = crate::subagent::model_control::load_tree_model_overrides(
+            runtime,
+            &caller_node.root_id,
+        )
+        .await;
+        enforce_coordinator_allowlist(
+            caller_node,
+            effective_agent,
+            requested,
+            models,
+            &defaults,
+            root_model.as_deref(),
+            &tree_overrides,
+        )?;
         let catalog = runtime.inner.config.catalog.current();
         let harness = runtime.harness_turn();
         let candidates = vec![requested.to_owned()];

@@ -74,13 +74,13 @@ impl JobTool {
             self.load_authorized_job(&jobs, &ctx.session_id, job_id)
                 .await?;
         }
-        let command = util::optional_string(input, "command")?;
+        let command = util::optional_string(input, "command")?.filter(|s| !s.trim().is_empty());
         if let Some(cmd) = &command
             && let Err(reason) = escape_tools::shell_guard::check_shell_command(cmd)
         {
             return Err(ToolError::new(reason));
         }
-        let separator = util::optional_string(input, "separator")?;
+        let separator = util::optional_string(input, "separator")?.filter(|s| !s.trim().is_empty());
         if let Some(sep) = separator.as_deref() {
             if let Err(reason) = escape_tools::shell_guard::check_shell_command(sep) {
                 return Err(ToolError::new(reason));
@@ -98,7 +98,7 @@ impl JobTool {
                 separator,
                 priority,
                 owner_session: Some(ctx.session_id.clone()),
-                label: util::optional_string(input, "label")?,
+                label: util::optional_string(input, "label")?.filter(|s| !s.trim().is_empty()),
                 hold: util::optional_bool(input, "hold")?.unwrap_or(false),
             })
             .await
@@ -128,7 +128,7 @@ impl JobTool {
                 commands,
                 sequential: util::optional_bool(input, "sequential")?.unwrap_or(false),
                 priority,
-                reason: util::optional_string(input, "reason")?,
+                reason: util::optional_string(input, "reason")?.filter(|s| !s.trim().is_empty()),
             })
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
@@ -170,10 +170,16 @@ impl JobTool {
             self.ensure_session_in_tree(&ctx.session_id, sid).await?;
         }
         let session_id = target_session.or_else(|| Some(ctx.session_id.clone()));
-        let reason = util::optional_string(input, "reason")?;
+        let reason = util::optional_string(input, "reason")?.filter(|s| !s.trim().is_empty());
         let resume_prompt = util::optional_string(input, "resume_prompt")?
-            .or_else(|| util::optional_string(input, "prompt").ok().flatten());
-        let delay_ms = util::optional_u64(input, "delay_ms")?;
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                util::optional_string(input, "prompt")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let delay_ms = util::optional_u64(input, "delay_ms")?.filter(|n| *n > 0);
         let depends_on = string_array(input, "depends_on")?;
         self.authorize_depends_on(&jobs, &ctx.session_id, &depends_on)
             .await?;

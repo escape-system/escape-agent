@@ -134,6 +134,24 @@ pub fn optional_string(input: &Value, key: &str) -> Result<Option<String>, ToolE
     }
 }
 
+/// Optional string argument that trims whitespace and treats empty/blank strings
+/// as `None`, matching [`optional_string`] type-checking for non-string values.
+pub fn optional_nonempty_string<'a>(
+    input: &'a Value,
+    key: &str,
+) -> Result<Option<&'a str>, ToolError> {
+    match input.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        }
+        Some(_) => Err(ToolError::new(format!(
+            "Invalid arguments: `{key}` must be a string"
+        ))),
+    }
+}
+
 pub fn optional_bool(input: &Value, key: &str) -> Result<Option<bool>, ToolError> {
     match input.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -253,5 +271,26 @@ mod tests {
             !posix.is_match("src/app.rs"),
             "non-windows patterns keep backslash escape semantics"
         );
+    }
+
+    #[test]
+    fn optional_nonempty_string_treats_blank_as_none_and_rejects_non_strings() {
+        let input = serde_json::json!({
+            "empty": "",
+            "spaces": "   \t\n ",
+            "null_val": null,
+            "trimmed": "  hello  ",
+            "wrong": 42
+        });
+        assert_eq!(optional_nonempty_string(&input, "missing").unwrap(), None);
+        assert_eq!(optional_nonempty_string(&input, "empty").unwrap(), None);
+        assert_eq!(optional_nonempty_string(&input, "spaces").unwrap(), None);
+        assert_eq!(optional_nonempty_string(&input, "null_val").unwrap(), None);
+        assert_eq!(
+            optional_nonempty_string(&input, "trimmed").unwrap(),
+            Some("hello")
+        );
+        let err = optional_nonempty_string(&input, "wrong").unwrap_err();
+        assert!(err.message.contains("must be a string"), "{}", err.message);
     }
 }

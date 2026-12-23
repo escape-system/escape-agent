@@ -44,8 +44,8 @@ impl Tool for BoxReadTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum characters to return (default and cap 20000)."
+                    "minimum": 0,
+                    "description": "Maximum characters to return (0 or omitted uses default/cap 20000)."
                 },
                 "tail": {
                     "type": "boolean",
@@ -77,6 +77,7 @@ impl Tool for BoxReadTool {
         let limit = input
             .get("limit")
             .and_then(Value::as_u64)
+            .filter(|value| *value > 0)
             .map_or(BOX_READ_CHUNK, |value| {
                 usize::try_from(value).unwrap_or(BOX_READ_CHUNK)
             })

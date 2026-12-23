@@ -13,7 +13,7 @@ pub(crate) fn normalize_tool_name(name: &str) -> &str {
 pub fn tool_action(name: &str) -> &str {
     match normalize_tool_name(name) {
         "write" | "edit" | "patch" | "symbol_edit" => "edit",
-        "subagent" => "subagent",
+        "subagent" | "subagent_model" => "subagent",
         "talk" | "session_write" | "roster" | "digest" => "read",
         "goal_set" | "goal_update" | "goal_complete" | "goal_status" => "goal",
         "automation_create" | "automation_list" | "automation_pause" | "automation_resume"

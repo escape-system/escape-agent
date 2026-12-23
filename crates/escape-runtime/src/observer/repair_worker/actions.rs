@@ -4,7 +4,7 @@ use escape_types::InterruptReason;
 
 use crate::runtime::{Runtime, RuntimeError};
 
-use super::{applied, refused};
+use super::{applied, refused, stale};
 
 struct RestartGuard {
     runtime: Runtime,
@@ -31,7 +31,7 @@ impl Runtime {
     ) -> Result<RepairOutcome, RuntimeError> {
         let keys = Self::ladder_keys(session_id, session_id, None, &[]);
         let permit = match self
-            .destructive_guard("interrupt", session_id, session_id, None, &keys, true)
+            .destructive_guard("interrupt", session_id, session_id, None, &keys, true, true)
             .await
         {
             Ok(permit) => permit,
@@ -74,7 +74,7 @@ impl Runtime {
                 tool_call_id = %target,
                 "observer cancel_tool found no running tool call"
             );
-            return Ok(refused(format!(
+            return Ok(stale(format!(
                 "cancel_tool found no running tool call {target}"
             )));
         };
@@ -87,25 +87,26 @@ impl Runtime {
                 Some(&call_id),
                 &keys,
                 true,
+                true,
             )
             .await
         {
             Ok(permit) => permit,
             Err(outcome) => return Ok(outcome),
         };
-        let cancelled = self.cancel_tool_call(target);
+        let cancelled = self.cancel_tool_call(&call_id);
         if cancelled == 0 {
             tracing::debug!(
-                tool_call_id = %target,
+                tool_call_id = %call_id,
                 "observer cancel_tool found no running tool call"
             );
-            Ok(refused(format!(
-                "cancel_tool found no running tool call {target}"
+            Ok(stale(format!(
+                "cancel_tool found no running tool call {call_id}"
             )))
         } else {
             self.mark_destructive("cancel_tool", &session_id, Some(&call_id), &keys);
             Ok(applied(format!(
-                "cancelled {cancelled} tool call(s) of {target} (checkpoint {})",
+                "cancelled {cancelled} tool call(s) of {call_id} (checkpoint {})",
                 permit.id.as_str()
             )))
         }
@@ -118,7 +119,7 @@ impl Runtime {
     ) -> Result<RepairOutcome, RuntimeError> {
         let session_row = self.inner.config.store.session_node(session_id).await?;
         match session_row {
-            Some(row) if row.depth > 0 && row.parent_id.is_some() => {}
+            Some(row) if row.depth > 0 || row.parent_id.is_some() || row.peer_id.is_some() => {}
             Some(_) => {
                 return Ok(refused(format!(
                     "restart_subagent skipped: {session_id} is a root session"
@@ -152,6 +153,7 @@ impl Runtime {
                 session_id,
                 None,
                 &keys,
+                true,
                 true,
             )
             .await
@@ -190,17 +192,16 @@ impl Runtime {
                 "restart_subagent deferred: {session_id} did not settle idle within 5s"
             )));
         }
-        if self.observer_synthetic(session_id, &text, &root).await? {
-            self.mark_destructive("restart_subagent", session_id, None, &keys);
-            Ok(applied(format!(
-                "replayed the prompt of {session_id} (checkpoint {})",
-                permit.id.as_str()
-            )))
-        } else {
-            Ok(refused(format!(
-                "restart_subagent skipped: an observer synthetic is already pending for {session_id}"
-            )))
-        }
+        // Always enqueue the restart replay unconditionally (bypassing the
+        // nudge duplicate guard) so interrupting a child that already had a
+        // pending nudge can never leave it permanently dead.
+        self.observer_synthetic_force(session_id, &text, &root)
+            .await?;
+        self.mark_destructive("restart_subagent", session_id, None, &keys);
+        Ok(applied(format!(
+            "replayed the prompt of {session_id} (checkpoint {})",
+            permit.id.as_str()
+        )))
     }
 
     pub(super) async fn apply_compact(
@@ -220,6 +221,7 @@ impl Runtime {
                 session_id,
                 None,
                 &keys,
+                false,
                 false,
             )
             .await
@@ -283,7 +285,7 @@ impl Runtime {
                 session = %session_id,
                 "repost skipped: a turn is already running"
             );
-            return Ok(refused(format!(
+            return Ok(stale(format!(
                 "repost skipped: a turn is already running in {session_id}"
             )));
         }

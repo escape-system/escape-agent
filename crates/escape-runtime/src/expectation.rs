@@ -57,41 +57,60 @@ impl Expectation {
     /// Defaults by tool class when a provider omits the field entirely.
     #[must_use]
     pub fn derived(tool: &str) -> Self {
-        // Invariant: `intervene_after_seconds` (expect + GRACE_SECONDS) must be
-        // at least the tool's own maximum blocking duration plus grace, so a
-        // wait the tool was explicitly allowed to perform never looks overdue.
-        let (expect, why) = match tool {
-            "read" | "glob" | "grep" | "lsp" | "lsp_diagnostics" | "digest" | "box_list"
-            | "box_read" | "box_search" => {
-                (10, "inspect the workspace and return a compact result")
-            }
+        // Invariant: `intervene_after_seconds` must be at least the tool's own
+        // maximum blocking duration (including post-edit LSP/radar and 60s
+        // workspace search timeouts) plus grace, so legitimate work never looks
+        // overdue.
+        let (expect, grace, why) = match tool {
+            "read" | "lsp" | "lsp_diagnostics" | "digest" | "box_list" | "box_read"
+            | "box_search" => (15, 10, "inspect the workspace and return a compact result"),
+            "glob" | "grep" => (
+                60,
+                15,
+                "search the workspace (up to SEARCH_TIMEOUT=60s) and return matches",
+            ),
             "code_intel" | "code_map" => (
-                30,
+                45,
+                15,
                 "inspect code structure via code_intel and return a compact result",
             ),
             // Blocking wait-class tools: `roster`'s `wait_seconds` is capped at
             // MAX_ROSTER_WAIT_SECONDS = 900, so the derived window must cover it.
             "roster" => (
                 900,
+                GRACE_SECONDS,
                 "wait for a running child to settle or a peer message before returning",
             ),
-            "skill" | "skill_lint" => (10, "inspect a skill and return its content"),
-            "write" | "edit" | "patch" | "symbol_edit" | "box_write" | "box_edit" | "box_meta"
-            | "box_delete" => (20, "apply a deterministic file or context box change"),
-            "skill_write" => (30, "persist a skill change on disk"),
-            "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
-                (30, "read or update the session goal state")
+            "skill" | "skill_lint" => (15, 10, "inspect a skill and return its content"),
+            "write" | "edit" | "patch" | "symbol_edit" => (
+                45,
+                15,
+                "apply a file edit and attach post-edit LSP/radar intelligence",
+            ),
+            "box_write" | "box_edit" | "box_meta" | "box_delete" => {
+                (20, 10, "apply a deterministic context box change")
             }
-            "job" | "lane" => (600, "queue, schedule, supervise, or inspect conveyor jobs"),
-            "shell" => (300, "run a command and return its result"),
-            "subagent" | "talk" | "session_write" => (600, "delegate work and wait for a result"),
-            "webfetch" | "websearch" => (30, "fetch external information"),
-            _ => (60, "run the tool and return a result"),
+            "skill_write" => (30, 10, "persist a skill change on disk"),
+            "goal_set" | "goal_update" | "goal_complete" | "goal_status" => {
+                (30, 10, "read or update the session goal state")
+            }
+            "job" | "lane" => (
+                600,
+                30,
+                "queue, schedule, supervise, or inspect conveyor jobs",
+            ),
+            "shell" => (300, 30, "run a command and return its result"),
+            "subagent" | "subagent_model" | "talk" | "session_write" => {
+                (600, 30, "delegate work and wait for a result")
+            }
+            "webfetch" => (120, 15, "fetch external web content"),
+            "websearch" | "google_search" => (60, 15, "search external information"),
+            _ => (60, 15, "run the tool and return a result"),
         };
         Self {
             why: why.to_owned(),
             expect_seconds: expect,
-            intervene_after_seconds: expect + GRACE_SECONDS,
+            intervene_after_seconds: expect.saturating_add(grace).min(MAX_SECONDS),
         }
     }
 }
@@ -173,7 +192,7 @@ pub fn extract(input: &mut Value, tool: &str) -> Result<Expectation, Expectation
         .remove("intervene_after_seconds")
         .and_then(|v| parse_u32(&v));
 
-    let derived = Expectation::derived(tool);
+    let derived = derived_for_input(tool, object);
 
     let Some(raw) = object.remove("expectation") else {
         if top_expect.is_some() || top_intervene.is_some() {
@@ -184,7 +203,7 @@ pub fn extract(input: &mut Value, tool: &str) -> Result<Expectation, Expectation
             if let Some(i) = top_intervene {
                 exp.intervene_after_seconds = i;
             }
-            return exp.normalize();
+            return Ok(apply_input_timeout_floor(exp.normalize()?, tool, object));
         }
         return Ok(derived);
     };
@@ -201,7 +220,7 @@ pub fn extract(input: &mut Value, tool: &str) -> Result<Expectation, Expectation
         if let Some(i) = top_intervene {
             exp.intervene_after_seconds = i;
         }
-        return exp.normalize();
+        return Ok(apply_input_timeout_floor(exp.normalize()?, tool, object));
     }
 
     if raw.is_null() || raw.is_boolean() {
@@ -212,7 +231,7 @@ pub fn extract(input: &mut Value, tool: &str) -> Result<Expectation, Expectation
         if let Some(i) = top_intervene {
             exp.intervene_after_seconds = i;
         }
-        return exp.normalize();
+        return Ok(apply_input_timeout_floor(exp.normalize()?, tool, object));
     }
 
     if let Some(map) = raw.as_object() {
@@ -233,13 +252,60 @@ pub fn extract(input: &mut Value, tool: &str) -> Result<Expectation, Expectation
         {
             exp.intervene_after_seconds = i;
         }
-        return exp.normalize();
+        return Ok(apply_input_timeout_floor(exp.normalize()?, tool, object));
     }
 
     match serde_json::from_value::<Expectation>(raw) {
-        Ok(exp) => exp.normalize(),
+        Ok(exp) => Ok(apply_input_timeout_floor(exp.normalize()?, tool, object)),
         Err(_) => Ok(derived),
     }
+}
+
+/// Derive a default expectation informed by explicit tool timeout arguments
+/// (e.g. `shell(timeout=1800000)` -> 1800s instead of 300s).
+fn derived_for_input(tool: &str, input: &Map<String, Value>) -> Expectation {
+    let base = Expectation::derived(tool);
+    apply_input_timeout_floor(base, tool, input)
+}
+
+/// Floor the expectation clocks when the caller explicitly passed a longer
+/// blocking duration (`shell.timeout` in ms, `job.timeout_ms` in ms, or
+/// `roster.wait_seconds` in s), so a legitimate 30-minute build does not look
+/// overdue at 5 minutes.
+fn apply_input_timeout_floor(
+    mut exp: Expectation,
+    tool: &str,
+    input: &Map<String, Value>,
+) -> Expectation {
+    let explicit_secs = match tool {
+        "shell" | "bash" => input
+            .get("timeout")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms >= 1_000)
+            .map(|ms| u32::try_from(ms.div_ceil(1_000)).unwrap_or(MAX_SECONDS)),
+        "job" | "lane" => input
+            .get("timeout_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms >= 1_000)
+            .map(|ms| u32::try_from(ms.div_ceil(1_000)).unwrap_or(MAX_SECONDS)),
+        "roster" => input
+            .get("wait_seconds")
+            .and_then(Value::as_u64)
+            .filter(|secs| *secs > 0)
+            .map(|secs| u32::try_from(secs).unwrap_or(MAX_SECONDS)),
+        _ => None,
+    };
+    if let Some(secs) = explicit_secs {
+        let clamped = secs.min(MAX_SECONDS);
+        if clamped > exp.expect_seconds {
+            exp.expect_seconds = clamped;
+        }
+        let min_intervene = clamped.saturating_add(15).min(MAX_SECONDS);
+        if min_intervene > exp.intervene_after_seconds {
+            exp.intervene_after_seconds = min_intervene;
+        }
+    }
+    exp
 }
 
 #[cfg(test)]
@@ -317,20 +383,35 @@ mod tests {
 
     #[test]
     fn derived_table_matches_the_documented_classes() {
-        assert_eq!(Expectation::derived("read").expect_seconds, 10);
-        assert_eq!(Expectation::derived("code_intel").expect_seconds, 30);
-        assert_eq!(Expectation::derived("code_map").expect_seconds, 30);
-        assert_eq!(Expectation::derived("edit").expect_seconds, 20);
+        assert_eq!(Expectation::derived("read").expect_seconds, 15);
+        assert_eq!(Expectation::derived("grep").expect_seconds, 60);
+        assert_eq!(Expectation::derived("glob").expect_seconds, 60);
+        assert_eq!(Expectation::derived("code_intel").expect_seconds, 45);
+        assert_eq!(Expectation::derived("code_map").expect_seconds, 45);
+        assert_eq!(Expectation::derived("edit").expect_seconds, 45);
         assert_eq!(Expectation::derived("shell").expect_seconds, 300);
         assert_eq!(Expectation::derived("subagent").expect_seconds, 600);
+        assert_eq!(Expectation::derived("webfetch").expect_seconds, 120);
+        assert_eq!(Expectation::derived("websearch").expect_seconds, 60);
         assert_eq!(Expectation::derived("mcp_github_search").expect_seconds, 60);
         assert_eq!(Expectation::derived("goal_set").expect_seconds, 30);
         assert_eq!(Expectation::derived("goal_complete").expect_seconds, 30);
-        assert_eq!(Expectation::derived("skill").expect_seconds, 10);
-        assert_eq!(Expectation::derived("skill_lint").expect_seconds, 10);
+        assert_eq!(Expectation::derived("skill").expect_seconds, 15);
+        assert_eq!(Expectation::derived("skill_lint").expect_seconds, 15);
         assert_eq!(Expectation::derived("skill_write").expect_seconds, 30);
         assert_eq!(Expectation::derived("job").expect_seconds, 600);
         assert_eq!(Expectation::derived("lane").expect_seconds, 600);
+    }
+
+    #[test]
+    fn shell_explicit_timeout_floors_expectation_clocks() {
+        let mut input = json!({
+            "command": "bash scripts/build.sh",
+            "timeout": 1_800_000
+        });
+        let exp = extract(&mut input, "shell").unwrap();
+        assert_eq!(exp.expect_seconds, 1800);
+        assert_eq!(exp.intervene_after_seconds, 1815);
     }
 
     /// A blocking wait must never be derived below the tool's own maximum wait.
@@ -407,6 +488,6 @@ mod tests {
         });
         let exp3 = extract(&mut input3, "read").unwrap();
         assert_eq!(exp3.why, "read the config file");
-        assert_eq!(exp3.expect_seconds, 10);
+        assert_eq!(exp3.expect_seconds, 15);
     }
 }

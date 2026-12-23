@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::runtime::{Runtime, RuntimeError};
 
-use super::{applied, refused};
+use super::{applied, refused, stale};
 
 fn observer_note_text(label: &str, text: &str) -> String {
     let trimmed = text.trim();
@@ -38,7 +38,6 @@ impl Runtime {
                 return false;
             }
             let payload = item.get("payload").unwrap_or(item);
-            let same_text = payload.get("text").and_then(Value::as_str) == Some(text);
             let same_repair =
                 payload.pointer("/metadata/repair").and_then(Value::as_str) == Some(repair);
             let same_observer = payload
@@ -50,6 +49,13 @@ impl Runtime {
                     .iter()
                     .all(|(key, value)| payload.pointer(&format!("/metadata/{key}")) == Some(value))
             });
+            // Deduplicate pending `notify`/`steer` by `(repair, target/callID)`
+            // rather than exact text so rephrased LLM reasons never spam the
+            // inbox for the same stalled call.
+            if matches!(repair, "notify" | "steer") {
+                return same_repair && same_observer && same_extra;
+            }
+            let same_text = payload.get("text").and_then(Value::as_str) == Some(text);
             same_text && same_repair && same_observer && same_extra
         };
         // Free-text ladder steps (`notify`, `steer`) only deduplicate against
@@ -105,7 +111,8 @@ impl Runtime {
         Ok(true)
     }
 
-    /// Ladder step 1: durable observer note, no interruption.
+    /// Ladder step 1: durable observer note delivered at the next step boundary,
+    /// without interruption.
     pub(super) async fn apply_notify(
         &self,
         target: &str,
@@ -114,20 +121,36 @@ impl Runtime {
         let Some(resolved) = self.resolve_repair_target(target).await? else {
             return Ok(refused(format!("notify skipped: unknown target {target}")));
         };
+        if let Some(call_id) = resolved.call_id.as_deref()
+            && call_id == target
+            && let Some(engine) = self.observer()
+            && engine
+                .registry()
+                .strip(call_id)
+                .is_some_and(|s| s.state != escape_observer::StripState::Running)
+        {
+            return Ok(stale(format!(
+                "notify skipped: tool call {call_id} already settled"
+            )));
+        }
         let body = observer_note_text("notify", text);
+        let mut extra = Map::new();
+        if let Some(call_id) = &resolved.call_id {
+            extra.insert("callID".to_owned(), Value::String(call_id.clone()));
+        }
         let staged = self
             .deliver_observer_note(
                 &resolved.session_id,
                 &resolved.root_id,
                 &body,
-                Delivery::Queue,
+                Delivery::Steer,
                 "notify",
-                None,
+                (!extra.is_empty()).then_some(extra),
             )
             .await?;
         if !staged {
-            return Ok(refused(format!(
-                "notify skipped: an identical observer note is already pending for {}",
+            return Ok(stale(format!(
+                "notify skipped: an observer notify is already pending for {}",
                 resolved.session_id
             )));
         }
@@ -147,7 +170,23 @@ impl Runtime {
         let Some(resolved) = self.resolve_repair_target(target).await? else {
             return Ok(refused(format!("steer skipped: unknown target {target}")));
         };
+        if let Some(call_id) = resolved.call_id.as_deref()
+            && call_id == target
+            && let Some(engine) = self.observer()
+            && engine
+                .registry()
+                .strip(call_id)
+                .is_some_and(|s| s.state != escape_observer::StripState::Running)
+        {
+            return Ok(stale(format!(
+                "steer skipped: tool call {call_id} already settled"
+            )));
+        }
         let body = observer_note_text("steer", text);
+        let mut extra = Map::new();
+        if let Some(call_id) = &resolved.call_id {
+            extra.insert("callID".to_owned(), Value::String(call_id.clone()));
+        }
         let staged = self
             .deliver_observer_note(
                 &resolved.session_id,
@@ -155,12 +194,12 @@ impl Runtime {
                 &body,
                 Delivery::Steer,
                 "steer",
-                None,
+                (!extra.is_empty()).then_some(extra),
             )
             .await?;
         if !staged {
-            return Ok(refused(format!(
-                "steer skipped: an identical observer steer is already pending for {}",
+            return Ok(stale(format!(
+                "steer skipped: an observer steer is already pending for {}",
                 resolved.session_id
             )));
         }

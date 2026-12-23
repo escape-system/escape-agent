@@ -28,3 +28,13 @@ fn refused(reason: String) -> RepairOutcome {
         detail: Some(reason),
     }
 }
+
+/// The target settled or changed state while the judge call was in flight;
+/// returns budget cleanly without alarming the user.
+fn stale(mut reason: String) -> RepairOutcome {
+    reason.insert_str(0, "[stale] ");
+    RepairOutcome {
+        applied: false,
+        detail: Some(reason),
+    }
+}

@@ -43,6 +43,7 @@ pub(super) async fn build_roster_body(
     }
     let (sibling_entries, child_values, counts_entries) = collect_roster_entries(
         runtime,
+        caller,
         node.role,
         &children,
         &siblings,
@@ -99,6 +100,7 @@ pub(super) async fn build_roster_body(
 
 async fn collect_roster_entries(
     runtime: &Runtime,
+    caller: &str,
     role: escape_subagents::Role,
     children: &[SessionNodeRow],
     siblings: &[SessionNodeRow],
@@ -121,10 +123,17 @@ async fn collect_roster_entries(
         let keep = should_keep(&sibling.id, &sibling.status);
         if keep || role == escape_subagents::Role::Coordinator {
             let entry = roster_entry(runtime, sibling).await?;
-            if keep {
+            // Multi-organizer isolation: exclude workers explicitly managed by
+            // a DIFFERENT coordinator from this coordinator's sibling list.
+            let owned_by_other_coord = role == escape_subagents::Role::Coordinator
+                && entry
+                    .get("coordinatorID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|coord| coord != caller);
+            if keep && !owned_by_other_coord {
                 sibling_entries.push(entry.clone());
             }
-            if role == escape_subagents::Role::Coordinator {
+            if role == escape_subagents::Role::Coordinator && !owned_by_other_coord {
                 counts_entries.push((sibling.id.clone(), entry));
             }
         }
@@ -230,6 +239,19 @@ async fn roster_entry(runtime: &Runtime, node: &SessionNodeRow) -> Result<Value,
             .or(node.coordinator_id.as_deref())
         {
             value.insert("coordinatorID".to_owned(), Value::String(coord.to_owned()));
+        }
+        if let Some(group) = session_obj
+            .pointer("/metadata/group")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            value.insert("group".to_owned(), Value::String(group.to_owned()));
+        }
+        let allow_peers =
+            crate::subagent::allow_peers::allow_peers_from_metadata(session_obj.get("metadata"));
+        if !allow_peers.is_empty() {
+            value.insert("allowPeers".to_owned(), json!(allow_peers));
         }
         if let Some(time) = session_obj.get("time").filter(|v| v.is_object()) {
             value.insert("time".to_owned(), time.clone());

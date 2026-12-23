@@ -91,15 +91,15 @@ impl Tool for WebsearchTool {
                 },
                 "numResults": {
                     "type": "integer",
-                    "minimum": 1,
+                    "minimum": 0,
                     "maximum": MAX_NUM_RESULTS,
-                    "description": "Maximum number of search results to return (default 8, maximum 20)"
+                    "description": "Maximum number of search results to return (0 or omitted uses default 8, maximum 20)"
                 },
                 "timeout": {
                     "type": "integer",
-                    "minimum": 1,
+                    "minimum": 0,
                     "maximum": MAX_TIMEOUT_SECONDS,
-                    "description": "Optional timeout in seconds (default 20, maximum 60)"
+                    "description": "Optional timeout in seconds (0 or omitted uses default 20, maximum 60)"
                 }
             },
             "required": ["query"],
@@ -108,56 +108,28 @@ impl Tool for WebsearchTool {
     }
 
     async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
-        let query = util::required_string(&input, "query")?;
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Err(ToolError::new(
-                "Invalid arguments: `query` must not be empty",
-            ));
-        }
-        let num_results = match util::optional_u64(&input, "numResults")? {
-            Some(0) => {
-                return Err(ToolError::new(format!(
-                    "Invalid arguments: `numResults` must be between 1 and {MAX_NUM_RESULTS}"
-                )));
-            }
-            Some(value) if value > MAX_NUM_RESULTS as u64 => {
-                return Err(ToolError::new(format!(
-                    "Invalid arguments: `numResults` must be between 1 and {MAX_NUM_RESULTS}"
-                )));
-            }
-            Some(value) => usize::try_from(value).unwrap_or(DEFAULT_NUM_RESULTS),
-            None => DEFAULT_NUM_RESULTS,
-        };
-        let timeout_secs =
-            util::optional_u64(&input, "timeout")?.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
-        if timeout_secs == 0 || timeout_secs > MAX_TIMEOUT_SECONDS {
-            return Err(ToolError::new(format!(
-                "Invalid arguments: `timeout` must be between 1 and {MAX_TIMEOUT_SECONDS} seconds"
-            )));
-        }
-        let timeout = Duration::from_secs(timeout_secs);
+        let (trimmed, num_results, timeout) = parse_search_args(&input)?;
 
         let client = shared_search_client()?;
 
         let (hits, provider) = if let Ok(searxng) = std::env::var("ESCAPE_SEARXNG_URL")
             && !searxng.trim().is_empty()
         {
-            match search_searxng(&client, searxng.trim(), trimmed, num_results, timeout).await {
+            match search_searxng(&client, searxng.trim(), &trimmed, num_results, timeout).await {
                 Ok(hits) if !hits.is_empty() => (hits, "searxng"),
                 _ => (
-                    search_ddg(trimmed, num_results, timeout).await?,
+                    search_ddg(&trimmed, num_results, timeout).await?,
                     "duckduckgo",
                 ),
             }
         } else {
             (
-                search_ddg(trimmed, num_results, timeout).await?,
+                search_ddg(&trimmed, num_results, timeout).await?,
                 "duckduckgo",
             )
         };
 
-        let output = format_hits(trimmed, &hits);
+        let output = format_hits(&trimmed, &hits);
         let metadata = json!({
             "query": trimmed,
             "provider": provider,
@@ -165,6 +137,38 @@ impl Tool for WebsearchTool {
         });
         Ok(ToolResult::new(Some(output), None, Some(metadata)))
     }
+}
+
+pub(super) fn parse_search_args(input: &Value) -> Result<(String, usize, Duration), ToolError> {
+    let query = util::required_string(input, "query")?;
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError::new(
+            "Invalid arguments: `query` must not be empty",
+        ));
+    }
+    let num_results = match util::optional_u64(input, "numResults")? {
+        None | Some(0) => DEFAULT_NUM_RESULTS,
+        Some(value) if value > MAX_NUM_RESULTS as u64 => {
+            return Err(ToolError::new(format!(
+                "Invalid arguments: `numResults` must be between 1 and {MAX_NUM_RESULTS} (or 0 for default)"
+            )));
+        }
+        Some(value) => usize::try_from(value).unwrap_or(DEFAULT_NUM_RESULTS),
+    };
+    let timeout_secs = util::optional_u64(input, "timeout")?
+        .filter(|secs| *secs > 0)
+        .unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    if timeout_secs > MAX_TIMEOUT_SECONDS {
+        return Err(ToolError::new(format!(
+            "Invalid arguments: `timeout` must be between 1 and {MAX_TIMEOUT_SECONDS} seconds (or 0 for default)"
+        )));
+    }
+    Ok((
+        trimmed.to_owned(),
+        num_results,
+        Duration::from_secs(timeout_secs),
+    ))
 }
 
 fn format_hits(query: &str, hits: &[SearchHit]) -> String {

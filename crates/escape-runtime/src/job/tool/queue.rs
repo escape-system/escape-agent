@@ -89,8 +89,9 @@ impl JobTool {
                     notify_session_id,
                     notify_on_finish,
                     prompt: None,
-                    reason: util::optional_string(input, "reason")?,
-                    label: util::optional_string(input, "label")?,
+                    reason: util::optional_string(input, "reason")?
+                        .filter(|s| !s.trim().is_empty()),
+                    label: util::optional_string(input, "label")?.filter(|s| !s.trim().is_empty()),
                     tree_rev,
                     depends_on,
                     hold,
@@ -176,8 +177,9 @@ impl JobTool {
                     notify_session_id: notify_session_id.clone(),
                     notify_on_finish: util::optional_bool(input, "notify")?.unwrap_or(true),
                     prompt,
-                    reason: util::optional_string(input, "reason")?,
-                    label: util::optional_string(input, "label")?,
+                    reason: util::optional_string(input, "reason")?
+                        .filter(|s| !s.trim().is_empty()),
+                    label: util::optional_string(input, "label")?.filter(|s| !s.trim().is_empty()),
                     tree_rev: None,
                     depends_on,
                     hold: util::optional_bool(input, "hold")?.unwrap_or(false),
@@ -192,13 +194,14 @@ impl JobTool {
 }
 
 fn parse_schedule_spec(input: &Value) -> Result<Option<JobScheduleSpec>, ToolError> {
-    let delay_ms = util::optional_u64(input, "delay_ms")?;
-    let at_ms = optional_i64(input, "at_ms")?;
-    let every_ms = util::optional_u64(input, "every_ms")?;
+    let delay_ms = util::optional_u64(input, "delay_ms")?.filter(|n| *n > 0);
+    let at_ms = optional_i64(input, "at_ms")?.filter(|n| *n > 0);
+    let every_ms = util::optional_u64(input, "every_ms")?.filter(|n| *n > 0);
     let cron = util::optional_string(input, "cron")?.filter(|s| !s.trim().is_empty());
     let tz = util::optional_string(input, "tz")?.filter(|s| !s.trim().is_empty());
-    let max_runs =
-        util::optional_u64(input, "max_runs")?.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    let max_runs = util::optional_u64(input, "max_runs")?
+        .filter(|n| *n > 0)
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX));
     if delay_ms.is_none() && at_ms.is_none() && every_ms.is_none() && cron.is_none() {
         return Ok(None);
     }

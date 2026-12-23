@@ -50,18 +50,21 @@ pub async fn sync_once(state: &AppState, changed_keys: &[String]) {
         jobs.update_lanes(lanes).await;
     }
 
-    if touched("observer")
+    if (touched("observer") || touched("models") || touched("providers"))
         && let Some(observer) = state.observer()
     {
-        let value = config
-            .merged_arc()
-            .get("observer")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        match serde_json::from_value::<escape_observer::ObserverConfig>(value) {
-            Ok(next) => observer.update_config(next),
-            Err(error) => tracing::warn!(%error, "live observer config parse failed"),
+        if touched("observer") {
+            let value = config
+                .merged_arc()
+                .get("observer")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match serde_json::from_value::<escape_observer::ObserverConfig>(value) {
+                Ok(next) => observer.update_config(next),
+                Err(error) => tracing::warn!(%error, "live observer config parse failed"),
+            }
         }
+        observer.refresh_model();
     }
 
     if touched("mcp")

@@ -74,7 +74,7 @@ impl Tool for ShellTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command and return its output. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands accept an optional timeout; a timeout of 0 disables it."
+        "Execute a shell command and return its output. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands accept an optional timeout in milliseconds (0 or omitted uses the default 120000 ms timeout)."
     }
 
     fn schema(&self) -> Value {
@@ -92,7 +92,7 @@ impl Tool for ShellTool {
                 "timeout": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Timeout in milliseconds. Set to 0 to disable the timeout. Defaults to 120000 for foreground commands."
+                    "description": "Timeout in milliseconds (0 or omitted uses the default 120000 ms for foreground commands)."
                 },
                 "background": {
                     "type": "boolean",
@@ -107,8 +107,10 @@ impl Tool for ShellTool {
     #[allow(clippy::too_many_lines)] // Foreground execution, capture and presentation are one flow.
     async fn execute(&self, ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
         let command = util::required_string(&input, "command")?;
-        let workdir_input = util::optional_string(&input, "workdir")?;
-        let timeout_ms = util::optional_u64(&input, "timeout")?.unwrap_or(DEFAULT_TIMEOUT_MS);
+        let workdir_input = util::optional_nonempty_string(&input, "workdir")?.map(str::to_owned);
+        let timeout_ms = util::optional_u64(&input, "timeout")?
+            .filter(|ms| *ms > 0)
+            .unwrap_or(DEFAULT_TIMEOUT_MS);
         let background = util::optional_bool(&input, "background")?.unwrap_or(false);
 
         if background {
@@ -222,44 +224,29 @@ impl Tool for ShellTool {
         );
 
         let mut timed_out = false;
-        let status = if timeout_ms == 0 {
-            tokio::select! {
-                () = cancel.cancelled() => {
-                    let _ = kill_tree(&mut child, pid).await;
-                    #[cfg(unix)]
-                    pg_guard.defuse();
-                    output_task.abort();
-                    return Err(ToolError::new("Tool execution cancelled"));
-                }
-                res = child.wait() => res.map_err(|error| {
-                    ToolError::new(format!("Unable to execute command: {command}: {error}"))
-                })?,
+        let status = tokio::select! {
+            () = cancel.cancelled() => {
+                let _ = kill_tree(&mut child, pid).await;
+                #[cfg(unix)]
+                pg_guard.defuse();
+                output_task.abort();
+                return Err(ToolError::new("Tool execution cancelled"));
             }
-        } else {
-            tokio::select! {
-                () = cancel.cancelled() => {
-                    let _ = kill_tree(&mut child, pid).await;
-                    #[cfg(unix)]
-                    pg_guard.defuse();
-                    output_task.abort();
-                    return Err(ToolError::new("Tool execution cancelled"));
-                }
-                res = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
-                    match res {
-                        Ok(Ok(status)) => status,
-                        Ok(Err(error)) => {
+            res = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
+                match res {
+                    Ok(Ok(status)) => status,
+                    Ok(Err(error)) => {
+                        output_task.abort();
+                        return Err(ToolError::new(format!(
+                            "Unable to execute command: {command}: {error}"
+                        )));
+                    }
+                    Err(_) => {
+                        timed_out = true;
+                        kill_tree(&mut child, pid).await.map_err(|error| {
                             output_task.abort();
-                            return Err(ToolError::new(format!(
-                                "Unable to execute command: {command}: {error}"
-                            )));
-                        }
-                        Err(_) => {
-                            timed_out = true;
-                            kill_tree(&mut child, pid).await.map_err(|error| {
-                                output_task.abort();
-                                ToolError::new(format!("Unable to terminate timed out command: {error}"))
-                            })?
-                        }
+                            ToolError::new(format!("Unable to terminate timed out command: {error}"))
+                        })?
                     }
                 }
             }

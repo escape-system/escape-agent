@@ -358,6 +358,7 @@ async fn only_organizer_chain_keeps_unconstrained_models_visible_and_marks_allow
                 "review": { "model": "other/gamma" }
             },
             "models": {
+                "restrict_coordinators": true,
                 "chains": { "organizer": ["test/beta"] }
             }
         }),
@@ -426,6 +427,7 @@ async fn global_chain_with_foreman_override_marks_allowed_agents_and_scopes_unio
         Arc::new(AllowAll),
         json!({
             "models": {
+                "restrict_coordinators": true,
                 "chain": ["test/beta"],
                 "chains": { "foreman": ["other/gamma"] }
             }

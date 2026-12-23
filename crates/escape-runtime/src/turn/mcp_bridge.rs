@@ -26,7 +26,7 @@ use super::session::{
 };
 use super::tools::{
     build_shell_run_config, record_tree_verification_for_tool, redact_metadata,
-    redact_structured_error, strip_expectation, tool_content_with_limit,
+    redact_structured_error, strip_expectation_with_schema, tool_content_with_limit,
 };
 use super::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
 use crate::capability;
@@ -46,6 +46,7 @@ fn is_orchestration_bridge_tool(name: &str) -> bool {
     matches!(
         name,
         "subagent"
+            | "subagent_model"
             | "talk"
             | "roster"
             | "session_write"
@@ -66,6 +67,11 @@ fn is_orchestration_bridge_tool(name: &str) -> bool {
             | "skill"
             | "skill_write"
             | "skill_lint"
+            | "automation_create"
+            | "automation_list"
+            | "automation_pause"
+            | "automation_resume"
+            | "automation_delete"
     )
 }
 
@@ -387,7 +393,9 @@ impl Runtime {
         if let Some(obj) = input.as_object_mut() {
             obj.remove("toolSummary");
         }
-        let (input_map, expectation, invalid) = strip_expectation(tool_name, input);
+        let schema = tool.schema();
+        let (input_map, expectation, invalid) =
+            strip_expectation_with_schema(tool_name, Some(&schema), input);
         if let Some(err) = invalid {
             return Ok(Err(ToolError::new(err.message)));
         }

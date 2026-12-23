@@ -27,25 +27,30 @@ impl Runtime {
         }
     }
 
-    /// Cancel running tool call(s) matching `target` (either a `tool_call_id`
-    /// or a `session_id` with a running non-`subagent` tool call).
+    /// Cancel the single running non-`subagent` tool call resolved for `target`
+    /// (matching [`Self::resolve_tool_cancel_target`]). When `target` is a
+    /// `session_id` with multiple parallel tool calls, only the single
+    /// deterministically resolved call is cancelled rather than wiping every
+    /// sibling tool in that session.
     pub(crate) fn cancel_tool_call(&self, target: &str) -> usize {
-        let tokens: Vec<tokio_util::sync::CancellationToken> = self
+        let Some((call_id, _)) = self.resolve_tool_cancel_target(target) else {
+            return 0;
+        };
+        let token = self
             .inner
             .tool_cancels
             .lock()
             .expect("tool cancels")
-            .values()
-            .filter(|entry| {
-                entry.tool != "subagent" && (entry.call_id == target || entry.session_id == target)
-            })
-            .map(|entry| entry.token.clone())
-            .collect();
-        let count = tokens.len();
-        for token in tokens {
-            token.cancel();
+            .get(&call_id)
+            .filter(|entry| entry.tool != "subagent")
+            .map(|entry| entry.token.clone());
+        match token {
+            Some(token) => {
+                token.cancel();
+                1
+            }
+            None => 0,
         }
-        count
     }
 
     /// Resolve the running non-`subagent` tool call a cancel would hit without

@@ -6,10 +6,10 @@ fn insert_schedule_props(props: &mut serde_json::Map<String, Value>) {
     props.insert("depends_on".to_owned(), json!({ "type": "array", "items": { "type": "string" }, "description": "Upstream job ids that must succeed before this job runs." }));
     props.insert("delay_ms".to_owned(), json!({ "type": "integer", "minimum": 0, "description": "One-shot delay in milliseconds before firing (`schedule` or `restart`)." }));
     props.insert("at_ms".to_owned(), json!({ "type": "integer", "description": "Absolute epoch ms trigger timestamp for `schedule`." }));
-    props.insert("every_ms".to_owned(), json!({ "type": "integer", "minimum": 1, "description": "Repeating interval in milliseconds for `schedule`." }));
+    props.insert("every_ms".to_owned(), json!({ "type": "integer", "minimum": 0, "description": "Repeating interval in milliseconds for `schedule` (0 or omitted disables)." }));
     props.insert("cron".to_owned(), json!({ "type": "string", "description": "Five-field cron expression (`min hour dom month dow`) for `schedule`." }));
     props.insert("tz".to_owned(), json!({ "type": "string", "description": "Timezone for cron (`UTC` or `+HH:MM` / `-HH:MM`)." }));
-    props.insert("max_runs".to_owned(), json!({ "type": "integer", "minimum": 1, "description": "Maximum executions for repeating `schedule` jobs." }));
+    props.insert("max_runs".to_owned(), json!({ "type": "integer", "minimum": 0, "description": "Maximum executions for repeating `schedule` jobs (0 or omitted means unlimited)." }));
     props.insert("timeout_ms".to_owned(), json!({ "type": "integer", "minimum": 0, "description": "Wait budget in ms for `wait` (default 300000; 0 waits until terminal)." }));
     props.insert("include_terminal".to_owned(), json!({ "type": "boolean", "description": "Include recently completed/failed/merged/cancelled jobs in `status`/`list`." }));
     props.insert("session_id".to_owned(), json!({ "type": "string", "description": "Target session id for `notify` or `restart` resume." }));

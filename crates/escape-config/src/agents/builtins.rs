@@ -111,7 +111,15 @@ pub(crate) fn builtins(home: &Path) -> Vec<AgentState> {
     );
     organizer.system = Some(PROMPT_ORGANIZER.to_owned());
     for action in [
-        "question", "edit", "write", "patch", "shell", "bash", "job", "lane",
+        "question",
+        "edit",
+        "write",
+        "patch",
+        "shell",
+        "bash",
+        "job",
+        "lane",
+        "automation",
     ] {
         organizer.permissions.push(deny(action, "*"));
     }

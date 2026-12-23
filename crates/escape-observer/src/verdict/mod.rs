@@ -259,8 +259,8 @@ pub fn parse_verdict(text: &str, cfg: &ObserverConfig) -> Result<ObserverVerdict
     let action_name = action_value.as_str().ok_or(VerdictError::MissingAction)?;
     let action = parse_action(action_name)?;
 
-    let reason = optional_string(object.get("reason"))?.unwrap_or_default();
-    validate_reason(&reason, action)?;
+    let raw_reason = optional_string(object.get("reason"))?.unwrap_or_default();
+    let reason = normalize_reason(&raw_reason, action)?;
 
     let target = optional_string(object.get("target"))?.filter(|value| !value.is_empty());
     if action.requires_target() && target.is_none() {
@@ -307,16 +307,33 @@ pub fn parse_verdict(text: &str, cfg: &ObserverConfig) -> Result<ObserverVerdict
     })
 }
 
-/// Strip optional `<think>...</think>` reasoning blocks and surrounding Markdown
-/// code fences, falling back to the first balanced JSON object inside prose.
+/// Strip optional `<think>...</think>` reasoning blocks (case-insensitive,
+/// including multiple blocks or leading prose) and surrounding Markdown code
+/// fences, falling back to the last valid balanced JSON object inside prose.
 pub(crate) fn unwrap_fence(text: &str) -> &str {
     let mut trimmed = text.trim();
-    if let Some(after_think) = trimmed
-        .strip_prefix("<think>")
-        .and_then(|s| s.split_once("</think>"))
-        .map(|(_, rest)| rest.trim())
-    {
-        trimmed = after_think;
+    // Strip any leading `<think>...</think>` reasoning blocks case-insensitively.
+    loop {
+        let lower = trimmed.to_ascii_lowercase();
+        let Some(open) = lower.find("<think>") else {
+            break;
+        };
+        let after_open = open + "<think>".len();
+        let Some(rel_close) = lower[after_open..].find("</think>") else {
+            break;
+        };
+        let end = after_open + rel_close + "</think>".len();
+        if open == 0 {
+            trimmed = trimmed[end..].trim();
+        } else {
+            // Only advance past a leading/mid-prose think block if JSON follows it.
+            let tail = trimmed[end..].trim();
+            if tail.contains('{') {
+                trimmed = tail;
+            } else {
+                break;
+            }
+        }
     }
     if let Some(start) = trimmed.find("```") {
         let after_start = &trimmed[start + 3..];
@@ -331,13 +348,63 @@ pub(crate) fn unwrap_fence(text: &str) -> &str {
         }
     }
     if !trimmed.starts_with('{')
-        && let Some(obj_start) = trimmed.find('{')
-        && let Some(obj_end) = trimmed.rfind('}')
-        && obj_end > obj_start
+        && let Some(candidate) = extract_balanced_json_object(trimmed)
     {
-        return trimmed[obj_start..=obj_end].trim();
+        return candidate;
     }
     trimmed
+}
+
+/// Scan balanced top-level `{...}` slices in `text`, preferring the last slice
+/// that parses as a JSON object containing `"action"` or `"verdict"`.
+fn extract_balanced_json_object(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut start: Option<usize> = None;
+    let mut last_valid: Option<&str> = None;
+    let mut last_preferred: Option<&str> = None;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(idx);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth == 0 {
+                    continue;
+                }
+                depth -= 1;
+                if depth == 0
+                    && let Some(s) = start.take()
+                {
+                    let slice = text[s..=idx].trim();
+                    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(slice) {
+                        last_valid = Some(slice);
+                        if map.contains_key("action") || map.contains_key("verdict") {
+                            last_preferred = Some(slice);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    last_preferred.or(last_valid)
 }
 
 /// Cut `text` to at most `max` characters, ending in `…` when shortened.
@@ -385,10 +452,10 @@ fn parse_repair(value: &Value) -> Result<Repair, VerdictError> {
         "request_budget_extension" => RepairKind::RequestBudgetExtension,
         other => return Err(VerdictError::UnknownRepairKind(other.to_owned())),
     };
-    let args = object
-        .get("args")
-        .cloned()
-        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    let args = match object.get("args") {
+        None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+        Some(value) => value.clone(),
+    };
     if !args.is_object() {
         return Err(VerdictError::InvalidJson(
             "repair args must be an object".to_owned(),
@@ -400,18 +467,21 @@ fn parse_repair(value: &Value) -> Result<Repair, VerdictError> {
     })
 }
 
-fn validate_reason(reason: &str, action: ObserverAction) -> Result<(), VerdictError> {
-    if action != ObserverAction::None && reason.trim().is_empty() {
+fn normalize_reason(reason: &str, action: ObserverAction) -> Result<String, VerdictError> {
+    let trimmed = reason.trim();
+    if action != ObserverAction::None && trimmed.is_empty() {
         return Err(VerdictError::MissingField("reason"));
     }
-    if reason.chars().count() > MAX_REASON_CHARS {
-        return Err(VerdictError::ReasonTooLong(reason.chars().count()));
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut out = if words.len() > MAX_REASON_WORDS {
+        format!("{}…", words[..MAX_REASON_WORDS].join(" "))
+    } else {
+        trimmed.to_owned()
+    };
+    if out.chars().count() > MAX_REASON_CHARS {
+        out = truncate_chars(&out, MAX_REASON_CHARS);
     }
-    let words = reason.split_whitespace().count();
-    if words > MAX_REASON_WORDS {
-        return Err(VerdictError::ReasonTooManyWords(words));
-    }
-    Ok(())
+    Ok(out)
 }
 
 fn optional_string(value: Option<&Value>) -> Result<Option<String>, VerdictError> {

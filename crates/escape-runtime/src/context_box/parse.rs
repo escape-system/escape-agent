@@ -54,7 +54,10 @@ pub(super) fn optional_enum(
 ) -> Result<Option<String>, ToolError> {
     match input.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if allowed.contains(&value.as_str()) => Ok(Some(value.clone())),
+        Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
+        Some(Value::String(value)) if allowed.contains(&value.trim()) => {
+            Ok(Some(value.trim().to_owned()))
+        }
         Some(_) => Err(ToolError::new(err.to_owned())),
     }
 }

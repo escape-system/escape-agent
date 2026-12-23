@@ -158,12 +158,17 @@ impl Tool for AutomationCreateTool {
         let (service, _project_id, caller_agent) =
             require_service_and_project(&self.runtime, ctx).await?;
         let name = util::required_string(&input, "name")?;
-        let tz = util::optional_string(&input, "tz")?;
-        let expires = util::optional_string(&input, "expires")?;
+        let opt = |key: &str| -> Result<Option<String>, ToolError> {
+            Ok(util::optional_string(&input, key)?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()))
+        };
+        let tz = opt("tz")?;
+        let expires = opt("expires")?;
 
-        let at = util::optional_string(&input, "at")?;
-        let every = util::optional_string(&input, "every")?;
-        let cron = util::optional_string(&input, "cron")?;
+        let at = opt("at")?;
+        let every = opt("every")?;
+        let cron = opt("cron")?;
         let trigger = match (at, every, cron) {
             (Some(at), None, None) => AutomationTrigger::At { at, tz },
             (None, Some(every), None) => AutomationTrigger::Every { every, tz },
@@ -175,11 +180,11 @@ impl Tool for AutomationCreateTool {
             }
         };
 
-        let prompt = util::optional_string(&input, "prompt")?;
-        let command = util::optional_string(&input, "command")?;
-        let target_session = util::optional_string(&input, "session_id")?;
-        let subagent = util::optional_string(&input, "subagent")?;
-        let model = util::optional_string(&input, "model")?;
+        let prompt = opt("prompt")?;
+        let command = opt("command")?;
+        let target_session = opt("session_id")?;
+        let subagent = opt("subagent")?;
+        let model = opt("model")?;
 
         let action = match (prompt, command) {
             (Some(prompt), None) => {

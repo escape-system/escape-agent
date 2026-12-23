@@ -142,6 +142,32 @@ impl LivenessState {
     pub(crate) fn record_destructive(&mut self, record: DestructiveRecord) {
         self.destructive.push(record);
     }
+
+    pub(crate) fn clear_ladder_for(&mut self, sessions: &[String], call_ids: &[String]) {
+        for session in sessions {
+            self.attempts.remove(session);
+        }
+        for call_id in call_ids {
+            self.attempts.remove(call_id);
+        }
+        self.destructive.retain(|record| {
+            let matches_session = sessions.iter().any(|s| s == &record.session_id);
+            let matches_call = record
+                .call_id
+                .as_deref()
+                .is_some_and(|c| call_ids.iter().any(|id| id == c))
+                || record
+                    .keys
+                    .iter()
+                    .any(|k| sessions.iter().any(|s| s == k) || call_ids.iter().any(|c| c == k));
+            !(matches_session || matches_call)
+        });
+    }
+
+    pub(crate) fn clear_ladder(&mut self) {
+        self.attempts.clear();
+        self.destructive.clear();
+    }
 }
 
 fn registry() -> &'static Mutex<Vec<Weak<Inner>>> {
@@ -229,9 +255,25 @@ impl Runtime {
         host.engine.note_progress(session_id, call_id);
         for ancestor in ancestors {
             if ancestor != session_id {
-                host.engine.note_progress(&ancestor, None);
+                host.engine.note_ancestor_progress(&ancestor);
             }
         }
+    }
+
+    /// Clear runtime-side repair ladder bookkeeping (`attempts` and duplicate
+    /// destructive suppression) for a specific root tree when an operator
+    /// resets that root's observer budget.
+    pub fn clear_liveness_ladder_for(&self, sessions: &[String], call_ids: &[String]) {
+        self.inner
+            .liveness
+            .lock()
+            .expect("liveness")
+            .clear_ladder_for(sessions, call_ids);
+    }
+
+    /// Clear runtime-side repair ladder bookkeeping globally.
+    pub fn clear_liveness_ladder(&self) {
+        self.inner.liveness.lock().expect("liveness").clear_ladder();
     }
 
     /// Monotonic timestamp (`process_mono_ms`) of the most recent recorded

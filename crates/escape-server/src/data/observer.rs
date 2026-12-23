@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/experimental/observer", get(audit))
         .route("/api/experimental/observer/check", post(check))
+        .route("/api/experimental/observer/reset", post(reset_budget))
         .route("/api/experimental/observer/repairs", get(repairs))
 }
 
@@ -75,8 +76,8 @@ pub async fn audit(
         Some(engine) => {
             let config = engine.config();
             data.insert("enabled".to_owned(), Value::Bool(config.enabled));
-            if let Some(model) = &config.model {
-                data.insert("model".to_owned(), Value::String(model.clone()));
+            if let Some(model) = engine.resolved_model() {
+                data.insert("model".to_owned(), Value::String(model));
             }
             data.insert(
                 "activeStrips".to_owned(),
@@ -134,6 +135,65 @@ pub async fn check(
     Ok(no_content())
 }
 
+/// `POST /api/experimental/observer/reset`
+///
+/// Clears the in-memory sliding repair budget and escalation latch for the
+/// session tree's root and returns the refreshed budget snapshot.
+pub async fn reset_budget(
+    State(state): State<AppState>,
+    body: Result<Json<CheckBody>, JsonRejection>,
+) -> Result<Json<Value>, ErrorResponse> {
+    let Json(body) = body.map_err(|error| ErrorResponse::from(schema_error(error)))?;
+    let session_id = require_session(body.session_id)?;
+    let root = require_session_root(&state, &session_id).await?;
+    let engine = state.observer().ok_or_else(|| {
+        ErrorResponse::from(ApiError::service_unavailable("observer is not attached"))
+    })?;
+    let budget = engine.reset_budget(&root);
+    if let Some(runtime) = state.runtime() {
+        let mut sessions = vec![root.clone()];
+        if let Some(store) = state.store()
+            && let Ok(nodes) = store.session_tree(&root, 500).await
+        {
+            for node in nodes {
+                if !sessions.iter().any(|s| s == &node.id) {
+                    sessions.push(node.id);
+                }
+            }
+        }
+        let mut call_ids: Vec<String> = engine
+            .registry()
+            .active(&root)
+            .into_iter()
+            .map(|s| s.tool_call_id)
+            .collect();
+        for strip in engine.registry().recent(&root, 32) {
+            if !call_ids.iter().any(|c| c == &strip.tool_call_id) {
+                call_ids.push(strip.tool_call_id);
+            }
+        }
+        runtime.clear_liveness_ladder_for(&sessions, &call_ids);
+    }
+    let budget_json = budget_value(&budget);
+    let mut envelope = escape_types::EventEnvelope::now(
+        "observer.reset",
+        json!({
+            "rootID": root,
+            "budget": budget_json,
+        }),
+    );
+    envelope.location = Some(escape_types::EventLocation {
+        directory: state.directory().to_string_lossy().into_owned(),
+    });
+    let _ = state.bus().send(std::sync::Arc::new(envelope));
+    Ok(Json(json!({
+        "data": {
+            "rootID": root,
+            "budget": budget_json,
+        }
+    })))
+}
+
 /// `budget` field of the observer audit.
 ///
 /// `BudgetState` is a flat struct of `u32`/`String`/`bool`/`Vec` fields, so a
@@ -143,22 +203,35 @@ pub async fn check(
 /// the projection is byte-identical to the old serialization (a unit test pins
 /// that against `serde_json::to_value`).
 fn budget_value(budget: &escape_observer::BudgetState) -> Value {
-    json!({
-        "root_used": budget.root_used,
-        "root_limit": budget.root_limit,
-        "targets": budget
-            .targets
-            .iter()
-            .map(|target| {
-                json!({
-                    "target": target.target,
-                    "used": target.used,
-                    "limit": target.limit,
+    let mut map = Map::new();
+    map.insert("root_used".to_owned(), json!(budget.root_used));
+    map.insert("root_limit".to_owned(), json!(budget.root_limit));
+    map.insert(
+        "targets".to_owned(),
+        Value::Array(
+            budget
+                .targets
+                .iter()
+                .map(|target| {
+                    json!({
+                        "target": target.target,
+                        "used": target.used,
+                        "limit": target.limit,
+                    })
                 })
-            })
-            .collect::<Vec<_>>(),
-        "exhausted": budget.exhausted,
-    })
+                .collect(),
+        ),
+    );
+    map.insert("exhausted".to_owned(), json!(budget.exhausted));
+    map.insert(
+        "target_exhausted".to_owned(),
+        json!(budget.target_exhausted),
+    );
+    map.insert("window_ms".to_owned(), json!(budget.window_ms));
+    if let Some(next_reset_ms) = budget.next_reset_ms {
+        map.insert("next_reset_ms".to_owned(), json!(next_reset_ms));
+    }
+    Value::Object(map)
 }
 
 fn require_session(session_id: Option<String>) -> Result<String, ErrorResponse> {
@@ -192,6 +265,9 @@ mod tests {
                 root_limit: 12,
                 targets: vec![target("writer", 2, 5), target("tester", 1, 5)],
                 exhausted: false,
+                target_exhausted: false,
+                window_ms: 600_000,
+                next_reset_ms: Some(420_000),
             },
             // Empty `targets` is the shape a fresh root reports.
             BudgetState {
@@ -199,6 +275,9 @@ mod tests {
                 root_limit: 12,
                 targets: Vec::new(),
                 exhausted: false,
+                target_exhausted: false,
+                window_ms: 600_000,
+                next_reset_ms: None,
             },
             // Exhausted, with a target at its limit.
             BudgetState {
@@ -206,6 +285,9 @@ mod tests {
                 root_limit: 12,
                 targets: vec![target("writer", 5, 5)],
                 exhausted: true,
+                target_exhausted: true,
+                window_ms: 600_000,
+                next_reset_ms: Some(12_000),
             },
         ];
         for state in states {

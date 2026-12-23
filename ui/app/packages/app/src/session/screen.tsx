@@ -377,8 +377,8 @@ function SessionScreenContent(props: {
               }}
             />
           </div>
-          <Show when={session.identity.params.id}>
-            {(id) => <SessionAgentPanelsMobile sessionID={id()} />}
+          <Show when={session.identity.params.id} keyed>
+            {(id) => <SessionAgentPanelsMobile sessionID={id} />}
           </Show>
         </div>
       </Show>

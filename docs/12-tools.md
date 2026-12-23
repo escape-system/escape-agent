@@ -22,7 +22,7 @@ namespace exists. `execute` is reserved for Code Mode.
 
 | id | Params | Semantics | Limits |
 |---|---|---|---|
-| `code_intel` | `operation`, `path?`, `query?`, `limit?`, `max_tokens?`, `rank_by?`, `start_line?`, `end_line?`, `compress?`, `adaptive?`, `with_graph?`, `sections?`, `queries?`, `partitions?`, `and?`, `not?`, `grep_in?`, `context_lines?`, `var?`, `flow?`, `depth?`, `precision?` | Structural & call-graph code intelligence + read-only repo inspection + AI next-step recommendations (`recommend`, `pack_task`, `recall`, `overview`, `git`, `pattern`, `map`, `communities`, `outline`, `symbol`, `expand`, `impact`, `references`, `safe_delete`, `exercises`, `layout`, `connect`, `path_between`, `affected`, `awareness`, `pr_context`, `plan_lanes`, `trace`, `batch`, `exemplar`, `owners`, `mentions`, `whereis`, `stray`, `verify`, `lego`, `slice`, `cochange`, `doc_drift`, `flags`, `quality`). Optional `precision` (`fast`\|`scip`\|`lsp`\|`hybrid`) overlays `index.scip` and/or `escape-lsp`. **Requires `ripwire` (all `native_index` fallback code removed in v0.11.0)**; auto-installs verified GitHub Release binaries into `<data_dir>/bin/ripwire` unless `ESCAPE_RIPWIRE_AUTO_INSTALL=0`. | 50 default `limit`; 1200-token default budget; 16 batch items; 2..16 partitions; 30 s ripwire timeout (`ESCAPE_RIPWIRE_TIMEOUT_MS`) |
+| `code_intel` | `operation`, `path?`, `query?`, `limit?`, `max_tokens?`, `rank_by?`, `start_line?`, `end_line?`, `compress?`, `adaptive?`, `with_graph?`, `sections?`, `queries?`, `partitions?`, `and?`, `not?`, `grep_in?`, `context_lines?`, `var?`, `flow?`, `depth?`, `precision?` | Structural & call-graph code intelligence + read-only repo inspection + AI next-step recommendations (`recommend`, `pack_task`, `recall`, `overview`, `git`, `pattern`, `map`, `communities`, `outline`, `symbol`, `expand`, `impact`, `references`, `safe_delete`, `exercises`, `layout`, `connect`, `path_between`, `affected`, `awareness`, `pr_context`, `plan_lanes`, `trace`, `batch`, `exemplar`, `owners`, `mentions`, `whereis`, `stray`, `verify`, `lego`, `slice`, `cochange`, `doc_drift`, `flags`, `quality`). Optional `precision` (`fast`\|`scip`\|`lsp`\|`hybrid`) overlays `index.scip` and/or `escape-lsp`. **Requires `ripwire` (all `native_index` fallback code removed in v0.11.0)**; auto-installs verified GitHub Release binaries into `<data_dir>/bin/ripwire` unless `ESCAPE_RIPWIRE_AUTO_INSTALL=0`. Cold daemon calls use `ESCAPE_RIPWIRE_COLD_TIMEOUT_MS` (default 120 s) while warm calls use `ESCAPE_RIPWIRE_TIMEOUT_MS` (default 30 s); `pack_task` deduplicates concurrent identical partition requests and auto-excludes detected generated `.js`/`.map` asset bundles. | 50 default `limit`; 1200-token default budget; 16 batch items; 2..16 partitions; 120 s cold / 30 s warm timeout |
 | `read` | `path`, `offset?`, `limit?`, `whole?` | File (numbered lines; streaming `BufReader` when paged, >10 MiB supported) or directory listing (`file_type()` first); images/PDF as media; skips cloud-only placeholders; pseudo-file scan cap `1 MiB + 3` | 2000 lines, 50 KiB, 2000 chars/line, media ≤ 10 MiB |
 | `write` | `path`, `content` | Overwrite/create, parent dirs, BOM preserved, formatter run | — |
 | `edit` | `path`, `oldString`, `newString`, `replaceAll?` | Three-tier replace (exact → Unicode-normalized → line-trimmed) | 0 matches/ambiguous ⇒ error |
@@ -49,8 +49,11 @@ Code Mode (when enabled): `execute {code}` with a JS sandbox and a catalog of
 `opencode_schedule_*` (gated by `experimental.schedules`). `evaluate` is not a
 tool; Code Mode is a tool transport, not an extra loop.
 
-Our additions: `talk`, `roster`, `session_write`, `digest`, `box_*`,
-`goal_*`, `job`, `skill_write`, `skill_lint`, `code_intel` (alias `code_map`), `symbol_edit` — see their docs ([33](33-jobs.md)).
+Our additions: `subagent_model`, `talk`, `roster`, `session_write`, `digest`
+(supports `raw: true`, `offset`, `limit` without a scribe model), `key_health`
+(supports `query`, `curated_only`, `currentSession`, `subagentModelOverrides`),
+`box_*`, `goal_*`, `job`, `skill_write`, `skill_lint`, `code_intel` (alias
+`code_map`), `symbol_edit` — see their docs ([05](05-subagents.md), [33](33-jobs.md)).
 
 **P2 shipped additions (Wave D):** the `job` tool gains an optional `deploy`
 action (`serviceID` required; `repoID?`, `recipeID?`, `artifactPath?`,
@@ -66,9 +69,15 @@ paths. See [14](14-config-permissions.md) and [34](34-mission-runtime.md) §6.1.
 
 ## Input repair and validation
 
-Before schema validation, a repair pass (max depth 6) coerces stringified
-objects/arrays, `"20"→20`, `"true"→true`, and drops optional `null`/`{}`
-placeholders. Then validation. On failure the model gets:
+Before schema validation and authorization, a centralized schema-guided repair
+pass (`crates/escape-runtime/src/turn/tools/repair.rs`, max depth 6) coerces
+stringified objects/arrays, `"20"→20`, `"true"→true`, drops optional `null` and
+empty-string `""` placeholders (preserving meaningful empty edit replacements),
+prunes empty strings inside optional string arrays (`[""]→[]`), and neutralizes
+strict/grammar-decoder all-keys filler payloads (such as `partitions: 2,
+partition_index: 0, partition_count: 2` on `subagent` continuation/fresh spawn,
+or `role: "worker"` / `spawn.allow: false` when spawning coordinators). Then
+validation. On failure the model gets:
 
 ```
 Invalid arguments for tool "<t>":

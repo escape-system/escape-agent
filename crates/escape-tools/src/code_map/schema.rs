@@ -52,11 +52,11 @@ fn core_schema_properties() -> Map<String, Value> {
     );
     map.insert(
         "limit".into(),
-        json!({ "type": "integer", "minimum": 1, "description": "Maximum number of results to return (default: 50)." }),
+        json!({ "type": "integer", "minimum": 0, "description": "Maximum number of results to return (0 or omitted uses default: 50)." }),
     );
     map.insert(
         "max_tokens".into(),
-        json!({ "type": "integer", "minimum": 100, "description": "Approximate token budget for generated context/map/recall (default: 1200)." }),
+        json!({ "type": "integer", "minimum": 0, "description": "Approximate token budget for generated context/map/recall (0 or omitted uses default: 1200; otherwise >= 100)." }),
     );
     map.insert(
         "rank_by".into(),
@@ -69,11 +69,11 @@ pub(super) fn code_map_schema() -> Value {
     let mut props = core_schema_properties();
     props.insert(
         "start_line".into(),
-        json!({ "type": "integer", "minimum": 1, "description": "Optional 1-based start line relative to symbol body for 'expand'." }),
+        json!({ "type": "integer", "minimum": 0, "description": "Optional 1-based start line relative to symbol body for 'expand' (0 or omitted means start of symbol)." }),
     );
     props.insert(
         "end_line".into(),
-        json!({ "type": "integer", "minimum": 1, "description": "Optional 1-based end line relative to symbol body for 'expand'." }),
+        json!({ "type": "integer", "minimum": 0, "description": "Optional 1-based end line relative to symbol body for 'expand' (0 or omitted means end of symbol)." }),
     );
     props.insert(
         "compress".into(),
@@ -84,14 +84,13 @@ pub(super) fn code_map_schema() -> Value {
         json!({
             "type": "array",
             "items": { "type": "string" },
-            "minItems": 1,
             "maxItems": 16,
             "description": "List of 1..16 `verb:arg` items for 'batch', or explicit per-lane brief lines for 'plan_lanes'."
         }),
     );
     props.insert(
         "partitions".into(),
-        json!({ "type": "integer", "minimum": 2, "maximum": 16, "description": "For 'pack_task' or 'plan_lanes': number of disjoint worker slices/lanes in 2..16." }),
+        json!({ "type": "integer", "minimum": 0, "maximum": 16, "description": "For 'pack_task' or 'plan_lanes': number of disjoint worker slices/lanes in 2..16 (0 or 1 disables partitioning)." }),
     );
     props.insert(
         "adaptive".into(),
@@ -131,7 +130,7 @@ pub(super) fn code_map_schema() -> Value {
     );
     props.insert(
         "depth".into(),
-        json!({ "type": "integer", "minimum": 1, "maximum": 32, "description": "For 'slice' or 'connect': BFS flow/radius hop limit in 1..32." }),
+        json!({ "type": "integer", "minimum": 0, "maximum": 32, "description": "For 'slice' or 'connect': BFS flow/radius hop limit in 1..32 (0 or omitted uses default)." }),
     );
     props.insert(
         "precision".into(),

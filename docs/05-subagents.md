@@ -336,12 +336,38 @@ The parent sees **only** this text plus the tool metadata (`sessionID`,
 
 ```jsonc
 // digest tool
-{ "session_id": "ses_…", "question": "Which tests failed and why?", "max_tokens": 300 }
-→ LLM summary of the child transcript/tool results, cached by content hash
+{ "session_id": "ses_…", "question": "Which tests failed and why?", "max_tokens": 300,
+  "raw": false, "offset": 0, "limit": 20 }
+→ LLM summary of the child transcript/tool results (cached by content hash), or
+  deterministic paginated raw messages when `raw: true` (works even without a
+  configured scribe/digest model).
 ```
 
-`digest` uses `subagents.digest_model` (or the observer's digest model) and is
-rate-limited per parent. It never returns raw tool output.
+`digest` uses `subagents.digest_model` (or the observer's digest model) when
+`raw` is false, and is rate-limited per parent. Passing `raw: true` (with
+optional `offset`/`limit`) provides a deterministic inspection fallback when no
+scribe model is configured or exact lines are needed.
+
+### Easy subagent model switching (`subagent_model`)
+
+Root/primary sessions and coordinators can call `subagent_model` to switch
+models (and/or credential keys) for existing subagents (idle or busy) and/or
+set durable session-tree defaults (`metadata.subagentModelOverrides` on the
+root session) for future spawns without sending fake prompts:
+
+- `model`: exact `provider/id[#variant]` from `key_health`, `"self"` (copy the
+  caller's active model), or `"default"`/`"clear"` (clear tree overrides).
+  Unknown references return fuzzy suggestions from connected providers.
+- `agent?`: optional role scope (`all`, `general`, `explore`, `heavy`, `ui`,
+  `docs`, `organizer`, `foreman`).
+- `session_ids?` / `apply_to_existing?`: switch existing non-archived
+  subagents in scope immediately (busy subagents hot-reload their patched model
+  on the very next step via `refresh_turn_instructions`, and emit
+  `session.model.selected`).
+- `models.restrict_coordinators` defaults to `false`: `models.chain` and
+  `models.favorites` act strictly as preference ordering (never hiding
+  connected providers/models in `key_health` or blocking coordinator selection)
+  unless `models.restrict_coordinators: true` is explicitly opted in.
 
 ## Sibling communication
 
@@ -357,10 +383,10 @@ runtime harness rules (`subagent/rules.rs`):
 
 | Case | Allowed |
 |---|---|
-| `to.parent_id == from.parent_id` (siblings) | only when the sender's `subagent.allowPeers` grant matches the target (`ses_...`, `agent:<id>`, `*`); default deny `peer_messaging_denied` |
-| `to.id == from.parent_id` (child reports up) and `siblings.allow_parent` | yes |
+| `to.parent_id == from.parent_id` (siblings) | when the sender's `subagent.allowPeers` grant matches the target (`ses_...`, `agent:<id>`, `group:<name>`, `*`), OR when `kind == "answer"` replies back to a peer whose `allow_peers` granted the replier; otherwise default deny `peer_messaging_denied` |
+| `to.id == from.parent_id` (child reports up) and `siblings.allow_parent` | yes (workers with an active `coordinatorID` route to their organizer; if that coordinator is terminal `failed`/`interrupted`, escalation to root is permitted) |
 | `to.parent_id == from.id` (down to own child) | yes |
-| `from.role == coordinator` and `to` is in `from.coordinator_scope` | yes (organizer↔foreman requires `topic`) |
+| `from.role == coordinator` and `to` is in `from.coordinator_scope` | yes (strictly isolated per coordinator — Org A cannot write/message Org B's workers or sibling coordinators; managed sub-coordinators like class foremen keep `Role::Coordinator` scoped to their own descendants only; organizer↔foreman requires `topic`) |
 | non-organizer subagent → foreman | deny `foreman_direct_denied` |
 | anything else | **deny** `SiblingScopeError` |
 
@@ -379,10 +405,13 @@ remains descendant/coordinator-only).
 their descendants), fixed at spawn time and stored on the session.
 
 Delivery: a `synthetic` inbox row (`metadata.source="peer"`) carrying
-`sender_session_id`, `sender_agent`, `kind`; `peer` was an early inbox kind and
-legacy rows are still promoted as `synthetic`, because the message union has no
-`peer` type.
-The target gets a `<peer from="ses_…" agent="…" kind="…">text</peer>` block.
+`sender_session_id`, `sender_agent`, `kind`, `messageID`, and optional `topic`,
+`replyTo`, and `requestReply`; `peer` was an early inbox kind and legacy rows
+are still promoted as `synthetic`, because the message union has no `peer` type.
+The target gets a `<peer id="msg_…" from="ses_…" agent="…" kind="…" topic="…" reply_to="…" request_reply="true">text</peer>` block (optional attributes omitted when absent).
+`session_write` also supports clean stop via `interrupt: true` with no `text`
+(cancels execution without enqueueing a fake prompt) and non-interrupting
+writes preserve active `subagent` completion watchers.
 Peer messages are not user messages; they never inherit user permissions and
 are marked `metadata.source="peer"` in the transcript. `siblings.wake=false`
 delivers on the next turn instead of waking an idle sibling.

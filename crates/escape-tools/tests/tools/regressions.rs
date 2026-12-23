@@ -181,9 +181,10 @@ async fn code_map_rejects_invalid_parameter_bounds() {
 
     for bad in [
         json!({"operation": "outline", "start_line": 10, "end_line": 2}),
-        json!({"operation": "outline", "limit": 0}),
         json!({"operation": "pattern", "query": "alpha", "context_lines": 99}),
         json!({"operation": "outline", "max_tokens": 10}),
+        json!({"operation": "pack_task", "query": "alpha", "partitions": 99}),
+        json!({"operation": "connect", "query": "alpha -> beta", "depth": 99}),
     ] {
         assert!(
             CodeMapTool
@@ -258,5 +259,175 @@ async fn code_map_affected_avoids_stem_collisions() {
     assert!(
         !out.contains("test_foobar.rs"),
         "unrelated stem foobar matched:\n{out}"
+    );
+}
+
+#[tokio::test]
+async fn grammar_llm_all_keys_populated_payloads_fall_back_to_defaults() {
+    use escape_tools::{GlobTool, ReadTool, ShellTool};
+
+    let dir = TempDir::new().expect("tempdir");
+    let nested = dir.path().join("a/b/c");
+    fs::create_dir_all(&nested).expect("mkdir nested");
+    fs::write(dir.path().join("top.rs"), "pub fn alpha() {}\n").expect("write top");
+    fs::write(
+        nested.join("deep.rs"),
+        "top_ctx\npub fn needle_target() {}\nbottom_ctx\n",
+    )
+    .expect("write deep");
+
+    // 1. `read`: offset=0, limit=0, whole=false preserves heavy `whole_read` and reads full file.
+    let mut big = String::new();
+    for i in 1..=2_200 {
+        use std::fmt::Write as _;
+        let _ = writeln!(big, "line-{i:04}: {}", "x".repeat(30));
+    }
+    fs::write(dir.path().join("big.txt"), &big).expect("write big");
+    let mut heavy = ctx(dir.path());
+    heavy.whole_read = true;
+    let read_res = ReadTool
+        .execute(
+            &heavy,
+            json!({
+                "path": "big.txt",
+                "offset": 0,
+                "limit": 0,
+                "whole": false
+            }),
+        )
+        .await
+        .expect("grammar-filled read succeeds");
+    assert_eq!(read_res.metadata.as_ref().unwrap()["whole"], true);
+    assert_eq!(read_res.metadata.as_ref().unwrap()["truncated"], false);
+    assert!(
+        read_res
+            .output
+            .as_deref()
+            .unwrap()
+            .contains("2200: line-2200:"),
+        "heavy whole_read must not be defeated by offset=0/limit=0/whole=false"
+    );
+
+    // 2. `glob`: empty path/exclude/sort_by + max_depth=0 + limit=0 finds deeply nested files.
+    let glob_res = GlobTool
+        .execute(
+            &ctx(dir.path()),
+            json!({
+                "pattern": "**/*.rs",
+                "path": "",
+                "exclude": "",
+                "hidden": true,
+                "no_ignore": true,
+                "include_dirs": false,
+                "max_depth": 0,
+                "sort_by": "",
+                "limit": 0
+            }),
+        )
+        .await
+        .expect("grammar-filled glob succeeds");
+    let glob_out = glob_res.output.expect("glob output");
+    assert!(glob_out.contains("top.rs"), "{glob_out}");
+    assert!(glob_out.contains("a/b/c/deep.rs"), "{glob_out}");
+
+    // 3. `grep`: empty path/include/exclude/output_mode + max_filesize=0 + limit=0 + before/after=0.
+    let grep_res = GrepTool
+        .execute(
+            &ctx(dir.path()),
+            json!({
+                "pattern": "needle_target",
+                "path": "",
+                "include": "",
+                "exclude": "",
+                "output_mode": "",
+                "context": 1,
+                "before": 0,
+                "after": 0,
+                "literal": false,
+                "caseSensitive": true,
+                "hidden": true,
+                "no_ignore": true,
+                "max_filesize": 0,
+                "offset": 0,
+                "limit": 0
+            }),
+        )
+        .await
+        .expect("grammar-filled grep succeeds");
+    let grep_out = grep_res.output.expect("grep output");
+    assert!(grep_out.contains("needle_target"), "{grep_out}");
+    assert!(
+        grep_out.contains("top_ctx"),
+        "context=1 preserved: {grep_out}"
+    );
+    assert!(
+        grep_out.contains("bottom_ctx"),
+        "context=1 preserved: {grep_out}"
+    );
+
+    // 4. `code_intel`: all optional keys populated with "", [], 0, false (including partitions: 0 and 1).
+    for partitions in [0, 1] {
+        let cm_res = CodeMapTool
+            .execute(
+                &ctx(dir.path()),
+                json!({
+                    "operation": "recommend",
+                    "path": "",
+                    "query": "find impact before editing",
+                    "limit": 0,
+                    "max_tokens": 0,
+                    "rank_by": "",
+                    "start_line": 0,
+                    "end_line": 0,
+                    "compress": false,
+                    "queries": [],
+                    "partitions": partitions,
+                    "adaptive": false,
+                    "with_graph": false,
+                    "sections": false,
+                    "and": "",
+                    "not": "",
+                    "grep_in": "",
+                    "context_lines": 0,
+                    "var": "",
+                    "flow": "",
+                    "depth": 0,
+                    "precision": ""
+                }),
+            )
+            .await
+            .expect("grammar-filled code_intel succeeds");
+        assert!(
+            cm_res
+                .output
+                .as_deref()
+                .unwrap_or("")
+                .contains("<recommendation"),
+            "unexpected output: {:?}",
+            cm_res.output
+        );
+    }
+
+    // 5. `shell`: empty workdir + timeout=0 + background=false runs cleanly with default timeout.
+    let shell_res = ShellTool
+        .execute(
+            &ctx(dir.path()),
+            json!({
+                "command": "echo ok_grammar",
+                "workdir": "   ",
+                "timeout": 0,
+                "background": false
+            }),
+        )
+        .await
+        .expect("grammar-filled shell succeeds");
+    assert!(
+        shell_res
+            .output
+            .as_deref()
+            .unwrap_or("")
+            .contains("ok_grammar"),
+        "{:?}",
+        shell_res.output
     );
 }

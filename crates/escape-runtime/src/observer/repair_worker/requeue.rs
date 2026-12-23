@@ -153,13 +153,19 @@ impl Runtime {
             );
             let text = format!("[observer notify] {detail}");
             let root = self.session_root(&found.session_id).await?;
+            let mut fallback_extra = Map::new();
+            fallback_extra.insert("fallback".to_owned(), Value::Bool(true));
+            fallback_extra.insert(
+                "requeueCallID".to_owned(),
+                Value::String(found.call_id.clone()),
+            );
             self.deliver_observer_note(
                 &found.session_id,
                 &root,
                 &text,
                 Delivery::Queue,
                 "notify",
-                None,
+                Some(fallback_extra),
             )
             .await?;
             return Ok(refused(detail));
@@ -190,13 +196,13 @@ impl Runtime {
                 Some(extra),
             )
             .await?;
+        self.record_ladder_attempt(&keys);
         if !staged {
             return Ok(applied(format!(
                 "requeue already pending for idempotent tool call {} ({}) in {}",
                 found.call_id, found.tool, found.session_id
             )));
         }
-        self.record_ladder_attempt(&keys);
         Ok(applied(format!(
             "requeued idempotent tool call {} ({}) in {}",
             found.call_id, found.tool, found.session_id

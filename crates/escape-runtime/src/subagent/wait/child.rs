@@ -7,7 +7,9 @@ use crate::runtime::{Runtime, WaitHandle};
 use crate::subagent::protocol::{
     after_prompt, assistant_failure, child_state, final_assistant_text,
 };
-use crate::subagent::roster::{has_busy_coordinated_child, has_busy_harness_child};
+use crate::subagent::roster::{
+    coordinator_min_progress_age, has_busy_coordinated_child, has_busy_harness_child,
+};
 use crate::subagent::tree::{runtime_error, store_error};
 
 /// Safety wakeup interval while waiting for [`Runtime::roster_wake`] notifications.
@@ -155,17 +157,8 @@ async fn coordinator_holds_on_busy_children(
         .iter()
         .filter(|m| m.get("type").and_then(Value::as_str) == Some("assistant"))
         .count();
-    let session_uses_harness = child_node
-        .as_ref()
-        .and_then(|node| node.model.as_deref())
-        .and_then(|raw| raw.split_once('/'))
-        .filter(|(p, id)| !p.is_empty() && !id.is_empty())
-        .is_some_and(|(p, id)| {
-            let clean_id = id.split('#').next().unwrap_or(id);
-            runtime.model_uses_harness(&escape_types::ModelRef::new(p, clean_id))
-        });
     let busy_coordinator_work = has_busy_harness_child(runtime, child, None).await
-        || (session_uses_harness && has_busy_coordinated_child(runtime, child).await);
+        || has_busy_coordinated_child(runtime, child).await;
     if busy_coordinator_work {
         *yielded_after_assistants = Some(assistant_count);
         *yield_drained_since = None;
@@ -296,9 +289,12 @@ pub(super) async fn wait_child(
             return Ok(outcome);
         }
         let elapsed = started_at.elapsed();
-        let raw_idle = runtime
+        let mut raw_idle = runtime
             .last_progress_age(child)
             .map_or(elapsed, |age| age.min(elapsed));
+        if let Some(worker_age) = coordinator_min_progress_age(runtime, child).await {
+            raw_idle = raw_idle.min(worker_age.min(elapsed));
+        }
         let effective_idle = if retrying || restarting || waiting_permission {
             Duration::ZERO
         } else {
