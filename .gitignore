@@ -30,6 +30,9 @@ test-run.log
 hermes-agent/
 opencode.prev
 
+# Playwright demo scratch (committed clips live in docs/demo/*.mp4)
+docs/demo/raw/
+
 # Local scratch / agent artifacts that must never be committed.
 # session_audit_report.md carries a plaintext credential.
 session_audit_report.md

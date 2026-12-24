@@ -2,358 +2,296 @@
   <img src="assets/logo.png" alt="Escape Agent Logo" width="128" />
 </p>
 
-# Escape Agent (`escape-agent`)
+# Escape Agent
 
 [English](#english) | [Türkçe](#türkçe)
+
+Escape Agent is a local coding-agent server: one Rust binary (`escape-agent`), a SolidJS web client, and a durable session runtime. Version **0.13.1**.
 
 ---
 
 <a name="english"></a>
 ## English
 
-### Overview
-**Escape Agent** is a high-performance, asynchronous Rust server and runtime designed for autonomous agent execution, interactive code assistance, and developer workflows. Built as a wire-compatible Rust reimplementation and extension of core OpenCode server protocols, it pairs a native Rust backend with a branded, glass-themed SolidJS web client.
+### What it is
 
-> **Status:** Active Developer Preview (Alpha). Core session lifecycle, tools, observer loops, the local Mission Runtime (workspace manifest, durable mission ledger, Safe deploy, Session Audit) and the job conveyor are implemented with an offline test suite (including fault-injection and incident replay tests). Unfinished features (such as Code Mode, V1 session imports and JS sidecar bridge execution) return truthful 501/503 statuses.
+`escape-agent serve` hosts the HTTP/SSE API and the web UI on one origin. A session is a durable actor: prompts, tool calls, subagents, jobs, and observer repairs survive process restarts. Provider keys live in SQLite, never in the config document or a log line.
 
-### Key Capabilities & Highlights
-- **High-Performance Asynchronous Runtime**: Built on Tokio and Axum with zero `unsafe_code`, deterministic error handling, and crash-resilient persistence (survives process kills without state corruption).
-- **Multi-Agent Orchestration & Job Conveyor**: Hierarchical subagent spawning with organizer/foreman coordination, concurrency control and the durable job conveyor belt (`escape-jobs`: timers, dependencies, merge/split/hold, self-restart, build/test lanes).
-- **Resilient Tool Sandbox**: Sandboxed execution of core engineering tools (`read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`, `job`, `code_intel`) with path-aware secret guard, strict input size enforcement and output limits.
-- **Protocol & Integration Support**:
-  - **MCP (Model Context Protocol)**: stdio, HTTP, and OAuth client support.
-  - **LSP (Language Server Protocol)**: Diagnostic integration and multi-language tool operations.
-  - **Plugins**: Extensible native host interface with JavaScript sidecar bridge contracts.
-- **Mission Runtime (P0–P2 shipped)**:
-  - Durable event-sourced mission ledger with checkpoints, idempotent kill -9 recovery, Wait Manager/background detach, capability broker/single PDP with structured denials (`capability_not_in_profile`, `live_path_protected`), verification ledger with wrapper-aware classification and async recipes, progress-aware non-destructive observer repair, mission-aware step budget, typed compaction state and durable same-model provider retry (no automatic model fallback).
-  - Workspace manifest (`.escape-agent/workspace.json`) with multi-repo roots, verification recipes, protected/live paths, services, health/restart hooks and budgets; manifest live/protected/DB paths are protected from ordinary tools (`live_path_protected`) with deploy-only writes.
-  - **Safe deploy** (`JobKind::Deploy`, `POST /api/job/deploy`): staged build/copy, version/digest validation, atomic same-filesystem swap with retained backup, service hooks, health gate, post-deploy verification, rollback and boot crash recovery; live SQLite DB/WAL/SHM are never touched.
-  - **Session Audit** (`GET /api/session/{sid}/audit` + UI dialog): bounded on-demand report of policy denials, verification/unverified state, background waits, observer repairs/cancellations, job lock waits, step/token/context usage, resources and deterministic threshold warnings.
-  - Offline fault-injection and constructed anonymized incident replay suite (`escape-server/tests/fault_injection.rs`, `escape-testkit/fixtures/mission-runtime/`).
-- **Observer & Goals**: Goal-tracking and self-healing observer loops (`escape-observer`) with progress-aware liveness and checkpoint-before-destructive repair; durable context boxes for cross-session knowledge.
-- **Tailored Modern Web UI**: Adapted from OpenCode's SolidJS client with custom Escape Agent aurora/glass aesthetics, integrated SSE streaming, and Playwright verification suites.
-- **Conflict-Free Storage**: Stores SQLite state in a dedicated directory (`~/.local/share/escape-agent/escape.db`), preventing database or migration collisions with upstream OpenCode.
+The default primary agent is `engineer`. Subagents include `general`, `explore`, `ui`, and `docs`. At Complex Level 4 the session can open an `organizer` coordinator. `foreman` supervises the job conveyor. Automatic model fallback is off; a provider may rotate backup keys on the **same** model.
 
-### Workspace Architecture
-The project is organized as a modular Cargo workspace:
+### Live demos
 
-| Crate | Purpose |
+These clips were recorded against Escape Agent 0.13.1 with Fireworks AI **DeepSeek Flash Latest** (`fireworks-ai/accounts/fireworks/routers/deepseek-flash-latest`). Each MP4 is also linked under the poster.
+
+**Home and model picker** — composer, Fireworks model, DeepSeek search.
+
+[![Home and model picker](docs/demo/01-home-and-composer.png)](docs/demo/01-home-and-composer.mp4)
+
+<video controls muted playsinline poster="docs/demo/01-home-and-composer.png" src="docs/demo/01-home-and-composer.mp4" width="900"></video>
+
+**Live LLM turn** — a real provider request that returns `Escape Agent is ready.`
+
+[![Live LLM turn](docs/demo/02-live-llm-turn.png)](docs/demo/02-live-llm-turn.mp4)
+
+<video controls muted playsinline poster="docs/demo/02-live-llm-turn.png" src="docs/demo/02-live-llm-turn.mp4" width="900"></video>
+
+**Explore subagent** — the parent spawns `explore`; the Subagents drawer shows the child listing `crates/`.
+
+[![Explore subagent](docs/demo/03-subagent-explore.png)](docs/demo/03-subagent-explore.mp4)
+
+<video controls muted playsinline poster="docs/demo/03-subagent-explore.png" src="docs/demo/03-subagent-explore.mp4" width="900"></video>
+
+**Organizer at Complex L4** — session flags set to L4, then `organizer` is spawned and quoted.
+
+[![Organizer coordinator](docs/demo/04-organizer.png)](docs/demo/04-organizer.mp4)
+
+<video controls muted playsinline poster="docs/demo/04-organizer.png" src="docs/demo/04-organizer.mp4" width="900"></video>
+
+**Settings** — Providers, Models (including Organizer model), Observer, and Subagents.
+
+[![Settings](docs/demo/05-settings.png)](docs/demo/05-settings.mp4)
+
+<video controls muted playsinline poster="docs/demo/05-settings.png" src="docs/demo/05-settings.mp4" width="900"></video>
+
+How to re-record: [docs/demos.md](docs/demos.md).
+
+### Capabilities
+
+- **Session runtime.** Turn loop, prompt assembly, compaction, durable same-model provider retry, and crash recovery after `kill -9`.
+- **Tools.** `read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`, `job`, `code_intel`, with a path-aware secret guard.
+- **Subagents and coordinators.** Spawn tree, sibling messaging policy, `organizer` (Complex L4), `foreman` (job conveyor), `heavy` (whole-file reads).
+- **Mission runtime.** Durable mission ledger, workspace manifest (`.escape-agent/workspace.json`), Safe deploy (`JobKind::Deploy`), Session Audit (`GET /api/session/{sid}/audit`).
+- **Job conveyor.** Timers, dependencies, merge/split/hold, build/test lanes, self-restart.
+- **Observer and goals.** Progress-aware liveness and non-destructive repair.
+- **Integrations.** MCP (stdio / HTTP / OAuth), LSP, native plugins, Antigravity OAuth and ACP.
+- **Config.** Canonical file `~/.config/escape-agent/escape.jsonc` (project overlay `.escape-agent/`). Hot reload without a restart.
+- **Storage.** SQLite at `~/.local/share/escape-agent/escape.db`.
+
+Unfinished surfaces (Code Mode, V1 session import, JS sidecar execution) return truthful 501/503 responses.
+
+### Quick start
+
+Requirements: Rust 1.90+, Bun (UI build).
+
+```sh
+git clone https://github.com/escape-system/escape-agent.git
+cd escape-agent
+bash ui/build.sh
+cargo build -p escape-cli --bin escape-agent
+./target/debug/escape-agent serve --port 4096
+```
+
+Open `http://127.0.0.1:4096`. Connect a provider in **Settings → Providers**, or:
+
+```sh
+./target/debug/escape-agent auth login --provider fireworks-ai --api-key "$FIREWORKS_API_KEY"
+```
+
+Then pick a model such as `fireworks-ai/accounts/fireworks/routers/deepseek-flash-latest`.
+
+Password-protected serve:
+
+```sh
+./target/debug/escape-agent serve --password secret
+curl -s -u escape:secret http://127.0.0.1:4096/api/info
+```
+
+Windows UI build: `powershell -ExecutionPolicy Bypass -File ui/build.ps1`. Details: [docs/getting-started.md](docs/getting-started.md), [docs/35-windows-compatibility.md](docs/35-windows-compatibility.md).
+
+Prebuilt archives: [GitHub Releases](https://github.com/escape-system/escape-agent/releases). Layout: [docs/23-release.md](docs/23-release.md).
+
+### Workspace
+
+| Crate | Role |
 |---|---|
-| [`escape-types`](crates/escape-types) | Core wire protocols, typed event payloads, deploy/audit/mission types |
-| [`escape-alloc`](crates/escape-alloc) | Global allocator wrapper (`yimalloc`) |
-| [`escape-store`](crates/escape-store) | SQLite persistence, migrations 0001–0021, event log, mission/deploy/audit repos |
-| [`escape-config`](crates/escape-config) | Configuration discovery, JSONC parsing, layered merge, permissions, agents, workspace manifest |
-| [`escape-llm`](crates/escape-llm) | Catalog, key pool and streaming providers (OpenAI, Anthropic, Gemini, Antigravity gateway) |
-| [`escape-tools`](crates/escape-tools) | Sandboxed filesystem, search, patch, shell and capability parsing tools |
-| [`escape-runtime`](crates/escape-runtime) | Turn loop, sessions, prompt assembly, mission ledger, capability PDP, verification, deploy executor, audit |
-| [`escape-observer`](crates/escape-observer) | Expectation matching, progress-aware liveness and non-destructive repair ladder |
-| [`escape-subagents`](crates/escape-subagents) | Subagent lifecycle, spawn/sibling policy, delegation hierarchy |
-| [`escape-jobs`](crates/escape-jobs) | Job conveyor belt, timers/deps, merge/split/hold, deploy runner seam, budgets, self-restart |
-| [`escape-mcp`](crates/escape-mcp) | Model Context Protocol client (stdio / HTTP / OAuth) |
-| [`escape-lsp`](crates/escape-lsp) | Language Server supervisor, diagnostics and code intelligence |
-| [`escape-plugin`](crates/escape-plugin) | Native host and JS sidecar plugin runtime |
-| [`escape-antigravity`](crates/escape-antigravity) | Antigravity OAuth, multi-account pool, Cloud Code gateway and ACP control plane |
-| [`escape-pty`](crates/escape-pty) | Pseudo-terminal process daemon |
-| [`escape-server`](crates/escape-server) | Axum web server, HTTP routes, SSE, auth and static asset hosting |
-| [`escape-cli`](crates/escape-cli) | Command-line interface and daemon supervisor (`escape-agent serve`) |
-| [`escape-testkit`](crates/escape-testkit) | Offline test fixtures, fake providers, scenario harnesses and `oc-bench` |
+| `escape-types` | Wire model, typed events, deploy/audit/mission types |
+| `escape-alloc` | Global allocator wrapper |
+| `escape-store` | SQLite, migrations, event log |
+| `escape-config` | Discovery, JSONC, permissions, agents, workspace manifest |
+| `escape-llm` | Catalog, key pool, streaming providers |
+| `escape-tools` | Filesystem, search, patch, shell |
+| `escape-runtime` | Sessions, turn loop, mission ledger, deploy, audit |
+| `escape-observer` | Expectations, goals, repair |
+| `escape-subagents` | Spawn policy, siblings, model resolution |
+| `escape-jobs` | Job conveyor, lanes, deploy runner |
+| `escape-mcp` / `escape-lsp` / `escape-plugin` | MCP, LSP, plugins |
+| `escape-antigravity` | Antigravity OAuth, account pool, ACP |
+| `escape-pty` | Pseudo-terminal daemon |
+| `escape-server` | Axum routes, SSE, auth, static UI |
+| `escape-cli` | `escape-agent` binary |
+| `escape-testkit` | Offline fixtures and harness |
 
 ### Documentation
-Detailed architecture and interface specifications are available in the [`docs/`](docs/README.md) directory:
-- [00 — Vision & Requirements](docs/00-vision.md)
-- [01 — Architecture & Crate Graph](docs/01-architecture.md)
-- [02 — Protocol, Envelopes & SSE](docs/02-protocol.md)
-- [03 — Storage & Crash Recovery](docs/03-storage.md)
-- [04 — Agent Runtime & Turn Loop](docs/04-agent-runtime.md)
-- [08 — Goals & Observer Loop](docs/08-goals-observer.md)
-- [13 — UI & Session Audit Panel](docs/13-ui.md)
-- [14 — Config, Permissions & Workspace Manifest](docs/14-config-permissions.md)
-- [15 — Performance & Budgets](docs/15-performance.md)
-- [17 — Interfaces & Module Map](docs/17-interfaces.md)
-- [18 — Live Implementation Status](docs/18-status.md)
-- [20 — Engineering Guide](docs/20-handoff.md)
-- [23 — Release & Archive Layout](docs/23-release.md)
-- [33 — Job Conveyor, Foreman & Self-Restart](docs/33-jobs.md)
-- [34 — Mission Runtime (P0–P2: ledger, manifest, Safe deploy, audit, fault suite)](docs/34-mission-runtime.md)
-- [35 — Windows Compatibility (paths, shells, `.cmd` shims, Windows AGY installer, troubleshooting)](docs/35-windows-compatibility.md)
 
-### Prebuilt Binaries
+Start at [docs/README.md](docs/README.md).
 
-Ready-made builds are attached to [GitHub Releases](https://github.com/escape-system/escape-agent/releases)
-as `escape-agent-<version>-<os>-<arch>.tar.gz` plus a `.sha256` checksum sidecar; see
-[docs/23-release.md](docs/23-release.md) for the archive layout.
+| Guide | Contents |
+|---|---|
+| [Getting started](docs/getting-started.md) | Build, serve, connect Fireworks / DeepSeek |
+| [User guide](docs/user-guide.md) | Agents, Complex L0–L4, organizer, foreman, audit, deploy |
+| [Providers](docs/providers.md) | Keys, rotation, Fireworks, model policy |
+| [Demos](docs/demos.md) | Playwright recording of the clips above |
+| [Architecture](docs/01-architecture.md) | Crate graph and data flow |
+| [Subagents](docs/05-subagents.md) | Organizer, spawn policy, model resolution |
+| [Jobs](docs/33-jobs.md) | Conveyor, foreman, self-restart |
+| [Mission runtime](docs/34-mission-runtime.md) | Ledger, Safe deploy, Session Audit |
+| [Status](docs/18-status.md) | Implementation snapshot |
 
-### Getting Started
+### Tests
 
-#### Prerequisites
-- Rust (stable toolchain, 1.90+)
-- Bun (for building the web UI)
-
-#### Building and Running the Server
 ```sh
-# Build the workspace
-cargo build
-
-# Start the server on default port 4096
-cargo run -p escape-cli --bin escape-agent -- serve --port 4096
-
-# Test server health and event stream
-curl -s http://127.0.0.1:4096/api/info
-curl -N http://127.0.0.1:4096/api/event
-```
-
-To run with authentication:
-```sh
-cargo run -p escape-cli --bin escape-agent -- serve --password secret
-curl -s -u opencode:secret http://127.0.0.1:4096/api/info
-```
-
-#### Building the Web UI
-```sh
-ui/build.sh          # Linux/macOS
-# or ui/build.ps1    # Windows
-```
-The compiled UI assets are written to `web/dist` and automatically served by `escape-server`.
-
-**Windows:** run the UI build from PowerShell with
-`powershell -ExecutionPolicy Bypass -File ui/build.ps1` (requires Bun and Node on
-`PATH`). It matches `ui/build.sh` (frozen lockfile, `--ignore-scripts`, copies
-`ghostty-vt.wasm`, verifies `web/dist`, checks bundle budgets); `ui/build.sh`
-itself needs a POSIX shell (Git Bash or WSL). Windows paths, `.cmd` shims,
-proxy/TLS troubleshooting and the Windows AGY installer are documented in
-[docs/35-windows-compatibility.md](docs/35-windows-compatibility.md). Release
-archives include `escape-agent-<version>-windows-x86_64.zip` and `.tar.gz`.
-
-#### Testing & Verification
-```sh
-# Formatting, lint and workspace tests (offline; temp dirs/SQLite, no API keys)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-
-# UI build (checks bundle budgets and writes web/dist)
-bash ui/build.sh   # Windows: powershell -ExecutionPolicy Bypass -File ui/build.ps1
-# Optional UI unit/browser suites from ui/vendor/opencode/packages/app:
-#   bun run test:unit
-#   bun run test:browser
-```
-The mission-runtime fault suite runs as part of `cargo test --workspace`
-(`escape-server/tests/fault_injection.rs`) and uses the constructed anonymized
-fixture under `crates/escape-testkit/fixtures/mission-runtime/`.
-
-### Release & Local Deployment
-
-Publishing a release requires a `vX.Y.Z` tag matching `[workspace.package] version`
-in `Cargo.toml` exactly (bump the version and refresh `Cargo.lock` first). Pushing
-the tag triggers `.github/workflows/release.yml`, which runs the verification gates,
-builds the UI and `escape-cli`, and publishes `escape-agent-<version>-linux-x86_64.tar.gz`
-(plus Windows archives and checksums) with `web/dist` packaged next to the binary;
-see [docs/23-release.md](docs/23-release.md) for archive layout and re-publishing.
-
-Local release build:
-
-```sh
 bash ui/build.sh
-cargo build --release -p escape-cli --bin escape-agent
 ```
 
-The binary is written to `target/release/escape-agent` and the UI assets to `web/dist`
-(passed to the server with `--web-dist` when not located next to the binary). The
-systemd service runs the installed copy at `/usr/local/bin/opencode`.
-
-For safe local deployment on the systemd host:
-- **UI-only updates** do not require a restart: validate the new `web/dist`, keep a
-  timestamped backup of the old directory, and swap the directory atomically on the
-  same filesystem. (`ui/build.sh` recreates `web/dist` in place, so stage directories
-  when updating a live service.)
-- **Binary updates**: stage `/usr/local/bin/opencode.new`, validate `--version`, copy
-  the current binary to a fresh timestamped backup
-  (`/usr/local/bin/opencode.bak-<timestamp>`), then atomically `mv` the staged binary
-  into place. Rollback restores the timestamped backup the same way.
-- **Restarting `escape-agent.service` terminates active sessions and the harness**
-  (`KillMode=control-group` also kills child processes). Never run `systemctl restart`
-  inline from a session hosted by the service. Restart only when no sessions are
-  active, or schedule a detached restart (`systemd-run --on-active=...`), or hand off
-  the exact swap and restart commands to the operator.
-- Never edit or replace the live SQLite database/WAL files under
-  `~/.local/share/escape-agent/` during deployment.
+Tests are offline: temp directories, temp SQLite, fake HTTP/LSP/MCP servers, no API keys.
 
 ### License
-This project is licensed under the [MIT License](LICENSE). Portions of the web UI and wire contracts are adapted from [OpenCode](https://github.com/opencode-ai/opencode) under the MIT License.
+
+[MIT](LICENSE). Portions of the web UI and wire contracts are adapted from [OpenCode](https://github.com/opencode-ai/opencode) under the MIT License.
 
 ---
 
 <a name="türkçe"></a>
 ## Türkçe
 
-### Genel Bakış
-**Escape Agent**, otonom yazılım geliştirme ajanları, etkileşimli kod asistanları ve geliştirici iş akışları için tasarlanmış yüksek performanslı, asenkron bir Rust sunucusu ve çalışma zamanıdır (runtime). Temel OpenCode sunucu protokollerinin wire-uyumlu, bellek güvenli ve modüler bir Rust uygulamasıdır; koyu/cam (aurora/glass) temalı SolidJS web arayüzü ile birlikte çalışır.
+### Nedir
 
-> **Durum:** Geliştirici Önizlemesi (Alfa). Oturum yaşam döngüsü, araçlar, gözlemci döngüleri, yerel Mission Runtime (çalışma alanı manifesti, kalıcı görev defteri, Safe deploy, Session Audit) ve iş konveyörü çevrimdışı test paketiyle (fault-injection ve olay tekrar oynatma testleri dahil) uygulanmıştır. Henüz tamamlanmamış gelişmiş özellikler (Code Mode, V1 oturum aktarımı, JS sidecar köprüsü vb.) gerçeğe uygun 501/503 yanıtları döndürür.
+`escape-agent serve`, HTTP/SSE API’sini ve web arayüzünü aynı origin üzerinde sunar. Oturum kalıcı bir aktördür: istemler, araç çağrıları, alt ajanlar, işler ve gözlemci onarımları süreç yeniden başlasa da durur. Sağlayıcı anahtarları SQLite’ta tutulur; yapılandırma belgesine veya log satırına yazılmaz.
 
-### Temel Özellikler ve Yetenekler
-- **Yüksek Performanslı Asenkron Mimari**: Tokio ve Axum üzerine kurulu; `unsafe_code` içermeyen, deterministik hata yönetimi sunan ve ani süreç sonlandırmalarına (`kill -9`) karşı dayanıklı kalıcılık mimarisi.
-- **Çoklu Ajan Orkestrasyonu ve İş Konveyörü**: Organizer/foreman koordinasyonuyla hiyerarşik alt ajan yönetimi, eşzamanlılık kontrolü ve kalıcı iş konveyörü (`escape-jobs`: zamanlayıcılar, bağımlılıklar, birleştirme/bölme/bekletme, kendini yeniden başlatma, derleme/test kulvarları).
-- **Güvenli Araç Yürütme (Tools)**: Kod okuma, yazma, akıllı düzenleme (edit/patch), dosya arama (glob/grep), kabuk, iş ve kod zekâsı araçları için yol farkındalıklı gizli bilgi koruması, boyut kotası ve güvenli yürütme.
-- **Protokol ve Genişleme Desteği**:
-  - **MCP (Model Context Protocol)**: stdio, HTTP ve OAuth desteği.
-  - **LSP (Language Server Protocol)**: Dil sunucusu gözetimi, tanılama ve kod zekası.
-  - **Eklenti (Plugin) Sistemi**: Yerel Rust arayüzü ve JavaScript yan süreç (sidecar) köprü sözleşmeleri.
-- **Mission Runtime (P0–P2 uygulandı)**:
-  - Olay kaynaklı kalıcı görev defteri, kontrol noktaları, `kill -9` sonrası idempotent kurtarma, Wait Manager/arka plana ayırma, yetenek aracısı/tek PDP ve yapılandırılmış ret kodları (`capability_not_in_profile`, `live_path_protected`), sarmalayıcı farkındalıklı doğrulama defteri ve asenkron tarifler, ilerleme farkındalıklı yıkıcı olmayan gözlemci onarımı, görev farkındalıklı adım bütçesi, tiplenmiş sıkıştırma durumu ve aynı modelde kalıcı sağlayıcı yeniden denemesi (otomatik model geri dönüşü yok).
-  - Çalışma alanı manifesti (`.escape-agent/workspace.json`): çoklu depo kökleri, doğrulama tarifleri, korumalı/canlı yollar, servisler, sağlık/yeniden başlatma kancaları ve bütçeler; canlı/korumalı/DB yolları normal araçlara kapalıdır (`live_path_protected`), yalnızca deploy yazabilir.
-  - **Safe deploy** (`JobKind::Deploy`, `POST /api/job/deploy`): aşamalı derleme/kopyalama, sürüm/özet doğrulaması, atomik takas + saklanan yedek, servis kancaları, sağlık kapısı, deploy sonrası doğrulama, geri alma ve açılışta çökme kurtarma; canlı SQLite DB/WAL/SHM dosyalarına dokunulmaz.
-  - **Session Audit** (`GET /api/session/{sid}/audit` + UI penceresi): politika retleri, doğrulama/doğrulanmamış durum, arka plan beklemeleri, gözlemci onarımları/iptalleri, iş kilidi bekleme süreleri, adım/token/bağlam kullanımı, kaynaklar ve deterministik eşik uyarılarının sınırlı çevrimiçi raporu.
-  - Çevrimdışı fault-injection ve yapılandırılmış anonimleştirilmiş olay tekrar oynatma paketi (`escape-server/tests/fault_injection.rs`, `escape-testkit/fixtures/mission-runtime/`).
-- **Gözlemci ve Hedefler**: İlerleme farkındalıklı canlılık ve yıkıcı işlem öncesi kontrol noktası ile kendi kendini onaran gözlemci döngüsü (`escape-observer`); oturumlar arası bilgi için kalıcı bağlam kutuları.
-- **Özelleştirilmiş Modern Web Arayüzü**: OpenCode SolidJS istemcisi temel alınarak hazırlanan Escape Agent aurora/cam temalı arayüz, SSE üzerinden canlı akış ve Playwright testleri.
-- **Çakışmasız Veri Depolama**: Varsayılan SQLite veritabanı ayrılmış bir dizinde (`~/.local/share/escape-agent/escape.db`) saklanır; upstream OpenCode şemalarıyla çakışma yaşanmaz.
+Varsayılan birincil ajan `engineer`’dır. Alt ajanlar arasında `general`, `explore`, `ui` ve `docs` vardır. Complex Level 4’te oturum bir `organizer` koordinatörü açabilir. `foreman` iş konveyörünü yönetir. Otomatik model geri dönüşü kapalıdır; bir sağlayıcı yedek anahtarları **aynı** model üzerinde döndürebilir.
 
-### Modüler Crate Mimarisi
+### Canlı demolar
 
-| Crate | Açıklama |
+Klipler Escape Agent 0.13.1 üzerinde Fireworks AI **DeepSeek Flash Latest** (`fireworks-ai/accounts/fireworks/routers/deepseek-flash-latest`) ile kaydedildi. Her MP4, afiş görselinin altında da bağlıdır.
+
+**Ana sayfa ve model seçici** — besteci, Fireworks modeli, DeepSeek araması.
+
+[![Ana sayfa ve model seçici](docs/demo/01-home-and-composer.png)](docs/demo/01-home-and-composer.mp4)
+
+<video controls muted playsinline poster="docs/demo/01-home-and-composer.png" src="docs/demo/01-home-and-composer.mp4" width="900"></video>
+
+**Canlı LLM turu** — gerçek sağlayıcı isteği; yanıt `Escape Agent is ready.`
+
+[![Canlı LLM turu](docs/demo/02-live-llm-turn.png)](docs/demo/02-live-llm-turn.mp4)
+
+<video controls muted playsinline poster="docs/demo/02-live-llm-turn.png" src="docs/demo/02-live-llm-turn.mp4" width="900"></video>
+
+**Explore alt ajanı** — üst oturum `explore` başlatır; Subagents çekmecesi `crates/` listesini gösterir.
+
+[![Explore alt ajanı](docs/demo/03-subagent-explore.png)](docs/demo/03-subagent-explore.mp4)
+
+<video controls muted playsinline poster="docs/demo/03-subagent-explore.png" src="docs/demo/03-subagent-explore.mp4" width="900"></video>
+
+**Complex L4’te organizer** — oturum bayrakları L4 yapılır, ardından `organizer` başlatılır ve yanıtı alıntılanır.
+
+[![Organizer koordinatörü](docs/demo/04-organizer.png)](docs/demo/04-organizer.mp4)
+
+<video controls muted playsinline poster="docs/demo/04-organizer.png" src="docs/demo/04-organizer.mp4" width="900"></video>
+
+**Ayarlar** — Providers, Models (Organizer model dahil), Observer ve Subagents.
+
+[![Ayarlar](docs/demo/05-settings.png)](docs/demo/05-settings.mp4)
+
+<video controls muted playsinline poster="docs/demo/05-settings.png" src="docs/demo/05-settings.mp4" width="900"></video>
+
+Yeniden kayıt: [docs/demos.md](docs/demos.md).
+
+### Yetenekler
+
+- **Oturum çalışma zamanı.** Tur döngüsü, istem montajı, sıkıştırma, aynı modelde kalıcı sağlayıcı yeniden denemesi ve `kill -9` sonrası kurtarma.
+- **Araçlar.** `read`, `write`, `edit`, `patch`, `glob`, `grep`, `shell`, `job`, `code_intel`; yol farkındalıklı gizli bilgi koruması.
+- **Alt ajanlar ve koordinatörler.** Başlatma ağacı, kardeş mesajlaşma politikası, `organizer` (Complex L4), `foreman` (iş konveyörü), `heavy` (tam dosya okuma).
+- **Mission runtime.** Kalıcı görev defteri, çalışma alanı manifesti (`.escape-agent/workspace.json`), Safe deploy (`JobKind::Deploy`), Session Audit (`GET /api/session/{sid}/audit`).
+- **İş konveyörü.** Zamanlayıcılar, bağımlılıklar, birleştirme/bölme/bekletme, derleme/test kulvarları, kendini yeniden başlatma.
+- **Gözlemci ve hedefler.** İlerleme farkındalıklı canlılık ve yıkıcı olmayan onarım.
+- **Entegrasyonlar.** MCP (stdio / HTTP / OAuth), LSP, yerel eklentiler, Antigravity OAuth ve ACP.
+- **Yapılandırma.** Kanonik dosya `~/.config/escape-agent/escape.jsonc` (proje katmanı `.escape-agent/`). Yeniden başlatmadan sıcak yükleme.
+- **Depolama.** SQLite: `~/.local/share/escape-agent/escape.db`.
+
+Tamamlanmamış yüzeyler (Code Mode, V1 oturum aktarımı, JS sidecar yürütmesi) gerçeğe uygun 501/503 yanıtı döner.
+
+### Hızlı başlangıç
+
+Gereksinimler: Rust 1.90+, Bun (arayüz derlemesi).
+
+```sh
+git clone https://github.com/escape-system/escape-agent.git
+cd escape-agent
+bash ui/build.sh
+cargo build -p escape-cli --bin escape-agent
+./target/debug/escape-agent serve --port 4096
+```
+
+`http://127.0.0.1:4096` adresini açın. **Settings → Providers** üzerinden sağlayıcı bağlayın veya:
+
+```sh
+./target/debug/escape-agent auth login --provider fireworks-ai --api-key "$FIREWORKS_API_KEY"
+```
+
+Ardından `fireworks-ai/accounts/fireworks/routers/deepseek-flash-latest` gibi bir model seçin.
+
+Parola korumalı sunucu:
+
+```sh
+./target/debug/escape-agent serve --password secret
+curl -s -u escape:secret http://127.0.0.1:4096/api/info
+```
+
+Windows arayüz derlemesi: `powershell -ExecutionPolicy Bypass -File ui/build.ps1`. Ayrıntı: [docs/getting-started.md](docs/getting-started.md), [docs/35-windows-compatibility.md](docs/35-windows-compatibility.md).
+
+Hazır arşivler: [GitHub Releases](https://github.com/escape-system/escape-agent/releases). Düzen: [docs/23-release.md](docs/23-release.md).
+
+### Çalışma alanı
+
+| Crate | Görev |
 |---|---|
-| [`escape-types`](crates/escape-types) | Protokol veri modelleri, tiplenmiş olay yükleri, deploy/audit/mission tipleri |
-| [`escape-alloc`](crates/escape-alloc) | Global ayırıcı sarmalayıcısı (`yimalloc`) |
-| [`escape-store`](crates/escape-store) | SQLite kalıcılık, 0001–0021 göçleri, olay günlüğü, mission/deploy/audit depoları |
-| [`escape-config`](crates/escape-config) | Konfigürasyon keşfi, JSONC, katmanlı birleştirme, izinler, ajanlar, çalışma alanı manifesti |
-| [`escape-llm`](crates/escape-llm) | Katalog, anahtar havuzu ve akış sağlayıcıları (OpenAI, Anthropic, Gemini, Antigravity ağ geçidi) |
-| [`escape-tools`](crates/escape-tools) | Korumalı dosya sistemi, arama, yama, kabuk ve yetenek ayrıştırma araçları |
-| [`escape-runtime`](crates/escape-runtime) | Tur döngüsü, oturumlar, prompt montajı, görev defteri, yetenek PDP'si, doğrulama, deploy yürütücüsü, denetim |
-| [`escape-observer`](crates/escape-observer) | Beklenti eşleme, ilerleme farkındalıklı canlılık ve yıkıcı olmayan onarım merdiveni |
-| [`escape-subagents`](crates/escape-subagents) | Alt ajan yaşam döngüsü, başlatma/kardeş politikası, delegasyon hiyerarşisi |
-| [`escape-jobs`](crates/escape-jobs) | İş konveyörü, zamanlayıcı/bağımlılıklar, birleştirme/bölme/bekletme, deploy çalıştırıcı arayüzü, bütçeler, kendini yeniden başlatma |
-| [`escape-mcp`](crates/escape-mcp) | Model Context Protocol istemcisi (stdio / HTTP / OAuth) |
-| [`escape-lsp`](crates/escape-lsp) | Dil sunucusu gözetimi, tanılama ve kod zekâsı |
-| [`escape-plugin`](crates/escape-plugin) | Yerel ve JS yan süreç tabanlı eklenti çalışma zamanı |
-| [`escape-antigravity`](crates/escape-antigravity) | Antigravity OAuth, çoklu hesap havuzu, Cloud Code ağ geçidi ve ACP kontrol düzlemi |
-| [`escape-pty`](crates/escape-pty) | Sözde terminal (PTY) süreç yönetimi |
-| [`escape-server`](crates/escape-server) | Axum HTTP sunucusu, rotalar, SSE, kimlik doğrulama ve statik varlık sunumu |
-| [`escape-cli`](crates/escape-cli) | Komut satırı arayüzü ve sunucu başlatıcı (`escape-agent serve`) |
-| [`escape-testkit`](crates/escape-testkit) | Çevrimdışı test araçları, sahte sağlayıcılar, senaryo koşucuları ve `oc-bench` |
+| `escape-types` | Tel modeli, tiplenmiş olaylar, deploy/audit/mission tipleri |
+| `escape-alloc` | Global ayırıcı sarmalayıcısı |
+| `escape-store` | SQLite, göçler, olay günlüğü |
+| `escape-config` | Keşif, JSONC, izinler, ajanlar, çalışma alanı manifesti |
+| `escape-llm` | Katalog, anahtar havuzu, akış sağlayıcıları |
+| `escape-tools` | Dosya sistemi, arama, yama, kabuk |
+| `escape-runtime` | Oturumlar, tur döngüsü, görev defteri, deploy, denetim |
+| `escape-observer` | Beklentiler, hedefler, onarım |
+| `escape-subagents` | Başlatma politikası, kardeşler, model çözümleme |
+| `escape-jobs` | İş konveyörü, kulvarlar, deploy çalıştırıcısı |
+| `escape-mcp` / `escape-lsp` / `escape-plugin` | MCP, LSP, eklentiler |
+| `escape-antigravity` | Antigravity OAuth, hesap havuzu, ACP |
+| `escape-pty` | Sözde terminal süreci |
+| `escape-server` | Axum rotaları, SSE, kimlik doğrulama, statik arayüz |
+| `escape-cli` | `escape-agent` ikilisi |
+| `escape-testkit` | Çevrimdışı fixture’lar ve koşum |
 
-### Detaylı Dokümantasyon
-Mimarinin derinlemesine incelendiği teknik şartnameler [`docs/`](docs/README.md) dizininde yer almaktadır:
-- [00 — Vizyon ve Gereksinimler](docs/00-vision.md)
-- [01 — Mimari ve Crate Grafiği](docs/01-architecture.md)
-- [02 — Protokol ve SSE Arayüzü](docs/02-protocol.md)
-- [03 — Kalıcı Depolama ve Kurtarma](docs/03-storage.md)
-- [04 — Ajan Çalışma Zamanı (Runtime)](docs/04-agent-runtime.md)
-- [08 — Hedefler ve Gözlemci Döngüsü](docs/08-goals-observer.md)
-- [13 — Arayüz ve Session Audit Paneli](docs/13-ui.md)
-- [14 — Yapılandırma, İzinler ve Çalışma Alanı Manifesti](docs/14-config-permissions.md)
-- [15 — Performans ve Bütçeler](docs/15-performance.md)
-- [17 — Arayüzler ve Modül Haritası](docs/17-interfaces.md)
-- [18 — Güncel Uygulama Durumu](docs/18-status.md)
-- [20 — Mühendislik Rehberi](docs/20-handoff.md)
-- [23 — Sürüm ve Arşiv Düzeni](docs/23-release.md)
-- [33 — İş Konveyörü, Foreman ve Kendini Yeniden Başlatma](docs/33-jobs.md)
-- [34 — Mission Runtime (P0–P2: defter, manifest, Safe deploy, audit, fault paketi)](docs/34-mission-runtime.md)
-- [35 — Windows Uyumluluğu (yollar, kabuklar, `.cmd` shimları, Windows AGY kurulumu, sorun giderme)](docs/35-windows-compatibility.md)
+### Dokümantasyon
 
-### Hazır Derlenmiş Paketler
+Başlangıç: [docs/README.md](docs/README.md).
 
-Hazır derlenmiş sürümler [GitHub Releases](https://github.com/escape-system/escape-agent/releases)
-sayfasında `escape-agent-<sürüm>-<işletim sistemi>-<mimari>.tar.gz` (Windows için ayrıca `.zip`) ve `.sha256` sağlama toplamı
-dosyasıyla yayınlanır; arşiv düzeni için [docs/23-release.md](docs/23-release.md).
+| Rehber | İçerik |
+|---|---|
+| [Başlarken](docs/getting-started.md) | Derleme, sunucu, Fireworks / DeepSeek bağlantısı |
+| [Kullanıcı rehberi](docs/user-guide.md) | Ajanlar, Complex L0–L4, organizer, foreman, audit, deploy |
+| [Sağlayıcılar](docs/providers.md) | Anahtarlar, rotasyon, Fireworks, model politikası |
+| [Demolar](docs/demos.md) | Yukarıdaki kliplerin Playwright kaydı |
+| [Mimari](docs/01-architecture.md) | Crate grafiği ve veri akışı |
+| [Alt ajanlar](docs/05-subagents.md) | Organizer, başlatma politikası, model çözümleme |
+| [İşler](docs/33-jobs.md) | Konveyör, foreman, kendini yeniden başlatma |
+| [Mission runtime](docs/34-mission-runtime.md) | Defter, Safe deploy, Session Audit |
+| [Durum](docs/18-status.md) | Uygulama özeti |
 
-### Başlarken
+### Testler
 
-#### Gereksinimler
-- Rust (güncel stable sürüm, 1.90+)
-- Bun (Web arayüzünü derlemek için)
-
-#### Sunucuyu Derleme ve Çalıştırma
 ```sh
-# Projeyi derleyin
-cargo build
-
-# Sunucuyu 4096 portunda başlatın
-cargo run -p escape-cli --bin escape-agent -- serve --port 4096
-
-# Bilgi ve SSE olay akışını test edin
-curl -s http://127.0.0.1:4096/api/info
-curl -N http://127.0.0.1:4096/api/event
-```
-
-Parola korumalı çalıştırma:
-```sh
-cargo run -p escape-cli --bin escape-agent -- serve --password secret
-curl -s -u opencode:secret http://127.0.0.1:4096/api/info
-```
-
-#### Web Arayüzünü Derleme
-```sh
-ui/build.sh          # Linux/macOS
-# veya ui/build.ps1  # Windows
-```
-Derlenen arayüz dosyaları `web/dist` içerisine aktarılır ve `escape-server` tarafından doğrudan sunulur.
-
-**Windows:** arayüz derlemesini PowerShell'den çalıştırın:
-`powershell -ExecutionPolicy Bypass -File ui/build.ps1` (`PATH` üzerinde Bun ve
-Node gerekir). Betik `ui/build.sh` ile eşdeğerdir (dondurulmuş lockfile,
-`--ignore-scripts`, `ghostty-vt.wasm` kopyalama, `web/dist` doğrulaması, paket
-bütçesi denetimi); `ui/build.sh` ise POSIX kabuğu (Git Bash veya WSL) gerektirir.
-Windows yolları, `.cmd` shimları, proxy/TLS sorun giderme ve Windows AGY
-kurulumu [docs/35-windows-compatibility.md](docs/35-windows-compatibility.md)
-belgesindedir. Sürüm arşivleri `escape-agent-<sürüm>-windows-x86_64.zip` ve
-`.tar.gz` dosyalarını içerir.
-
-#### Test ve Doğrulama
-```sh
-# Biçimlendirme, statik analiz ve çalışma alanı testleri (çevrimdışı; geçici dizin/SQLite, API anahtarı yok)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-
-# Web arayüzü derlemesi (paket bütçelerini denetler, web/dist üretir)
-bash ui/build.sh   # Windows: powershell -ExecutionPolicy Bypass -File ui/build.ps1
-# İsteğe bağlı arayüz birim/tarayıcı testleri (ui/vendor/opencode/packages/app):
-#   bun run test:unit
-#   bun run test:browser
-```
-Mission-runtime fault paketi `cargo test --workspace` kapsamında çalışır
-(`escape-server/tests/fault_injection.rs`) ve `crates/escape-testkit/fixtures/mission-runtime/`
-altındaki yapılandırılmış anonimleştirilmiş fixture'ı kullanır.
-
-### Sürüm ve Yerel Dağıtım
-
-Sürüm yayınlamak için `vX.Y.Z` etiketi `Cargo.toml` içindeki
-`[workspace.package] version` değeriyle tam olarak eşleşmelidir (önce sürümü artırıp
-`Cargo.lock` dosyasını yenileyin). Etiketi göndermek `.github/workflows/release.yml`
-iş akışını tetikler; doğrulama kapılarını çalıştırır, arayüzü ve `escape-cli` derlemesini
-yapar ve `web/dist` klasörü ikili dosyanın yanında olacak şekilde
-`opencode-<sürüm>-linux-x86_64.tar.gz` paketini (Windows arşivleri ve sağlama
-toplamlarıyla) yayınlar; arşiv düzeni ve yeniden yayınlama için
-[docs/23-release.md](docs/23-release.md).
-
-Yerel sürüm derlemesi:
-
-```sh
 bash ui/build.sh
-cargo build --release -p escape-cli --bin escape-agent
 ```
 
-İkili dosya `target/release/escape-agent`, arayüz varlıkları ise `web/dist` altında
-üretilir (ikili dosyanın yanında olmadığında sunucuya `--web-dist` ile verilir).
-systemd servisi kurulu kopyayı, yani `/usr/local/bin/opencode` dosyasını çalıştırır.
-
-systemd ana makinesinde güvenli yerel dağıtım için:
-- **Yalnızca arayüz güncellemeleri** yeniden başlatma gerektirmez: yeni `web/dist`
-  klasörünü doğrulayın, eski dizinin zaman damgalı yedeğini saklayın ve dizini aynı
-  dosya sisteminde atomik olarak değiştirin. (`ui/build.sh` `web/dist` klasörünü yerinde
-  yeniden oluşturur; canlı serviste güncelleme için ayrı bir dizinde hazırlayın.)
-- **İkili dosya güncellemeleri**: `/usr/local/bin/opencode.new` dosyasını hazırlayın,
-  `--version` ile doğrulayın, mevcut ikiliyi yeni bir zaman damgalı yedeğe
-  (`/usr/local/bin/opencode.bak-<zaman>`) kopyalayın ve hazırlanan ikiliyi atomik `mv`
-  ile yerine koyun. Geri alma, zaman damgalı yedeği aynı şekilde geri koyar.
-- **`escape-agent.service` yeniden başlatmak etkin oturumları ve harness'i sonlandırır**
-  (`KillMode=control-group` alt süreçleri de sonlandırır). Servis tarafından barındırılan
-  bir oturumdan satır içi `systemctl restart` çalıştırmayın. Yalnızca etkin oturum yokken
-  yeniden başlatın; ya da ayrık zamanlanmış yeniden başlatma (`systemd-run --on-active=...`)
-  planlayın veya kesin takas ve yeniden başlatma komutlarını operatöre devredin.
-- Dağıtım sırasında `~/.local/share/escape-agent/` altındaki canlı SQLite
-  veritabanına/WAL dosyalarına asla dokunmayın veya bunları değiştirmeyin.
+Testler çevrimdışıdır: geçici dizinler, geçici SQLite, sahte HTTP/LSP/MCP sunucuları, API anahtarı yok.
 
 ### Lisans
-Bu proje [MIT Lisansı](LICENSE) altında lisanslanmıştır. Web arayüzü ve protokol sözleşmelerinin ilgili kısımları MIT Lisansı kapsamında [OpenCode](https://github.com/opencode-ai/opencode) projesinden uyarlanmıştır.
+
+[MIT](LICENSE). Web arayüzü ve tel sözleşmelerinin bir kısmı MIT Lisansı kapsamında [OpenCode](https://github.com/opencode-ai/opencode) projesinden uyarlanmıştır.

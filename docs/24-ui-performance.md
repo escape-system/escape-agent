@@ -15,7 +15,7 @@ provider latency, SQLite, or turn-loop cost; those are in
 Two constraints shaped how this was measured:
 
 - `web/dist` is read from disk per request (`crates/escape-server/src/static_files.rs:19`,
-  `tokio::fs::read` at `:53`), selected by `--web-dist` / `OC_WEB_DIST`
+  `tokio::fs::read` at `:53`), selected by `--web-dist` / `ESCAPE_WEB_DIST`
   (`crates/escape-cli/src/cli.rs:77-78`, `crates/escape-cli/src/paths.rs:33-35`,
   `crates/escape-server/src/lib.rs:337-341`). UI changes therefore deploy by
   replacing the directory; no server rebuild or restart is involved.

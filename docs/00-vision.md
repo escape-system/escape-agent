@@ -2,18 +2,21 @@
 
 ## What we are building
 
-A single Rust binary `opencode` that is a drop-in **server** for the opencode
-web client, CLI and TUI:
+A single Rust binary `escape-agent` that serves the Escape Agent web client
+(`ui/app`) and the HTTP/SSE/WebSocket API:
 
-- HTTP JSON API + SSE event feed + WebSocket PTY attach, byte-compatible with
-  `protocol/openapi.json` and the generated client types.
+- HTTP JSON API + SSE event feed + WebSocket PTY attach. Wire compatibility
+  with the generated OpenCode client types remains the contract; when prose
+  disagrees, those types win.
 - Static hosting of the web UI on the same origin, SPA fallback, no TLS.
 - The full agentic runtime behind those routes: sessions, agents, providers,
-  tools, permissions, MCP, skills, commands, LSP, plugins, PTY, VCS, worktrees.
+  tools, permissions, MCP, skills, commands, LSP, plugins, PTY, VCS, worktrees,
+  the job conveyor, organizer/foreman coordinators, and the mission runtime.
 
-It is **not** a rewrite of the upstream TUI/desktop app, and it does not keep
-the Effect runtime, the Bun server, the npm plugin supervisor or the Drizzle
-layer.
+Canonical names: crates `escape-*`, env `ESCAPE_*`, headers `x-escape-*`,
+config `escape.jsonc`. The product is **not** a rewrite of a desktop TUI app,
+and it does not keep the Effect runtime, the Bun server, the npm plugin
+supervisor or the Drizzle layer.
 
 ## Hard requirements (from the product owner)
 

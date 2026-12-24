@@ -596,5 +596,5 @@ write (`PUT /api/config/models`). See [14](14-config-permissions.md).
   `x-content-type-options: nosniff`. It does **not** inject a
   `Content-Security-Policy`; the app's `_headers` file is only used by static
   hosts.
-- Assets are read from disk (`OC_WEB_DIST`, else `web/dist`); a missing build
+- Assets are read from disk (`ESCAPE_WEB_DIST` / `--web-dist`, else `web/dist`); a missing build
   answers 503 with a build hint.
