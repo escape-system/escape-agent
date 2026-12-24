@@ -9,7 +9,7 @@ the built web UI at `web/dist`, `README.md`, and `LICENSE`.
 Layout inside the archive:
 
 ```
-escape-agent-0.3.8-linux-x86_64/   (or escape-agent-0.3.8-windows-x86_64/)
+escape-agent-0.13.1-linux-x86_64/   (or escape-agent-0.13.1-windows-x86_64/)
   escape-agent                     (or escape-agent.exe)
   README.md
   LICENSE
