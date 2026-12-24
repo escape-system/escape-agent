@@ -24,8 +24,11 @@ and after terminal session execution events with a throttle).
 The workspace declares:
 
 ```toml
-yimalloc = "0.3.1"
+yimalloc = "=0.3.0"
 ```
+
+Pinned to `=0.3.0` while `yimalloc 0.3.1` fails to compile on Windows targets
+(`E0433`/`E0603` in `src/os/windows/`).
 
 The app-profile and safe buffer-pool APIs are published on crates.io, so the
 workspace resolves `yimalloc` from the registry with no sibling checkout
