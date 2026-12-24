@@ -7,25 +7,37 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::error::{McpError, RpcError};
-use crate::protocol::{Message, NewlineDecoder, Response, codes};
+use crate::protocol::{Message, NewlineDecoder, Notification, Request, Response, codes};
 
-use super::{EXIT_WAIT, Outgoing, Shared, lock};
+use super::{EXIT_WAIT, MAX_INBOUND_REQUESTS, Outgoing, RESPONSE_SEND_TIMEOUT, Shared, lock};
 
 pub(super) async fn writer_loop(
     mut stdin: tokio::process::ChildStdin,
     mut rx: mpsc::Receiver<Outgoing>,
+    mut close_rx: watch::Receiver<bool>,
 ) {
     while let Some(item) = rx.recv().await {
         match item {
             Outgoing::Line(line) => {
-                if stdin.write_all(&line).await.is_err() {
+                if *close_rx.borrow() {
                     break;
                 }
-                if stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() {
-                    break;
+                let write = async {
+                    stdin.write_all(&line).await?;
+                    stdin.write_all(b"\n").await?;
+                    stdin.flush().await
+                };
+                tokio::select! {
+                    biased;
+                    _ = close_rx.changed() => break,
+                    result = write => {
+                        if result.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
             Outgoing::Close => break,
@@ -51,7 +63,12 @@ pub(super) async fn stderr_loop(shared: Arc<Shared>, mut stderr: tokio::process:
     }
 }
 
-pub(super) async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process::ChildStdout) {
+pub(super) async fn reader_loop(
+    shared: Arc<Shared>,
+    mut stdout: tokio::process::ChildStdout,
+    notif_tx: mpsc::Sender<Notification>,
+    req_tx: mpsc::Sender<Request>,
+) {
     let mut decoder = NewlineDecoder::new();
     let mut buffer = [0_u8; 8192];
     loop {
@@ -71,7 +88,7 @@ pub(super) async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process:
         }
         for frame in frames {
             match Message::parse(&String::from_utf8_lossy(&frame)) {
-                Ok(message) => dispatch(&shared, message),
+                Ok(message) => dispatch(&shared, message, &notif_tx, &req_tx),
                 Err(error) => {
                     if let Some(handler) = shared.handler() {
                         handler.on_error(format!("invalid MCP stdio frame: {error}"));
@@ -81,6 +98,8 @@ pub(super) async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process:
         }
     }
 
+    drop(notif_tx);
+    drop(req_tx);
     if shared.closed.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -93,7 +112,62 @@ pub(super) async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process:
     }
 }
 
-fn dispatch(shared: &Arc<Shared>, message: Message) {
+pub(super) async fn notification_loop(shared: Arc<Shared>, mut rx: mpsc::Receiver<Notification>) {
+    while let Some(notification) = rx.recv().await {
+        if shared.closed.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(handler) = shared.handler() {
+            handler
+                .on_notification(&notification.method, notification.params)
+                .await;
+        }
+    }
+}
+
+pub(super) async fn request_dispatcher(shared: Arc<Shared>, mut rx: mpsc::Receiver<Request>) {
+    let permits = Arc::new(Semaphore::new(MAX_INBOUND_REQUESTS));
+    while let Some(request) = rx.recv().await {
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            break;
+        };
+        if shared.closed.load(Ordering::SeqCst) {
+            break;
+        }
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let result = match shared.handler() {
+                Some(handler) => handler.on_request(&request.method, request.params).await,
+                None => Err(RpcError {
+                    code: codes::METHOD_NOT_FOUND,
+                    message: format!("unsupported method: {}", request.method),
+                    data: None,
+                }),
+            };
+            if shared.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let response = match result {
+                Ok(result) => Response::success(request.id, result),
+                Err(error) => Response::failure(request.id, error),
+            };
+            if let Err(error) = shared
+                .send_message_timeout(&Message::Response(response), RESPONSE_SEND_TIMEOUT)
+                .await
+            {
+                tracing::warn!(server = %shared.server, %error, "failed to send MCP stdio response");
+            }
+        });
+    }
+}
+
+fn dispatch(
+    shared: &Arc<Shared>,
+    message: Message,
+    notif_tx: &mpsc::Sender<Notification>,
+    req_tx: &mpsc::Sender<Request>,
+) {
     match message {
         Message::Response(response) => {
             let sender = lock(&shared.pending).remove(&response.id);
@@ -114,30 +188,30 @@ fn dispatch(shared: &Arc<Shared>, message: Message) {
             }
         }
         Message::Request(request) => {
-            let shared = shared.clone();
-            tokio::spawn(async move {
-                let result = match shared.handler() {
-                    Some(handler) => handler.on_request(&request.method, request.params).await,
-                    None => Err(RpcError {
-                        code: codes::METHOD_NOT_FOUND,
-                        message: format!("unsupported method: {}", request.method),
+            if let Err(mpsc::error::TrySendError::Full(request)) = req_tx.try_send(request) {
+                let message = "rejecting MCP server request: inbound queue full";
+                tracing::warn!(server = %shared.server, id = %request.id, "{message}");
+                if let Some(handler) = shared.handler() {
+                    handler.on_error(message.to_owned());
+                }
+                let response = Response::failure(
+                    request.id,
+                    RpcError {
+                        code: codes::INTERNAL_ERROR,
+                        message: "too many concurrent server requests".to_owned(),
                         data: None,
-                    }),
-                };
-                let response = match result {
-                    Ok(result) => Response::success(request.id, result),
-                    Err(error) => Response::failure(request.id, error),
-                };
-                let _ = shared.send_message(&Message::Response(response)).await;
-            });
+                    },
+                );
+                shared.try_send_message(&Message::Response(response));
+            }
         }
         Message::Notification(notification) => {
-            if let Some(handler) = shared.handler() {
-                let method = notification.method;
-                let params = notification.params;
-                tokio::spawn(async move {
-                    handler.on_notification(&method, params).await;
-                });
+            if let Err(mpsc::error::TrySendError::Full(_)) = notif_tx.try_send(notification) {
+                let message = "dropping MCP notification: inbound queue full";
+                tracing::warn!(server = %shared.server, "{message}");
+                if let Some(handler) = shared.handler() {
+                    handler.on_error(message.to_owned());
+                }
             }
         }
     }

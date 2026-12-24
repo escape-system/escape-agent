@@ -162,7 +162,11 @@ export function attachAcpEventStream(
       }
       case "antigravity.acp.turn_failed": {
         const sessionId = readSessionId(data)
-        const error = typeof data.error === "string" ? data.error : "Turn failed"
+        const failure = isConfigObject(data.failure) ? data.failure : undefined
+        const error =
+          (failure && typeof failure.message === "string" && failure.message) ||
+          (typeof data.error === "string" && data.error) ||
+          "Turn failed"
         if (sessionId) {
           setAcpSessionBusy(sessionId, false)
           appendDiscreteItem(sessionId, "error", error)

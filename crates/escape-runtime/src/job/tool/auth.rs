@@ -84,4 +84,51 @@ impl JobTool {
         }
         Ok(())
     }
+
+    /// Enforces `check_foreman_direct` and coordinator-scope isolation when a
+    /// coordinator targets a sibling worker/coordinator (used by `restart` and
+    /// `deploy`).
+    pub(super) async fn ensure_coordinator_scope(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        ctx: &escape_tools::ToolContext,
+        tool: &str,
+        prefix: &str,
+    ) -> Result<(), ToolError> {
+        if target_id == caller_id {
+            return Ok(());
+        }
+        let from_node = load_node(&self.runtime, caller_id).await?;
+        let to_node = load_node(&self.runtime, target_id).await?;
+        let directory = ctx.directory.to_string_lossy().into_owned();
+        crate::subagent::rules::check_foreman_direct(
+            &self.runtime,
+            caller_id,
+            &directory,
+            tool,
+            prefix,
+            &from_node,
+            &to_node,
+        )
+        .await?;
+        if from_node.role == Role::Coordinator
+            && from_node.id != to_node.id
+            && to_node.coordinator_id.as_deref() != Some(from_node.id.as_str())
+            && to_node.parent_id.as_deref() != Some(from_node.id.as_str())
+            && to_node.peer_id.as_deref() != Some(from_node.id.as_str())
+        {
+            let tree = crate::subagent::tree::load_tree(
+                &self.runtime,
+                &[caller_id.to_owned(), target_id.to_owned()],
+            )
+            .await?;
+            if let Err(error) =
+                escape_subagents::Policy::default().can_write(&from_node, &to_node, &tree)
+            {
+                return Err(ToolError::new(format!("{prefix}: {error}")));
+            }
+        }
+        Ok(())
+    }
 }

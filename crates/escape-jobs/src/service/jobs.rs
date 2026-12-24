@@ -15,20 +15,45 @@ pub(super) const IN_MEMORY_TERMINAL_CAP: usize = 200;
 fn active_dep_targets(state: &super::State) -> HashSet<String> {
     let mut deps = HashSet::new();
     for entry in state.jobs.values() {
-        if let JobState::WaitingDep { depends_on } = &entry.job.state {
-            deps.extend(depends_on.iter().cloned());
+        let list: &[String] = match &entry.job.state {
+            JobState::WaitingDep { depends_on } => depends_on,
+            JobState::Held => &entry.job.depends_on,
+            _ => continue,
+        };
+        for dep in list {
+            let mut cur = dep.as_str();
+            for _ in 0..super::MAX_MERGE_HOPS {
+                if !deps.insert(cur.to_owned()) {
+                    break;
+                }
+                match state.jobs.get(cur).map(|e| &e.job.state) {
+                    Some(JobState::Merged { target_id }) => cur = target_id.as_str(),
+                    _ => break,
+                }
+            }
         }
     }
     deps
 }
 
 pub(super) fn prune_terminal_excess(state: &mut super::State, max_keep: usize) {
+    prune_terminal_excess_except(state, max_keep, None);
+}
+
+pub(super) fn prune_terminal_excess_except(
+    state: &mut super::State,
+    max_keep: usize,
+    exclude: Option<&str>,
+) {
     let protected = active_dep_targets(state);
     let mut removable: Vec<(String, i64, u64)> = state
         .jobs
         .iter()
         .filter_map(|(id, entry)| {
-            if entry.job.state.is_terminal() && !protected.contains(id) {
+            if entry.job.state.is_terminal()
+                && !protected.contains(id)
+                && exclude.is_none_or(|ex| id != ex)
+            {
                 Some((
                     id.clone(),
                     entry.job.finished_ms.unwrap_or(entry.job.queued_ms),
@@ -47,6 +72,41 @@ pub(super) fn prune_terminal_excess(state: &mut super::State, max_keep: usize) {
     for (id, _, _) in removable.into_iter().skip(max_keep) {
         state.jobs.remove(&id);
     }
+}
+
+fn sort_jobs(
+    mut active: Vec<(u64, Job)>,
+    mut terminal: Vec<(u64, Job)>,
+    include_terminal: bool,
+    terminal_cap: Option<usize>,
+) -> Vec<Job> {
+    active.sort_by(|(seq_a, a), (seq_b, b)| {
+        let rank = |s: &JobState| match s {
+            JobState::Running | JobState::PendingRestart => 0u8,
+            JobState::Queued => 1u8,
+            JobState::Held => 2u8,
+            JobState::WaitingDep { .. } => 3u8,
+            JobState::Scheduled { .. } => 4u8,
+            _ => 5u8,
+        };
+        rank(&a.state)
+            .cmp(&rank(&b.state))
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| seq_a.cmp(seq_b))
+    });
+    let mut out: Vec<Job> = active.into_iter().map(|(_, job)| job).collect();
+    if include_terminal {
+        terminal.sort_by(|(seq_a, a), (seq_b, b)| {
+            b.finished_ms
+                .cmp(&a.finished_ms)
+                .then_with(|| seq_b.cmp(seq_a))
+        });
+        if let Some(cap) = terminal_cap {
+            terminal.truncate(cap);
+        }
+        out.extend(terminal.into_iter().map(|(_, job)| job));
+    }
+    out
 }
 
 impl super::JobService {
@@ -88,31 +148,50 @@ impl super::JobService {
                 active.push((entry.sequence, job.clone()));
             }
         }
-        active.sort_by(|(seq_a, a), (seq_b, b)| {
-            let rank = |s: &JobState| match s {
-                JobState::Running | JobState::PendingRestart => 0u8,
-                JobState::Queued => 1u8,
-                JobState::Held => 2u8,
-                JobState::WaitingDep { .. } => 3u8,
-                JobState::Scheduled { .. } => 4u8,
-                _ => 5u8,
-            };
-            rank(&a.state)
-                .cmp(&rank(&b.state))
-                .then_with(|| b.priority.cmp(&a.priority))
-                .then_with(|| seq_a.cmp(seq_b))
-        });
-        let mut out: Vec<Job> = active.into_iter().map(|(_, job)| job).collect();
-        if include_terminal {
-            terminal.sort_by(|(seq_a, a), (seq_b, b)| {
-                b.finished_ms
-                    .cmp(&a.finished_ms)
-                    .then_with(|| seq_b.cmp(seq_a))
-            });
-            terminal.truncate(TERMINAL_CAP);
-            out.extend(terminal.into_iter().map(|(_, job)| job));
+        sort_jobs(active, terminal, include_terminal, Some(TERMINAL_CAP))
+    }
+
+    /// Lists jobs owned by, notifying, or subscribed to by any session in
+    /// `session_ids`, without truncating matches behind unrelated global
+    /// terminal jobs.
+    pub async fn jobs_for_sessions(
+        &self,
+        session_ids: &[String],
+        include_terminal: bool,
+    ) -> Vec<Job> {
+        if session_ids.is_empty() {
+            return Vec::new();
         }
-        out
+        let wanted: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+        let state = self.inner.state.lock().await;
+        let mut active = Vec::new();
+        let mut terminal = Vec::new();
+        for entry in state.jobs.values() {
+            let job = &entry.job;
+            let matches_session = job
+                .owner_session
+                .as_deref()
+                .is_some_and(|sid| wanted.contains(sid))
+                || job
+                    .notify_session_id
+                    .as_deref()
+                    .is_some_and(|sid| wanted.contains(sid))
+                || job
+                    .subscribers
+                    .iter()
+                    .any(|sid| wanted.contains(sid.as_str()));
+            if !matches_session {
+                continue;
+            }
+            if job.state.is_terminal() {
+                if include_terminal {
+                    terminal.push((entry.sequence, job.clone()));
+                }
+            } else {
+                active.push((entry.sequence, job.clone()));
+            }
+        }
+        sort_jobs(active, terminal, include_terminal, None)
     }
 
     /// Returns the number of terminal jobs currently held in memory (optionally filtered by lane).
@@ -154,11 +233,21 @@ impl super::JobService {
 
     /// Drops one session's interest in a coalesced command job (chasing merges).
     pub async fn unsubscribe(&self, id: &str, session: &str) -> Result<bool, JobError> {
-        let cancelled = {
+        enum UnsubOutcome {
+            Terminal,
+            Updated(Job),
+            Cancelled(Job, tokio_util::sync::CancellationToken),
+        }
+        let outcome = {
             let mut state = self.inner.state.lock().await;
             let mut target = id.to_owned();
+            let mut hops = 0usize;
             while let Some(entry) = state.jobs.get(&target) {
                 if let JobState::Merged { target_id } = &entry.job.state {
+                    if hops >= super::MAX_MERGE_HOPS {
+                        return Err(JobError::UnknownJob(id.to_owned()));
+                    }
+                    hops += 1;
                     target.clone_from(target_id);
                 } else {
                     break;
@@ -168,42 +257,68 @@ impl super::JobService {
                 return Err(JobError::UnknownJob(target));
             };
             if entry.job.state.is_terminal() {
-                return Ok(false);
+                UnsubOutcome::Terminal
+            } else {
+                entry.job.subscribers.retain(|known| known != session);
+                if entry.job.owner_session.as_deref() == Some(session) {
+                    entry.job.owner_session = None;
+                }
+                if entry.job.notify_session_id.as_deref() == Some(session) {
+                    entry.job.notify_session_id = entry
+                        .job
+                        .owner_session
+                        .as_ref()
+                        .filter(|sid| !entry.suppressed_sessions.contains(*sid))
+                        .cloned()
+                        .or_else(|| {
+                            entry
+                                .job
+                                .subscribers
+                                .iter()
+                                .find(|sid| !entry.suppressed_sessions.contains(*sid))
+                                .cloned()
+                        });
+                }
+                if entry.job.owner_session.is_some()
+                    || !entry.job.subscribers.is_empty()
+                    || entry.job.kind != JobKind::Command
+                {
+                    let snap = entry.job.clone();
+                    entry.sender.send_replace(snap.clone());
+                    UnsubOutcome::Updated(snap)
+                } else {
+                    let now = self.inner.clock.now_ms();
+                    let was_queued = matches!(entry.job.state, JobState::Queued);
+                    let lane_name = entry.job.lane.clone();
+                    entry.job.state = JobState::Cancelled;
+                    entry.job.finished_ms = Some(now);
+                    let snap = entry.job.clone();
+                    let cancel = entry.cancel.clone();
+                    entry.sender.send_replace(snap.clone());
+                    if was_queued && let Some(lane) = state.lanes.get_mut(&lane_name) {
+                        lane.queue.retain(|q| q.id != target);
+                        lane.notify.notify_one();
+                    }
+                    self.inner.tokens.remove(&target);
+                    UnsubOutcome::Cancelled(snap, cancel)
+                }
             }
-            entry.job.subscribers.retain(|known| known != session);
-            if entry.job.owner_session.as_deref() == Some(session) {
-                entry.job.owner_session = None;
-            }
-            if entry.job.notify_session_id.as_deref() == Some(session) {
-                entry.job.notify_session_id = entry.job.owner_session.clone();
-            }
-            if entry.job.owner_session.is_some()
-                || !entry.job.subscribers.is_empty()
-                || entry.job.kind != JobKind::Command
-            {
-                return Ok(true);
-            }
-            let now = self.inner.clock.now_ms();
-            let was_queued = matches!(entry.job.state, JobState::Queued);
-            let lane_name = entry.job.lane.clone();
-            entry.job.state = JobState::Cancelled;
-            entry.job.finished_ms = Some(now);
-            let snap = entry.job.clone();
-            let cancel = entry.cancel.clone();
-            entry.sender.send_replace(snap.clone());
-            if was_queued && let Some(lane) = state.lanes.get_mut(&lane_name) {
-                lane.queue.retain(|q| q.id != target);
-                lane.notify.notify_one();
-            }
-            self.inner.tokens.remove(&target);
-            (snap, cancel)
         };
-        cancelled.1.cancel();
-        self.inner.events.changed(&cancelled.0);
-        Arc::clone(&self.inner)
-            .resolve_dependents(&cancelled.0.id, false)
-            .await;
-        Ok(false)
+        match outcome {
+            UnsubOutcome::Terminal => Ok(false),
+            UnsubOutcome::Updated(snap) => {
+                self.inner.events.updated_silent(&snap);
+                Ok(true)
+            }
+            UnsubOutcome::Cancelled(snap, cancel) => {
+                cancel.cancel();
+                self.inner.events.changed(&snap);
+                Arc::clone(&self.inner)
+                    .resolve_dependents(&snap.id, false)
+                    .await;
+                Ok(false)
+            }
+        }
     }
 
     /// Waits for a job to finish; transparently follows `Merged { target_id }`.
@@ -213,6 +328,7 @@ impl super::JobService {
     pub async fn wait(&self, id: &str, timeout: Duration) -> Result<Job, JobError> {
         let mut running_started: Option<tokio::time::Instant> = None;
         let mut target_id = id.to_owned();
+        let mut merge_hops = 0usize;
         loop {
             let mut receiver = {
                 let state = self.inner.state.lock().await;
@@ -227,6 +343,10 @@ impl super::JobService {
                     target_id: merged_to,
                 } = &job.state
                 {
+                    if merge_hops >= super::MAX_MERGE_HOPS {
+                        return Err(JobError::UnknownJob(id.to_owned()));
+                    }
+                    merge_hops += 1;
                     target_id = merged_to.clone();
                     break;
                 }

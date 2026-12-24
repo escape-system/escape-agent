@@ -22,6 +22,7 @@ pub(in crate::run) async fn stream_turn(
     host: &TerminalHost,
     session_id: &str,
     rx: &mut broadcast::Receiver<Arc<EventEnvelope>>,
+    initial_cursor: i64,
     json_mode: bool,
     prompt_mode: &mut PermissionPrompt<'_>,
 ) -> anyhow::Result<()> {
@@ -31,10 +32,12 @@ pub(in crate::run) async fn stream_turn(
     // Envelopes replayed from the durable log are consumed before the bus is
     // touched again, through the same arms as live events.
     let mut pending: VecDeque<Arc<EventEnvelope>> = VecDeque::new();
-    // Sequences of the updates the stream already handled. Only events of this
-    // session advance it: `seq` is per aggregate, so another session's event
-    // would move the cursor into a hole.
-    let mut cursor = 0_i64;
+    // Sequences of the updates the stream already handled. Seeded from the
+    // session's pre-turn watermark so a `Lagged` resync never replays an
+    // earlier turn's terminal event. Only events of this session advance it:
+    // `seq` is per aggregate, so another session's event would move the cursor
+    // into a hole.
+    let mut cursor = initial_cursor;
     let mut bus_closed = false;
     let mut deadline: Option<Instant> = None;
     let mut resyncs = 0_u32;
@@ -66,7 +69,11 @@ pub(in crate::run) async fn stream_turn(
                         bail!("execution interrupted by user");
                     }
                     recv = rx.recv() => match recv {
-                        Ok(envelope) => envelope,
+                        Ok(envelope) => {
+                            // Live delivery caught up; do not expire an earlier transient lag budget.
+                            deadline = None;
+                            envelope
+                        }
                         Err(error) => {
                             let fault = match error {
                                 broadcast::error::RecvError::Lagged(skipped) => BusFault::Lagged(skipped),
@@ -118,7 +125,7 @@ pub(in crate::run) async fn stream_turn(
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if !ask_session.is_empty() && !request_id.is_empty() {
+            if ask_session == session_id && !request_id.is_empty() {
                 let reply = decide_permission_reply(
                     host,
                     session_id,

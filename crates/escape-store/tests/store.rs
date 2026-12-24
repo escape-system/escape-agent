@@ -35,6 +35,8 @@ mod mission_plan;
 mod mission_support;
 #[path = "store/mission_verification_projection.rs"]
 mod mission_verification_projection;
+#[path = "store/perf_indexes.rs"]
+mod perf_indexes;
 #[path = "store/projections.rs"]
 mod projections;
 #[path = "store/session_lifecycle.rs"]

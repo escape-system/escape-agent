@@ -302,3 +302,196 @@ async fn auto_resolved_sibling_reports_durability_of_its_rule() {
         PermissionDecision::Allow
     );
 }
+
+#[tokio::test]
+async fn dropped_ask_guard_publishes_reject_reply() {
+    let fixture = Fixture::new().await;
+    let (broker, mut events) = fixture.broker();
+    let session = fixture.session_id.clone();
+
+    let asker = tokio::spawn({
+        let broker = broker.clone();
+        let session = session.clone();
+        async move { broker.resolve(ask(&session, "shell", &["echo wait"])).await }
+    });
+    let pending = wait_pending(&broker, &session, 1).await;
+    let id = request_id(&pending, "shell", &["echo wait"]);
+
+    asker.abort();
+    let _ = asker.await;
+
+    assert!(broker.pending(&session).is_empty());
+    let event = next_replied(&mut events, &id).await;
+    assert_eq!(event["sessionID"], json!(session));
+    assert_eq!(event["reply"], json!("reject"));
+    assert_eq!(event["durable"], json!(true));
+}
+
+#[tokio::test]
+async fn enqueue_deduplicates_scoped_by_session_and_id() {
+    let fixture = Fixture::new().await;
+    let (broker, mut events) = fixture.broker();
+    let session_a = fixture.session_id.clone();
+    let session_b = SessionId::new().into_inner();
+    create_session(
+        &fixture.store,
+        &session_b,
+        &fixture.project_id,
+        fixture.path.parent().expect("dir"),
+    )
+    .await;
+
+    let req = |sid: &str| {
+        json!({
+            "id": "per_dup",
+            "sessionID": sid,
+            "action": "shell",
+            "resources": ["echo hi"],
+        })
+    };
+    broker.enqueue(
+        &session_a,
+        "per_dup",
+        "shell".to_owned(),
+        vec!["echo hi".to_owned()],
+        req(&session_a),
+    );
+    broker.enqueue(
+        &session_a,
+        "per_dup",
+        "shell".to_owned(),
+        vec!["echo hi".to_owned()],
+        req(&session_a),
+    );
+    broker.enqueue(
+        &session_b,
+        "per_dup",
+        "shell".to_owned(),
+        vec!["echo hi".to_owned()],
+        req(&session_b),
+    );
+
+    assert_eq!(broker.pending(&session_a).len(), 1);
+    assert_eq!(broker.pending(&session_b).len(), 1);
+
+    let mut asked = 0usize;
+    while let Ok(event) = events.try_recv() {
+        if event.kind == "permission.asked" && event.data["id"] == json!("per_dup") {
+            asked += 1;
+        }
+    }
+    assert_eq!(asked, 2, "one ask per (session, id)");
+}
+
+#[tokio::test]
+async fn reply_async_emits_restored_notes_for_direct_and_drained_siblings() {
+    let fixture = Fixture::new().await;
+    let (broker, _events) = fixture.broker();
+    let session = fixture.session_id.clone();
+    let snap =
+        |id: &str, action: &str, resource: &str| crate::permission::PendingPermissionSnapshot {
+            id: id.to_owned(),
+            session_id: session.clone(),
+            action: action.to_owned(),
+            resources: vec![resource.to_owned()],
+            request: json!({
+                "id": id,
+                "sessionID": session,
+                "action": action,
+                "resources": [resource],
+            }),
+        };
+
+    // Reject path: direct + restored sibling both emit notes.
+    let restored = broker.restore_pending(vec![
+        snap("per_rej_1", "shell", "echo 1"),
+        snap("per_rej_2", "read", "a.txt"),
+    ]);
+    assert_eq!(restored, 2);
+    let notes = broker
+        .reply_async(
+            &session,
+            "per_rej_1",
+            PermissionReply::Reject,
+            Some("nope".to_owned()),
+        )
+        .await
+        .expect("reject restored");
+    let mut ids: Vec<&str> = notes.iter().map(|n| n.request_id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec!["per_rej_1", "per_rej_2"]);
+    assert!(notes.iter().all(|n| n.reply == "reject"));
+
+    // Always path: direct + covered restored sibling both emit notes, while
+    // uncovered restored sibling stays pending.
+    let restored = broker.restore_pending(vec![
+        snap("per_alw_star", "shell", "*"),
+        snap("per_alw_cov", "shell", "echo 2"),
+        snap("per_alw_unc", "read", "b.txt"),
+    ]);
+    assert_eq!(restored, 3);
+    let notes = broker
+        .reply_async(&session, "per_alw_star", PermissionReply::Always, None)
+        .await
+        .expect("always restored");
+    let mut ids: Vec<&str> = notes.iter().map(|n| n.request_id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec!["per_alw_cov", "per_alw_star"]);
+    assert!(notes.iter().all(|n| n.reply == "always"));
+    assert_eq!(broker.pending(&session).len(), 1);
+    assert_eq!(broker.pending(&session)[0]["id"], json!("per_alw_unc"));
+}
+
+#[tokio::test]
+async fn clear_for_update_rejects_asks_created_after_snapshot() {
+    let fixture = Fixture::new().await;
+    let (broker, mut events) = fixture.broker();
+    let session = fixture.session_id.clone();
+
+    broker.enqueue(
+        &session,
+        "per_before",
+        "shell".to_owned(),
+        vec!["echo before".to_owned()],
+        json!({
+            "id": "per_before",
+            "sessionID": session,
+            "action": "shell",
+            "resources": ["echo before"],
+        }),
+    );
+    let snap = broker.snapshot_pending();
+    assert_eq!(snap.len(), 1);
+
+    let late_asker = tokio::spawn({
+        let broker = broker.clone();
+        let session = session.clone();
+        async move {
+            broker
+                .resolve(ask(&session, "shell", &["echo after"]))
+                .await
+        }
+    });
+    let pending = wait_pending(&broker, &session, 2).await;
+    let late_id = request_id(&pending, "shell", &["echo after"]);
+
+    broker.clear_for_update();
+
+    assert!(broker.pending(&session).is_empty());
+    assert!(matches!(
+        timeout(WAIT, late_asker)
+            .await
+            .expect("late")
+            .expect("join"),
+        PermissionDecision::Deny { .. }
+    ));
+    let event = next_replied(&mut events, &late_id).await;
+    assert_eq!(event["reply"], json!("reject"));
+    assert_eq!(event["durable"], json!(true));
+    while let Ok(ev) = events.try_recv() {
+        assert!(
+            !(ev.kind == "permission.replied" && ev.data["requestID"] == json!("per_before")),
+            "snapshotted prompt must clear silently without permission.replied"
+        );
+    }
+}

@@ -10,6 +10,8 @@ mod lifecycle;
 mod request;
 mod spawn;
 mod sync;
+#[cfg(test)]
+pub(crate) mod tests;
 mod types;
 
 use std::collections::{HashMap, HashSet};
@@ -21,8 +23,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex as SyncMutex;
 use serde_json::Value;
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::LspEvent;
 use crate::diagnostics::DiagnosticsCache;
@@ -52,7 +54,10 @@ struct Inner {
     last_used: SyncMutex<Instant>,
     exited: AtomicBool,
     shutdown_started: AtomicBool,
-    diag_seq: watch::Sender<u64>,
+    stopped: watch::Sender<bool>,
+    response_tx: SyncMutex<Option<mpsc::Sender<Value>>>,
+    response_writer: SyncMutex<Option<JoinHandle<()>>>,
+    diag_seq: watch::Sender<HashMap<PathBuf, u64>>,
     debounce_pending: SyncMutex<HashSet<PathBuf>>,
     debouncing: AtomicBool,
     stderr: SyncMutex<String>,

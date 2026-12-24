@@ -8,17 +8,17 @@ use serde_json::Value;
 /// the message before the target session starts running. Peer messages are
 /// not user messages and are never replayed from the event log.
 #[derive(Debug, Serialize)]
-pub(super) struct SubagentPeerMessage {
+pub(crate) struct SubagentPeerMessage {
     #[serde(rename = "sessionID")]
-    pub(super) session_id: String,
-    pub(super) from: String,
-    pub(super) agent: String,
-    pub(super) kind: String,
-    pub(super) text: String,
+    pub(crate) session_id: String,
+    pub(crate) from: String,
+    pub(crate) agent: String,
+    pub(crate) kind: String,
+    pub(crate) text: String,
     #[serde(rename = "requestReply")]
-    pub(super) request_reply: bool,
+    pub(crate) request_reply: bool,
     #[serde(rename = "messageID")]
-    pub(super) message_id: String,
+    pub(crate) message_id: String,
 }
 
 impl EventPayload for SubagentPeerMessage {

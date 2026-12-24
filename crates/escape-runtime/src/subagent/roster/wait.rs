@@ -174,6 +174,7 @@ async fn wait_for_roster_event(
         // Register notification before reading SQLite so concurrent transitions cannot be missed.
         let notified = runtime.inner.roster_wake.notified();
         tokio::pin!(notified);
+        notified.as_mut().enable();
 
         let (settled_ids, reason) = evaluate_roster_children(
             runtime,

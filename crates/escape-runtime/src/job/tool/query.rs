@@ -62,10 +62,37 @@ impl JobTool {
         self.load_authorized_job(&jobs, &ctx.session_id, &job_id)
             .await?;
         let timeout = wait_timeout(input)?;
+        let tool_call_id = crate::turn::current_tool_call_id().unwrap_or_default();
+        let wait = self
+            .runtime
+            .register_wait(
+                &ctx.session_id,
+                tool_call_id,
+                escape_types::WaitKind::Shell,
+                &job_id,
+                false,
+                escape_types::WaitStatus::Foreground,
+            )
+            .await
+            .map_err(|error| ToolError::new(error.to_string()))?;
         let result = jobs.wait(&job_id, timeout).await;
-        if result.is_ok() {
-            jobs.suppress_notification_for(&job_id, &ctx.session_id)
-                .await;
+        match &result {
+            Ok(job) => {
+                jobs.suppress_notification_for(&job_id, &ctx.session_id)
+                    .await;
+                let status = match &job.state {
+                    escape_jobs::JobState::Succeeded { .. } => escape_types::WaitStatus::Completed,
+                    escape_jobs::JobState::Cancelled => escape_types::WaitStatus::Cancelled,
+                    _ => escape_types::WaitStatus::Failed,
+                };
+                wait.settle(status, None);
+            }
+            Err(JobError::Timeout { .. }) => {
+                wait.settle(escape_types::WaitStatus::Timeout, Some("timeout"));
+            }
+            Err(error) => {
+                wait.settle(escape_types::WaitStatus::Failed, Some(&error.to_string()));
+            }
         }
         let current = if matches!(&result, Err(JobError::Timeout { .. })) {
             jobs.job(&job_id).await

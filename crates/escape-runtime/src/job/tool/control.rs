@@ -144,8 +144,9 @@ impl JobTool {
         let id = target_job_id(input)?;
         self.load_authorized_job(&jobs, &ctx.session_id, &id)
             .await?;
-        let cancelled = jobs
-            .cancel(&id)
+        let cancelled = self
+            .runtime
+            .cancel_job_with_retry_cleanup(&id)
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
         Ok(ok_json(json!({ "jobId": id, "cancelled": cancelled })))
@@ -168,6 +169,14 @@ impl JobTool {
             util::optional_string(input, "session_id")?.filter(|s| !s.trim().is_empty());
         if let Some(ref sid) = target_session {
             self.ensure_session_in_tree(&ctx.session_id, sid).await?;
+            self.ensure_coordinator_scope(
+                &ctx.session_id,
+                sid,
+                ctx,
+                "job",
+                "PermissionDeniedError",
+            )
+            .await?;
         }
         let session_id = target_session.or_else(|| Some(ctx.session_id.clone()));
         let reason = util::optional_string(input, "reason")?.filter(|s| !s.trim().is_empty());

@@ -77,7 +77,10 @@ export function createSessionQueue(input: {
     gone: string[]
   }>({ sent: [], gone: [] })
 
-  const notify = () => showToast({ title: language.t("common.requestFailed") })
+  const notify = (error?: unknown) => {
+    const description = error instanceof Error && error.message ? error.message : undefined
+    showToast({ title: language.t("common.requestFailed"), ...(description ? { description } : {}) })
+  }
   const settle = (original: string) => setState("sent", (sent) => sent.filter((edit) => edit.original !== original))
   // A missed event would hide a row for good, so each hidden ID expires. A pending re-sync is no
   // substitute: it drops rows from the pending list but leaves their materialized messages in the
@@ -170,8 +173,8 @@ export function createSessionQueue(input: {
       hide(Object.keys(state.sent.find((edit) => edit.original === change.original)?.moved ?? change.moved))
       settle(change.original)
     },
-    onError: (_error, change) => {
-      notify()
+    onError: (error, change) => {
+      notify(error)
 
       if (change.type !== "edit") return
       const sent = state.sent.find((edit) => edit.original === change.original)
@@ -181,7 +184,7 @@ export function createSessionQueue(input: {
       restoreEdit(change.prompt)
     },
     onSettled: async (_data, _error, change) => {
-      if (change.type === "reorder") data.session.pending.invalidate(input.sessionID)
+      if (change.type === "reorder" || change.type === "edit") data.session.pending.invalidate(input.sessionID)
       await data.session.pending.sync(input.sessionID).catch(() => undefined)
 
       if (change.type === "reorder") setState("reordering", undefined)
@@ -305,16 +308,27 @@ export function createSessionQueue(input: {
 
       replacements.push(id)
       await data.session.prompt({ ...admission, id }).catch(async (error) => {
+        const rollbackFailures: string[] = []
         await Promise.all(
           replacements.map((inboxID) =>
             server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID }).then(
               () => {
                 if (!replace) hide([inboxID])
               },
-              () => undefined,
+              (cancelError) => {
+                console.error("Failed to roll back queued prompt replacement", { inboxID, error: cancelError })
+                rollbackFailures.push(inboxID)
+              },
             ),
           ),
         )
+        if (rollbackFailures.length > 0) {
+          data.session.pending.invalidate(input.sessionID)
+          void data.session.pending.sync(input.sessionID).catch(() => undefined)
+          throw new Error(
+            `Failed to update queue and could not roll back ${rollbackFailures.length} replacement(s): ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
         throw error
       })
     }
@@ -326,7 +340,8 @@ export function createSessionQueue(input: {
     const replaced = current.slice(changed)
 
     for (const item of replace ? replaced.reverse() : replaced) {
-      await server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID: item.id })
+      const cancel = () => server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID: item.id })
+      await cancel().catch(cancel)
 
       if (!replace) hide([item.id])
     }
@@ -335,14 +350,22 @@ export function createSessionQueue(input: {
   const steer = (id: string) => {
     if (state.editing?.id === id) cancelEdit()
     const background = input.background()
+    const pending = data.session.pending as typeof data.session.pending & {
+      setDelivery?: (sessionID: string, inboxID: string, delivery: "steer" | "queue") => void
+    }
+    const previous = data.session.pending.list(input.sessionID).find((item) => item.id === id)?.delivery
+    if (previous === "queue") pending.setDelivery?.(input.sessionID, id, "steer")
 
     return server.api.session.inbox.update({ sessionID: input.sessionID, inboxID: id, delivery: "steer" }).then(
       () => {
         void background?.move()
-        // No local hide: the row leaves `queued()` only when the server's own truth says so
-        // (delivery.changed / pending list), so the strip and the transcript never both drop it.
       },
-      () => notify(),
+      (error) => {
+        if (previous === "queue") pending.setDelivery?.(input.sessionID, id, "queue")
+        data.session.pending.invalidate(input.sessionID)
+        void data.session.pending.sync(input.sessionID).catch(() => undefined)
+        notify(error)
+      },
     )
   }
 
@@ -351,7 +374,7 @@ export function createSessionQueue(input: {
 
     return server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID: id }).then(
       () => hide([id]),
-      () => notify(),
+      (error) => notify(error),
     )
   }
 
@@ -569,6 +592,8 @@ export function queuedPromptRows(items: QueuedItem[], sent: SentEdit[] = [], gon
       pending?: boolean
       /** A queued peer/control row: shown, read-only, labelled by origin. */
       synthetic?: boolean
+      /** Origin badge key for synthetic rows (`peer`, `job`, `restart`, `schedule`, `observer`, `retry`, etc.). */
+      source?: string
     }[] => {
     // The latest edit of this prompt, on its original row or, once that is gone, on its replacement.
     const edit = sent.findLast((entry) => entry.original === item.id || entry.moved[entry.original] === item.id)
@@ -588,11 +613,30 @@ export function queuedPromptRows(items: QueuedItem[], sent: SentEdit[] = [], gon
               (readPromptPresentation(item.payload.metadata)?.attachments.length ?? 0)
             : 0,
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
-        ...(item.type === "synthetic" ? { synthetic: true } : {}),
+        ...(item.type === "synthetic" ? { synthetic: true, source: syntheticSourceBadge(item) } : {}),
       },
     ]
     },
   )
+}
+
+export function syntheticSourceBadge(item: Extract<SessionInboxInfo, { type: "synthetic" }>): string {
+  const payload = item.payload as { peer?: unknown; text?: string; metadata?: Record<string, unknown> }
+  const metadata = payload.metadata
+  const source = typeof metadata?.source === "string" && metadata.source ? metadata.source : undefined
+  if (source === "peer" || payload.peer === true) return "peer"
+  const text = typeof payload.text === "string" ? payload.text.trim() : ""
+  if (source === "job" || text.startsWith("<job-completed")) return "job"
+  if (source === "job_restart" || text.startsWith("<job-restart-complete")) return "restart"
+  if (source === "scheduled_job" || text.startsWith("[Scheduled Job ")) return "schedule"
+  if (source === "observer") return "observer"
+  if (source === "automation") return "automation"
+  if (source === "shell") return "shell"
+  if (source === "subagent") return "subagent"
+  if (source === "runtime:auto_retry") return "retry"
+  if (source === "runtime:recovery_resume") return "resume"
+  if (source?.startsWith("runtime:")) return source.slice("runtime:".length).replaceAll("_", " ")
+  return source ?? "system"
 }
 
 // A prompt of only comments or attachments adds no text, so it needs no paragraph break.
@@ -608,7 +652,32 @@ const decodeDisplayText = Schema.decodeUnknownOption(Schema.Struct({ displayText
 
 export function queuedPromptText(item: QueuedItem) {
   return Option.match(decodeDisplayText(item.payload.metadata), {
-    onNone: () => item.payload.text,
+    onNone: () => {
+      if (item.type === "synthetic") {
+        const text = item.payload.text.trim()
+        const completed = text.match(/^<job-completed\b([^>]*)>([\s\S]*?)<\/job-completed>/i)
+        if (completed) {
+          const attrs = completed[1] ?? ""
+          const body = completed[2] ?? ""
+          const status = attrs.match(/\bstatus="([^"]*)"/)?.[1] ?? "completed"
+          const id = attrs.match(/\bid="([^"]*)"/)?.[1]
+          const cmd = body.match(/^\s*command:\s*(.+)$/m)?.[1]?.trim()
+          return `Job ${status}${cmd ? `: ${cmd}` : id ? ` (${id})` : ""}`
+        }
+        const restart = text.match(/^<job-restart-complete\b([^>]*)>([\s\S]*?)<\/job-restart-complete>/i)
+        if (restart) {
+          const reason = (restart[1] ?? "").match(/\breason="([^"]*)"/)?.[1]
+          const prompt = (restart[2] ?? "").trim().split("\n").map((line) => line.trim()).find(Boolean)
+          return `Restart completed${reason ? `: ${reason}` : prompt ? `: ${prompt}` : ""}`
+        }
+        const scheduled = text.match(/^\[Scheduled Job\s+`([^`]+)`(?:\s+\(run\s+#(\d+)\))?\]\s*([\s\S]*)$/i)
+        if (scheduled) {
+          const prompt = (scheduled[3] ?? "").trim().split("\n").map((line) => line.trim()).find(Boolean)
+          return `Scheduled job${scheduled[2] ? ` #${scheduled[2]}` : ""}${prompt ? `: ${prompt}` : ` (${scheduled[1]})`}`
+        }
+      }
+      return item.payload.text
+    },
     onSome: (metadata) => metadata.displayText,
   })
 }

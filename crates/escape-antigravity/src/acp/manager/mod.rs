@@ -46,7 +46,7 @@ use super::usage::AntigravityUsageReport;
 use handler::{ManagerClientHandler, SharedRouterState, serialize_session_update};
 
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
-const EVENT_BUS_CAPACITY: usize = 1024;
+const EVENT_BUS_CAPACITY: usize = 4096;
 
 pub(super) struct LiveRuntime {
     pub(super) client: Arc<AcpClient>,
@@ -129,7 +129,7 @@ impl AntigravityAcpManager {
         let shared = Arc::new(SharedRouterState {
             sessions: RwLock::new(HashMap::new()),
             suppressed_sessions: std::sync::RwLock::new(HashMap::new()),
-            active_turn_session_id: std::sync::RwLock::new(None),
+            active_turn_sessions: std::sync::RwLock::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
             pending_permission_snapshots: Mutex::new(HashMap::new()),
             pending_questions: Mutex::new(HashMap::new()),
@@ -342,13 +342,47 @@ impl AntigravityAcpManager {
             auth_terminal: false,
             auth_url_tx: None,
         };
+        let respawned_from_dead = live_guard.is_some();
         let client = Arc::new(
             AcpClient::connect_with_options(process, handler, CONNECT_TIMEOUT, options).await?,
         );
         // Any in-memory sessions or pending prompts from a dead child process are invalid on the new runtime.
         self.shared.clear_all_pending().await;
-        self.shared.sessions.write().await.clear();
+        let stale_session_ids: Vec<String> = self
+            .shared
+            .sessions
+            .write()
+            .await
+            .drain()
+            .map(|(id, _)| id)
+            .collect();
         self.shared.clear_suppressed();
+        if !stale_session_ids.is_empty() {
+            let mut repair = self.shared.read_repair.lock().await;
+            let mut normalizer = self.shared.plan_normalizer.lock().await;
+            for session_id in &stale_session_ids {
+                repair.reset_session(session_id);
+                normalizer.reset_session(session_id);
+            }
+        }
+        if respawned_from_dead || !stale_session_ids.is_empty() {
+            tracing::warn!(
+                respawned = respawned_from_dead,
+                invalidated_sessions = ?stale_session_ids,
+                "ACP runtime respawned after child exit; cleared prior in-memory sessions and pending prompts"
+            );
+            for session_id in stale_session_ids {
+                self.shared.emit(AcpManagerEvent::SessionUpdate {
+                    session_id,
+                    update: serde_json::json!({
+                        "sessionUpdate": "notice",
+                        "level": "warning",
+                        "code": "runtime_respawned",
+                        "message": "Antigravity ACP runtime respawned after exiting; prior in-memory session state and pending prompts were cleared.",
+                    }),
+                });
+            }
+        }
         self.spawn_update_pump(&client).await;
         let client_ret = Arc::clone(&client);
         *live_guard = Some(LiveRuntime {
@@ -395,18 +429,21 @@ impl AntigravityAcpManager {
                             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::warn!(
                                     skipped,
-                                    "ACP session update pump lagged behind broadcast channel; continuing"
+                                    "ACP session update pump lagged behind broadcast channel; re-emitting pending snapshots"
                                 );
+                                let _ = shared.reemit_pending_snapshots(None).await;
                             }
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
                     maybe_ack = flush_rx.recv(), if !flush_closed => {
                         if let Some(ack) = maybe_ack {
+                            let mut lagged = false;
                             loop {
                                 match rx.try_recv() {
                                     Ok(event) => process_session_update(&shared, event).await,
                                     Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                                        lagged = true;
                                         tracing::warn!(
                                             skipped,
                                             "ACP session update pump lagged while flushing; continuing"
@@ -417,6 +454,9 @@ impl AntigravityAcpManager {
                                         | broadcast::error::TryRecvError::Closed,
                                     ) => break,
                                 }
+                            }
+                            if lagged {
+                                let _ = shared.reemit_pending_snapshots(None).await;
                             }
                             let _ = ack.send(());
                         } else {

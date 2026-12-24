@@ -105,5 +105,7 @@ mod verify_async_restart;
 mod verify_async_snapshot;
 #[path = "runtime/verify_async_support.rs"]
 mod verify_async_support;
+#[path = "runtime/wave2_regressions.rs"]
+mod wave2_regressions;
 #[path = "runtime/write_budget.rs"]
 mod write_budget;

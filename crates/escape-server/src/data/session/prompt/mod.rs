@@ -3,13 +3,17 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use escape_store::{Delivery, NewInbox};
-use escape_types::{ApiError, CompactionCommandArgs, CompactionLevel, MessageId, now_millis};
+use escape_store::{Delivery, NewInbox, StoreError};
+use escape_types::{
+    ApiError, CompactionCommandArgs, CompactionLevel, EventPayload, MessageId, SessionId,
+    SessionInboxDeliveryChanged, now_millis,
+};
 use serde_json::{Map, Value, json};
 
 use super::bodies::{CompactBody, PromptBody, SyntheticBody};
 use super::{notify, publish_enqueued};
 use crate::AppState;
+use crate::data::events::publish_durable;
 use crate::data::{delivery_from_wire, require_store, schema_error, session_not_found};
 use crate::error::ErrorResponse;
 
@@ -450,13 +454,22 @@ pub(super) async fn admit(
             .await?
     };
 
+    let pub_res = publish_enqueued(state, session_id, &id, &item).await;
+    if pub_res.is_err() {
+        tracing::error!(
+            session = %session_id,
+            inbox_id = %id,
+            "failed to publish session.inbox.enqueued after prompt commit; still notifying runtime"
+        );
+    }
     if let Some(runtime) = state.runtime() {
         runtime
             .prepare_goal_for_user_prompt(session_id, &reopen_text)
             .await;
     }
-    publish_enqueued(state, session_id, &id, &item).await?;
-    notify(state, session_id).await?;
+    let notify_res = notify(state, session_id).await;
+    pub_res?;
+    notify_res?;
     Ok(item)
 }
 
@@ -509,11 +522,20 @@ pub async fn synthetic(
             delivery,
         })
         .await?;
+    let pub_res = publish_enqueued(&state, &session_id, &id, &item).await;
+    if pub_res.is_err() {
+        tracing::error!(
+            session = %session_id,
+            inbox_id = %id,
+            "failed to publish session.inbox.enqueued after synthetic commit; still notifying runtime"
+        );
+    }
     if let Some(runtime) = state.runtime() {
         runtime.cancel_session_retry(&session_id).await;
     }
-    publish_enqueued(&state, &session_id, &id, &item).await?;
-    notify(&state, &session_id).await?;
+    let notify_res = notify(&state, &session_id).await;
+    pub_res?;
+    notify_res?;
     Ok(Json(json!({ "data": item })))
 }
 
@@ -554,44 +576,19 @@ pub(super) async fn admit_compaction(
     // second `session.inbox.enqueued`, and the runtime consumes the row before
     // it runs, so `/compact` + `/compaction` + `/compress` still execute one
     // compaction while merging any upgraded delivery, explicit grade, or note.
+    // If the actor consumed the pending row mid-coalesce (`NotFound`), fall
+    // through and enqueue a fresh compaction row instead of failing the call.
     let pending = store
         .list_inbox(session_id)
         .await?
         .into_iter()
         .find(|item| item.get("type").and_then(Value::as_str) == Some("compaction"));
-    if let Some(mut existing) = pending {
-        if let Some(existing_id) = existing
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        {
-            if delivery == Delivery::Steer
-                && existing.get("delivery").and_then(Value::as_str) != Some("steer")
-            {
-                store
-                    .set_delivery(session_id, &existing_id, Delivery::Steer)
-                    .await?;
-                existing["delivery"] = json!("steer");
-            }
-            if !extra_payload.is_empty() {
-                let mut merged_payload = existing
-                    .get("payload")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                for (k, v) in extra_payload {
-                    merged_payload.insert(k, v);
-                }
-                let updated = Value::Object(merged_payload);
-                store
-                    .update_inbox_payload(session_id, &existing_id, &updated)
-                    .await?;
-                existing["payload"] = updated;
-            }
-        }
-        notify(state, session_id).await?;
-        existing["coalesced"] = json!(true);
-        return Ok(existing);
+    if let Some(existing) = pending
+        && let Some(coalesced) =
+            try_coalesce_compaction(state, store, session_id, existing, delivery, &extra_payload)
+                .await?
+    {
+        return Ok(coalesced);
     }
     let id = id
         .filter(|id| !id.is_empty())
@@ -605,13 +602,103 @@ pub(super) async fn admit_compaction(
             delivery,
         })
         .await?;
-    publish_enqueued(state, session_id, &id, &item).await?;
-    notify(state, session_id).await?;
+    let pub_res = publish_enqueued(state, session_id, &id, &item).await;
+    if pub_res.is_err() {
+        tracing::error!(
+            session = %session_id,
+            inbox_id = %id,
+            "failed to publish session.inbox.enqueued after compaction commit; still notifying runtime"
+        );
+    }
+    let notify_res = notify(state, session_id).await;
+    pub_res?;
+    notify_res?;
     let mut item = item;
     // Always present so a client can branch on one field instead of on a
     // missing one; the inbox row itself is unchanged.
     item["coalesced"] = json!(false);
     Ok(item)
+}
+
+async fn try_coalesce_compaction(
+    state: &AppState,
+    store: &escape_store::Store,
+    session_id: &str,
+    mut existing: Value,
+    delivery: Delivery,
+    extra_payload: &Map<String, Value>,
+) -> Result<Option<Value>, ErrorResponse> {
+    let mut upgraded_delivery = None;
+    if let Some(existing_id) = existing
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        if delivery == Delivery::Steer
+            && existing.get("delivery").and_then(Value::as_str) != Some("steer")
+        {
+            match store
+                .set_delivery(session_id, &existing_id, Delivery::Steer)
+                .await
+            {
+                Ok(()) => {
+                    existing["delivery"] = json!("steer");
+                    upgraded_delivery = Some(existing_id.clone());
+                }
+                Err(StoreError::NotFound(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if !extra_payload.is_empty() {
+            let mut merged_payload = existing
+                .get("payload")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in extra_payload {
+                merged_payload.insert(k.clone(), v.clone());
+            }
+            let updated = Value::Object(merged_payload);
+            match store
+                .update_inbox_payload(session_id, &existing_id, &updated)
+                .await
+            {
+                Ok(()) => existing["payload"] = updated,
+                Err(StoreError::NotFound(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    let pub_res = if let Some(existing_id) = upgraded_delivery {
+        let payload = SessionInboxDeliveryChanged {
+            session_id: SessionId::from_wire(session_id),
+            inbox_id: MessageId::from_wire(&existing_id),
+            delivery: escape_types::Delivery::Steer,
+        };
+        let res = publish_durable(
+            state,
+            session_id,
+            SessionInboxDeliveryChanged::TYPE,
+            payload.data(),
+            SessionInboxDeliveryChanged::VERSION,
+        )
+        .await;
+        if res.is_err() {
+            tracing::error!(
+                session = %session_id,
+                inbox_id = %existing_id,
+                "failed to publish session.inbox.delivery.changed during compaction coalesce; still notifying runtime"
+            );
+        }
+        res.map(|_| ())
+    } else {
+        Ok(())
+    };
+    let notify_res = notify(state, session_id).await;
+    pub_res?;
+    notify_res?;
+    existing["coalesced"] = json!(true);
+    Ok(Some(existing))
 }
 
 /// `POST /api/session/:sid/compact`

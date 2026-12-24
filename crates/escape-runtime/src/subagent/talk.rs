@@ -113,7 +113,8 @@ impl Tool for TalkTool {
         let to_info = load_info(runtime, &to).await?;
         let tree = load_tree(runtime, &[caller.clone(), to.clone()]).await?;
         let directory = from_info.location.directory.clone();
-        super::rules::check_foreman_direct(
+        let reply_to = optional_str(&input, "reply_to");
+        super::rules::check_foreman_direct_for_kind(
             runtime,
             &caller,
             &directory,
@@ -121,10 +122,12 @@ impl Tool for TalkTool {
             "SiblingScopeError",
             &from_node,
             &to_node,
+            Some(&kind),
+            reply_to.as_deref(),
         )
         .await?;
         let topic = optional_str(&input, "topic");
-        super::rules::check_conveyor_topic(
+        super::rules::check_conveyor_topic_for_kind(
             runtime,
             &caller,
             &directory,
@@ -133,6 +136,8 @@ impl Tool for TalkTool {
             topic.as_deref(),
             &from_node,
             &to_node,
+            Some(&kind),
+            reply_to.as_deref(),
         )
         .await?;
         if let Err(error) = Policy::new(settings.limits.clone())
@@ -176,7 +181,6 @@ impl Tool for TalkTool {
         }
 
         let message_id = MessageId::new().into_inner();
-        let reply_to = optional_str(&input, "reply_to");
         // Materialised at admission: the inbox doorbell and the `synthetic`
         // transcript row commit in one transaction, so the peer message is
         // already readable in history (with `metadata.delivered = false`) before
@@ -239,13 +243,28 @@ impl Tool for TalkTool {
             .await
             .map_err(|error| runtime_error(&error))?;
         let caller_owns_target = to_node.parent_id.as_deref() == Some(caller.as_str());
+        let caller_coordinates_target = to_node.coordinator_id.as_deref() == Some(caller.as_str())
+            || to_info
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("coordinatorID"))
+                .and_then(Value::as_str)
+                == Some(caller.as_str());
         let is_sibling = from_node.parent_id.is_some()
             && from_node.parent_id == to_node.parent_id
-            && !caller_owns_target;
+            && !caller_owns_target
+            && !caller_coordinates_target;
         let coordinator_reports_up = from_node.role == escape_subagents::Role::Coordinator
             && from_node.parent_id.as_deref() == Some(to.as_str());
-        let should_wake = settings.siblings_wake || caller_owns_target || coordinator_reports_up;
+        let organizer_to_foreman = super::rules::is_organizer_agent(&from_node.agent)
+            && super::rules::is_foreman_agent(&to_node.agent);
+        let should_wake = settings.siblings_wake
+            || caller_owns_target
+            || caller_coordinates_target
+            || coordinator_reports_up
+            || organizer_to_foreman;
         if should_wake {
+            let _ = runtime.cancel_pending_retry(&to).await;
             runtime
                 .notify(&to)
                 .await
@@ -253,10 +272,12 @@ impl Tool for TalkTool {
         }
         // Watch the target turn so completion still wakes the caller if the
         // target finishes with final text instead of sending an explicit `talk`
-        // answer: covers parent->child/coordinator AND sibling Q&A with
+        // answer: covers parent/coordinator->child AND sibling Q&A with
         // `request_reply: true` (keyed by `(caller, to)`, never clobbering
-        // the parent's `(parent, to)` completion watcher).
-        let should_watch_parent = caller_owns_target
+        // the parent's `(parent, to)` completion watcher or an active
+        // `subagent(...)` watcher).
+        let owns_child = caller_owns_target || caller_coordinates_target;
+        let should_watch_parent = owns_child
             && (to_node.role == escape_subagents::Role::Coordinator
                 || kind == "question"
                 || request_reply);
@@ -275,6 +296,7 @@ impl Tool for TalkTool {
                 message_id.clone(),
                 enqueued_ms,
                 child_timeout,
+                owns_child,
             );
         }
         let mut res_meta = serde_json::Map::new();

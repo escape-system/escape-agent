@@ -143,6 +143,7 @@ impl Tool for ShellJobTool {
         } else {
             None
         };
+        let tool_call_id = crate::turn::current_tool_call_id().unwrap_or_default();
         let queued = jobs
             .enqueue_detailed(
                 request.lane.clone(),
@@ -166,9 +167,8 @@ impl Tool for ShellJobTool {
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
         let job_id = queued.id;
-        let tool_call_id = crate::turn::current_tool_call_id().unwrap_or_default();
 
-        if background {
+        if !background {
             let wait = self
                 .runtime
                 .register_wait(
@@ -176,32 +176,32 @@ impl Tool for ShellJobTool {
                     tool_call_id,
                     WaitKind::Shell,
                     &job_id,
-                    false,
-                    WaitStatus::Detached,
+                    true,
+                    WaitStatus::Foreground,
                 )
                 .await
                 .map_err(|error| ToolError::new(error.to_string()))?;
             let wait_id = wait.id().as_str().to_owned();
-            spawn_job_wait_settler((*jobs).clone(), job_id.clone(), wait);
-            let meta = json!({
-                "lane": request.lane,
-                "job": job_id,
-                "ticket": job_id,
-                "status": "queued",
-                "notify": true,
-                "subscribed": queued.subscribed,
-                "waitID": wait_id,
-            });
-            return Ok(ToolResult::new(
-                Some(format!(
-                    "Queued job `{}` on lane `{}` (subscribed={}). Your session will be notified automatically upon completion.",
-                    meta["job"].as_str().unwrap_or_default(),
-                    request.lane,
-                    queued.subscribed
-                )),
-                None,
-                Some(meta),
-            ));
+            let mut progress = Map::new();
+            progress.insert("waitID".to_owned(), json!(wait_id));
+            progress.insert("status".to_owned(), json!("running"));
+            progress.insert("job".to_owned(), json!(job_id));
+            progress.insert("ticket".to_owned(), json!(job_id));
+            progress.insert("lane".to_owned(), json!(request.lane));
+            progress.insert("subscribed".to_owned(), json!(true));
+            crate::turn::report_tool_progress(progress);
+
+            return self
+                .await_job(
+                    &jobs,
+                    ctx,
+                    &job_id,
+                    &request.lane,
+                    timeout_ms,
+                    queued.subscribed,
+                    wait,
+                )
+                .await;
         }
 
         let wait = self
@@ -211,31 +211,32 @@ impl Tool for ShellJobTool {
                 tool_call_id,
                 WaitKind::Shell,
                 &job_id,
-                true,
-                WaitStatus::Foreground,
+                false,
+                WaitStatus::Detached,
             )
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
         let wait_id = wait.id().as_str().to_owned();
-        let mut progress = Map::new();
-        progress.insert("waitID".to_owned(), json!(wait_id));
-        progress.insert("status".to_owned(), json!("running"));
-        progress.insert("job".to_owned(), json!(job_id));
-        progress.insert("ticket".to_owned(), json!(job_id));
-        progress.insert("lane".to_owned(), json!(request.lane));
-        progress.insert("subscribed".to_owned(), json!(true));
-        crate::turn::report_tool_progress(progress);
-
-        self.await_job(
-            &jobs,
-            ctx,
-            &job_id,
-            &request.lane,
-            timeout_ms,
-            queued.subscribed,
-            wait,
-        )
-        .await
+        spawn_job_wait_settler((*jobs).clone(), job_id.clone(), wait);
+        let meta = json!({
+            "lane": request.lane,
+            "job": job_id,
+            "ticket": job_id,
+            "status": "queued",
+            "notify": true,
+            "subscribed": queued.subscribed,
+            "waitID": wait_id,
+        });
+        Ok(ToolResult::new(
+            Some(format!(
+                "Queued job `{}` on lane `{}` (subscribed={}). Your session will be notified automatically upon completion.",
+                meta["job"].as_str().unwrap_or_default(),
+                request.lane,
+                queued.subscribed
+            )),
+            None,
+            Some(meta),
+        ))
     }
 }
 
@@ -295,18 +296,23 @@ impl ShellJobTool {
         match job_result {
             Ok(job) => {
                 let (status, reason) = job_wait_status(&job.state);
-                if matches!(
-                    wait.settle(status, reason.as_deref()),
-                    Some(WaitStatus::Detached)
-                ) {
-                    // The detach transition won just before the terminal
-                    // settle: keep the completion notification and report the
-                    // background handoff rather than suppressing it.
-                    return Ok(detached_result(job_id, lane, &wait_id));
+                match wait.lock_foreground_for_settle() {
+                    Some(WaitStatus::Foreground) => {
+                        jobs.suppress_notification_for(&job.id, &ctx.session_id)
+                            .await;
+                        wait.settle(status, reason.as_deref());
+                        format_terminal_job(&job, subscribed)
+                    }
+                    Some(WaitStatus::Detached) => {
+                        // Detach won before terminal settle: keep the
+                        // completion notification and report the handoff.
+                        Ok(detached_result(job_id, lane, &wait_id))
+                    }
+                    _ => {
+                        wait.settle(status, reason.as_deref());
+                        format_terminal_job(&job, subscribed)
+                    }
                 }
-                jobs.suppress_notification_for(&job.id, &ctx.session_id)
-                    .await;
-                format_terminal_job(&job, subscribed)
             }
             Err(JobError::Timeout { .. }) => {
                 if wait
@@ -385,6 +391,13 @@ fn spawn_job_wait_settler(jobs: escape_jobs::JobService, job_id: String, wait: W
             Ok(job) => {
                 let (status, reason) = job_wait_status(&job.state);
                 wait.settle(status, reason.as_deref());
+            }
+            Err(JobError::UnknownJob(_)) => {
+                tracing::warn!(
+                    job_id = %job_id,
+                    "job evicted before wait settled; settling wait neutrally as cancelled"
+                );
+                wait.settle(WaitStatus::Cancelled, Some("evicted"));
             }
             Err(error) => {
                 wait.settle(WaitStatus::Failed, Some(&error.to_string()));

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use escape_server::data::events::from_stored;
-use escape_store::{NewEvent, NewSession, Store};
+use escape_store::{NewEvent, NewMessage, NewSession, Store};
 use escape_types::{EventEnvelope, EventId};
 use tokio::sync::broadcast;
 use tokio::time::Instant;
@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use super::StreamFault;
 use super::compaction::wait_compaction_on_bus;
 use super::fault::{BusFault, RESYNC_BUDGET, TERMINALS, is_terminal, settled_outcome};
-use super::resync::{Recovery, Resync};
+use super::resync::{Recovery, Resync, latest_event_seq};
 
 const SESSION: &str = "ses_streamresync01";
 
@@ -363,4 +363,117 @@ async fn wait_compaction_surfaces_compaction_failed_error() {
         error.to_string().contains("provider quota exceeded"),
         "{error:#}"
     );
+}
+
+#[tokio::test]
+async fn wait_compaction_ignores_auto_compaction_without_matching_inbox_id() {
+    let store = store().await;
+    let (bus, mut rx) = broadcast::channel::<Arc<EventEnvelope>>(8);
+    // Unrelated auto-compaction emits no `inboxID`.
+    bus.send(Arc::new(EventEnvelope::now(
+        "session.compaction.ended",
+        serde_json::json!({ "sessionID": SESSION }),
+    )))
+    .expect("send unrelated auto compaction ended");
+    bus.send(Arc::new(EventEnvelope::now(
+        "session.compaction.failed",
+        serde_json::json!({
+            "sessionID": SESSION,
+            "inboxID": "msg_cmp_target",
+            "error": { "message": "target failed" }
+        }),
+    )))
+    .expect("send target failed");
+
+    let error = wait_compaction_on_bus(
+        &store,
+        SESSION,
+        &mut rx,
+        "msg_cmp_target",
+        Instant::now() + Duration::from_secs(2),
+    )
+    .await
+    .expect_err("must ignore unrelated auto-compaction and surface target failure");
+    assert!(error.to_string().contains("target failed"), "{error:#}");
+}
+
+#[tokio::test]
+async fn wait_compaction_finds_matching_row_beyond_first_page() {
+    let store = store().await;
+    let base_time = escape_types::now_millis();
+    store
+        .append_message(NewMessage {
+            id: "msg_cmp_old_row".to_owned(),
+            session_id: SESSION.to_owned(),
+            kind: "compaction".to_owned(),
+            data: serde_json::json!({
+                "inboxID": "msg_cmp_old",
+                "status": "completed",
+            }),
+            time_created: base_time,
+        })
+        .await
+        .expect("append old compaction");
+    for i in 0..205_u32 {
+        store
+            .append_message(NewMessage {
+                id: format!("msg_cmp_newer_row_{i}"),
+                session_id: SESSION.to_owned(),
+                kind: "compaction".to_owned(),
+                data: serde_json::json!({
+                    "inboxID": format!("msg_cmp_newer_{i}"),
+                    "status": "completed",
+                }),
+                time_created: base_time + i64::from(i) + 1,
+            })
+            .await
+            .expect("append newer compaction");
+    }
+    let (_bus, mut rx) = broadcast::channel::<Arc<EventEnvelope>>(4);
+    let outcome = wait_compaction_on_bus(
+        &store,
+        SESSION,
+        &mut rx,
+        "msg_cmp_old",
+        Instant::now() + Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        outcome.is_ok(),
+        "expected paginated store lookup to find older compaction: {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn latest_event_seq_prevents_replaying_prior_turn_terminal_on_lag() {
+    let store = store().await;
+    append(&store, "session.text.ended").await;
+    let prior_terminal = append(&store, "session.execution.succeeded").await;
+
+    let cursor = latest_event_seq(&store, SESSION)
+        .await
+        .expect("latest_event_seq");
+    assert_eq!(cursor, prior_terminal);
+
+    let next_event = append(&store, "session.text.delta").await;
+    let resync = Resync {
+        store: &store,
+        directory: "/tmp/stream-resync",
+        session_id: SESSION,
+    };
+    let Recovery::Replay(queued) = resync
+        .recover(
+            cursor,
+            BusFault::Lagged(2),
+            Instant::now() + RESYNC_BUDGET,
+            1,
+        )
+        .await
+        .expect("resync")
+    else {
+        panic!("expected Replay");
+    };
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0].kind, "session.text.delta");
+    assert_eq!(queued[0].durable.as_ref().map(|d| d.seq), Some(next_event));
 }

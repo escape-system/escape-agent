@@ -10,6 +10,7 @@ use escape_types::{
     AUTOMATION_MAX_OUTPUT_BYTES, AutomationOutcome, AutomationRunCause, AutomationRunRecord,
     AutomationStatus, bound_automation_output, now_millis,
 };
+use serde_json::{Map, Value};
 
 use super::FAILED_RETRY_MS;
 use super::error::AutomationError;
@@ -17,6 +18,40 @@ use super::runner::{
     launch_outcome, new_run_id, next_schedule_after_launch, record_run_quietly, settle_failure,
 };
 use super::service::AutomationService;
+
+fn state_with_running_job(base: Option<&Value>, job_id: Option<&str>) -> Option<Value> {
+    let mut map = match base {
+        Some(Value::Object(existing)) => existing.clone(),
+        _ => Map::new(),
+    };
+    match job_id {
+        Some(id) => {
+            map.insert("runningJobID".to_owned(), Value::String(id.to_owned()));
+        }
+        None => {
+            map.remove("runningJobID");
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
+}
+
+fn running_job_id(row: &AutomationRow) -> Option<String> {
+    row.state
+        .as_ref()
+        .and_then(|s| s.get("runningJobID"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            row.last_output
+                .as_deref()
+                .and_then(|text| text.strip_prefix("Running job "))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+}
 
 pub(super) async fn execute_shell(
     service: &AutomationService,
@@ -44,26 +79,12 @@ pub(super) async fn execute_shell(
         target_status
     };
     let launch_run_count = row.run_count.saturating_add(1);
-    let job_id = match enqueue_shell_job(&jobs, row, command).await {
-        Ok(id) => id,
-        Err(error) => {
-            return settle_failure(
-                service,
-                row,
-                cause,
-                started_ms,
-                &format!("failed to enqueue shell job: {error}"),
-            )
-            .await;
-        }
-    };
-
-    // Subscribe immediately after enqueue so fast jobs cannot slip past.
-    let watch = jobs.watch(&job_id).await.ok();
+    let launch_out = launch_outcome(row, cause, started_ms);
     let inflight_guard = service.begin_inflight(&row.id);
 
-    let launch_out = launch_outcome(row, cause, started_ms);
-    let settled = service
+    // Claim `run_count` via CAS BEFORE enqueueing the shell job so concurrent
+    // ticks/manual triggers cannot spawn duplicate jobs.
+    let claimed = service
         .inner
         .store
         .settle_automation(
@@ -78,26 +99,72 @@ pub(super) async fn execute_shell(
                 last_run_at: Some(started_ms),
                 last_message_id: row.last_message_id.clone(),
                 last_outcome: Some(launch_out),
-                last_output: Some(format!("Running job {job_id}")),
+                last_output: Some("Starting job".to_owned()),
                 retry_at: None,
                 state: row.state.clone(),
                 time_updated: started_ms,
             },
         )
         .await?;
-    if !settled {
+    if !claimed {
         drop(inflight_guard);
         return Ok(());
     }
+
+    let job_id = match enqueue_shell_job(&jobs, row, command).await {
+        Ok(id) => id,
+        Err(error) => {
+            drop(inflight_guard);
+            let mut claimed_row = row.clone();
+            claimed_row.run_count = launch_run_count;
+            return settle_failure(
+                service,
+                &claimed_row,
+                cause,
+                started_ms,
+                &format!("failed to enqueue shell job: {error}"),
+            )
+            .await;
+        }
+    };
+
+    // Subscribe immediately after enqueue so fast jobs cannot slip past.
+    let watch = jobs.watch(&job_id).await.ok();
+    let updated_state = state_with_running_job(row.state.as_ref(), Some(&job_id));
+    let _ = service
+        .inner
+        .store
+        .settle_automation(
+            &row.id,
+            launch_run_count,
+            true,
+            AutomationSettle {
+                status: launch_status,
+                next_due_at,
+                run_count: launch_run_count,
+                failures: row.failures,
+                last_run_at: Some(started_ms),
+                last_message_id: row.last_message_id.clone(),
+                last_outcome: Some(launch_out),
+                last_output: Some(format!("Running job {job_id}")),
+                retry_at: None,
+                state: updated_state.clone(),
+                time_updated: started_ms,
+            },
+        )
+        .await;
     if let Ok(Some(fresh)) = service.inner.store.get_automation(&row.id).await {
         service.emit_updated(&fresh, "started");
     }
 
     let service_bg = service.clone();
-    let row_bg = row.clone();
+    let mut row_bg = row.clone();
+    row_bg.state = updated_state;
     tokio::spawn(async move {
         let _guard = inflight_guard;
-        let terminal = wait_terminal_job(&jobs, &job_id, watch).await;
+        let Some(terminal) = wait_terminal_job(&service_bg, &jobs, &job_id, watch).await else {
+            return;
+        };
         finalize_shell_job(
             &service_bg,
             &row_bg,
@@ -114,9 +181,10 @@ pub(super) async fn execute_shell(
     Ok(())
 }
 
-/// Reattaches watchers for shell automations whose `"Running job job_..."`
-/// status was left active across a server restart or self-update so one-shot
-/// `at` automations never strand permanently.
+/// Reattaches watchers for shell automations whose running job id (persisted in
+/// `state.runningJobID`, with legacy `"Running job job_..."` fallback) was left
+/// active across a server restart or self-update so one-shot `at` automations
+/// never strand permanently.
 pub(super) async fn recover_inflight_shell_automations(service: &AutomationService) {
     let Some(jobs) = service.job_service() else {
         return;
@@ -128,14 +196,7 @@ pub(super) async fn recover_inflight_shell_automations(service: &AutomationServi
         if row.status != AutomationStatus::Active {
             continue;
         }
-        let Some(job_id) = row
-            .last_output
-            .as_deref()
-            .and_then(|text| text.strip_prefix("Running job "))
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-        else {
+        let Some(job_id) = running_job_id(&row) else {
             continue;
         };
         let target_status = if row.next_due_at.is_none() {
@@ -152,7 +213,10 @@ pub(super) async fn recover_inflight_shell_automations(service: &AutomationServi
         let row_bg = row.clone();
         tokio::spawn(async move {
             let _guard = inflight_guard;
-            let terminal = wait_terminal_job(&jobs_bg, &job_id, watch).await;
+            let Some(terminal) = wait_terminal_job(&service_bg, &jobs_bg, &job_id, watch).await
+            else {
+                return;
+            };
             finalize_shell_job(
                 &service_bg,
                 &row_bg,
@@ -198,24 +262,40 @@ async fn enqueue_shell_job(
     .await
 }
 
+/// Returns `None` when shutdown interrupted the watcher (leaving the durable
+/// row intact for post-restart recovery instead of marking it `Failed`).
 async fn wait_terminal_job(
+    service: &AutomationService,
     jobs: &JobService,
     job_id: &str,
     watch: Option<JobWatch>,
-) -> Option<Job> {
+) -> Option<Option<Job>> {
+    let shutdown = service.shutdown_token();
     if let Some(mut watch) = watch {
         if watch.current().state.is_terminal() {
-            return Some(watch.snapshot());
+            return Some(Some(watch.snapshot()));
         }
         loop {
-            match watch.changed().await {
-                Some(job) if job.state.is_terminal() => return Some(job),
+            let next = if let Some(ref token) = shutdown {
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => return None,
+                    changed = watch.changed() => changed,
+                }
+            } else {
+                watch.changed().await
+            };
+            match next {
+                Some(job) if job.state.is_terminal() => return Some(Some(job)),
                 Some(_) => {}
                 None => break,
             }
         }
     }
-    jobs.job(job_id).await
+    if service.is_shutting_down() {
+        return None;
+    }
+    Some(jobs.job(job_id).await)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -274,6 +354,7 @@ async fn finalize_shell_job(
 
     let (next_status, next_due_at, failures, retry_at) =
         compute_shell_post_state(&current, target_status, succeeded, finished_ms);
+    let cleared_state = state_with_running_job(current.state.as_ref(), None);
 
     match service
         .inner
@@ -292,7 +373,7 @@ async fn finalize_shell_job(
                 last_outcome: Some(outcome),
                 last_output: Some(output),
                 retry_at,
-                state: current.state.clone(),
+                state: cleared_state,
                 time_updated: finished_ms,
             },
         )

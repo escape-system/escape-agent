@@ -181,6 +181,22 @@ describe("visibleTimelineMessages", () => {
       "msg_root_user",
       "msg_root_work",
     ])
+    // Even when a synthetic row is queued in a root session, includeQueuedSynthetic keeps queued user prompts out.
+    const queuedUserMsg = { id: "msg_root_queued_user", type: "user", text: "draft waiting", time: { created: 5 } } satisfies SessionMessageInfo
+    const queuedUserItem = {
+      id: "msg_root_queued_user",
+      sessionID: root,
+      time: { created: 5 },
+      type: "user",
+      delivery: "queue",
+      payload: { text: "draft waiting" },
+    } satisfies SessionInboxInfo
+    expect(
+      visibleTimelineMessages([...source, queuedUserMsg], [queuedPeer, queuedUserItem], undefined, {
+        includeQueued: false,
+        includeQueuedSynthetic: true,
+      }).map((item) => item.id),
+    ).toEqual(["msg_root_user", "msg_root_work", "syn_root_queued"])
   })
 
   test("moves a queued input after existing work when changed to steer", () => {

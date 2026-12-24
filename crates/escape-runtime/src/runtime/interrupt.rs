@@ -61,28 +61,46 @@ impl Runtime {
             }
         };
         while let Some(parent) = queue.pop_front() {
-            if let Ok(children) = self.inner.config.store.children(&parent).await {
-                for child in children {
-                    if !seen.insert(child.id.clone()) {
-                        continue;
+            match self.inner.config.store.children(&parent).await {
+                Ok(children) => {
+                    for child in children {
+                        if !seen.insert(child.id.clone()) {
+                            continue;
+                        }
+                        if self.interrupt_single(&child.id, reason) {
+                            cancelled_any = true;
+                        }
+                        queue.push_back(child.id.clone());
+                        tree.push(child.id);
                     }
-                    if self.interrupt_single(&child.id, reason) {
-                        cancelled_any = true;
-                    }
-                    queue.push_back(child.id.clone());
-                    tree.push(child.id);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        parent = %parent,
+                        %error,
+                        "interrupt failed to list child sessions"
+                    );
                 }
             }
-            if let Ok(peers) = self.inner.config.store.peers(&parent).await {
-                for peer in peers {
-                    if !seen.insert(peer.id.clone()) {
-                        continue;
+            match self.inner.config.store.peers(&parent).await {
+                Ok(peers) => {
+                    for peer in peers {
+                        if !seen.insert(peer.id.clone()) {
+                            continue;
+                        }
+                        if self.interrupt_single(&peer.id, reason) {
+                            cancelled_any = true;
+                        }
+                        queue.push_back(peer.id.clone());
+                        tree.push(peer.id);
                     }
-                    if self.interrupt_single(&peer.id, reason) {
-                        cancelled_any = true;
-                    }
-                    queue.push_back(peer.id.clone());
-                    tree.push(peer.id);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        parent = %parent,
+                        %error,
+                        "interrupt failed to list peer sessions"
+                    );
                 }
             }
             for row in &tree_rows {
@@ -97,6 +115,18 @@ impl Runtime {
                 }
                 queue.push_back(row.id.clone());
                 tree.push(row.id.clone());
+            }
+        }
+        // Suppress active child watchers owned by any interrupted session so a
+        // cancelled child finishing cannot re-wake a stopped parent.
+        {
+            let mut subagents = self.inner.subagents.lock().expect("subagent state");
+            let before = subagents.active_watchers.len();
+            subagents
+                .active_watchers
+                .retain(|(parent, _), _| !seen.contains(parent));
+            if subagents.active_watchers.len() != before {
+                cancelled_any = true;
             }
         }
         for session in &tree {

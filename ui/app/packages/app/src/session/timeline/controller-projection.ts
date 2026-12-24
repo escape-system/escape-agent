@@ -73,12 +73,17 @@ export function visibleTimelineMessages(
   messages: SessionMessageInfo[],
   pending: SessionInboxInfo[],
   revertMessageID?: string,
-  options?: { includeQueued?: boolean },
+  options?: { includeQueued?: boolean; includeQueuedSynthetic?: boolean },
 ) {
-  const queued = new Set(
-    pending.flatMap((item) =>
-      (item.type === "user" || item.type === "synthetic") && item.delivery === "queue" ? [item.id] : [],
-    ),
+  const includeQueuedUser = options?.includeQueued ?? false
+  const includeQueuedSynthetic = options?.includeQueuedSynthetic ?? includeQueuedUser
+
+  const queuedUser = new Set(
+    pending.flatMap((item) => (item.type === "user" && item.delivery === "queue" ? [item.id] : [])),
+  )
+
+  const queuedSynthetic = new Set(
+    pending.flatMap((item) => (item.type === "synthetic" && item.delivery === "queue" ? [item.id] : [])),
   )
 
   const inputs = new Set(
@@ -89,20 +94,28 @@ export function visibleTimelineMessages(
     ),
   )
 
-  if (queued.size === 0 && inputs.size === 0 && !revertMessageID) return messages
+  if (queuedUser.size === 0 && queuedSynthetic.size === 0 && inputs.size === 0 && !revertMessageID) return messages
 
-  const includeQueued = options?.includeQueued ?? false
-  const visible = messages.filter(
-    (message) => (includeQueued || !queued.has(message.id)) && (!revertMessageID || message.id < revertMessageID),
-  )
+  const visible = messages.filter((message) => {
+    if (revertMessageID && message.id >= revertMessageID) return false
+    if (!includeQueuedUser && queuedUser.has(message.id)) return false
+    if (!includeQueuedSynthetic && queuedSynthetic.has(message.id)) return false
+    return true
+  })
 
-  const queuedVisible = includeQueued && queued.size > 0
+  const queuedVisibleSet = new Set([
+    ...(includeQueuedUser ? queuedUser : []),
+    ...(includeQueuedSynthetic ? queuedSynthetic : []),
+  ])
+  const queuedVisible = queuedVisibleSet.size > 0
   if (inputs.size === 0 && !queuedVisible) return visible
 
-  const tailSet = new Set([...inputs, ...(queuedVisible ? queued : [])])
+  const tailSet = new Set([...inputs, ...queuedVisibleSet])
   const withoutTail = visible.filter((message) => !tailSet.has(message.id))
   const steerRows = visible.filter((message) => inputs.has(message.id))
-  const queuedRows = queuedVisible ? visible.filter((message) => queued.has(message.id) && !inputs.has(message.id)) : []
+  const queuedRows = queuedVisible
+    ? visible.filter((message) => queuedVisibleSet.has(message.id) && !inputs.has(message.id))
+    : []
 
   // Undelivered inputs do not own assistant work, so they stay below the active work like the TUI.
   // They keep admission order: the server delivers steers in that order, so delivery moves nothing.

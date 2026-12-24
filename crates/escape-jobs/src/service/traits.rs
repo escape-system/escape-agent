@@ -49,6 +49,11 @@ pub trait JobEvents: Send + Sync {
 
     /// Delivered when a `JobKind::Prompt` job fires (timer, cron, or dependency).
     fn prompt_due(&self, _job: &Job, _run_number: u32, _due_ms: i64) {}
+
+    /// Persists an updated job snapshot silently without emitting SSE lifecycle
+    /// events or spawning completion notifications (e.g. when suppressing
+    /// notifications or updating metadata on an already-terminal job).
+    fn updated_silent(&self, _job: &Job) {}
 }
 
 /// Triggers graceful server restart after a `PendingRestart` checkpoint has persisted.

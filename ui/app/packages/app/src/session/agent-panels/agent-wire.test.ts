@@ -521,4 +521,10 @@ describe("parsePeerMessage", () => {
       ),
     ).toEqual({ id: "ses_peer:5", from: "ses_peer", agent: undefined, kind: undefined, text: "hello", created: 5 })
   })
+
+  test("marks messages from user or you as own", () => {
+    expect(parsePeerMessage({ target, text: "hi", from: "user", created: 6 }, target)?.own).toBe(true)
+    expect(parsePeerMessage({ target, text: "hi", from: "you", created: 7 }, target)?.own).toBe(true)
+    expect(parsePeerMessage({ target, text: "hi", from: "ses_peer", created: 8 }, target)?.own).toBeUndefined()
+  })
 })

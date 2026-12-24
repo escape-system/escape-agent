@@ -27,12 +27,19 @@ impl super::super::JobService {
                 return Err(JobError::Shutdown);
             }
             let plan = build_merge_plan(&state, &source_ids, &req)?;
+            let mut removed_from_lanes = Vec::new();
             for sid in &source_ids {
-                self.inner.tokens.remove(sid);
-                if let Some(lane_name) = state.jobs.get(sid).map(|e| e.job.lane.clone())
+                if let Some((lane_name, priority, sequence)) = state
+                    .jobs
+                    .get(sid)
+                    .map(|e| (e.job.lane.clone(), e.job.priority, e.sequence))
                     && let Some(lane) = state.lanes.get_mut(&lane_name)
                 {
+                    let before = lane.queue.len();
                     lane.queue.retain(|q| q.id != *sid);
+                    if lane.queue.len() < before {
+                        removed_from_lanes.push((lane_name, priority, sequence, sid.clone()));
+                    }
                 }
             }
             let new = NewJob {
@@ -53,11 +60,27 @@ impl super::super::JobService {
             };
             let (mut target, start_disp, _) = self
                 .inner
-                .insert_job(&mut state, &plan.lane, new, None, None, now, None)?;
+                .insert_job(&mut state, &plan.lane, new, None, None, now, None)
+                .inspect_err(|_| {
+                    for (lane_name, priority, sequence, sid) in &removed_from_lanes {
+                        if let Some(lane) = state.lanes.get_mut(lane_name) {
+                            super::super::JobService::push_queued(
+                                &mut lane.queue,
+                                *priority,
+                                *sequence,
+                                sid.clone(),
+                            );
+                        }
+                    }
+                })?;
+            for sid in &source_ids {
+                self.inner.tokens.remove(sid);
+            }
             target.merged_from.clone_from(&source_ids);
             target.subscribers = plan.subscribers;
             if let Some(entry) = state.jobs.get_mut(&target.id) {
                 entry.job = target.clone();
+                entry.suppressed_sessions = plan.suppressed_sessions;
                 entry.sender.send_replace(target.clone());
             }
             let mut updated = mark_sources_merged(&mut state, &source_ids, &target.id, now);
@@ -82,9 +105,8 @@ impl super::super::JobService {
     }
 
     /// Splits a queued, held, scheduled, or waiting command job into smaller child jobs.
-    pub async fn split_job(&self, req: SplitRequest) -> Result<Vec<Job>, JobError> {
-        let commands: Vec<String> = req
-            .commands
+    pub async fn split_job(&self, mut req: SplitRequest) -> Result<Vec<Job>, JobError> {
+        let commands: Vec<String> = std::mem::take(&mut req.commands)
             .into_iter()
             .map(|c| c.trim().to_owned())
             .filter(|c| !c.is_empty())
@@ -101,65 +123,39 @@ impl super::super::JobService {
             if state.shutdown {
                 return Err(JobError::Shutdown);
             }
-            let (parent, parent_seq, parent_token) = {
+            let (parent, parent_seq, parent_token, parent_suppressed) = {
                 let entry = state
                     .jobs
                     .get(&req.job_id)
                     .ok_or_else(|| JobError::UnknownJob(req.job_id.clone()))?;
-                (entry.job.clone(), entry.sequence, entry.cancel.clone())
+                (
+                    entry.job.clone(),
+                    entry.sequence,
+                    entry.cancel.clone(),
+                    entry.suppressed_sessions.clone(),
+                )
             };
             validate_split_source(&parent)?;
-            self.inner.tokens.remove(&req.job_id);
             let removed_from_lane = state.lanes.get_mut(&parent.lane).is_some_and(|lane| {
                 let before = lane.queue.len();
                 lane.queue.retain(|q| q.id != req.job_id);
                 lane.queue.len() < before
             });
 
-            let mut children: Vec<Job> = Vec::with_capacity(commands.len());
-            let mut wake_lanes: Vec<(String, bool)> = Vec::new();
-            let mut prev_id: Option<String> = None;
+            let (children, wake_lanes) = insert_split_children(
+                &self.inner,
+                &mut state,
+                commands,
+                &req,
+                &parent,
+                parent_seq,
+                &parent_token,
+                &parent_suppressed,
+                removed_from_lane,
+                now,
+            )?;
 
-            for cmd in commands {
-                let resolved_lane =
-                    classify(&cmd, &parent.cwd).map_or_else(|| parent.lane.clone(), |r| r.lane);
-                let new = build_split_new_job(
-                    &parent,
-                    cmd,
-                    req.priority,
-                    req.reason.as_ref(),
-                    req.sequential,
-                    prev_id.as_deref(),
-                );
-                let (child, start_disp, _) = self
-                    .inner
-                    .insert_job(
-                        &mut state,
-                        &resolved_lane,
-                        new,
-                        None,
-                        Some(parent.id.clone()),
-                        now,
-                        None,
-                    )
-                    .inspect_err(|_| {
-                        rollback_split(
-                            &self.inner,
-                            &mut state,
-                            &children,
-                            &parent,
-                            parent_seq,
-                            &parent_token,
-                            removed_from_lane,
-                        );
-                    })?;
-                prev_id = Some(child.id.clone());
-                if matches!(child.state, JobState::Queued) {
-                    wake_lanes.push((child.lane.clone(), start_disp));
-                }
-                children.push(child);
-            }
-
+            self.inner.tokens.remove(&req.job_id);
             let child_ids: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
             let (p_snap, retargeted) =
                 finalize_split_parent(&mut state, &parent.id, &child_ids, req.reason, now);
@@ -190,6 +186,7 @@ struct MergePlan {
     notify_on_finish: bool,
     depends_on: Vec<String>,
     subscribers: Vec<String>,
+    suppressed_sessions: HashSet<String>,
 }
 
 fn build_split_new_job(
@@ -226,15 +223,92 @@ fn build_split_new_job(
     }
 }
 
+type SplitInserted = (Vec<Job>, Vec<(String, bool)>);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal split insertion helper."
+)]
+fn insert_split_children(
+    inner: &std::sync::Arc<super::super::Inner>,
+    state: &mut State,
+    commands: Vec<String>,
+    req: &SplitRequest,
+    parent: &Job,
+    parent_seq: u64,
+    parent_token: &tokio_util::sync::CancellationToken,
+    parent_suppressed: &HashSet<String>,
+    removed_from_lane: bool,
+    now: i64,
+) -> Result<SplitInserted, JobError> {
+    let mut children: Vec<Job> = Vec::with_capacity(commands.len());
+    let mut wake_lanes: Vec<(String, bool)> = Vec::new();
+    let mut prev_id: Option<String> = None;
+    for cmd in commands {
+        let resolved_lane =
+            classify(&cmd, &parent.cwd).map_or_else(|| parent.lane.clone(), |r| r.lane);
+        let new = build_split_new_job(
+            parent,
+            cmd,
+            req.priority,
+            req.reason.as_ref(),
+            req.sequential,
+            prev_id.as_deref(),
+        );
+        let (child, start_disp, _) = inner
+            .insert_job(
+                state,
+                &resolved_lane,
+                new,
+                None,
+                Some(parent.id.clone()),
+                now,
+                None,
+            )
+            .inspect_err(|_| {
+                rollback_split(
+                    inner,
+                    state,
+                    &children,
+                    &wake_lanes,
+                    parent,
+                    parent_seq,
+                    parent_token,
+                    removed_from_lane,
+                );
+            })?;
+        if !parent_suppressed.is_empty()
+            && let Some(child_entry) = state.jobs.get_mut(&child.id)
+        {
+            child_entry
+                .suppressed_sessions
+                .clone_from(parent_suppressed);
+        }
+        prev_id = Some(child.id.clone());
+        if matches!(child.state, JobState::Queued) {
+            wake_lanes.push((child.lane.clone(), start_disp));
+        }
+        children.push(child);
+    }
+    Ok((children, wake_lanes))
+}
+
+#[expect(clippy::too_many_arguments, reason = "Internal split rollback helper.")]
 fn rollback_split(
     inner: &super::super::Inner,
     state: &mut State,
     children: &[Job],
+    wake_lanes: &[(String, bool)],
     parent: &Job,
     parent_seq: u64,
     parent_token: &tokio_util::sync::CancellationToken,
     removed_from_lane: bool,
 ) {
+    for (lane_name, started) in wake_lanes {
+        if *started && let Some(lane_state) = state.lanes.get_mut(lane_name) {
+            lane_state.dispatcher_started = false;
+        }
+    }
     for rolled in children {
         state.jobs.remove(&rolled.id);
         inner.tokens.remove(&rolled.id);
@@ -283,12 +357,14 @@ fn build_merge_plan(
                 "job `{id}` is not a command job"
             )));
         }
+        if job.schedule.is_some() || matches!(job.state, JobState::Scheduled { .. }) {
+            return Err(JobError::MergeInvalid(format!(
+                "job `{id}` is scheduled and cannot be merged"
+            )));
+        }
         if !matches!(
             job.state,
-            JobState::Queued
-                | JobState::Held
-                | JobState::Scheduled { .. }
-                | JobState::WaitingDep { .. }
+            JobState::Queued | JobState::Held | JobState::WaitingDep { .. }
         ) {
             return Err(JobError::MergeInvalid(format!(
                 "job `{id}` in state `{}` cannot be merged",
@@ -324,19 +400,8 @@ fn build_merge_plan(
             .collect::<Vec<_>>()
             .join(sep)
     };
-    let mut subscribers = Vec::new();
-    for j in &sources {
-        for sid in j
-            .subscribers
-            .iter()
-            .chain(j.notify_session_id.iter())
-            .chain(j.owner_session.iter())
-        {
-            if !subscribers.contains(sid) {
-                subscribers.push(sid.clone());
-            }
-        }
-    }
+    let (subscribers, suppressed_sessions, notify_on_finish, notify_session_id) =
+        merge_notifications(state, &sources, first);
     let mut depends_on = Vec::new();
     for j in &sources {
         for dep in &j.depends_on {
@@ -362,14 +427,72 @@ fn build_merge_plan(
             .owner_session
             .clone()
             .or_else(|| req.owner_session.clone()),
-        notify_session_id: first
-            .notify_session_id
-            .clone()
-            .or_else(|| subscribers.first().cloned()),
-        notify_on_finish: sources.iter().any(|j| j.notify_on_finish),
+        notify_session_id,
+        notify_on_finish,
         depends_on,
         subscribers,
+        suppressed_sessions,
     })
+}
+
+fn merge_notifications(
+    state: &State,
+    sources: &[&Job],
+    first: &Job,
+) -> (Vec<String>, HashSet<String>, bool, Option<String>) {
+    let mut interested = Vec::new();
+    let mut all_sessions = Vec::new();
+    let mut suppressed_sessions = HashSet::new();
+    for j in sources {
+        let src_suppressed = state.jobs.get(&j.id).map(|e| &e.suppressed_sessions);
+        for sid in j
+            .subscribers
+            .iter()
+            .chain(j.notify_session_id.iter())
+            .chain(j.owner_session.iter())
+        {
+            if !all_sessions.contains(sid) {
+                all_sessions.push(sid.clone());
+            }
+            let src_muted =
+                !j.notify_on_finish || src_suppressed.is_some_and(|set| set.contains(sid));
+            if !src_muted && !interested.contains(sid) {
+                interested.push(sid.clone());
+            }
+        }
+        if let Some(set) = src_suppressed {
+            suppressed_sessions.extend(set.iter().cloned());
+        }
+    }
+    for sid in all_sessions {
+        if !interested.contains(&sid) {
+            suppressed_sessions.insert(sid);
+        }
+    }
+    for sid in &interested {
+        suppressed_sessions.remove(sid);
+    }
+    let notify_on_finish = !interested.is_empty();
+    let notify_session_id = if notify_on_finish {
+        sources
+            .iter()
+            .filter(|j| j.notify_on_finish)
+            .find_map(|j| {
+                j.notify_session_id
+                    .as_ref()
+                    .filter(|sid| interested.contains(*sid))
+                    .cloned()
+            })
+            .or_else(|| interested.first().cloned())
+    } else {
+        first.notify_session_id.clone()
+    };
+    (
+        interested,
+        suppressed_sessions,
+        notify_on_finish,
+        notify_session_id,
+    )
 }
 
 fn finalize_split_parent(

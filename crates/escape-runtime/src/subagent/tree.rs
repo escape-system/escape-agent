@@ -169,8 +169,40 @@ pub(crate) async fn load_tree(
             else {
                 break;
             };
-            cursor = row.peer_id.clone().or_else(|| row.parent_id.clone());
-            tree.insert(current, node_from_row(&row));
+            let mut node = node_from_row(&row);
+            if let Some(session_row) = store
+                .get_session(&current)
+                .await
+                .map_err(|error| store_error(&error))?
+            {
+                let meta = session_row.get("metadata");
+                node.allow_peers = super::allow_peers::allow_peers_from_metadata(meta);
+                if node.coordinator_id.is_none() {
+                    node.coordinator_id = meta
+                        .and_then(|m| m.get("coordinatorID"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                if node.peer_id.is_none() {
+                    node.peer_id = meta
+                        .and_then(|m| m.get("peerID"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                node.group = meta
+                    .and_then(|m| m.get("group"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                node.parent_id = node.peer_id.clone().or_else(|| row.parent_id.clone());
+            }
+            cursor = node.peer_id.clone().or_else(|| row.parent_id.clone());
+            tree.insert(current, node);
         }
     }
     Ok(tree)

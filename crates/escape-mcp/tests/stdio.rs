@@ -184,3 +184,194 @@ async fn stdio_tool_call_error_is_typed() {
     ));
     client.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_stalled_child_request_and_shutdown_are_bounded() {
+    use std::time::{Duration, Instant};
+
+    use escape_mcp::transport::Transport;
+    use escape_mcp::transport::stdio::{StdioOptions, StdioTransport};
+
+    let transport = StdioTransport::spawn(StdioOptions {
+        server: "stalled".to_owned(),
+        command: vec!["sh".to_owned(), "-c".to_owned(), "exec sleep 30".to_owned()],
+        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        environment: BTreeMap::new(),
+    })
+    .expect("spawn");
+
+    // Fill the child's stdin pipe buffer and the transport's outgoing queue.
+    let pad = "x".repeat(64 * 1024);
+    let mut filled = false;
+    for _ in 0..128 {
+        if tokio::time::timeout(
+            Duration::from_millis(25),
+            transport.notify("notifications/pad", Some(json!({"pad": pad}))),
+        )
+        .await
+        .is_err()
+        {
+            filled = true;
+            break;
+        }
+    }
+    assert!(filled, "expected outgoing queue to fill when child stalls");
+
+    let started = Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.request("ping", None, Duration::from_millis(100)),
+    )
+    .await
+    .expect("request must not hang")
+    .expect_err("request should time out");
+    assert!(matches!(error, McpError::Timeout(_)), "got {error:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    tokio::time::timeout(Duration::from_secs(6), transport.shutdown())
+        .await
+        .expect("shutdown must not hang");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn stdio_drop_does_not_block_runtime_worker() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use async_trait::async_trait;
+    use escape_mcp::error::RpcError;
+    use escape_mcp::transport::stdio::{StdioOptions, StdioTransport};
+    use escape_mcp::transport::{Transport, TransportEventHandler};
+
+    #[derive(Debug)]
+    struct ReadyHandler(Arc<tokio::sync::Notify>);
+
+    #[async_trait]
+    impl TransportEventHandler for ReadyHandler {
+        async fn on_request(
+            &self,
+            _method: &str,
+            _params: Option<Value>,
+        ) -> Result<Value, RpcError> {
+            Ok(json!({}))
+        }
+
+        async fn on_notification(&self, method: &str, _params: Option<Value>) {
+            if method == "ready" {
+                self.0.notify_one();
+            }
+        }
+
+        async fn on_close(&self, _reason: String) {}
+
+        fn on_error(&self, _message: String) {}
+    }
+
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let transport = StdioTransport::spawn(StdioOptions {
+        server: "ignore-term".to_owned(),
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "read -r _line; trap '' TERM; printf '{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}\\n'; exec sleep 30"
+                .to_owned(),
+        ],
+        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        environment: BTreeMap::new(),
+    })
+    .expect("spawn");
+    transport.set_event_handler(Arc::new(ReadyHandler(ready.clone())));
+    transport.notify("go", None).await.expect("trigger ready");
+    tokio::time::timeout(Duration::from_secs(2), ready.notified())
+        .await
+        .expect("child ready");
+
+    let started = Instant::now();
+    drop(transport);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "Drop blocked runtime worker for {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_notifications_are_serialized_in_arrival_order() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use escape_mcp::error::RpcError;
+    use escape_mcp::transport::stdio::{StdioOptions, StdioTransport};
+    use escape_mcp::transport::{Transport, TransportEventHandler};
+
+    #[derive(Debug)]
+    struct OrderedHandler {
+        seen: Arc<Mutex<Vec<u64>>>,
+        done: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl TransportEventHandler for OrderedHandler {
+        async fn on_request(
+            &self,
+            _method: &str,
+            _params: Option<Value>,
+        ) -> Result<Value, RpcError> {
+            Ok(json!({}))
+        }
+
+        async fn on_notification(&self, _method: &str, params: Option<Value>) {
+            let seq = params
+                .and_then(|value| value.get("seq").and_then(Value::as_u64))
+                .expect("seq");
+            if seq == 0 {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            let mut seen = self.seen.lock().expect("seen");
+            seen.push(seq);
+            if seen.len() == 4 {
+                self.done.notify_one();
+            }
+        }
+
+        async fn on_close(&self, _reason: String) {}
+
+        fn on_error(&self, _message: String) {}
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(tokio::sync::Notify::new());
+    let script = concat!(
+        "read -r _line; ",
+        "printf '{\"jsonrpc\":\"2.0\",\"method\":\"n\",\"params\":{\"seq\":0}}\\n'; ",
+        "printf '{\"jsonrpc\":\"2.0\",\"method\":\"n\",\"params\":{\"seq\":1}}\\n'; ",
+        "printf '{\"jsonrpc\":\"2.0\",\"method\":\"n\",\"params\":{\"seq\":2}}\\n'; ",
+        "printf '{\"jsonrpc\":\"2.0\",\"method\":\"n\",\"params\":{\"seq\":3}}\\n'; ",
+        "sleep 5"
+    );
+    let transport = StdioTransport::spawn(StdioOptions {
+        server: "ordered".to_owned(),
+        command: vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()],
+        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        environment: BTreeMap::new(),
+    })
+    .expect("spawn");
+    transport.set_event_handler(Arc::new(OrderedHandler {
+        seen: seen.clone(),
+        done: done.clone(),
+    }));
+    // Trigger emission after handler installation so no notification races registration.
+    transport
+        .notify("go", None)
+        .await
+        .expect("trigger notifications");
+    tokio::time::timeout(Duration::from_secs(2), done.notified())
+        .await
+        .expect("all notifications delivered");
+    assert_eq!(*seen.lock().expect("seen"), vec![0, 1, 2, 3]);
+    transport.shutdown().await;
+}

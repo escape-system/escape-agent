@@ -52,6 +52,7 @@ pub(crate) struct Harness {
     work: PathBuf,
     pub(crate) session: String,
     pub(crate) app: axum::Router,
+    pub(crate) bus: tokio::sync::broadcast::Sender<Arc<escape_types::EventEnvelope>>,
     pub(crate) runtime: Option<Arc<Runtime>>,
     pub(crate) model: Arc<ScriptedModel>,
     /// Present only for [`Harness::new_with_observer`].
@@ -217,12 +218,14 @@ impl Harness {
         if let Some(engine) = observer_engine {
             state = state.with_observer_engine(engine);
         }
+        let bus = state.bus().clone();
         let app = router(state);
         Self {
             _root: root,
             work,
             session,
             app,
+            bus,
             runtime: Some(runtime),
             model,
             observer_model,

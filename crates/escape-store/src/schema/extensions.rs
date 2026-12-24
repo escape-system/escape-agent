@@ -492,3 +492,23 @@ CREATE TABLE IF NOT EXISTS blob_store (
   data BLOB NOT NULL
 );
 ";
+
+/// Indexed FTS rowid mapping so message upserts and session truncation delete
+/// by FTS5 `rowid` in O(log N) instead of scanning `UNINDEXED` columns, plus
+/// indexes for unfiltered verification listing and terminal job retention pruning.
+pub(super) const STORE_PERF_INDEXES: &str = r"
+CREATE TABLE IF NOT EXISTS session_message_fts_map (
+  session_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  fts_rowid INTEGER NOT NULL,
+  PRIMARY KEY (session_id, message_id)
+);
+INSERT OR REPLACE INTO session_message_fts_map (session_id, message_id, fts_rowid)
+SELECT session_id, message_id, rowid
+FROM session_message_fts
+WHERE session_id IS NOT NULL AND message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS verification_created_id_idx
+  ON verification_record(created DESC, id DESC);
+CREATE INDEX IF NOT EXISTS job_state_queued_idx
+  ON job(state_kind, queued);
+";

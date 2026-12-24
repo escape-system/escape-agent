@@ -115,7 +115,8 @@ async fn sse_overflow_ends_the_stream() {
     let mut body = response.into_body();
 
     // Drain the mandatory first frame, then overflow the 4096-slot broadcast
-    // backlog without polling: the subscriber must be closed, not resynced.
+    // backlog without polling: the subscriber must receive `server.lagged`
+    // and then be closed, never silently skipping events.
     let first = tokio::time::timeout(Duration::from_secs(2), body.frame())
         .await
         .unwrap()
@@ -130,10 +131,29 @@ async fn sse_overflow_ends_the_stream() {
         state.publish(EventEnvelope::now("test.flood", json!(index)));
     }
 
+    let lagged = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let lagged = String::from_utf8(lagged.into_data().unwrap().to_vec()).unwrap();
+    let lagged_json: Value = serde_json::from_str(
+        lagged
+            .strip_prefix("data: ")
+            .expect("data frame")
+            .trim_end(),
+    )
+    .unwrap();
+    assert_eq!(lagged_json["type"], "server.lagged");
+    assert!(
+        lagged_json["data"]["lagged"].as_u64().unwrap_or(0) > 0,
+        "expected positive lagged count: {lagged_json}"
+    );
+
     let next = tokio::time::timeout(Duration::from_secs(2), body.frame())
         .await
         .unwrap();
-    assert!(next.is_none(), "lagged stream must end");
+    assert!(next.is_none(), "lagged stream must end after server.lagged");
 }
 
 /// SSE must never be compressed or buffered, even when the client offers gzip:

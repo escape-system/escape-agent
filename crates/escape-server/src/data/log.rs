@@ -8,7 +8,6 @@
 //! omitted.
 
 use std::convert::Infallible;
-use std::future::ready;
 
 use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
@@ -20,7 +19,6 @@ use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio_stream::wrappers::BroadcastStream;
 
 use crate::AppState;
 use crate::data::events::from_stored;
@@ -157,30 +155,62 @@ pub async fn stream(
     });
 
     let live: BoxStream<'static, Frame> = if follow {
-        let mut live_cursor = after;
-        let filter_session = session_id;
-        Box::pin(
-            BroadcastStream::new(receiver)
-                // Close cleanly on broadcast lag rather than silently skipping events.
-                .take_while(|item| ready(item.is_ok()))
-                .filter_map(move |item| {
-                    let out = item.ok().and_then(|event| {
-                        let durable = event.durable.as_ref()?;
-                        if durable.aggregate_id != filter_session {
-                            return None;
-                        }
-                        if durable.seq <= live_cursor {
-                            return None;
-                        }
-                        live_cursor = durable.seq;
-                        Some(Ok::<Bytes, Infallible>(event.sse_frame().clone()))
-                    });
-                    ready(out)
-                }),
-        )
+        live_follow_stream(receiver, after, session_id)
     } else {
         Box::pin(stream::empty())
     };
 
     Ok(sse::response(replay.chain(live)))
+}
+
+fn live_follow_stream(
+    receiver: tokio::sync::broadcast::Receiver<std::sync::Arc<escape_types::EventEnvelope>>,
+    after: i64,
+    filter_session: String,
+) -> BoxStream<'static, Frame> {
+    Box::pin(stream::unfold(
+        (receiver, after, filter_session, false),
+        |(mut rx, mut live_cursor, filter_session, done)| async move {
+            if done {
+                return None;
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        let Some(durable) = event.durable.as_ref() else {
+                            continue;
+                        };
+                        if durable.aggregate_id != filter_session || durable.seq <= live_cursor {
+                            continue;
+                        }
+                        live_cursor = durable.seq;
+                        let frame = event.sse_frame().clone();
+                        return Some((
+                            Ok::<Bytes, Infallible>(frame),
+                            (rx, live_cursor, filter_session, false),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        // Emit an explicit lag frame before closing so clients
+                        // know to reconnect and replay from their cursor.
+                        tracing::warn!(
+                            session = %filter_session,
+                            skipped,
+                            "SSE /log subscriber lagged; closing stream"
+                        );
+                        let marker = json!({
+                            "type": "server.lagged",
+                            "aggregateID": filter_session,
+                            "data": { "lagged": skipped },
+                        });
+                        return Some((
+                            Ok::<Bytes, Infallible>(sse::data_frame(&marker)),
+                            (rx, live_cursor, filter_session, true),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    ))
 }

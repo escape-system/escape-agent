@@ -525,4 +525,149 @@ describe("peer feed", () => {
       peer.dispose()
     }
   })
+
+  test("filters job.deploy.phase by sessionID/rootID and clears deploy on session switch", () => {
+    let activeID = "ses_a"
+    const panel = events(() => activeID, () => "ses_root_a")
+    try {
+      server.emit("job.deploy.phase", { jobID: "job_1", serviceID: "api", phase: "staging" })
+      expect(panel.deploy()).toBeUndefined()
+      server.emit("job.deploy.phase", { jobID: "job_1", serviceID: "api", phase: "staging", sessionID: "ses_other" })
+      expect(panel.deploy()).toBeUndefined()
+      server.emit("job.deploy.phase", { jobID: "job_2", serviceID: "api", phase: "swapping", rootID: "ses_root_a" })
+      expect(panel.deploy()).toMatchObject({ jobID: "job_2", serviceID: "api", phase: "swapping" })
+      server.emit("job.deploy.phase", { jobID: "job_3", serviceID: "web", phase: "verifying", sessionID: "ses_a" })
+      expect(panel.deploy()).toMatchObject({ jobID: "job_3", serviceID: "web", phase: "verifying" })
+    } finally {
+      panel.dispose()
+    }
+  })
+
+  test("marks cancelled transcript peer rows as cancelled and ignores own subagent.peer.message unread", async () => {
+    state = fakeStore()
+    server = fakeServer()
+    state.setMessages("ses_child", [
+      delivered("msg_cancelled", "aborted note", 1, {
+        metadata: { source: "peer", from: "user", cancelled: true },
+      }),
+    ])
+    const peer = feed()
+    try {
+      expect(peer.messages()[0]).toMatchObject({ id: "msg_cancelled", status: "cancelled" })
+      server.emit("subagent.peer.message", {
+        sessionID: "ses_child",
+        from: "user",
+        text: "my own echo",
+        created: 2,
+        messageID: "msg_own_echo",
+      })
+      expect(peer.unread()).toBe(0)
+      peer.add({ id: "local:123", from: "you", own: true, text: "temp", created: 3 }, "steer")
+      await peer.refresh?.()
+      expect(peer.messages().some((row) => row.id.startsWith("local:"))).toBe(false)
+    } finally {
+      peer.dispose()
+    }
+  })
+
+  test("separates legacy user XML and synthetic system events from true peer messages and dedupes by inboxID", async () => {
+    const { countPeerDrawerTabs, matchesPeerDrawerTab } = await import("./peer-drawer")
+    state = fakeStore()
+    server = fakeServer()
+    state.setMessages("ses_child", [
+      { id: "msg_task", type: "user", text: "Fix the build", time: { created: 1 } },
+      {
+        id: "msg_legacy_job",
+        type: "user",
+        text: '<job-completed id="job_2494" lane="cargo:main" status="succeeded" duration_ms="4200" exit=0 output_path="/tmp/j.log">\ncommand: cargo test\n\nCompiling yimalloc-preload\n</job-completed>',
+        time: { created: 2 },
+      },
+      {
+        id: "msg_syn_restart",
+        type: "synthetic",
+        text: '<job-restart-complete id="job_r1" downtime_ms="320" reason="upgrade">\nResume work\n</job-restart-complete>',
+        metadata: { source: "job_restart", jobID: "job_r1" },
+        time: { created: 3 },
+      },
+      {
+        id: "msg_syn_obs",
+        type: "synthetic",
+        text: "[observer stall] nudged session",
+        metadata: { source: "observer" },
+        time: { created: 4 },
+      },
+      {
+        id: "msg_syn_sub",
+        type: "synthetic",
+        text: '<subagent id="ses_w1" state="completed" agent="explore">Done</subagent>',
+        time: { created: 5 },
+      },
+      {
+        id: "msg_syn_cont",
+        type: "synthetic",
+        text: "[Step Budget Continuation] keep going",
+        time: { created: 6 },
+      },
+      delivered("msg_tx_peer", "Check topic", 7, {
+        metadata: {
+          source: "peer",
+          from: "ses_org",
+          inboxID: "ibx_99",
+          topic: "build",
+          replyTo: "msg_task",
+          requestReply: true,
+        },
+      }),
+      delivered("msg_failed_peer", "Bad delivery", 8, {
+        metadata: { source: "peer", from: "ses_org", state: "error", error: "denied" },
+      }),
+    ])
+    const peer = feed()
+    try {
+      // Duplicate live event referencing the same inboxID must not duplicate or bump unread.
+      server.emit("subagent.peer.message", {
+        sessionID: "ses_child",
+        from: "ses_org",
+        text: "Check topic",
+        created: 7,
+        messageID: "msg_other_echo",
+        inboxID: "ibx_99",
+      })
+      expect(peer.unread()).toBe(0)
+      expect(peer.messages().map((m) => m.id)).toEqual(["msg_tx_peer", "msg_failed_peer"])
+      expect(peer.messages()[0]).toMatchObject({
+        topic: "build",
+        replyTo: "msg_task",
+        requestReply: true,
+        inboxID: "ibx_99",
+        status: "sent",
+      })
+      expect(peer.messages()[1]).toMatchObject({ status: "failed", error: "denied" })
+
+      // Optimistic local own-message is replaced when the real server row arrives.
+      peer.add({ id: "local:999", from: "you", own: true, text: "Ping", created: 100 }, "steer")
+      peer.add({ id: "ibx_real", from: "you", own: true, text: "Ping", created: 101 }, "steer")
+      expect(peer.messages().filter((m) => m.text === "Ping").map((m) => m.id)).toEqual(["ibx_real"])
+
+      const thread = peer.thread?.() ?? []
+      expect(countPeerDrawerTabs(thread)).toEqual({ peer: 3, jobs: 2, system: 3, all: 9 })
+      expect(thread.filter((e) => matchesPeerDrawerTab(e, "peer")).map((e) => e.id)).toEqual([
+        "msg_task",
+        "msg_tx_peer",
+        "msg_failed_peer",
+        "ibx_real",
+      ])
+      expect(thread.filter((e) => matchesPeerDrawerTab(e, "jobs")).map((e) => e.id)).toEqual([
+        "msg_legacy_job",
+        "msg_syn_restart",
+      ])
+      expect(thread.filter((e) => matchesPeerDrawerTab(e, "system")).map((e) => e.id)).toEqual([
+        "msg_syn_obs",
+        "msg_syn_sub",
+        "msg_syn_cont",
+      ])
+    } finally {
+      peer.dispose()
+    }
+  })
 })

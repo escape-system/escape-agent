@@ -3,21 +3,22 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc;
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::{Semaphore, mpsc};
 use tracing::{debug, info, warn};
 
 use super::command;
 use super::register::handle_incoming;
 use super::{
-    HostServices, Inner, MAX_LOGS, MAX_PROTOCOL_ERRORS, Sidecar, SidecarConfig, SidecarError,
-    SidecarLog, SidecarStatus, detect_runtime, protocol,
+    HostServices, Inner, MAX_CONCURRENT_CALLBACKS, MAX_LOGS, MAX_PROTOCOL_ERRORS,
+    OUTBOUND_QUEUE_CAPACITY, Sidecar, SidecarConfig, SidecarError, SidecarLog, SidecarStatus,
+    detect_runtime, protocol,
 };
 use crate::rpc::RpcError;
 
@@ -105,29 +106,44 @@ impl Inner {
     }
 
     async fn kill_child(&self) {
-        let mut guard = self.child.lock().await;
-        if let Some(mut child) = guard.take() {
-            command::kill_tree(&mut child);
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
+        let child = self.child.lock().await.take();
+        if let Some(child) = child {
+            kill_and_reap(child).await;
         }
     }
 
-    pub(super) async fn stop(&self) {
+    pub(super) async fn stop(&self, grace: Duration) {
         {
             *self.status.lock() = SidecarStatus::Stopped;
         }
         self.drain_pending(&RpcError::Unavailable {
             message: "sidecar stopped".to_string(),
         });
-        let grace = self.config.shutdown_grace;
-        let mut guard = self.child.lock().await;
-        if let Some(mut child) = guard.take() {
-            command::kill_tree(&mut child);
-            if tokio::time::timeout(grace, child.wait()).await.is_err() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
+        let child = self.child.lock().await.take();
+        if let Some(mut child) = child {
+            if !grace.is_zero() && tokio::time::timeout(grace, child.wait()).await.is_ok() {
+                return;
             }
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            kill_and_reap(child).await;
         }
+    }
+}
+
+async fn kill_and_reap(mut child: Child) {
+    let killed = tokio::task::spawn_blocking(move || {
+        command::kill_tree(&mut child);
+        child
+    })
+    .await;
+    if let Ok(mut child) = killed
+        && tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .is_err()
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
     }
 }
 
@@ -176,7 +192,7 @@ impl Sidecar {
             message: "stderr pipe unavailable".to_string(),
         })?;
 
-        let (outbound, outbound_rx) = mpsc::unbounded_channel();
+        let (outbound, outbound_rx) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
         let inner = Arc::new(Inner {
             config,
             command: command_name,
@@ -184,6 +200,9 @@ impl Sidecar {
             next_id: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             outbound,
+            callback_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLBACKS)),
+            shutting_down: AtomicBool::new(false),
+            shutdown_lock: tokio::sync::Mutex::new(()),
             child: tokio::sync::Mutex::new(Some(child)),
             plugins: Mutex::new(Vec::new()),
             logs: Mutex::new(VecDeque::new()),
@@ -287,7 +306,7 @@ fn explicit_env(environment: &[(String, String)], key: &str) -> Option<OsString>
 
 async fn write_loop(
     mut stdin: ChildStdin,
-    mut receiver: mpsc::UnboundedReceiver<String>,
+    mut receiver: mpsc::Receiver<String>,
     inner: Weak<Inner>,
 ) {
     while let Some(frame) = receiver.recv().await {

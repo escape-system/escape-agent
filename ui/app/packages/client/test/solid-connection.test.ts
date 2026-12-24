@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { createClientConnection } from "../src/solid"
+import { createClientConnection, defaultIdleTimeout, foregroundIdleThreshold } from "../src/solid"
+import { computeReconnectDelay } from "../src/solid/connection"
 import { OpenCode, type OpenCodeEvent } from "../src/promise"
 
 const connected = { id: "evt_connected", created: 1, type: "server.connected", data: {} }
@@ -178,4 +179,14 @@ test("a reconnect does not ask the volatile event stream to replay", async () =>
   } finally {
     ctx.dispose()
   }
+})
+
+test("computeReconnectDelay backs off exponentially with bounded jitter", () => {
+  expect(computeReconnectDelay(1, () => 1)).toBe(1_000)
+  expect(computeReconnectDelay(1, () => 0)).toBe(750)
+  expect(computeReconnectDelay(2, () => 1)).toBe(2_000)
+  expect(computeReconnectDelay(3, () => 1)).toBe(4_000)
+  expect(computeReconnectDelay(10, () => 1)).toBe(30_000)
+  expect(computeReconnectDelay(10, () => 0)).toBe(22_500)
+  expect(foregroundIdleThreshold).toBe(defaultIdleTimeout)
 })

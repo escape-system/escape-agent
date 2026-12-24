@@ -69,6 +69,24 @@ async fn boxes_crud_search_and_errors() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "second delete: {body:?}");
+
+    // `expectedRevision: 0` is treated as unset, matching BoxWriteTool.
+    let (status, body) = call(
+        &harness.app,
+        Method::POST,
+        "/api/experimental/boxes",
+        Some(json!({
+            "sessionID": harness.root,
+            "scope": "project",
+            "key": "zero-rev",
+            "description": "Zero revision ignored",
+            "content": "created despite expectedRevision 0",
+            "expectedRevision": 0,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "expectedRevision=0: {body:?}");
+    assert_eq!(data(body)["revision"], 1);
 }
 
 #[tokio::test]

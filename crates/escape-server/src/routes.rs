@@ -14,7 +14,6 @@ use axum::response::{IntoResponse, Response};
 use escape_types::{ApiError, EventEnvelope, LocationRef, ServerInfo};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio_stream::wrappers::BroadcastStream;
 
 use crate::AppState;
 use crate::data::location;
@@ -124,7 +123,8 @@ pub async fn connect(
 /// `GET /api/event` — validate the SSE contract: exact headers, a mandatory
 /// `server.connected` first frame, then live events filtered by `?types=`,
 /// with a 15 s comment heartbeat while idle. A lagged subscriber (broadcast
-/// overflow) ends its stream instead of silently skipping events.
+/// overflow) emits a `server.lagged` notice and ends its stream instead of
+/// silently skipping events.
 pub async fn events(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
     let receiver = state.bus().subscribe();
     let types = Arc::new(event_types(query.as_deref()));
@@ -132,19 +132,38 @@ pub async fn events(State(state): State<AppState>, RawQuery(query): RawQuery) ->
     let first = futures_util::stream::once(async {
         Ok::<Bytes, Infallible>(EventEnvelope::connected().sse_frame().clone())
     });
-    let live = BroadcastStream::new(receiver)
-        // The queue overflowed and events were dropped: end this stream. The
-        // contract is a close, never a silent gap.
-        .take_while(|item| std::future::ready(item.is_ok()))
-        .filter_map(move |item| {
-            let out = item.ok().and_then(|event| {
-                if !types.is_empty() && !types.contains(event.kind.as_str()) {
-                    return None;
+    let live = futures_util::stream::unfold(
+        (receiver, types, false),
+        |(mut rx, types, done)| async move {
+            if done {
+                return None;
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        if !types.is_empty() && !types.contains(event.kind.as_str()) {
+                            continue;
+                        }
+                        let frame = event.sse_frame().clone();
+                        return Some((Ok::<Bytes, Infallible>(frame), (rx, types, false)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        // Queue overflowed and events were dropped: notify the
+                        // client explicitly and close on the next poll so it
+                        // reconnects and re-syncs instead of seeing a silent gap.
+                        tracing::warn!(skipped, "SSE /api/event subscriber lagged; closing stream");
+                        let lagged =
+                            EventEnvelope::now("server.lagged", json!({ "lagged": skipped }));
+                        return Some((
+                            Ok::<Bytes, Infallible>(lagged.sse_frame().clone()),
+                            (rx, types, true),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
-                Some(Ok::<Bytes, Infallible>(event.sse_frame().clone()))
-            });
-            std::future::ready(out)
-        });
+            }
+        },
+    );
 
     sse::response(first.chain(live))
 }

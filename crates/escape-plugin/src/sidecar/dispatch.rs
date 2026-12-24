@@ -1,5 +1,8 @@
 //! RPC dispatch to the sidecar: load, reload, dispose, hooks, transforms, invoke, shutdown.
 
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use tracing::warn;
 
@@ -239,10 +242,14 @@ impl Sidecar {
     /// Currently infallible; the signature is kept so a future implementation
     /// can report a failure to reap the child.
     pub async fn shutdown(&self) -> Result<(), SidecarError> {
-        if matches!(self.status(), SidecarStatus::Stopped) {
+        let _guard = self.inner.shutdown_lock.lock().await;
+        let status = self.status();
+        if matches!(status, SidecarStatus::Stopped) {
             return Ok(());
         }
-        if self.status().is_ready() {
+        let started = Instant::now();
+        let first = !self.inner.shutting_down.swap(true, Ordering::AcqRel);
+        if first && status.is_ready() {
             let _ = self
                 .inner
                 .send_request(
@@ -252,7 +259,15 @@ impl Sidecar {
                 )
                 .await;
         }
-        self.inner.stop().await;
+        let remaining = if matches!(status, SidecarStatus::Failed(_)) {
+            Duration::ZERO
+        } else {
+            self.inner
+                .config
+                .shutdown_grace
+                .saturating_sub(started.elapsed())
+        };
+        self.inner.stop(remaining).await;
         Ok(())
     }
 

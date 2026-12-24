@@ -62,12 +62,18 @@ impl Store {
                 }
                 let kind = message_kind(&kind);
                 let payload: Value = db::decode_json(&payload)?;
-                if let Some(delivered) = mark_delivered_materialized(transaction, &session_id, &id)?
-                {
-                    db::touch_session(transaction, &session_id, time_created)?;
-                    return Ok(Some(delivered));
+                match mark_delivered_materialized(transaction, &session_id, &id)? {
+                    MaterializedDelivery::Delivered(delivered) => {
+                        db::touch_session(transaction, &session_id, now_ms())?;
+                        return Ok(Some(delivered));
+                    }
+                    MaterializedDelivery::Cancelled => {
+                        return Ok(None);
+                    }
+                    MaterializedDelivery::NotMaterialized => {}
                 }
                 let body = message::body_with_time(&payload, time_created)?;
+                let fts_body = crate::doctor::extract_fts_body(&body);
                 let encoded = db::encode_json(&body)?;
                 let seq = db::next_seq(transaction, &session_id)?;
                 transaction.execute(
@@ -76,7 +82,8 @@ impl Store {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                     params![&id, &session_id, &kind, seq, &encoded, time_created],
                 )?;
-                db::touch_session(transaction, &session_id, time_created)?;
+                crate::doctor::upsert_message_fts_body(transaction, &session_id, &id, &fts_body)?;
+                db::touch_session(transaction, &session_id, now_ms())?;
                 Ok(Some(message::compose(
                     body,
                     &id,
@@ -91,11 +98,12 @@ impl Store {
 
     /// Cancels one pending item. Returns whether an inbox row was removed.
     ///
-    /// A peer message stays in the transcript: when its row was materialised at
-    /// admission and belongs to a peer (`metadata.source == "peer"`), the
+    /// Materialised messages stay in the transcript: when a row was
+    /// materialised at admission (`metadata.inboxID == id`) or belongs to a
+    /// peer (`metadata.source == "peer"`) and has not yet been delivered, the
     /// message is kept and marked `metadata.cancelled = true` with
-    /// `metadata.cancelledAt`. Every other kind keeps the delete-only
-    /// semantics, and an already-delivered peer row is not rewritten.
+    /// `metadata.cancelledAt`. Legacy unmaterialised rows keep delete-only
+    /// semantics, and an already-delivered row is not rewritten.
     ///
     /// This is the *cancellation* path (user cancel, stop withdrawing queued
     /// input). A caller whose message already exists because it is being
@@ -110,7 +118,7 @@ impl Store {
                     "DELETE FROM session_inbox WHERE id = ?1 AND session_id = ?2",
                     params![&id, &session_id],
                 )?;
-                if removed > 0 && cancel_peer_message(transaction, &session_id, &id, true)? {
+                if removed > 0 && cancel_materialized_message(transaction, &session_id, &id)? {
                     db::touch_session(transaction, &session_id, now_ms())?;
                 }
                 Ok(removed > 0)
@@ -210,40 +218,58 @@ impl Store {
         id: &str,
         payload: &Value,
     ) -> Result<(), StoreError> {
+        if !payload.is_object() {
+            return Err(StoreError::Invalid(
+                "inbox payload must be a JSON object".to_owned(),
+            ));
+        }
         let session_id = session_id.to_owned();
         let id = id.to_owned();
         let encoded = db::encode_json(payload)?;
+        let time = now_ms();
         self.write(move |connection| {
-            let changed = connection.execute(
-                "UPDATE session_inbox SET payload = ?3 WHERE id = ?1 AND session_id = ?2",
-                params![&id, &session_id, &encoded],
-            )?;
-            if changed == 0 {
-                return Err(StoreError::NotFound(format!("inbox item {id}")));
-            }
-            Ok(())
+            in_tx(connection, |transaction| {
+                let changed = transaction.execute(
+                    "UPDATE session_inbox SET payload = ?3 WHERE id = ?1 AND session_id = ?2",
+                    params![&id, &session_id, &encoded],
+                )?;
+                if changed == 0 {
+                    return Err(StoreError::NotFound(format!("inbox item {id}")));
+                }
+                db::touch_session(transaction, &session_id, time)?;
+                Ok(())
+            })
         })
         .await
     }
 }
 
-/// Flips an already-materialised message to delivered.
+/// Outcome of attempting to deliver an already-materialised inbox message.
+pub(crate) enum MaterializedDelivery {
+    /// No message row carried this inbox id in `metadata.inboxID`.
+    NotMaterialized,
+    /// The materialised row was flipped to `metadata.delivered = true`.
+    Delivered(Value),
+    /// The materialised row was already cancelled; refused to mark delivered.
+    Cancelled,
+}
+
+/// Flips an already-materialised message to delivered unless it was cancelled.
 ///
-/// Returns `Some(message)` when the row exists and carries this inbox id in
-/// `metadata.inboxID`; `None` keeps the legacy insert path. The row keeps its
-/// allocated `seq` and `time.created`.
+/// The row keeps its allocated `seq` and `time.created`.
 pub(crate) fn mark_delivered_materialized(
     transaction: &Transaction<'_>,
     session_id: &str,
     id: &str,
-) -> Result<Option<Value>, StoreError> {
+) -> Result<MaterializedDelivery, StoreError> {
     let Some((encoded, kind, created)) = message_row(transaction, session_id, id)? else {
-        return Ok(None);
+        return Ok(MaterializedDelivery::NotMaterialized);
     };
     let mut body = db::decode_json(&encoded)?;
+    let fts_body = crate::doctor::extract_fts_body(&body);
     {
         let Value::Object(map) = &mut body else {
-            return Ok(None);
+            return Ok(MaterializedDelivery::NotMaterialized);
         };
         if map
             .get("metadata")
@@ -251,14 +277,22 @@ pub(crate) fn mark_delivered_materialized(
             .and_then(Value::as_str)
             != Some(id)
         {
-            return Ok(None);
+            return Ok(MaterializedDelivery::NotMaterialized);
+        }
+        if map
+            .get("metadata")
+            .and_then(|metadata| metadata.get("cancelled"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return Ok(MaterializedDelivery::Cancelled);
         }
         let delivered_at = now_ms();
         let Value::Object(metadata) = map
             .entry("metadata".to_owned())
             .or_insert_with(|| Value::Object(Map::new()))
         else {
-            return Ok(None);
+            return Ok(MaterializedDelivery::NotMaterialized);
         };
         metadata.insert("delivered".to_owned(), Value::Bool(true));
         metadata.insert("deliveredAt".to_owned(), json!(delivered_at));
@@ -270,7 +304,18 @@ pub(crate) fn mark_delivered_materialized(
             params![id, session_id, encoded, delivered_at],
         )?;
     }
-    message::compose(body, id, session_id, &kind, created).map(Some)
+    crate::doctor::upsert_message_fts_body(transaction, session_id, id, &fts_body)?;
+    message::compose(body, id, session_id, &kind, created).map(MaterializedDelivery::Delivered)
+}
+
+/// Sets `metadata.cancelled` on any undelivered materialised message row
+/// (`metadata.inboxID == id`) or legacy peer row (`metadata.source == "peer"`).
+pub(crate) fn cancel_materialized_message(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    id: &str,
+) -> Result<bool, StoreError> {
+    cancel_message_row(transaction, session_id, id, false, true)
 }
 
 /// Sets `metadata.cancelled` on a peer message row.
@@ -281,6 +326,16 @@ pub(crate) fn cancel_peer_message(
     transaction: &Transaction<'_>,
     session_id: &str,
     id: &str,
+    only_undelivered: bool,
+) -> Result<bool, StoreError> {
+    cancel_message_row(transaction, session_id, id, true, only_undelivered)
+}
+
+fn cancel_message_row(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    id: &str,
+    peer_only: bool,
     only_undelivered: bool,
 ) -> Result<bool, StoreError> {
     let Some((encoded, _, _)) = message_row(transaction, session_id, id)? else {
@@ -295,7 +350,14 @@ pub(crate) fn cancel_peer_message(
         let Some(Value::Object(metadata)) = map.get_mut("metadata") else {
             return Ok(false);
         };
-        if metadata.get("source").and_then(Value::as_str) != Some("peer") {
+        let is_peer = metadata.get("source").and_then(Value::as_str) == Some("peer");
+        let is_materialized = metadata.get("inboxID").and_then(Value::as_str) == Some(id);
+        let eligible = if peer_only {
+            is_peer
+        } else {
+            is_materialized || is_peer
+        };
+        if !eligible {
             return Ok(false);
         }
         if metadata.get("cancelled").and_then(Value::as_bool) == Some(true) {

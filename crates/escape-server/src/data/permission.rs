@@ -10,14 +10,14 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use escape_config::{ConfigService, Effect as ConfigEffect};
-use escape_store::{Order, SessionQuery};
+use escape_store::{Delivery, NewInbox, Order, SessionQuery, StoreError};
 use escape_types::permission::{PermissionReply, PermissionRule as WireRule};
 use escape_types::{ApiError, LocationEnvelope, PermissionRequestId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
-use crate::data::session::LocationQuery;
+use crate::data::session::{LocationQuery, publish_enqueued};
 use crate::data::{
     query_error, require_broker, require_config, require_store, schema_error, session_not_found,
 };
@@ -86,15 +86,68 @@ pub async fn reply(
     let Json(body) = body.map_err(|error| ErrorResponse::from(schema_error(error)))?;
     require_session(&state, &session_id).await?;
     let broker = require_broker(&state)?;
-    let wake_restored = broker.is_restored(&session_id, &request_id);
-    broker.reply(&session_id, &request_id, body.decision, body.message)?;
-    if wake_restored && let Some(runtime) = state.runtime().cloned() {
-        let sid = session_id.clone();
-        tokio::spawn(async move {
-            // Brief yield so the synthetic permission-reply inbox write commits.
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            let _ = runtime.notify(&sid).await;
-        });
+    let restored = broker
+        .reply_async(&session_id, &request_id, body.decision, body.message)
+        .await?;
+    if !restored.is_empty() {
+        let store = require_store(&state)?;
+        let mut wake_sessions = Vec::new();
+        for note in restored {
+            let item = match store
+                .enqueue(NewInbox {
+                    id: note.message_id.clone(),
+                    session_id: note.session_id.clone(),
+                    kind: "synthetic".to_owned(),
+                    payload: note.payload(),
+                    delivery: Delivery::Steer,
+                })
+                .await
+            {
+                Ok(item) => item,
+                Err(StoreError::Conflict(_)) => {
+                    tracing::warn!(
+                        session = %note.session_id,
+                        request = %note.request_id,
+                        "restored permission reply note already enqueued"
+                    );
+                    continue;
+                }
+                Err(StoreError::NotFound(_)) => {
+                    tracing::warn!(
+                        session = %note.session_id,
+                        request = %note.request_id,
+                        "restored permission reply note skipped: session vanished"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if publish_enqueued(&state, &note.session_id, &note.message_id, &item)
+                .await
+                .is_err()
+            {
+                tracing::error!(
+                    session = %note.session_id,
+                    request = %note.request_id,
+                    inbox_id = %note.message_id,
+                    "failed to publish session.inbox.enqueued for restored permission note; still waking runtime"
+                );
+            }
+            if !wake_sessions.iter().any(|sid| sid == &note.session_id) {
+                wake_sessions.push(note.session_id);
+            }
+        }
+        if let Some(runtime) = state.runtime() {
+            for sid in wake_sessions {
+                if let Err(error) = runtime.notify(&sid).await {
+                    tracing::warn!(
+                        session = %sid,
+                        %error,
+                        "failed to wake session after restored permission reply"
+                    );
+                }
+            }
+        }
     }
     Ok(crate::data::no_content())
 }

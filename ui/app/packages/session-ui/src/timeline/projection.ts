@@ -16,7 +16,14 @@ import {
   currentToolHasLoadedFiles,
 } from "../message/current-tool-state"
 import { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap } from "./timeline-row"
-import { isPeerNotice, timelineCategory, timelineNoticePlacement, timelineNoticeRequired, type TimelineDetail } from "./detail"
+import {
+  isPeerNotice,
+  isStructuredSyntheticNotice,
+  timelineCategory,
+  timelineNoticePlacement,
+  timelineNoticeRequired,
+  type TimelineDetail,
+} from "./detail"
 import { compactionInFlight, emptyCompaction, foldCompaction, type CompactionState } from "./compaction-state"
 import type { SessionSummary } from "../context"
 
@@ -363,6 +370,7 @@ export namespace Timeline {
 
       if (message.type === "synthetic" && isPeerNotice(message)) {
         if (turnByUserID.has(message.id)) return
+        const cancelled = message.metadata?.cancelled === true
         const replyTo = peerReplyTo(message)
         const turn: Turn = {
           id: message.id,
@@ -374,6 +382,7 @@ export namespace Timeline {
         }
         turns.push(turn)
         turnByUserID.set(message.id, turn)
+        if (cancelled) return
         current = turn
 
         // Undelivered input has not joined the turn yet.
@@ -404,9 +413,11 @@ export namespace Timeline {
 
       if (message.type === "user") {
         if (turnByUserID.has(message.id)) return
+        const cancelled = message.metadata?.cancelled === true
         const turn: Turn = { id: message.id, time: message.time, user: message, entries: [] }
         turns.push(turn)
         turnByUserID.set(message.id, turn)
+        if (cancelled) return
         current = turn
 
         // Undelivered input has not joined the turn yet.
@@ -1025,6 +1036,7 @@ function indexUserContext(messages: SessionMessageInfo[]) {
     if (message.type === "model-switched") model = message.model
 
     if (message.type === "user") {
+      if (message.metadata?.cancelled === true) return
       userID = message.id
       const localModel = Option.getOrUndefined(decodeLocalModel(message.metadata))?.model
       const localModelID = localModel?.id ?? localModel?.modelID
@@ -1042,6 +1054,7 @@ function indexUserContext(messages: SessionMessageInfo[]) {
     }
 
     if (message.type === "synthetic" && isPeerNotice(message)) {
+      if (message.metadata?.cancelled === true) return
       userID = message.id
       const peerAgent = Predicate.isString(message.metadata?.agent) && message.metadata.agent ? message.metadata.agent : ""
 
@@ -1065,7 +1078,11 @@ function indexAssistantMessages(messages: SessionMessageInfo[]) {
   let userID: string | undefined
 
   messages.forEach((message) => {
-    if (message.type === "user" || (message.type === "synthetic" && isPeerNotice(message))) userID = message.id
+    if (
+      (message.type === "user" || (message.type === "synthetic" && isPeerNotice(message))) &&
+      message.metadata?.cancelled !== true
+    )
+      userID = message.id
 
     if (message.type === "shell") userID = undefined
 
@@ -1363,5 +1380,5 @@ function isNotice(message: SessionMessageInfo): message is Notice {
 
   if (isPeerNotice(message)) return false
 
-  return !!message.description?.trim() || timelineNoticeRequired(message)
+  return !!message.description?.trim() || isStructuredSyntheticNotice(message) || timelineNoticeRequired(message)
 }

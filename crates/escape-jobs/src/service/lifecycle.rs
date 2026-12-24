@@ -92,7 +92,6 @@ impl super::JobService {
             let now = self.inner.clock.now_ms();
             for lane in state.lanes.values_mut() {
                 lane.queue.clear();
-                lane.semaphore.close();
                 lane.notify.notify_one();
             }
             let mut changed = Vec::new();

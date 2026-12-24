@@ -3,22 +3,22 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex as SyncMutex;
 use serde_json::Value;
 use tokio::io::BufReader;
 use tokio::process::Command;
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio::task::JoinHandle;
 
 use crate::diagnostics::DiagnosticsCache;
 use crate::error::LspError;
 use crate::rpc::FrameReader;
 use crate::uri::path_to_uri;
 
-use super::io::{read_loop, stderr_loop};
+use super::io::{SERVER_RESPONSE_QUEUE_CAPACITY, read_loop, response_writer_loop, stderr_loop};
 use super::types::SpawnRequest;
 use super::{Inner, LspClient};
 
@@ -46,7 +46,14 @@ impl LspClient {
         let stderr = child.stderr.take();
         let pid = child.id();
 
-        let (diag_seq, _) = watch::channel(0_u64);
+        let (diag_seq, _) = watch::channel(HashMap::new());
+        let (stopped, _) = watch::channel(false);
+        let (response_tx, response_rx) = if stdin.is_some() {
+            let (tx, rx) = mpsc::channel(SERVER_RESPONSE_QUEUE_CAPACITY);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let root_uri = path_to_uri(&root);
         let settings = server.initialization.clone().unwrap_or(Value::Null);
         let inner = Arc::new(Inner {
@@ -68,6 +75,9 @@ impl LspClient {
             last_used: SyncMutex::new(Instant::now()),
             exited: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
+            stopped,
+            response_tx: SyncMutex::new(response_tx),
+            response_writer: SyncMutex::new(None),
             diag_seq,
             debounce_pending: SyncMutex::new(HashSet::new()),
             debouncing: AtomicBool::new(false),
@@ -77,21 +87,72 @@ impl LspClient {
             pid,
         });
 
-        if let Some(stdout) = stdout {
+        if let Some(response_rx) = response_rx {
+            let handle = tokio::spawn(response_writer_loop(Arc::downgrade(&inner), response_rx));
+            *inner.response_writer.lock() = Some(handle);
+        }
+        let read_task = stdout.map(|stdout| {
             let reader = FrameReader::new(BufReader::new(stdout));
-            tokio::spawn(read_loop(Arc::clone(&inner), reader));
-        }
-        if let Some(stderr) = stderr {
-            tokio::spawn(stderr_loop(Arc::clone(&inner), stderr));
-        }
+            tokio::spawn(read_loop(Arc::clone(&inner), reader))
+        });
+        let stderr_task =
+            stderr.map(|stderr| tokio::spawn(stderr_loop(Arc::clone(&inner), stderr)));
 
         let client = Self { inner };
-        match client.initialize(&server, init_timeout).await {
+        let mut cleanup = SpawnCleanup {
+            client: Some(client.clone()),
+            read_task,
+            stderr_task,
+        };
+        let result = client.initialize(&server, init_timeout).await;
+        cleanup.disarm();
+        match result {
             Ok(()) => Ok(client),
             Err(error) => {
                 client.force_kill().await;
                 Err(error)
             }
+        }
+    }
+}
+
+struct SpawnCleanup {
+    client: Option<LspClient>,
+    read_task: Option<JoinHandle<()>>,
+    stderr_task: Option<JoinHandle<()>>,
+}
+
+impl SpawnCleanup {
+    fn disarm(&mut self) {
+        self.client = None;
+        self.read_task = None;
+        self.stderr_task = None;
+    }
+}
+
+impl Drop for SpawnCleanup {
+    fn drop(&mut self) {
+        if let Some(handle) = self.read_task.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.stderr_task.take() {
+            handle.abort();
+        }
+        if let Some(client) = self.client.take() {
+            client.inner.mark_stopped();
+            client.inner.response_tx.lock().take();
+            if let Some(handle) = client.inner.response_writer.lock().take() {
+                handle.abort();
+            }
+            if let Ok(mut guard) = client.inner.stdin.try_lock() {
+                guard.take();
+            }
+            if let Ok(mut guard) = client.inner.child.try_lock()
+                && let Some(child) = guard.as_mut()
+            {
+                let _ = child.start_kill();
+            }
+            client.inner.exited.store(true, Ordering::Release);
         }
     }
 }

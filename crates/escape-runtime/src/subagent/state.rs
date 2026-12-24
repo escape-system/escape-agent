@@ -36,6 +36,7 @@ pub(crate) struct SubagentState {
     pub(super) digests: DigestCache,
     pub(super) digest_rate: std::collections::HashMap<String, VecDeque<i64>>,
     pub(crate) active_watchers: HashMap<(String, String), (u64, String)>,
+    pub(crate) talk_watcher_ids: HashSet<u64>,
     pub(crate) restarting: HashSet<String>,
     pub(super) next_watcher_id: u64,
     pub(super) seen_queue_inbox_ids: std::collections::HashMap<String, HashSet<String>>,
@@ -81,7 +82,7 @@ impl SubagentState {
         }
     }
 
-    pub(super) fn sibling_budget(&mut self, session: &str, limits: &Limits) -> &mut SiblingBudget {
+    pub(crate) fn sibling_budget(&mut self, session: &str, limits: &Limits) -> &mut SiblingBudget {
         self.siblings
             .entry(session.to_owned())
             .or_insert_with(|| SiblingBudget::from_limits(limits))

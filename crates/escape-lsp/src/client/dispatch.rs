@@ -1,8 +1,10 @@
 //! Server request and notification dispatch.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use tokio::sync::mpsc::error::TrySendError;
 
 use crate::rpc::{RequestId, RpcError, RpcMessage};
 use crate::uri::uri_to_path;
@@ -12,7 +14,7 @@ use super::io::schedule_debounce;
 use super::json::configuration_value;
 
 impl Inner {
-    pub(super) async fn dispatch(self: &Arc<Self>, message: RpcMessage) {
+    pub(super) fn dispatch(self: &Arc<Self>, message: RpcMessage) {
         match message {
             RpcMessage::Response { id, result, error } => {
                 let Some(id) = id else {
@@ -31,7 +33,7 @@ impl Inner {
                 let _ = sender.send(outcome);
             }
             RpcMessage::Request { id, method, params } => {
-                self.handle_server_request(id, &method, &params).await;
+                self.handle_server_request(&id, &method, &params);
             }
             RpcMessage::Notification { method, params } => {
                 self.handle_notification(&method, &params);
@@ -39,7 +41,10 @@ impl Inner {
         }
     }
 
-    async fn handle_server_request(&self, id: RequestId, method: &str, params: &Value) {
+    fn handle_server_request(&self, id: &RequestId, method: &str, params: &Value) {
+        if self.shutdown_started.load(Ordering::Acquire) || self.exited.load(Ordering::Acquire) {
+            return;
+        }
         let response = match method {
             "workspace/configuration" => {
                 let items = params.get("items").and_then(Value::as_array);
@@ -72,14 +77,30 @@ impl Inner {
                 "error": { "code": -32601, "message": format!("method not found: {other}") }
             }),
         };
-        if let Err(error) = self.write(&response).await {
-            tracing::debug!(error = %error, "failed to answer server request");
+        let sent = {
+            let guard = self.response_tx.lock();
+            guard.as_ref().map(|tx| tx.try_send(response))
+        };
+        match sent {
+            Some(Err(TrySendError::Full(_))) => {
+                tracing::warn!(
+                    server = %self.server_id,
+                    method,
+                    "dropping server request response because outbound queue is full"
+                );
+            }
+            Some(Ok(()) | Err(TrySendError::Closed(_))) | None => {}
         }
     }
 
     fn handle_notification(self: &Arc<Self>, method: &str, params: &Value) {
         match method {
             "textDocument/publishDiagnostics" => {
+                if self.shutdown_started.load(Ordering::Acquire)
+                    || self.exited.load(Ordering::Acquire)
+                {
+                    return;
+                }
                 let Some(uri) = params.get("uri").and_then(Value::as_str) else {
                     return;
                 };
@@ -100,7 +121,7 @@ impl Inner {
                 if !accepted {
                     return;
                 }
-                self.bump_diagnostics();
+                self.bump_diagnostics(&path);
                 self.debounce_pending.lock().insert(path);
                 schedule_debounce(Arc::clone(self));
             }

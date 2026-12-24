@@ -189,6 +189,11 @@ impl Runtime {
     }
 
     async fn actor_loop(&self, session: String, handle: Arc<ActorHandle>) {
+        const MAX_PRE_PROMOTION_RETRIES: u32 = 3;
+        const PRE_PROMOTION_BACKOFF_MS: [u64; 3] = [50, 200, 800];
+        let mut consecutive_head_failures = 0_u32;
+        let mut last_failed_head: Option<Option<String>> = None;
+        let mut quarantined = false;
         loop {
             if self.inner.shutdown.is_cancelled() {
                 break;
@@ -200,14 +205,60 @@ impl Runtime {
             self.inner.idle.notify_waiters();
             self.inner.roster_wake.notify_waiters();
             if let Err(error) = result {
-                tracing::error!(session = %session, error = %error, "session actor stopped");
+                if handle.terminal.is_owed() {
+                    tracing::error!(session = %session, error = %error, "session actor stopped");
+                } else {
+                    let head_id = self
+                        .next_deliverable(&session)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|item| item.get("id").and_then(Value::as_str).map(str::to_owned));
+                    let same_head = last_failed_head.as_ref() == Some(&head_id);
+                    if same_head {
+                        consecutive_head_failures = consecutive_head_failures.saturating_add(1);
+                    } else {
+                        last_failed_head = Some(head_id.clone());
+                        consecutive_head_failures = 1;
+                    }
+                    if consecutive_head_failures < MAX_PRE_PROMOTION_RETRIES {
+                        let idx = usize::try_from(consecutive_head_failures.saturating_sub(1))
+                            .unwrap_or(0)
+                            .min(PRE_PROMOTION_BACKOFF_MS.len() - 1);
+                        let delay = std::time::Duration::from_millis(PRE_PROMOTION_BACKOFF_MS[idx]);
+                        tracing::warn!(
+                            session = %session,
+                            inbox_id = ?head_id,
+                            attempt = consecutive_head_failures,
+                            backoff_ms = PRE_PROMOTION_BACKOFF_MS[idx],
+                            error = %error,
+                            "pre-promotion drain failed; backing off before retry"
+                        );
+                        tokio::select! {
+                            biased;
+                            () = self.inner.shutdown.cancelled() => break,
+                            () = tokio::time::sleep(delay) => continue,
+                        }
+                    }
+                    tracing::error!(
+                        session = %session,
+                        inbox_id = ?head_id,
+                        attempts = consecutive_head_failures,
+                        error = %error,
+                        "pre-promotion drain failed repeatedly; exiting actor loop without respawn"
+                    );
+                    quarantined = true;
+                }
                 // The turn may have died before `settle` ran. Repair the rows
                 // it left open and publish the terminal pair exactly once
                 // before the actor exits.
                 self.finalize_actor_failure(&session, &error, &handle.terminal)
                     .await;
+                self.inner.roster_wake.notify_waiters();
                 break;
             }
+            consecutive_head_failures = 0;
+            last_failed_head = None;
             if self.inner.shutdown.is_cancelled() {
                 break;
             }
@@ -220,12 +271,16 @@ impl Runtime {
         handle.running.store(false, Ordering::SeqCst);
         handle.idle.notify_waiters();
         self.inner.idle.notify_waiters();
+        self.inner.roster_wake.notify_waiters();
         // Leave the map before returning: a caller that raced this actor's
         // death either found the live handle (its wake permit dies with us)
         // or the empty map (fresh actor). The durable check below then covers
-        // the lost permit by respawning when input is already waiting.
+        // the lost permit by respawning when input is already waiting, unless
+        // the head row was quarantined after repeated pre-promotion failures.
         self.retire_actor(&session, &handle);
-        self.respawn_if_input_waiting(&session).await;
+        if !quarantined {
+            self.respawn_if_input_waiting(&session).await;
+        }
     }
 
     async fn drain(&self, session: &str, handle: &Arc<ActorHandle>) -> Result<(), RuntimeError> {

@@ -6,7 +6,7 @@ mod threads;
 use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
@@ -20,6 +20,8 @@ use crate::manager::Shared;
 use crate::{PtyError, PtyEvent, PtyInfo, PtyOutput, TERMINATE_GRACE};
 
 const WRITER_QUEUE_CAPACITY: usize = 512;
+const WRITER_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const READER_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 enum WriterCmd {
     Write(Vec<u8>),
@@ -55,6 +57,8 @@ pub(crate) struct Terminal {
     output_watch: watch::Sender<(u64, bool)>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer_tx: Mutex<Option<SyncSender<WriterCmd>>>,
+    writer_queued_bytes: Arc<AtomicUsize>,
+    reader_done: (Mutex<bool>, Condvar),
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     terminating: AtomicBool,
@@ -110,6 +114,8 @@ impl Terminal {
             output_watch,
             master: Mutex::new(None),
             writer_tx: Mutex::new(None),
+            writer_queued_bytes: Arc::new(AtomicUsize::new(0)),
+            reader_done: (Mutex::new(false), Condvar::new()),
             killer: Mutex::new(None),
             threads: Mutex::new(Vec::new()),
             terminating: AtomicBool::new(false),
@@ -127,39 +133,52 @@ impl Terminal {
         *lock(&self.killer) = Some(killer);
         let (tx, rx) = mpsc::sync_channel::<WriterCmd>(WRITER_QUEUE_CAPACITY);
         *lock(&self.writer_tx) = Some(tx);
-        let terminal = Arc::clone(self);
+        let terminal = Arc::downgrade(self);
+        let queued_bytes = Arc::clone(&self.writer_queued_bytes);
         let spawned = thread::Builder::new()
             .name(format!("escape-pty-write-{}", self.id))
             .spawn(move || {
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
                         WriterCmd::Write(data) => {
+                            let len = data.len();
+                            queued_bytes.fetch_sub(len, Ordering::SeqCst);
                             if writer.write_all(&data).is_err() || writer.flush().is_err() {
                                 break;
                             }
                         }
                         WriterCmd::NudgeRedraw => {
+                            let Some(terminal) = terminal.upgrade() else {
+                                break;
+                            };
+                            if !terminal.is_running() {
+                                break;
+                            }
+                            // Acquire `master` before `size` (matching `resize`) so a
+                            // concurrent resize cannot interleave between reading the
+                            // dimensions and restoring them.
+                            let guard = lock(&terminal.master);
                             let (cols, rows) = *lock(&terminal.size);
-                            if cols > 1 && terminal.is_running() {
-                                let guard = lock(&terminal.master);
-                                if let Some(master) = guard.as_ref() {
-                                    let _ = master.resize(PtySize {
-                                        rows,
-                                        cols: cols - 1,
-                                        pixel_width: 0,
-                                        pixel_height: 0,
-                                    });
-                                    let _ = master.resize(PtySize {
-                                        rows,
-                                        cols,
-                                        pixel_width: 0,
-                                        pixel_height: 0,
-                                    });
-                                }
+                            if cols > 1
+                                && let Some(master) = guard.as_ref()
+                            {
+                                let _ = master.resize(PtySize {
+                                    rows,
+                                    cols: cols - 1,
+                                    pixel_width: 0,
+                                    pixel_height: 0,
+                                });
+                                let _ = master.resize(PtySize {
+                                    rows,
+                                    cols,
+                                    pixel_width: 0,
+                                    pixel_height: 0,
+                                });
                             }
                         }
                     }
                 }
+                queued_bytes.store(0, Ordering::SeqCst);
                 drop(writer);
             });
         if let Ok(handle) = spawned {
@@ -227,15 +246,30 @@ impl Terminal {
                 id: self.id.clone(),
             });
         };
+        let len = data.len();
+        let prev = self.writer_queued_bytes.fetch_add(len, Ordering::SeqCst);
+        if prev.saturating_add(len) > WRITER_QUEUE_MAX_BYTES {
+            self.writer_queued_bytes.fetch_sub(len, Ordering::SeqCst);
+            return Err(PtyError::Operation {
+                operation: "write",
+                message: "writer queue byte budget exceeded".to_string(),
+            });
+        }
         match tx.try_send(WriterCmd::Write(data.to_vec())) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(PtyError::Operation {
-                operation: "write",
-                message: "writer queue full".to_string(),
-            }),
-            Err(TrySendError::Disconnected(_)) => Err(PtyError::Exited {
-                id: self.id.clone(),
-            }),
+            Err(TrySendError::Full(_)) => {
+                self.writer_queued_bytes.fetch_sub(len, Ordering::SeqCst);
+                Err(PtyError::Operation {
+                    operation: "write",
+                    message: "writer queue full".to_string(),
+                })
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.writer_queued_bytes.fetch_sub(len, Ordering::SeqCst);
+                Err(PtyError::Exited {
+                    id: self.id.clone(),
+                })
+            }
         }
     }
 
@@ -274,8 +308,8 @@ impl Terminal {
                     message: error.to_string(),
                 })?;
         }
-        drop(master);
         *lock(&self.size) = (cols, rows);
+        drop(master);
         Ok(())
     }
 
@@ -356,6 +390,9 @@ impl Terminal {
             status.exit = exit;
         }
         self.status_changed.notify_all();
+        // Close the writer channel so the writer thread exits and releases its
+        // resources instead of leaking after eviction.
+        lock(&self.writer_tx).take();
         self.output_watch.send_modify(|state| state.1 = false);
         if let Some(shared) = self.shared.upgrade() {
             shared.retire(&self.id);
@@ -418,6 +455,32 @@ impl Terminal {
             let _ = killer.kill();
         }
     }
+
+    pub(super) fn mark_reader_done(&self) {
+        let mut done = lock(&self.reader_done.0);
+        *done = true;
+        self.reader_done.1.notify_all();
+    }
+
+    pub(super) fn wait_reader_done(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut done = lock(&self.reader_done.0);
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, outcome) = self
+                .reader_done
+                .1
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            done = guard;
+            if outcome.timed_out() && !*done {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl Drop for Terminal {
@@ -429,5 +492,86 @@ impl Drop for Terminal {
         if let Ok(master) = self.master.get_mut() {
             master.take();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Weak};
+    use std::time::Duration;
+
+    use portable_pty::{PtySize, native_pty_system};
+
+    use super::{Terminal, WRITER_QUEUE_MAX_BYTES};
+
+    #[test]
+    fn mark_exited_breaks_writer_cycle_and_enforces_byte_budget() {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let writer = pair.master.take_writer().expect("writer");
+        let child = pair
+            .slave
+            .spawn_command(portable_pty::CommandBuilder::new("true"))
+            .expect("spawn true");
+        let killer = child.clone_killer();
+        drop(pair.slave);
+        let terminal = Arc::new(Terminal::new(
+            "pty_test".to_owned(),
+            0,
+            "true".to_owned(),
+            Vec::new(),
+            std::path::PathBuf::from("."),
+            None,
+            None,
+            (80, 24),
+            None,
+            4096,
+            Weak::new(),
+        ));
+        let weak = Arc::downgrade(&terminal);
+        terminal.attach_io(pair.master, writer, killer);
+        let big = vec![b'x'; WRITER_QUEUE_MAX_BYTES + 1];
+        assert!(terminal.write(&big).is_err());
+        assert!(terminal.mark_exited(Some(0)));
+        drop(child);
+        drop(terminal);
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while weak.upgrade().is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            weak.upgrade().is_none(),
+            "writer thread must not leak Arc<Terminal>"
+        );
+    }
+
+    #[test]
+    fn reader_done_unblocks_wait_and_reader_drains_before_exit() {
+        let terminal = Arc::new(Terminal::new(
+            "pty_drain".to_owned(),
+            0,
+            "sh".to_owned(),
+            Vec::new(),
+            std::path::PathBuf::from("."),
+            None,
+            None,
+            (80, 24),
+            None,
+            4096,
+            Weak::new(),
+        ));
+        assert!(!terminal.wait_reader_done(Duration::from_millis(10)));
+        let t = Arc::clone(&terminal);
+        t.start_reader(Box::new(io::Cursor::new(b"trailing-bytes".to_vec())))
+            .expect("reader");
+        assert!(terminal.wait_reader_done(Duration::from_secs(1)));
+        assert!(terminal.snapshot(5).contains("trailing-bytes"));
     }
 }

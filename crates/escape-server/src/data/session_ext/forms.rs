@@ -295,11 +295,10 @@ pub async fn form_cancel(
         .cancel_form_with_message(&session_id, &form_id, params.message.as_deref())
         .await
         .map_err(|error| map_form_store_error(error, &form_id))?;
-    publish_ephemeral(
-        &state,
-        &session,
-        "form.cancelled",
-        json!({ "id": form_id, "sessionID": session_id }),
-    );
+    let mut data = json!({ "id": form_id, "sessionID": session_id });
+    if let Some(message) = params.message.as_deref().filter(|m| !m.is_empty()) {
+        data["message"] = json!(message);
+    }
+    publish_ephemeral(&state, &session, "form.cancelled", data);
     Ok(no_content())
 }

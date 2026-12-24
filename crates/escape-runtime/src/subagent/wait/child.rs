@@ -68,7 +68,13 @@ async fn send_pre_timeout_checkpoint(runtime: &Runtime, child: &str, idle_secs: 
         }),
         delivery: escape_store::Delivery::Steer,
     };
-    let _ = runtime.enqueue_and_emit(item).await;
+    if let Err(error) = runtime.enqueue_and_emit(item).await {
+        tracing::warn!(child = %child, %error, "failed to enqueue pre-timeout checkpoint notice");
+        return;
+    }
+    if let Err(error) = runtime.notify(child).await {
+        tracing::warn!(child = %child, %error, "failed to wake child for pre-timeout checkpoint notice");
+    }
 }
 
 /// Wait on the child until this prompt's turn has produced a final answer.

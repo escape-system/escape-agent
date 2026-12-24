@@ -48,13 +48,31 @@ impl Store {
         self.write(move |connection| {
             in_tx(connection, |transaction| {
                 ensure_session(transaction, &session_id)?;
-                transaction.execute(
-                    "DELETE FROM session_message_fts
-                     WHERE session_id = ?1 AND message_id IN (
-                         SELECT id FROM session_message WHERE session_id = ?1 AND seq >= ?2
-                     )",
-                    params![&session_id, boundary],
-                )?;
+                let fts_targets: Vec<(String, i64)> = {
+                    let mut stmt = transaction.prepare(
+                        "SELECT m.message_id, m.fts_rowid
+                         FROM session_message sm
+                         JOIN session_message_fts_map m
+                           ON m.session_id = sm.session_id AND m.message_id = sm.id
+                         WHERE sm.session_id = ?1 AND sm.seq >= ?2",
+                    )?;
+                    let mapped = stmt.query_map(params![&session_id, boundary], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
+                    mapped.collect::<Result<Vec<_>, _>>()?
+                };
+                if !fts_targets.is_empty() {
+                    let mut del_fts = transaction
+                        .prepare_cached("DELETE FROM session_message_fts WHERE rowid = ?1")?;
+                    let mut del_map = transaction.prepare_cached(
+                        "DELETE FROM session_message_fts_map
+                         WHERE session_id = ?1 AND message_id = ?2",
+                    )?;
+                    for (message_id, fts_rowid) in fts_targets {
+                        del_fts.execute(params![fts_rowid])?;
+                        del_map.execute(params![&session_id, &message_id])?;
+                    }
+                }
                 let messages = transaction.execute(
                     "DELETE FROM session_message WHERE session_id = ?1 AND seq >= ?2",
                     params![&session_id, boundary],

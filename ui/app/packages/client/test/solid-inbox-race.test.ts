@@ -203,3 +203,30 @@ test("hydrate after live session.inbox.enqueued keeps queued synthetic row until
     setup.dispose()
   }
 })
+
+test("consumedInbox filters stale snapshots across consecutive syncs until the row disappears", async () => {
+  let snapshot: SessionInboxItem[] = [item]
+  const setup = fixture(async () => Response.json({ data: snapshot }))
+  try {
+    setup.emit(enqueued)
+    setup.emit({
+      id: "evt_cancelled",
+      type: "session.inbox.cancelled",
+      created: 2,
+      durable: { aggregateID: item.sessionID, seq: 2, version: 1 },
+      data: { sessionID: item.sessionID, inboxID: item.id },
+    })
+    // First stale snapshot still lists the cancelled row — must stay filtered out and retained in consumedInbox.
+    await setup.data.session.pending.hydrate(item.sessionID)
+    expect(setup.data.session.pending.list(item.sessionID)).toEqual([])
+    // Second stale snapshot still lists the cancelled row — must STILL stay filtered out.
+    await setup.data.session.pending.hydrate(item.sessionID)
+    expect(setup.data.session.pending.list(item.sessionID)).toEqual([])
+    // Once the server snapshot no longer lists the row, the mark is pruned cleanly.
+    snapshot = []
+    await setup.data.session.pending.hydrate(item.sessionID)
+    expect(setup.data.session.pending.list(item.sessionID)).toEqual([])
+  } finally {
+    setup.dispose()
+  }
+})

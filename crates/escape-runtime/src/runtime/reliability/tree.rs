@@ -5,8 +5,80 @@ use escape_observer::GoalJobSummary;
 use escape_types::{VerifyStatus, now_millis};
 use serde_json::Value;
 
+use super::state::VerificationIssue;
 use crate::Runtime;
 use crate::turn::verify;
+
+fn is_fmt_only_check(command: &str) -> bool {
+    let segments = verify::split_shell_segments(command);
+    if segments.is_empty() {
+        return false;
+    }
+    segments.iter().all(|segment| {
+        let lower = segment.trim().to_ascii_lowercase();
+        lower.contains("cargo fmt")
+            || lower.contains("rustfmt")
+            || (lower.contains("prettier") && lower.contains("--check"))
+            || (lower.contains("biome format") && !lower.contains("--write"))
+    })
+}
+
+fn verification_family(command: &str) -> String {
+    let normalized = command
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    if tokens.is_empty() {
+        return String::new();
+    }
+    // Extract package scope (`-p <pkg>` / `--package <pkg>`) so passing
+    // `cargo test -p alpha` never clears a failed `cargo test -p beta`.
+    let mut pkg: Option<&str> = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        if matches!(tokens[i], "-p" | "--package") && i + 1 < tokens.len() {
+            pkg = Some(tokens[i + 1]);
+            break;
+        }
+        if let Some(rest) = tokens[i].strip_prefix("--package=") {
+            pkg = Some(rest);
+            break;
+        }
+        i += 1;
+    }
+    let head = if tokens.len() >= 2
+        && matches!(
+            tokens[0],
+            "cargo" | "npm" | "pnpm" | "bun" | "yarn" | "go" | "python" | "python3"
+        ) {
+        format!("{} {}", tokens[0], tokens[1])
+    } else {
+        tokens[0].to_owned()
+    };
+    match pkg {
+        Some(pkg) => format!("{head} -p {pkg}"),
+        None => head,
+    }
+}
+
+fn same_verification_family(failed_cmd: &str, passing_cmd: &str) -> bool {
+    let fail_fam = verification_family(failed_cmd);
+    let pass_fam = verification_family(passing_cmd);
+    if fail_fam.is_empty() || pass_fam.is_empty() {
+        return false;
+    }
+    if fail_fam == pass_fam {
+        return true;
+    }
+    // An unscoped passing check (e.g. `cargo test --workspace`) clears scoped
+    // failures of the exact same command head (e.g. `cargo test -p alpha`).
+    if let Some((fail_head, _)) = fail_fam.split_once(" -p ") {
+        return !pass_fam.contains(" -p ") && pass_fam == fail_head;
+    }
+    false
+}
 
 impl Runtime {
     /// Resolves the root session id for `session_id`, falling back to `session_id`.
@@ -111,6 +183,10 @@ impl Runtime {
     /// [`VerifyStatus::Degraded`] never clears unverified files and is kept
     /// distinct from hard failures so callers know optional verifiers were
     /// skipped or unavailable.
+    ///
+    /// A passing formatting-only check (e.g. `cargo fmt --check`) never clears
+    /// `unverified_files` or unrelated failing checks; a passing verification
+    /// clears only matching failed/degraded entries from the same command family.
     pub fn record_tree_verification_status(
         &self,
         root_id: &str,
@@ -127,16 +203,26 @@ impl Runtime {
         match status {
             VerifyStatus::Passed => {
                 entry.last_verified_ms = entry.last_verified_ms.max(now);
-                entry.unverified_files.clear();
-                entry.failed_verifications.clear();
-                entry.degraded_verifications.clear();
+                if !is_fmt_only_check(command) {
+                    entry.unverified_files.clear();
+                }
+                entry
+                    .failed_verifications
+                    .retain(|issue| !same_verification_family(&issue.command, command));
+                entry
+                    .degraded_verifications
+                    .retain(|issue| !same_verification_family(&issue.command, command));
             }
             VerifyStatus::Degraded => {
                 let short_cmd: String = command.trim().chars().take(90).collect();
                 let exit_label = exit.map_or_else(|| "err".to_owned(), |c| c.to_string());
                 let label = format!("degraded verification `{short_cmd}` (exit={exit_label})");
-                entry.degraded_verifications.retain(|x| x != &label);
-                entry.degraded_verifications.push(label);
+                entry.degraded_verifications.retain(|x| x.label != label);
+                entry.degraded_verifications.push(VerificationIssue {
+                    command: command.to_owned(),
+                    label,
+                    at_ms: now,
+                });
                 if entry.degraded_verifications.len() > 5 {
                     let drop_count = entry.degraded_verifications.len() - 5;
                     entry.degraded_verifications.drain(0..drop_count);
@@ -146,8 +232,12 @@ impl Runtime {
                 let short_cmd: String = command.trim().chars().take(90).collect();
                 let exit_label = exit.map_or_else(|| "err".to_owned(), |c| c.to_string());
                 let label = format!("failed verification `{short_cmd}` (exit={exit_label})");
-                entry.failed_verifications.retain(|x| x != &label);
-                entry.failed_verifications.push(label);
+                entry.failed_verifications.retain(|x| x.label != label);
+                entry.failed_verifications.push(VerificationIssue {
+                    command: command.to_owned(),
+                    label,
+                    at_ms: now,
+                });
                 if entry.failed_verifications.len() > 5 {
                     let drop_count = entry.failed_verifications.len() - 5;
                     entry.failed_verifications.drain(0..drop_count);
@@ -162,62 +252,54 @@ impl Runtime {
         &self,
         root_id: &str,
     ) -> (Vec<GoalJobSummary>, Vec<String>) {
-        let tree_ids: HashSet<String> = self
-            .collect_tree_session_ids(root_id)
-            .await
-            .into_iter()
-            .collect();
+        let tree_ids: Vec<String> = self.collect_tree_session_ids(root_id).await;
 
         let tree_jobs = if let Some(jobs) = self.jobs() {
-            jobs.jobs(None, true)
-                .await
-                .into_iter()
-                .filter(|job| {
-                    job.owner_session
-                        .as_deref()
-                        .is_some_and(|s| tree_ids.contains(s))
-                        || job
-                            .notify_session_id
-                            .as_deref()
-                            .is_some_and(|s| tree_ids.contains(s))
-                        || job.subscribers.iter().any(|s| tree_ids.contains(s))
-                })
-                .collect::<Vec<_>>()
+            jobs.jobs_for_sessions(&tree_ids, true).await
         } else {
             Vec::new()
         };
 
-        let mut latest_ok_job_ms = 0i64;
-        for job in &tree_jobs {
-            if job.kind == JobKind::Command
-                && verify::is_verification_command(&job.command)
-                && matches!(job.state, JobState::Succeeded { exit: 0 })
-                && !verify::metadata_is_degraded(job.metadata.as_ref())
-            {
-                let finished = job.finished_ms.unwrap_or(job.queued_ms);
-                latest_ok_job_ms = latest_ok_job_ms.max(finished);
-            }
-        }
+        let passing_jobs: Vec<(i64, &str)> = tree_jobs
+            .iter()
+            .filter(|job| {
+                job.kind == JobKind::Command
+                    && verify::is_verification_command(&job.command)
+                    && matches!(job.state, JobState::Succeeded { exit: 0 })
+                    && !verify::metadata_is_degraded(job.metadata.as_ref())
+            })
+            .map(|job| {
+                (
+                    job.finished_ms.unwrap_or(job.queued_ms),
+                    job.command.as_str(),
+                )
+            })
+            .collect();
 
         let mut state = self.inner.reliability.lock().expect("reliability state");
         let entry = state.mutations.entry(root_id.to_owned()).or_default();
-        if latest_ok_job_ms > entry.last_mutation_ms && latest_ok_job_ms > entry.last_verified_ms {
-            entry.last_verified_ms = latest_ok_job_ms;
-            entry.unverified_files.clear();
-            entry.failed_verifications.clear();
-            entry.degraded_verifications.clear();
+        for &(finished, cmd) in &passing_jobs {
+            if finished > entry.last_mutation_ms && !is_fmt_only_check(cmd) {
+                entry.last_verified_ms = entry.last_verified_ms.max(finished);
+                entry.unverified_files.clear();
+            }
+            entry.failed_verifications.retain(|issue| {
+                !(finished >= issue.at_ms && same_verification_family(&issue.command, cmd))
+            });
+            entry.degraded_verifications.retain(|issue| {
+                !(finished >= issue.at_ms && same_verification_family(&issue.command, cmd))
+            });
         }
-        let newest_pass_ms = entry.last_verified_ms.max(latest_ok_job_ms);
 
         let mut unverified: Vec<String> = entry.unverified_files.iter().cloned().collect();
         for fail in &entry.failed_verifications {
-            if !unverified.contains(fail) {
-                unverified.push(fail.clone());
+            if !unverified.contains(&fail.label) {
+                unverified.push(fail.label.clone());
             }
         }
         for degraded in &entry.degraded_verifications {
-            if !unverified.contains(degraded) {
-                unverified.push(degraded.clone());
+            if !unverified.contains(&degraded.label) {
+                unverified.push(degraded.label.clone());
             }
         }
         drop(state);
@@ -225,7 +307,10 @@ impl Runtime {
         for job in &tree_jobs {
             if job.kind == JobKind::Command && verify::is_verification_command(&job.command) {
                 let finished = job.finished_ms.unwrap_or(job.queued_ms);
-                if finished >= newest_pass_ms {
+                let superseded = passing_jobs.iter().any(|&(pass_ms, pass_cmd)| {
+                    pass_ms >= finished && same_verification_family(&job.command, pass_cmd)
+                });
+                if !superseded {
                     if let JobState::Failed { exit, .. } = job.state {
                         let short_cmd: String = job.command.trim().chars().take(90).collect();
                         let label = format!("failed job `{}` `{short_cmd}` (exit={exit})", job.id);

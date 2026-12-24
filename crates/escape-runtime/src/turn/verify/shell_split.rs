@@ -227,7 +227,7 @@ fn grep_filters_stdin_only(args: &[String]) -> bool {
     positional <= usize::from(!pattern_given)
 }
 
-pub(in crate::turn) fn split_shell_segments(command: &str) -> Vec<String> {
+pub(crate) fn split_shell_segments(command: &str) -> Vec<String> {
     split_shell_pipeline_segments(command)
         .into_iter()
         .map(|s| s.text)

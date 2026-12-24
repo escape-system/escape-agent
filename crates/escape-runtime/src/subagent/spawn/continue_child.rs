@@ -311,7 +311,7 @@ pub(super) async fn continue_child(
     foreground_settings.timeout = child_timeout;
     let mut result = finish_foreground(
         runtime,
-        caller,
+        &report_target,
         target,
         &effective_agent,
         description,

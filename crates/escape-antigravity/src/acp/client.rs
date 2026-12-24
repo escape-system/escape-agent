@@ -30,6 +30,16 @@ pub trait AcpClientHandler: Send + Sync + std::fmt::Debug {
         Ok(serde_json::json!({ "action": "cancel" }))
     }
 
+    /// Session-scoped variant of [`Self::elicit`] called when the incoming
+    /// JSON-RPC payload includes `sessionId`.
+    async fn elicit_for_session(
+        &self,
+        _session_id: Option<&str>,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.elicit(params).await
+    }
+
     /// Serves `fs/read_text_file` when the client advertised it.
     async fn read_text_file(
         &self,
@@ -37,6 +47,18 @@ pub trait AcpClientHandler: Send + Sync + std::fmt::Debug {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<String>;
+
+    /// Session-scoped variant of [`Self::read_text_file`] called when the
+    /// incoming JSON-RPC payload includes `sessionId`.
+    async fn read_text_file_for_session(
+        &self,
+        _session_id: Option<&str>,
+        path: &str,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<String> {
+        self.read_text_file(path, line, limit).await
+    }
 
     /// Serves `fs/write_text_file` when the client advertised it.
     async fn write_text_file(&self, path: &str, content: &str) -> Result<()>;

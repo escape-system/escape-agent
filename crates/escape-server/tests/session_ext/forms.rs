@@ -169,7 +169,7 @@ async fn form_cancel_stores_message() {
     assert_eq!(published.len(), 1);
     assert_eq!(
         published[0].data,
-        json!({ "id": form_id, "sessionID": sid })
+        json!({ "id": form_id, "sessionID": sid, "message": "not now" })
     );
     assert!(published[0].durable.is_none(), "form events are ephemeral");
     assert_eq!(

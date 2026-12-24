@@ -19,28 +19,50 @@ impl McpClient {
         params: Option<Value>,
         timeout: Duration,
     ) -> McpResult<Value> {
+        self.request_recovering_with_gen(method, params, timeout)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    /// Sends one request and returns both its value and the transport generation
+    /// that answered it.
+    pub(super) async fn request_recovering_with_gen(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> McpResult<(Value, u64)> {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(McpError::NotConnected {
                 server: self.inner.server.clone(),
                 reason: "client is shut down".to_owned(),
             });
         }
-        let generation = self.inner.generation.load(Ordering::SeqCst);
-        let transport = self.inner.current_transport();
+        let (transport, generation) = self.inner.current_transport_and_generation();
         match transport.request(method, params.clone(), timeout).await {
             Err(McpError::SessionExpired) => {
                 tracing::info!(server = %self.inner.server, "MCP session expired, reconnecting");
                 self.reconnect(generation).await?;
-                self.inner
-                    .current_transport()
-                    .request(method, params, timeout)
-                    .await
+                if self.inner.closed.load(Ordering::SeqCst) {
+                    return Err(McpError::NotConnected {
+                        server: self.inner.server.clone(),
+                        reason: "client is shut down".to_owned(),
+                    });
+                }
+                let (transport, generation) = self.inner.current_transport_and_generation();
+                let value = transport.request(method, params, timeout).await?;
+                Ok((value, generation))
             }
-            other => other,
+            Ok(value) => Ok((value, generation)),
+            Err(error) => Err(error),
         }
     }
 
-    pub(super) async fn list_pages(&self, method: &str, key: &str) -> McpResult<Vec<Value>> {
+    pub(super) async fn list_pages_with_gen(
+        &self,
+        method: &str,
+        key: &str,
+    ) -> McpResult<(Vec<Value>, u64)> {
         let timeout = self.inner.timeouts.catalog();
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
@@ -50,8 +72,8 @@ impl McpClient {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
-            let result = self
-                .request_recovering(method, Some(params), timeout)
+            let (result, page_gen) = self
+                .request_recovering_with_gen(method, Some(params), timeout)
                 .await?;
             let page = result
                 .get(key)
@@ -71,7 +93,7 @@ impl McpClient {
                 )));
             }
             if cursor.is_none() {
-                return Ok(items);
+                return Ok((items, page_gen));
             }
         }
         Err(McpError::Protocol(format!(

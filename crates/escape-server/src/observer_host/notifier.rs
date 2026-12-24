@@ -94,7 +94,25 @@ impl BusObserverNotifier {
                 );
                 return;
             }
-            publish(&tx, &directory, "observer.repaired", payload);
+            let dir = session_directory(&store, &directory, &log_root).await;
+            publish(&tx, &dir, "observer.repaired", payload);
+        });
+    }
+
+    /// Publish an ephemeral observer event tagged with `root_id`'s stored
+    /// directory when available, falling back to the host directory.
+    fn publish_for_session(&self, root_id: &str, kind: &'static str, data: Value) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            publish(&self.tx, &self.directory, kind, data);
+            return;
+        };
+        let tx = self.tx.clone();
+        let store = Arc::clone(&self.store);
+        let directory = Arc::clone(&self.directory);
+        let root_id = root_id.to_owned();
+        handle.spawn(async move {
+            let dir = session_directory(&store, &directory, &root_id).await;
+            publish(&tx, &dir, kind, data);
         });
     }
 
@@ -143,7 +161,10 @@ impl BusObserverNotifier {
             // Write first, event second: a received event implies the row was
             // committed.
             match store.update_goal(&goal_id, patch).await {
-                Ok(Some(_)) => publish(&tx, &directory, "goal.updated", payload),
+                Ok(Some(_)) => {
+                    let dir = session_directory(&store, &directory, &log_root).await;
+                    publish(&tx, &dir, "goal.updated", payload);
+                }
                 Ok(None) => tracing::warn!(
                     root = %log_root,
                     goal = %log_goal,
@@ -191,9 +212,8 @@ impl ObserverNotifier for BusObserverNotifier {
                 root_id,
                 reason,
                 budget,
-            } => publish(
-                &self.tx,
-                &self.directory,
+            } => self.publish_for_session(
+                &root_id,
                 "observer.escalated",
                 json!({"rootID": root_id, "reason": reason, "budget": budget}),
             ),
@@ -211,9 +231,8 @@ impl ObserverNotifier for BusObserverNotifier {
                 }
                 seen.insert(root_id.clone(), now);
                 drop(seen);
-                publish(
-                    &self.tx,
-                    &self.directory,
+                self.publish_for_session(
+                    &root_id,
                     "observer.unavailable",
                     json!({"rootID": root_id, "reason": reason}),
                 );
@@ -244,9 +263,8 @@ impl ObserverNotifier for BusObserverNotifier {
                     %reason,
                     "observer repair failed"
                 );
-                publish(
-                    &self.tx,
-                    &self.directory,
+                self.publish_for_session(
+                    &root_id,
                     "observer.repair_failed",
                     json!({
                         "rootID": root_id,
@@ -259,6 +277,22 @@ impl ObserverNotifier for BusObserverNotifier {
             }
         }
     }
+}
+
+async fn session_directory(store: &Store, fallback: &str, session_id: &str) -> String {
+    store
+        .get_session(session_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|session| {
+            session
+                .pointer("/location/directory")
+                .and_then(Value::as_str)
+                .filter(|dir| !dir.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn publish(tx: &broadcast::Sender<Arc<EventEnvelope>>, directory: &str, kind: &str, data: Value) {

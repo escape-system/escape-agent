@@ -100,6 +100,28 @@ impl WaitManager {
         Some((session.directory.clone(), detached))
     }
 
+    /// Atomically locks a foreground wait against detach before an async
+    /// post-completion step (`suppress_notification_for`), returning the
+    /// status observed (`Foreground` when locked, `Detached` if detach won).
+    pub(crate) fn lock_foreground_for_settle(
+        &mut self,
+        session_id: &str,
+        wait_id: &WaitId,
+    ) -> Option<WaitStatus> {
+        let session = self.sessions.get_mut(session_id)?;
+        let record = session
+            .entries
+            .iter_mut()
+            .find(|record| &record.info.id == wait_id)?;
+        match record.info.status {
+            WaitStatus::Foreground => {
+                record.info.can_background = false;
+                Some(WaitStatus::Foreground)
+            }
+            other => Some(other),
+        }
+    }
+
     pub(crate) fn settle(
         &mut self,
         session_id: &str,
@@ -229,6 +251,18 @@ impl WaitHandle {
         }
     }
 
+    /// Atomically prevents a foreground wait from detaching while the caller
+    /// runs an async cleanup step (e.g. `suppress_notification_for`) prior to
+    /// calling [`Self::settle`].
+    pub(crate) fn lock_foreground_for_settle(&self) -> Option<WaitStatus> {
+        self.runtime
+            .inner
+            .waits
+            .lock()
+            .expect("wait manager")
+            .lock_foreground_for_settle(&self.session_id, &self.wait_id)
+    }
+
     /// Apply an allowed first-wins transition (`completed|failed|cancelled`, or
     /// `timeout`/`cancelled` from `foreground`). Returns the previous status
     /// when the transition was applied.
@@ -278,16 +312,15 @@ impl Runtime {
         };
         let detach = {
             let mut waits = self.inner.waits.lock().expect("wait manager");
-            let detach = waits.register(session_id, &directory, info.clone());
-            self.publish_ephemeral(
-                &directory,
-                &SessionWaitUpdated {
-                    session_id: session_id.to_owned(),
-                    wait: info.clone(),
-                },
-            );
-            detach
+            waits.register(session_id, &directory, info.clone())
         };
+        self.publish_ephemeral(
+            &directory,
+            &SessionWaitUpdated {
+                session_id: session_id.to_owned(),
+                wait: info.clone(),
+            },
+        );
         self.record_wait_ledger(session_id, "wait.registered", &info)
             .await;
         Ok(WaitHandle {

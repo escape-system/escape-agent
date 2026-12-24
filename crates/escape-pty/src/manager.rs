@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::sync::{broadcast, watch};
@@ -15,7 +15,7 @@ use crate::{CreatePty, PtyConfig, PtyError, PtyEvent, PtyInfo, PtyOutput, TERMIN
 
 /// Capacity of the event channel, in frames. A slow subscriber observes
 /// `RecvError::Lagged` and must resynchronize with [`PtyManager::replay`].
-const EVENT_CAPACITY: usize = 1024;
+const EVENT_CAPACITY: usize = 4096;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -394,10 +394,14 @@ impl PtyManager {
         terminal.attach_io(master, writer, killer);
         if let Err(error) = terminal.start_watcher(child) {
             terminal.kill_now();
+            terminal.mark_reader_done();
+            terminal.close(Duration::from_millis(200));
             return Err(failure("watcher", error));
         }
         if let Err(error) = terminal.start_reader(reader) {
             terminal.kill_now();
+            terminal.mark_reader_done();
+            terminal.close(Duration::from_millis(200));
             return Err(failure("reader", error));
         }
         Ok(terminal)

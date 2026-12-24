@@ -189,7 +189,7 @@ impl Runtime {
             session,
             &root,
             text,
-            escape_store::Delivery::Queue,
+            escape_store::Delivery::Steer,
             "notify",
             Some(extra),
         )

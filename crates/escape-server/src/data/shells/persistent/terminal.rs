@@ -14,7 +14,7 @@ use crate::error::ErrorResponse;
 
 use super::super::util::lock;
 use super::create::create_persistent;
-use super::state::{BINDINGS, CURRENT, pty_error, require_pty};
+use super::state::{BINDINGS, CURRENT, pty_error, require_pty, session_directory};
 use super::wire::{end_cursor, persistent_info};
 use super::{PersistentCreate, ReadParams};
 
@@ -46,11 +46,13 @@ pub(crate) async fn terminal_create(
     body: Result<Json<PersistentCreate>, JsonRejection>,
 ) -> Result<Json<DataEnvelope<Value>>, ErrorResponse> {
     let Json(payload) = body.map_err(|error| ErrorResponse::from(schema_error(error)))?;
+    let session_dir = session_directory(&state, &sid).await;
+    let event_directory = session_dir
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
     let cwd = match payload.cwd.filter(|value| !value.is_empty()) {
         Some(cwd) => PathBuf::from(cwd),
-        None => session_directory(&state, &sid)
-            .await
-            .unwrap_or_else(|| state.directory().to_path_buf()),
+        None => session_dir.unwrap_or_else(|| state.directory().to_path_buf()),
     };
     let value = create_persistent(
         &state,
@@ -58,6 +60,7 @@ pub(crate) async fn terminal_create(
         payload.command,
         payload.args,
         cwd,
+        event_directory,
         payload.title,
         payload.env,
         payload.size,
@@ -116,14 +119,4 @@ pub(crate) async fn terminal_read(
             "cursor": cursor,
         },
     }))))
-}
-
-async fn session_directory(state: &AppState, session_id: &str) -> Option<PathBuf> {
-    let store = state.store()?;
-    let session = store.get_session(session_id).await.ok()??;
-    session
-        .get("location")
-        .and_then(|location| location.get("directory"))
-        .and_then(Value::as_str)
-        .map(PathBuf::from)
 }

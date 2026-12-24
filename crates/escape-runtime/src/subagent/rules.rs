@@ -218,6 +218,7 @@ pub(crate) async fn message_denial(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn check_foreman_direct(
     runtime: &Runtime,
     session: &str,
@@ -227,11 +228,45 @@ pub(crate) async fn check_foreman_direct(
     from: &SessionNode,
     to: &SessionNode,
 ) -> Result<(), ToolError> {
+    check_foreman_direct_for_kind(
+        runtime, session, directory, tool, prefix, from, to, None, None,
+    )
+    .await
+}
+
+/// Checks direct messaging to a `foreman` coordinator:
+/// - root and `organizer` coordinators are always allowed;
+/// - direct children (`parent_id` or `coordinator_id` == foreman) are allowed;
+/// - correlated `kind="answer"` replies to a real peer question/request from
+///   that `foreman` are allowed (unsolicited worker -> foreman stays denied).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn check_foreman_direct_for_kind(
+    runtime: &Runtime,
+    session: &str,
+    directory: &str,
+    tool: &str,
+    prefix: &str,
+    from: &SessionNode,
+    to: &SessionNode,
+    kind: Option<&str>,
+    reply_to: Option<&str>,
+) -> Result<(), ToolError> {
     if !is_foreman_agent(&to.agent) {
         return Ok(());
     }
     let from_is_root = from.depth == 0 && from.role == Role::Primary;
     if from_is_root || is_organizer_agent(&from.agent) {
+        return Ok(());
+    }
+    let direct_child_of_foreman = from.parent_id.as_deref() == Some(to.id.as_str())
+        || from.coordinator_id.as_deref() == Some(to.id.as_str());
+    if direct_child_of_foreman {
+        return Ok(());
+    }
+    if kind == Some("answer")
+        && let Some(reply_id) = reply_to.map(str::trim).filter(|s| !s.is_empty())
+        && is_reply_to_foreman_prompt(runtime, &from.id, &to.id, reply_id).await
+    {
         return Ok(());
     }
     let (flags, _) =
@@ -267,7 +302,47 @@ pub(crate) async fn check_foreman_direct(
     Err(deny(runtime, session, directory, prefix, denial).await)
 }
 
-#[allow(clippy::too_many_arguments)]
+async fn is_reply_to_foreman_prompt(
+    runtime: &Runtime,
+    worker_id: &str,
+    foreman_id: &str,
+    reply_id: &str,
+) -> bool {
+    let matches_prompt = |meta: Option<&Value>| {
+        let Some(meta) = meta else {
+            return false;
+        };
+        let from_foreman = meta.get("from").and_then(Value::as_str) == Some(foreman_id);
+        let is_peer = meta.get("source").and_then(Value::as_str) == Some("peer");
+        let asked_reply = meta.get("kind").and_then(Value::as_str) == Some("question")
+            || meta.get("requestReply").and_then(Value::as_bool) == Some(true);
+        is_peer && from_foreman && asked_reply
+    };
+    if let Ok(Some(msg)) = runtime
+        .inner
+        .config
+        .store
+        .get_message(worker_id, reply_id)
+        .await
+        && matches_prompt(msg.get("metadata"))
+    {
+        return true;
+    }
+    runtime
+        .inner
+        .config
+        .store
+        .list_inbox(worker_id)
+        .await
+        .is_ok_and(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(Value::as_str) == Some(reply_id)
+                    && matches_prompt(item.pointer("/payload/metadata"))
+            })
+        })
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) async fn check_conveyor_topic(
     runtime: &Runtime,
     session: &str,
@@ -278,9 +353,34 @@ pub(crate) async fn check_conveyor_topic(
     from: &SessionNode,
     to: &SessionNode,
 ) -> Result<(), ToolError> {
+    check_conveyor_topic_for_kind(
+        runtime, session, directory, tool, prefix, topic, from, to, None, None,
+    )
+    .await
+}
+
+/// Checks conveyor `topic` gating between `organizer` and `foreman`.
+/// Correlated `kind="answer"` replies carrying `reply_to` may omit `topic`;
+/// initiating messages still require one of [`ALLOWED_CONVEYOR_TOPICS`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn check_conveyor_topic_for_kind(
+    runtime: &Runtime,
+    session: &str,
+    directory: &str,
+    tool: &str,
+    prefix: &str,
+    topic: Option<&str>,
+    from: &SessionNode,
+    to: &SessionNode,
+    kind: Option<&str>,
+    reply_to: Option<&str>,
+) -> Result<(), ToolError> {
     let organizer_foreman = (is_organizer_agent(&from.agent) && is_foreman_agent(&to.agent))
         || (is_foreman_agent(&from.agent) && is_organizer_agent(&to.agent));
     if !organizer_foreman {
+        return Ok(());
+    }
+    if kind == Some("answer") && reply_to.is_some_and(|s| !s.trim().is_empty()) {
         return Ok(());
     }
     let valid = topic

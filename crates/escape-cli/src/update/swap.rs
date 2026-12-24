@@ -2,6 +2,7 @@
 //! `web/dist` swap (Linux + Windows `.exe.old`), rollback, and backup pruning.
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use escape_antigravity::acp::archive::{ArchiveFormat, extract_archive};
 use super::state::UpdateState;
 
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+const VERSION_PIPE_CAPTURE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct StagedRelease {
@@ -75,6 +77,20 @@ fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn spawn_pipe_drainer<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut captured = Vec::new();
+        let _ = pipe
+            .by_ref()
+            .take(VERSION_PIPE_CAPTURE_BYTES)
+            .read_to_end(&mut captured);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        captured
+    })
+}
+
 pub(crate) fn verify_binary_version(binary: &Path, expected_version: &str) -> Result<()> {
     let mut cmd = std::process::Command::new(binary);
     cmd.arg("--version")
@@ -84,14 +100,28 @@ pub(crate) fn verify_binary_version(binary: &Path, expected_version: &str) -> Re
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawn staged binary {} --version", binary.display()))?;
+    // Drain both pipes concurrently so verbose stdout/stderr cannot fill the
+    // OS pipe buffer and deadlock `try_wait`.
+    let stdout_reader = child.stdout.take().map(spawn_pipe_drainer);
+    let stderr_reader = child.stderr.take().map(spawn_pipe_drainer);
     let deadline = std::time::Instant::now() + VERSION_CHECK_TIMEOUT;
     loop {
         if let Some(status) = child.try_wait().context("poll staged binary")? {
+            let stdout = stdout_reader
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_reader
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
             if !status.success() {
-                bail!("staged binary `--version` exited with {status}");
+                let err_text = String::from_utf8_lossy(&stderr);
+                let err_trimmed = err_text.trim();
+                if err_trimmed.is_empty() {
+                    bail!("staged binary `--version` exited with {status}");
+                }
+                bail!("staged binary `--version` exited with {status}: {err_trimmed}");
             }
-            let output = child.wait_with_output().context("read staged version")?;
-            let got = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let got = String::from_utf8_lossy(&stdout).trim().to_owned();
             let want = format!("escape-agent {expected_version}");
             if got != want {
                 bail!("staged binary reported `{got}`, expected `{want}`");

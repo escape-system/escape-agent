@@ -16,6 +16,8 @@
 //! | `malformed` | writes three garbage frames, then goes silent |
 //! | `oversize` | writes a frame larger than 8 MiB |
 //! | `callback` | calls back into the host after `load` |
+//! | `shutdown_grace` | answers `plugin.shutdown`, sleeps 120 ms, logs `graceful.exit`, exits 0 |
+//! | `shutdown_count` | logs `shutdown.count=<n>` for each `plugin.shutdown` without exiting |
 //!
 //! Failure injection: a hook event with `"deny": true` is rejected; a transform
 //! document with `"fail": true` is rejected; a `tool.execute.before` event with
@@ -55,6 +57,7 @@ fn main() {
     }
 
     let mut callback_sent = false;
+    let mut shutdown_count = 0usize;
     let mut line = String::new();
     loop {
         line.clear();
@@ -218,8 +221,30 @@ fn main() {
             }
             "dispose" => respond(&mut writer, id.as_ref(), Value::Null),
             "plugin.shutdown" => {
+                if mode == "shutdown_count" {
+                    shutdown_count += 1;
+                    notify(
+                        &mut writer,
+                        "log",
+                        json!({
+                            "level": "info",
+                            "message": format!("shutdown.count={shutdown_count}")
+                        }),
+                    );
+                    respond(&mut writer, id.as_ref(), Value::Null);
+                    continue;
+                }
                 respond(&mut writer, id.as_ref(), Value::Null);
                 let _ = writer.flush();
+                if mode == "shutdown_grace" {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    notify(
+                        &mut writer,
+                        "log",
+                        json!({"level": "info", "message": "graceful.exit"}),
+                    );
+                    let _ = writer.flush();
+                }
                 exit(0);
             }
             other => respond_error(

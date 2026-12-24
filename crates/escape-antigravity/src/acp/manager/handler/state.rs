@@ -60,10 +60,17 @@ pub(in super::super) enum PendingQuestionKind {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in super::super) enum ActiveTurnLookup {
+    None,
+    Unique(String),
+    Ambiguous,
+}
+
 pub(in super::super) struct SharedRouterState {
     pub(in super::super) sessions: RwLock<HashMap<String, SessionEntry>>,
     pub(in super::super) suppressed_sessions: std::sync::RwLock<HashMap<String, usize>>,
-    pub(in super::super) active_turn_session_id: std::sync::RwLock<Option<String>>,
+    pub(in super::super) active_turn_sessions: std::sync::RwLock<HashMap<String, usize>>,
     pub(in super::super) pending_permissions: Mutex<HashMap<String, PendingPermissionKind>>,
     pub(in super::super) pending_permission_snapshots:
         Mutex<HashMap<String, PendingPermissionSnapshot>>,
@@ -131,6 +138,115 @@ impl SharedRouterState {
             .clear();
     }
 
+    pub(in super::super) fn enter_active_turn(&self, session_id: &str) -> usize {
+        let mut active = self
+            .active_turn_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = active.entry(session_id.to_owned()).or_insert(0);
+        *count += 1;
+        *count
+    }
+
+    pub(in super::super) fn leave_active_turn(&self, session_id: &str) -> (usize, usize) {
+        let mut active = self
+            .active_turn_sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session_remaining = if let Some(count) = active.get_mut(session_id) {
+            if *count <= 1 {
+                active.remove(session_id);
+                0
+            } else {
+                *count -= 1;
+                *count
+            }
+        } else {
+            0
+        };
+        (session_remaining, active.len())
+    }
+
+    pub(in super::super) fn is_turn_active(&self, session_id: &str) -> bool {
+        self.active_turn_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .is_some_and(|&count| count > 0)
+    }
+
+    pub(in super::super) fn unique_active_turn_session(&self) -> ActiveTurnLookup {
+        let active = self
+            .active_turn_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match active.len() {
+            0 => ActiveTurnLookup::None,
+            1 => active
+                .keys()
+                .next()
+                .cloned()
+                .map_or(ActiveTurnLookup::None, ActiveTurnLookup::Unique),
+            _ => ActiveTurnLookup::Ambiguous,
+        }
+    }
+
+    pub(in super::super) async fn pending_permissions_for_session(
+        &self,
+        session_id: &str,
+    ) -> Vec<PendingPermissionSnapshot> {
+        self.pending_permission_snapshots
+            .lock()
+            .await
+            .values()
+            .filter(|snap| snap.session_id == session_id)
+            .cloned()
+            .collect()
+    }
+
+    pub(in super::super) async fn pending_questions_for_session(
+        &self,
+        session_id: &str,
+    ) -> Vec<PendingQuestionSnapshot> {
+        self.pending_question_snapshots
+            .lock()
+            .await
+            .values()
+            .filter(|snap| snap.session_id.as_deref() == Some(session_id))
+            .cloned()
+            .collect()
+    }
+
+    pub(in super::super) async fn reemit_pending_snapshots(
+        &self,
+        session_id: Option<&str>,
+    ) -> usize {
+        let perms: Vec<PendingPermissionSnapshot> = self
+            .pending_permission_snapshots
+            .lock()
+            .await
+            .values()
+            .filter(|snap| session_id.is_none_or(|sid| snap.session_id == sid))
+            .cloned()
+            .collect();
+        let questions: Vec<PendingQuestionSnapshot> = self
+            .pending_question_snapshots
+            .lock()
+            .await
+            .values()
+            .filter(|snap| session_id.is_none_or(|sid| snap.session_id.as_deref() == Some(sid)))
+            .cloned()
+            .collect();
+        let count = perms.len() + questions.len();
+        for request in perms {
+            self.emit(AcpManagerEvent::PermissionRequested { request });
+        }
+        for request in questions {
+            self.emit(AcpManagerEvent::QuestionRequested { request });
+        }
+        count
+    }
+
     pub(in super::super) async fn has_pending_for_session(&self, session_id: &str) -> bool {
         let has_perm = self
             .pending_permission_snapshots
@@ -145,7 +261,7 @@ impl SharedRouterState {
             .lock()
             .await
             .values()
-            .any(|snap| snap.session_id.as_deref() == Some(session_id) || snap.session_id.is_none())
+            .any(|snap| snap.session_id.as_deref() == Some(session_id))
     }
 
     pub(in super::super) async fn clear_pending_for_session(&self, session_id: &str) -> usize {
@@ -187,7 +303,7 @@ impl SharedRouterState {
                         }
                         PendingQuestionKind::Elicitation {
                             session_id: owner, ..
-                        } => owner.as_deref() == Some(session_id) || owner.is_none(),
+                        } => owner.as_deref() == Some(session_id),
                     };
                     matches.then(|| id.clone())
                 })
@@ -295,7 +411,7 @@ impl SharedRouterState {
                         }
                         PendingQuestionKind::Elicitation {
                             session_id: owner, ..
-                        } => owner.as_deref() == Some(session_id) || owner.is_none(),
+                        } => owner.as_deref() == Some(session_id),
                     };
                     matches.then(|| id.clone())
                 })
@@ -353,6 +469,79 @@ impl SharedRouterState {
                     shared.clear_pending_for_session(&sid).await;
                 }
             });
+        }
+    }
+
+    /// Best-effort synchronous cleanup of unowned (`session_id: None`)
+    /// elicitations invoked only once all active turns have ended.
+    pub(in super::super) fn clear_unowned_elicitations_on_drop(self: &Arc<Self>) {
+        let mut need_async = false;
+        let mut orphaned_question_snapshots = Vec::new();
+        if let Ok(mut lock) = self.pending_questions.try_lock() {
+            let questions = drain_unowned_elicitations(&mut lock);
+            drop(lock);
+            if !questions.is_empty() {
+                if let Ok(mut snapshots) = self.pending_question_snapshots.try_lock() {
+                    for (id, _) in &questions {
+                        snapshots.remove(id);
+                    }
+                } else {
+                    orphaned_question_snapshots.extend(questions.iter().map(|(id, _)| id.clone()));
+                }
+                self.cancel_elicitation_entries(questions);
+            }
+        } else {
+            need_async = true;
+        }
+
+        if (need_async || !orphaned_question_snapshots.is_empty())
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let shared = Arc::clone(self);
+            handle.spawn(async move {
+                if !orphaned_question_snapshots.is_empty() {
+                    let mut snapshots = shared.pending_question_snapshots.lock().await;
+                    for id in &orphaned_question_snapshots {
+                        snapshots.remove(id);
+                    }
+                }
+                if need_async {
+                    shared.clear_unowned_elicitations_if_idle().await;
+                }
+            });
+        }
+    }
+
+    async fn clear_unowned_elicitations_if_idle(&self) {
+        if !self
+            .active_turn_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return;
+        }
+        let questions = {
+            let mut lock = self.pending_questions.lock().await;
+            drain_unowned_elicitations(&mut lock)
+        };
+        if questions.is_empty() {
+            return;
+        }
+        let mut snapshots = self.pending_question_snapshots.lock().await;
+        for (id, _) in &questions {
+            snapshots.remove(id);
+        }
+        drop(snapshots);
+        self.cancel_elicitation_entries(questions);
+    }
+
+    fn cancel_elicitation_entries(&self, questions: Vec<(String, PendingQuestionKind)>) {
+        for (id, entry) in questions {
+            if let PendingQuestionKind::Elicitation { tx, .. } = entry {
+                let _ = tx.send(json!({ "action": "cancel" }));
+            }
+            self.emit(AcpManagerEvent::QuestionResolved { request_id: id });
         }
     }
 
@@ -449,4 +638,25 @@ impl SharedRouterState {
             });
         }
     }
+}
+
+fn drain_unowned_elicitations(
+    lock: &mut HashMap<String, PendingQuestionKind>,
+) -> Vec<(String, PendingQuestionKind)> {
+    let ids: Vec<String> = lock
+        .iter()
+        .filter(|(_, entry)| {
+            matches!(
+                entry,
+                PendingQuestionKind::Elicitation {
+                    session_id: None,
+                    ..
+                }
+            )
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.into_iter()
+        .filter_map(|id| lock.remove(&id).map(|entry| (id, entry)))
+        .collect()
 }

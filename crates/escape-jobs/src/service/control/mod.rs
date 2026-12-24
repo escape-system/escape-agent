@@ -16,7 +16,19 @@ impl super::JobService {
     pub async fn suppress_notification(&self, id: &str) {
         let updated = {
             let mut state = self.inner.state.lock().await;
-            state.jobs.get_mut(id).map(|entry| {
+            let Ok(target_id) = super::resolve_merged_target(&state, id) else {
+                return;
+            };
+            state.jobs.get_mut(&target_id).map(|entry| {
+                for sid in entry
+                    .job
+                    .notify_session_id
+                    .iter()
+                    .chain(entry.job.owner_session.iter())
+                    .chain(entry.job.subscribers.iter())
+                {
+                    entry.suppressed_sessions.insert(sid.clone());
+                }
                 entry.job.notify_on_finish = false;
                 entry.job.subscribers.clear();
                 let snapshot = entry.job.clone();
@@ -25,23 +37,52 @@ impl super::JobService {
             })
         };
         if let Some(job) = updated {
-            self.inner.events.changed(&job);
+            self.inner.events.updated_silent(&job);
         }
     }
 
     /// Suppresses finish notifications only for `session_id`, preserving other
     /// foremen/subscribers waiting on the same job.
     pub async fn suppress_notification_for(&self, id: &str, session_id: &str) {
+        if session_id.is_empty() {
+            return;
+        }
         let updated = {
             let mut state = self.inner.state.lock().await;
-            state.jobs.get_mut(id).map(|entry| {
+            let Ok(target_id) = super::resolve_merged_target(&state, id) else {
+                return;
+            };
+            state.jobs.get_mut(&target_id).map(|entry| {
+                entry.suppressed_sessions.insert(session_id.to_owned());
                 entry.job.subscribers.retain(|sub| sub != session_id);
+                let next_target = entry
+                    .job
+                    .subscribers
+                    .iter()
+                    .find(|sid| !entry.suppressed_sessions.contains(*sid))
+                    .cloned()
+                    .or_else(|| {
+                        entry
+                            .job
+                            .owner_session
+                            .as_ref()
+                            .filter(|sid| !entry.suppressed_sessions.contains(*sid))
+                            .cloned()
+                    });
                 if entry.job.notify_session_id.as_deref() == Some(session_id) {
-                    if let Some(next_sub) = entry.job.subscribers.first().cloned() {
+                    if let Some(next_sub) = next_target {
                         entry.job.notify_session_id = Some(next_sub);
                     } else {
                         entry.job.notify_on_finish = false;
                     }
+                } else if entry
+                    .job
+                    .notify_session_id
+                    .as_ref()
+                    .is_none_or(|sid| entry.suppressed_sessions.contains(sid))
+                    && next_target.is_none()
+                {
+                    entry.job.notify_on_finish = false;
                 }
                 let snapshot = entry.job.clone();
                 entry.sender.send_replace(snapshot.clone());
@@ -49,8 +90,21 @@ impl super::JobService {
             })
         };
         if let Some(job) = updated {
-            self.inner.events.changed(&job);
+            self.inner.events.updated_silent(&job);
         }
+    }
+
+    /// Returns whether finish notifications for `id` (following `Merged` chains)
+    /// are suppressed for `session_id`.
+    pub async fn is_job_suppressed_for(&self, id: &str, session_id: &str) -> bool {
+        let state = self.inner.state.lock().await;
+        let Ok(target_id) = super::resolve_merged_target(&state, id) else {
+            return false;
+        };
+        let Some(entry) = state.jobs.get(&target_id) else {
+            return false;
+        };
+        !entry.job.notify_on_finish || entry.suppressed_sessions.contains(session_id)
     }
 
     /// Pauses a queued, scheduled, or waiting job into [`JobState::Held`].
@@ -178,7 +232,9 @@ impl super::JobService {
                 self.inner.launch_or_wake_lane(&lane, start).await;
             }
             ReleaseNext::Restart => self.trigger_pending_restart(&job.id).await?,
-            ReleaseNext::Prompt(run, due) => self.inner.events.prompt_due(&job, run, due),
+            ReleaseNext::Prompt(run, due) => {
+                super::emit_prompt_due(&self.inner.events, &job, run, due).await;
+            }
             ReleaseNext::Scheduled => {
                 if matches!(job.state, JobState::Scheduled { run_at_ms } if run_at_ms <= now) {
                     self.tick_due().await;

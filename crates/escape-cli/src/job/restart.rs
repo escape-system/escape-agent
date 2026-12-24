@@ -7,11 +7,12 @@ use std::sync::{
 use std::time::Duration;
 
 use escape_jobs::{BoxFuture, Job, JobService, RestartWakeup};
+use escape_store::Delivery;
 use escape_types::{EventEnvelope, EventLocation};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::delivery::deliver_session_message;
+use super::delivery::deliver_session_message_with_kind;
 
 /// Host restart hook triggered by `JobService` once `PendingRestart` is persisted.
 #[derive(Debug, Clone)]
@@ -71,7 +72,24 @@ pub(crate) async fn deliver_restart_wakeups(state: &escape_server::AppState, job
     let runtime = state.runtime().cloned();
     let dir = state.directory().to_string_lossy().into_owned();
     for wakeup in wakeups {
-        publish_restart_resumed(state, &dir, &wakeup);
+        let session_dir = if let Some(sid) = wakeup.notify_session_id.as_deref() {
+            match store.get_session(sid).await {
+                Ok(Some(session)) => session
+                    .pointer("/location/directory")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&dir)
+                    .to_owned(),
+                Ok(None) => dir.clone(),
+                Err(error) => {
+                    tracing::warn!(session = %sid, job = %wakeup.job_id, %error, "load session directory for restart wakeup failed");
+                    dir.clone()
+                }
+            }
+        } else {
+            dir.clone()
+        };
+        publish_restart_resumed(state, &session_dir, &wakeup);
         if let Some(sid) = wakeup.notify_session_id.as_deref() {
             let reason_attr = wakeup
                 .reason
@@ -88,14 +106,22 @@ pub(crate) async fn deliver_restart_wakeups(state: &escape_server::AppState, job
                 wakeup.job_id, wakeup.downtime_ms, reason_attr
             );
             let msg_id = format!("msg_restart_{}", wakeup.job_id);
-            deliver_session_message(
+            let metadata = json!({
+                "source": "job_restart",
+                "jobID": wakeup.job_id,
+            });
+            deliver_session_message_with_kind(
                 &store,
                 state.bus(),
-                &dir,
+                &session_dir,
                 runtime.as_ref(),
                 sid,
                 &msg_id,
+                "synthetic",
                 &text,
+                Some(metadata),
+                Delivery::Steer,
+                None,
                 wakeup.boot_ms,
             )
             .await;

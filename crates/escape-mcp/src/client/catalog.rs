@@ -1,5 +1,7 @@
 //! MCP catalog refresh and calls: tools, prompts, resources and ping.
 
+use std::sync::atomic::Ordering;
+
 use serde_json::{Value, json};
 
 use crate::error::{McpError, McpResult};
@@ -14,10 +16,35 @@ impl McpClient {
     /// stripping Unicode Tags from descriptive fields, and normalizing
     /// `schemars`-style string-const unions in `input_schema`.
     pub async fn refresh_tools(&self) -> McpResult<Vec<McpTool>> {
-        let raw = if self.supports("tools") {
-            self.list_pages("tools/list", "tools").await?
+        Ok(self
+            .refresh_tools_for_change(None)
+            .await?
+            .unwrap_or_else(|| self.tools()))
+    }
+
+    pub(super) async fn refresh_tools_for_change(
+        &self,
+        expected_generation: Option<u64>,
+    ) -> McpResult<Option<Vec<McpTool>>> {
+        let gate = &self.inner.tools_refresh;
+        let ticket = gate.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        let _guard = gate.lock.lock().await;
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(self.closed_error());
+        }
+        if let Some(expected) = expected_generation
+            && self.inner.generation.load(Ordering::SeqCst) != expected
+        {
+            return Ok(None);
+        }
+        if gate.completed.load(Ordering::SeqCst) >= ticket {
+            return Ok(None);
+        }
+        let target = gate.requested.load(Ordering::SeqCst);
+        let (raw, generation) = if self.supports("tools") {
+            self.list_pages_with_gen("tools/list", "tools").await?
         } else {
-            Vec::new()
+            (Vec::new(), self.inner.generation.load(Ordering::SeqCst))
         };
         let mut parsed = Vec::new();
         for value in raw {
@@ -43,11 +70,25 @@ impl McpClient {
         for tool in &mut tools {
             normalize_input_schema(&mut tool.input_schema);
         }
-        {
-            let mut state = lock(&self.inner.state);
-            state.tools.clone_from(&tools);
-        }
-        Ok(tools)
+        let committed = {
+            let _transport_guard = self
+                .inner
+                .transport
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.inner.closed.load(Ordering::SeqCst) {
+                return Err(self.closed_error());
+            }
+            if self.inner.generation.load(Ordering::SeqCst) == generation {
+                let mut state = lock(&self.inner.state);
+                state.tools.clone_from(&tools);
+                gate.completed.store(target, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        };
+        Ok(committed.then_some(tools))
     }
 
     /// Alias for [`Self::refresh_tools`].
@@ -84,16 +125,55 @@ impl McpClient {
 
     /// Refreshes and returns the prompt catalog.
     pub async fn refresh_prompts(&self) -> McpResult<Vec<Value>> {
-        let prompts = if self.supports("prompts") {
-            self.list_pages("prompts/list", "prompts").await?
-        } else {
-            Vec::new()
-        };
-        {
-            let mut state = lock(&self.inner.state);
-            state.prompts.clone_from(&prompts);
+        Ok(self
+            .refresh_prompts_for_change(None)
+            .await?
+            .unwrap_or_else(|| self.prompts()))
+    }
+
+    pub(super) async fn refresh_prompts_for_change(
+        &self,
+        expected_generation: Option<u64>,
+    ) -> McpResult<Option<Vec<Value>>> {
+        let gate = &self.inner.prompts_refresh;
+        let ticket = gate.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        let _guard = gate.lock.lock().await;
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(self.closed_error());
         }
-        Ok(prompts)
+        if let Some(expected) = expected_generation
+            && self.inner.generation.load(Ordering::SeqCst) != expected
+        {
+            return Ok(None);
+        }
+        if gate.completed.load(Ordering::SeqCst) >= ticket {
+            return Ok(None);
+        }
+        let target = gate.requested.load(Ordering::SeqCst);
+        let (prompts, generation) = if self.supports("prompts") {
+            self.list_pages_with_gen("prompts/list", "prompts").await?
+        } else {
+            (Vec::new(), self.inner.generation.load(Ordering::SeqCst))
+        };
+        let committed = {
+            let _transport_guard = self
+                .inner
+                .transport
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.inner.closed.load(Ordering::SeqCst) {
+                return Err(self.closed_error());
+            }
+            if self.inner.generation.load(Ordering::SeqCst) == generation {
+                let mut state = lock(&self.inner.state);
+                state.prompts.clone_from(&prompts);
+                gate.completed.store(target, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        };
+        Ok(committed.then_some(prompts))
     }
 
     /// Cached prompts.
@@ -112,29 +192,81 @@ impl McpClient {
 
     /// Refreshes resource and resource-template catalogs.
     pub async fn refresh_resources(&self) -> McpResult<Vec<Value>> {
-        if !self.supports("resources") {
-            let mut state = lock(&self.inner.state);
-            state.resources.clear();
-            state.templates.clear();
-            return Ok(Vec::new());
+        Ok(self
+            .refresh_resources_for_change(None)
+            .await?
+            .unwrap_or_else(|| self.resources()))
+    }
+
+    pub(super) async fn refresh_resources_for_change(
+        &self,
+        expected_generation: Option<u64>,
+    ) -> McpResult<Option<Vec<Value>>> {
+        let gate = &self.inner.resources_refresh;
+        let ticket = gate.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        let _guard = gate.lock.lock().await;
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(self.closed_error());
         }
-        let resources = self.list_pages("resources/list", "resources").await?;
-        // Some servers declare resources without implementing template listing.
-        let templates = match self
-            .list_pages("resources/templates/list", "resourceTemplates")
-            .await
+        if let Some(expected) = expected_generation
+            && self.inner.generation.load(Ordering::SeqCst) != expected
         {
-            Ok(templates) => templates,
-            Err(error) => {
-                tracing::debug!(server = %self.inner.server, %error, "MCP resource templates unavailable");
-                Vec::new()
+            return Ok(None);
+        }
+        if gate.completed.load(Ordering::SeqCst) >= ticket {
+            return Ok(None);
+        }
+        let target = gate.requested.load(Ordering::SeqCst);
+        let (resources, templates, generation) = if self.supports("resources") {
+            let (resources, generation) = self
+                .list_pages_with_gen("resources/list", "resources")
+                .await?;
+            // Some servers declare resources without implementing template listing.
+            let (templates, generation) = match self
+                .list_pages_with_gen("resources/templates/list", "resourceTemplates")
+                .await
+            {
+                Ok((templates, templates_gen)) => (templates, templates_gen),
+                Err(error) => {
+                    tracing::debug!(server = %self.inner.server, %error, "MCP resource templates unavailable");
+                    (Vec::new(), generation)
+                }
+            };
+            (resources, templates, generation)
+        } else {
+            (
+                Vec::new(),
+                Vec::new(),
+                self.inner.generation.load(Ordering::SeqCst),
+            )
+        };
+        let committed = {
+            let _transport_guard = self
+                .inner
+                .transport
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.inner.closed.load(Ordering::SeqCst) {
+                return Err(self.closed_error());
+            }
+            if self.inner.generation.load(Ordering::SeqCst) == generation {
+                let mut state = lock(&self.inner.state);
+                state.resources.clone_from(&resources);
+                state.templates = templates;
+                gate.completed.store(target, Ordering::SeqCst);
+                true
+            } else {
+                false
             }
         };
-        let mut state = lock(&self.inner.state);
-        state.resources.clone_from(&resources);
-        state.templates = templates;
-        drop(state);
-        Ok(resources)
+        Ok(committed.then_some(resources))
+    }
+
+    fn closed_error(&self) -> McpError {
+        McpError::NotConnected {
+            server: self.inner.server.clone(),
+            reason: "client is shut down".to_owned(),
+        }
     }
 
     /// Cached resources.

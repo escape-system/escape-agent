@@ -16,6 +16,9 @@ const AUTO_RETRY_BACKOFF_MS: [u64; 4] = [10_000, 25_000, 60_000, 120_000];
 const MAX_AUTO_RETRY_AFTER_MS: i64 = 10 * 60_000;
 const AUTO_RETRY_LABEL: &str = "runtime:auto_retry";
 const AUTO_RETRY_JOB_LANE: &str = "prompt";
+/// Grace period after a `JobKind::Prompt` retry job transitions to `Succeeded`
+/// while `prompt_due` enqueues `msg_{job_id}_{run}` and the actor picks it up.
+const RETRY_DISPATCH_GRACE_MS: i64 = 15_000;
 
 impl Runtime {
     /// Marks a scheduled auto-retry as now executing its turn so the waiting
@@ -25,6 +28,7 @@ impl Runtime {
         let mut state = self.inner.reliability.lock().expect("reliability state");
         if let Some(existing) = state.retries.get_mut(session_id) {
             existing.job_id = None;
+            existing.dispatched_at = None;
         }
     }
 
@@ -66,25 +70,142 @@ impl Runtime {
         removed
     }
 
-    /// Returns true if `session_id` currently has a non-terminal scheduled
-    /// `runtime:auto_retry` job waiting to resume it.
-    pub(crate) async fn has_pending_retry(&self, session_id: &str) -> bool {
-        let job_id = {
-            let state = self.inner.reliability.lock().expect("reliability state");
-            state
+    /// Cancels `job_id` and cleans up any matching `runtime:auto_retry` state:
+    /// clears `reliability.retries`, clears `session_v2.idle_reason = "retry"`,
+    /// and emits `SessionStatus::Idle` when the session actor is idle.
+    pub async fn cancel_job_with_retry_cleanup(
+        &self,
+        job_id: &str,
+    ) -> Result<bool, escape_jobs::JobError> {
+        let Some(jobs) = self.jobs() else {
+            return Ok(false);
+        };
+        let existing_job = jobs.job(job_id).await;
+        let is_auto_retry = existing_job
+            .as_ref()
+            .is_some_and(|job| job.label.as_deref() == Some(AUTO_RETRY_LABEL));
+        let job_target = existing_job.as_ref().and_then(|job| {
+            job.notify_session_id
+                .clone()
+                .or_else(|| job.owner_session.clone())
+        });
+        let cancelled = jobs.cancel(job_id).await?;
+        let mut cleared_sessions: Vec<String> = {
+            let mut state = self.inner.reliability.lock().expect("reliability state");
+            let matches: Vec<String> = state
                 .retries
-                .get(session_id)
-                .and_then(|pending| pending.job_id.clone())
+                .iter()
+                .filter(|(_, pending)| pending.job_id.as_deref() == Some(job_id))
+                .map(|(sid, _)| sid.clone())
+                .collect();
+            for sid in &matches {
+                state.retries.remove(sid);
+            }
+            matches
+        };
+        if is_auto_retry
+            && let Some(sid) = job_target
+            && !cleared_sessions.contains(&sid)
+        {
+            cleared_sessions.push(sid);
+        }
+        if is_auto_retry || !cleared_sessions.is_empty() {
+            self.persist_retry_job(&jobs, job_id).await;
+            for sid in &cleared_sessions {
+                if self.is_actor_running(sid) {
+                    continue;
+                }
+                let has_retry_reason = self
+                    .inner
+                    .config
+                    .store
+                    .session_node(sid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|node| node.idle_reason.as_deref() == Some("retry"));
+                if !has_retry_reason {
+                    continue;
+                }
+                let directory = self.resolve_session_directory(sid).await;
+                if let Err(error) = self
+                    .inner
+                    .config
+                    .store
+                    .mark_session_idle_with_reason(sid, now_millis(), "interrupted", Some("user"))
+                    .await
+                {
+                    tracing::warn!(session = %sid, %error, "failed to clear retry idle_reason");
+                }
+                if let Err(error) = self
+                    .emit(
+                        sid,
+                        &directory,
+                        SessionStatusUpdated {
+                            session_id: Runtime::session_id(sid),
+                            status: SessionStatus::Idle,
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!(session = %sid, %error, "failed to emit idle status after retry job cancel");
+                }
+            }
+            self.inner.roster_wake.notify_waiters();
+        }
+        Ok(cancelled)
+    }
+
+    /// Returns true if `session_id` currently has a non-terminal scheduled
+    /// `runtime:auto_retry` job waiting to resume it, or a `Succeeded` retry
+    /// prompt job still within its dispatch grace window before execution begins.
+    pub(crate) async fn has_pending_retry(&self, session_id: &str) -> bool {
+        let (job_id, recorded_dispatched_at) = {
+            let state = self.inner.reliability.lock().expect("reliability state");
+            match state.retries.get(session_id) {
+                Some(pending) => (pending.job_id.clone(), pending.dispatched_at),
+                None => return false,
+            }
         };
         let Some(job_id) = job_id else {
             return false;
         };
-        let still_waiting = if let Some(jobs) = self.jobs() {
-            jobs.job(&job_id)
-                .await
-                .is_some_and(|job| !job.state.is_terminal())
+        let job = if let Some(jobs) = self.jobs() {
+            jobs.job(&job_id).await
         } else {
-            false
+            None
+        };
+        let still_waiting = match job {
+            Some(job) if !job.state.is_terminal() => true,
+            Some(job) if matches!(job.state, JobState::Succeeded { .. }) => {
+                let now = now_millis();
+                let dispatched_at =
+                    recorded_dispatched_at.unwrap_or_else(|| job.finished_ms.unwrap_or(now));
+                {
+                    let mut state = self.inner.reliability.lock().expect("reliability state");
+                    if let Some(pending) = state.retries.get_mut(session_id)
+                        && pending.job_id.as_deref() == Some(job_id.as_str())
+                        && pending.dispatched_at.is_none()
+                    {
+                        pending.dispatched_at = Some(dispatched_at);
+                    }
+                }
+                let run = job.run_count.max(1);
+                let inbox_id = format!("msg_{job_id}_{run}");
+                let in_inbox = self
+                    .inner
+                    .config
+                    .store
+                    .list_inbox(session_id)
+                    .await
+                    .is_ok_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.get("id").and_then(Value::as_str) == Some(&inbox_id))
+                    });
+                in_inbox || now.saturating_sub(dispatched_at) < RETRY_DISPATCH_GRACE_MS
+            }
+            _ => false,
         };
         if !still_waiting {
             let mut state = self.inner.reliability.lock().expect("reliability state");
@@ -269,6 +390,7 @@ impl Runtime {
                             job_id: Some(existing.id.clone()),
                             at_ms: info.at_ms,
                             message: info.message.clone(),
+                            dispatched_at: None,
                         };
                         self.inner
                             .reliability
@@ -498,6 +620,7 @@ impl Runtime {
                 job_id: Some(job.id.clone()),
                 at_ms: info.at_ms,
                 message: info.message,
+                dispatched_at: None,
             };
             match restored.get(&session) {
                 Some(existing)
@@ -599,6 +722,7 @@ impl Runtime {
                     job_id: Some(job_id),
                     at_ms,
                     message: error.message.clone(),
+                    dispatched_at: None,
                 },
             );
         }

@@ -1,8 +1,9 @@
+import { StructuredEventCard } from "@escape/session-ui/timeline/row"
 import { Button } from "@escape/ui/button"
 import { Icon } from "@escape/ui/icon"
 import { IconButton } from "@escape/ui/icon-button"
 import { Textarea } from "@escape/ui/textarea"
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
 import { isConfigObject, serverMessage, useAgenticRequest } from "@/settings/agentic/config"
@@ -10,24 +11,48 @@ import type { PeerFeed, PeerRow, PeerThreadRow } from "./agent-events"
 import { asText, type PeerMessage } from "./agent-wire"
 
 type Delivery = "steer" | "queue"
+type DrawerTab = "peer" | "jobs" | "system" | "all"
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+export function matchesPeerDrawerTab(entry: PeerThreadRow, tab: DrawerTab): boolean {
+  if (tab === "all") return true
+  if (tab === "jobs") return entry.role === "event" && entry.category === "job"
+  if (tab === "system") return entry.role === "event" && entry.category !== "job"
+  // Default `peer` tab: true peer messages, user task prompts, and assistant replies.
+  return entry.role !== "event"
+}
+
+export function countPeerDrawerTabs(entries: readonly PeerThreadRow[]) {
+  let peer = 0
+  let jobs = 0
+  let system = 0
+  for (const entry of entries) {
+    if (entry.role === "event") {
+      if (entry.category === "job") jobs += 1
+      else system += 1
+    } else if (entry.role === "question" && entry.origin === "peer") {
+      peer += 1
+    }
+  }
+  return { peer, jobs, system, all: entries.length }
+}
+
 /**
- * Peer-message drawer for a child session (`docs/13-ui.md`).
+ * Peer-message drawer for a child or root session (`docs/13-ui.md`).
  *
- * The list is hydrated from the store (`createPeerFeed`): delivered transcript
- * rows, inbox rows still queued, and live `subagent.peer.message` arrivals. The
- * composer posts into the same session through
- * `POST /api/experimental/subagent/:SID/message`; the returned inbox row is
- * folded in by id, so a queued post survives close/reopen. On phones the same
- * surface is a bottom sheet above the visual-viewport keyboard.
+ * Strictly separates true peer messages from background job/restart completions
+ * and subagent/observer/runtime notices via filter tabs (defaulting to `Peer`),
+ * renders structured collapsible cards instead of raw XML walls, and keeps all
+ * delivery states (`queued`, `steering`, `delivered`, `cancelled`, `failed`)
+ * truthful across live SSE and durable store hydration.
  */
 export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; open: boolean; onClose: () => void }) {
   const language = useLanguage()
   const server = useServer()
   const request = useAgenticRequest()
+  const [tab, setTab] = createSignal<DrawerTab>("peer")
   const [draft, setDraft] = createSignal("")
   const [sending, setSending] = createSignal<Delivery>()
   const [busyID, setBusyID] = createSignal<string>()
@@ -37,8 +62,6 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
   let panel: HTMLDivElement | undefined
   let opener: HTMLElement | undefined
 
-  // Remember what opened the sheet so Escape and the close button return focus
-  // to it instead of dropping the caret on the document body.
   createEffect(() => {
     if (props.open) {
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
@@ -46,11 +69,24 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
     }
   })
 
-  const threadItems = (): PeerThreadRow[] =>
-    props.feed.thread?.() ??
-    props.feed.messages().map((item) => ({ ...item, role: "question" as const, origin: "peer" as const }))
+  const threadItems = createMemo<PeerThreadRow[]>(
+    () =>
+      props.feed.thread?.() ??
+      props.feed.messages().map((item) => ({ ...item, role: "question" as const, origin: "peer" as const })),
+  )
 
-  const deliveredThread = () => threadItems().filter((item) => item.role === "answer" || item.status !== "queued")
+  const counts = createMemo(() => countPeerDrawerTabs(threadItems()))
+  const activeTab = createMemo<DrawerTab>(() => (tab() === "system" && counts().system === 0 ? "peer" : tab()))
+
+  const deliveredThread = createMemo(() =>
+    threadItems().filter(
+      (item) => (item.role !== "question" || item.status !== "queued") && matchesPeerDrawerTab(item, activeTab()),
+    ),
+  )
+
+  const visibleQueued = createMemo(() =>
+    activeTab() === "peer" || activeTab() === "all" ? props.feed.queued() : [],
+  )
 
   // Opening the drawer (and arriving messages while it stays open) marks them read
   // so the badge clears instead of counting own sends or open-drawer arrivals.
@@ -63,8 +99,6 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
 
   const close = () => {
     props.onClose()
-    // The opener may have unmounted with the composer region; focus it only when
-    // it is still in the document.
     if (opener?.isConnected) opener.focus()
   }
 
@@ -73,7 +107,6 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
       event.preventDefault()
       event.stopPropagation()
       close()
-
       return
     }
     if (event.key !== "Tab" || !panel) return
@@ -101,7 +134,6 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
   const sender = (message: PeerRow) => {
     if (message.own) return language.t("session.peer.you")
     const title = server.ctx.data.session.get(message.from)?.title?.trim()
-
     return title ?? message.from
   }
 
@@ -118,22 +150,26 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
       })
       if (!response.ok) {
         setError(await serverMessage(response))
-
         return
       }
 
       const body: unknown = await response.json()
       const item = isConfigObject(body) && isConfigObject(body.data) ? body.data : undefined
-      // Fold the returned inbox row in by id; the store lists it once the
-      // enqueue event lands, and the id keeps the two from duplicating.
-      const message: PeerMessage = {
-        id: asText(item?.id) ?? `local:${Date.now()}`,
-        from: "you",
-        own: true,
-        text,
-        created: Date.now(),
+      const serverID = asText(item?.id)
+      // Fold the returned inbox row in by id; when a response omits `item.id`,
+      // refresh from the server instead of pinning a permanent `local:` row.
+      if (serverID) {
+        const message: PeerMessage = {
+          id: serverID,
+          from: "you",
+          own: true,
+          text,
+          created: Date.now(),
+        }
+        props.feed.add(message, delivery)
+      } else {
+        await props.feed.refresh?.()
       }
-      props.feed.add(message, delivery)
       setDraft("")
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -153,6 +189,14 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
     } finally {
       setBusyID(undefined)
     }
+  }
+
+  const statusLabel = (message: PeerRow) => {
+    if (message.status === "queued" && message.delivery === "steer") return language.t("session.peer.steering")
+    if (message.status === "queued") return language.t("session.peer.queued")
+    if (message.status === "cancelled") return language.t("session.peer.cancelled")
+    if (message.status === "failed") return language.t("session.peer.failed")
+    return language.t("session.peer.sent")
   }
 
   const answerRow = (answer: Extract<PeerThreadRow, { role: "answer" }>) => (
@@ -187,27 +231,41 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
     </li>
   )
 
+  const eventRow = (entry: Extract<PeerThreadRow, { role: "event" }>) => (
+    <li
+      data-peer-event={entry.id}
+      data-peer-role="event"
+      data-peer-category={entry.category}
+      class="w-full"
+    >
+      <StructuredEventCard payload={entry.structured} />
+    </li>
+  )
+
   const row = (message: PeerRow & { origin?: "user" | "peer" }) => {
     const rowBusy = () => busyID() === message.id
+    const dimmed = () => message.status === "cancelled" || rowBusy()
     return (
       <li
         data-peer-message={message.id}
         data-peer-role="question"
+        data-peer-status={message.status}
         aria-busy={rowBusy() || undefined}
         class="ml-auto w-fit max-w-[92%] rounded-lg border p-2.5 transition-colors"
         classList={{
           "border-dashed border-v2-border-border-focus/60 bg-v2-background-bg-layer-01/80":
             message.status === "queued",
+          "border-v2-state-border-danger/60 bg-v2-state-bg-danger/25": message.status === "failed",
           "border-v2-border-border-base bg-v2-background-bg-layer-02/70":
-            message.status !== "queued" && (message.own || message.origin === "user"),
+            message.status !== "queued" && message.status !== "failed" && (message.own || message.origin === "user"),
           "border-v2-border-border-base bg-v2-background-bg-base":
-            message.status !== "queued" && !message.own && message.origin !== "user",
-          "opacity-60": rowBusy(),
+            message.status !== "queued" && message.status !== "failed" && !message.own && message.origin !== "user",
+          "opacity-65": dimmed(),
         }}
       >
-        <div class="mb-1.5 flex items-center gap-1.5">
+        <div class="mb-1.5 flex flex-wrap items-center gap-1.5">
           <span
-            class="shrink-0 rounded-full px-1.5 py-px text-[11px] leading-4"
+            class="shrink-0 rounded-full px-1.5 py-px text-[11px] font-[530] leading-4"
             classList={{
               "bg-v2-background-bg-layer-02 text-v2-text-text-accent": !message.own && message.origin !== "user",
               "bg-v2-background-bg-layer-02 text-v2-text-text-muted": message.own || message.origin === "user",
@@ -227,27 +285,62 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
                 class="shrink-0 rounded-full bg-v2-background-bg-layer-02 px-1.5 py-px text-[11px] leading-4"
                 classList={{
                   "text-v2-text-text-accent font-medium": status() === "queued",
-                  "text-v2-text-text-muted": status() !== "queued",
+                  "text-v2-state-fg-warning": status() === "cancelled",
+                  "text-v2-state-fg-danger": status() === "failed",
+                  "text-v2-text-text-muted": status() === "sent",
                 }}
               >
-                {status() === "queued" && message.delivery === "steer"
-                  ? language.t("session.queue.steer")
-                  : language.t(status() === "queued" ? "session.peer.queued" : "session.peer.sent")}
+                {statusLabel(message)}
               </span>
             )}
           </Show>
-          <Show when={message.agent}>
-            {(agent) => (
-              <span class="shrink-0 text-[11px] leading-4 capitalize text-v2-text-text-faint">{agent()}</span>
-            )}
-          </Show>
-          <Show when={message.kind}>
-            {(kind) => <span class="shrink-0 text-[11px] leading-4 text-v2-text-text-faint">{kind()}</span>}
-          </Show>
         </div>
+
+        <Show when={message.agent || message.kind || message.topic || message.replyTo || message.requestReply}>
+          <div class="mb-1.5 flex flex-wrap items-center gap-1 text-[10.5px] leading-4 text-v2-text-text-faint">
+            <Show when={message.agent}>
+              {(agent) => (
+                <span class="rounded bg-v2-background-bg-layer-02/80 px-1.5 py-px capitalize">{agent()}</span>
+              )}
+            </Show>
+            <Show when={message.kind}>
+              {(kind) => (
+                <span class="rounded bg-v2-background-bg-layer-02/80 px-1.5 py-px font-medium">{kind()}</span>
+              )}
+            </Show>
+            <Show when={message.topic}>
+              {(topic) => (
+                <span class="rounded bg-v2-background-bg-layer-02/80 px-1.5 py-px font-mono text-v2-text-text-muted">
+                  #{topic()}
+                </span>
+              )}
+            </Show>
+            <Show when={message.replyTo}>
+              {(replyTo) => (
+                <span class="rounded bg-v2-background-bg-layer-02/80 px-1.5 py-px font-mono" title={replyTo()}>
+                  ↩ {replyTo().slice(0, 12)}
+                </span>
+              )}
+            </Show>
+            <Show when={message.requestReply}>
+              <span class="rounded bg-v2-background-bg-layer-02/80 px-1.5 py-px text-v2-text-text-accent">
+                {language.t("session.peer.replyRequested")}
+              </span>
+            </Show>
+          </div>
+        </Show>
+
         <div class="whitespace-pre-wrap break-words text-12-regular leading-5 text-v2-text-text-base" dir="auto">
           {message.text}
         </div>
+        <Show when={message.error}>
+          {(err) => (
+            <div class="mt-1.5 rounded bg-v2-state-bg-danger/40 px-2 py-1 text-[11px] text-v2-state-fg-danger" dir="auto">
+              {err()}
+            </div>
+          )}
+        </Show>
+
         <Show when={message.status === "queued" && (props.feed.steer || props.feed.cancel)}>
           <div class="mt-2 flex items-center justify-end gap-1.5 border-t border-v2-border-border-base/60 pt-1.5">
             <Show when={message.delivery !== "steer" && props.feed.steer}>
@@ -284,6 +377,32 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
     )
   }
 
+  const tabs = createMemo(() => {
+    const c = counts()
+    const items: { id: DrawerTab; label: string; count: number }[] = [
+      { id: "peer", label: language.t("session.peer.tab.peer"), count: c.peer },
+      { id: "jobs", label: language.t("session.peer.tab.jobs"), count: c.jobs },
+    ]
+    if (c.system > 0) {
+      items.push({ id: "system", label: language.t("session.peer.tab.system"), count: c.system })
+    }
+    items.push({ id: "all", label: language.t("session.peer.tab.all"), count: c.all })
+    return items
+  })
+
+  const emptyText = () => {
+    switch (activeTab()) {
+      case "jobs":
+        return language.t("session.peer.empty.jobs")
+      case "system":
+        return language.t("session.peer.empty.system")
+      case "all":
+        return language.t("session.peer.empty.all")
+      default:
+        return language.t("session.peer.empty")
+    }
+  }
+
   return (
     <Show when={props.open}>
       <div
@@ -298,7 +417,7 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
         role="dialog"
         aria-modal="true"
         aria-label={language.t("session.peer.title")}
-        class="fixed inset-x-0 bottom-[var(--peer-bottom)] [--peer-bottom:var(--keyboard-inset,0px)] md:[--peer-bottom:6rem] z-[80] flex max-h-[min(85dvh,100dvh)] flex-col overflow-hidden rounded-t-xl border border-v2-border-border-base bg-v2-background-bg-base shadow-[0_16px_40px_rgba(0,0,0,0.28)] md:inset-x-auto md:end-4 md:top-16 md:max-h-none md:w-[360px] md:rounded-xl"
+        class="fixed inset-x-0 bottom-[var(--peer-bottom)] [--peer-bottom:var(--keyboard-inset,0px)] md:[--peer-bottom:6rem] z-[80] flex max-h-[min(85dvh,100dvh)] flex-col overflow-hidden rounded-t-xl border border-v2-border-border-base bg-v2-background-bg-base shadow-[0_16px_40px_rgba(0,0,0,0.28)] md:inset-x-auto md:end-4 md:top-16 md:max-h-none md:w-[392px] md:rounded-xl"
         style={{
           "padding-bottom":
             "max(8px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
@@ -327,22 +446,57 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
           />
         </div>
 
+        <div
+          role="tablist"
+          data-slot="session-peer-tabs"
+          aria-label={language.t("session.peer.title")}
+          class="flex shrink-0 items-center gap-1 border-b border-v2-border-border-base bg-v2-background-bg-layer-01/60 px-2 py-1.5"
+        >
+          <For each={tabs()}>
+            {(item) => (
+              <button
+                type="button"
+                role="tab"
+                data-peer-tab={item.id}
+                aria-selected={activeTab() === item.id}
+                class="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] font-[520] transition-colors"
+                classList={{
+                  "bg-v2-background-bg-base text-v2-text-text-base shadow-[var(--v2-elevation-raised)]":
+                    activeTab() === item.id,
+                  "text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base":
+                    activeTab() !== item.id,
+                }}
+                onClick={() => setTab(item.id)}
+              >
+                <span>{item.label}</span>
+                <Show when={item.count > 0}>
+                  <span class="rounded-full bg-v2-background-bg-layer-02 px-1.5 text-[10.5px] leading-4 tabular-nums text-v2-text-text-muted">
+                    {item.count}
+                  </span>
+                </Show>
+              </button>
+            )}
+          </For>
+        </div>
+
         <div ref={list} class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2">
           <Show
-            when={deliveredThread().length > 0 || props.feed.queued().length > 0}
-            fallback={<div class="text-[11px] leading-4 text-v2-text-text-faint">{language.t("session.peer.empty")}</div>}
+            when={deliveredThread().length > 0 || visibleQueued().length > 0}
+            fallback={<div class="py-3 text-[11.5px] leading-4 text-v2-text-text-faint">{emptyText()}</div>}
           >
             <ol data-peer-section="delivered" class="flex flex-col gap-2">
               <For each={deliveredThread()}>
-                {(entry) => (entry.role === "answer" ? answerRow(entry) : row(entry))}
+                {(entry) =>
+                  entry.role === "answer" ? answerRow(entry) : entry.role === "event" ? eventRow(entry) : row(entry)
+                }
               </For>
             </ol>
-            <Show when={props.feed.queued().length > 0}>
+            <Show when={visibleQueued().length > 0}>
               <div class="mt-3 mb-1 text-[11px] leading-4 font-medium uppercase tracking-wide text-v2-text-text-faint">
                 {language.t("session.peer.queuedSection")}
               </div>
               <ol data-peer-section="queued" class="flex flex-col gap-2">
-                <For each={props.feed.queued()}>{(message) => row(message)}</For>
+                <For each={visibleQueued()}>{(message) => row(message)}</For>
               </ol>
             </Show>
           </Show>
@@ -372,28 +526,33 @@ export function SessionPeerDrawer(props: { sessionID: string; feed: PeerFeed; op
               </div>
             )}
           </Show>
-          <div class="flex items-center justify-end gap-1.5">
-            <Button
-              type="button"
-              variant="ghost-muted"
-              size="small"
-              class="h-11 min-w-11 px-3 md:h-auto md:min-w-0 md:px-2"
-              disabled={!!sending() || !draft().trim()}
-              onClick={() => void send("queue")}
-            >
-              {language.t("session.peer.queue")}
-            </Button>
-            <Button
-              type="button"
-              variant="submit"
-              size="small"
-              class="h-11 min-w-11 px-3 md:h-auto md:min-w-0 md:px-2"
-              disabled={!!sending() || !draft().trim()}
-              data-testid="session-peer-send"
-              onClick={() => void send("steer")}
-            >
-              {sending() === "steer" ? language.t("session.peer.sending") : language.t("session.peer.send")}
-            </Button>
+          <div class="flex items-center justify-between gap-2">
+            <span class="min-w-0 truncate text-[10.5px] leading-4 text-v2-text-text-faint">
+              {language.t("session.peer.composerHint")}
+            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="small"
+                class="h-11 min-w-11 px-3 md:h-auto md:min-w-0 md:px-2"
+                disabled={!!sending() || !draft().trim()}
+                onClick={() => void send("queue")}
+              >
+                {sending() === "queue" ? language.t("session.peer.sending") : language.t("session.peer.queue")}
+              </Button>
+              <Button
+                type="button"
+                variant="submit"
+                size="small"
+                class="h-11 min-w-11 px-3 md:h-auto md:min-w-0 md:px-2"
+                disabled={!!sending() || !draft().trim()}
+                data-testid="session-peer-send"
+                onClick={() => void send("steer")}
+              >
+                {sending() === "steer" ? language.t("session.peer.sending") : language.t("session.peer.send")}
+              </Button>
+            </div>
           </div>
         </div>
       </div>

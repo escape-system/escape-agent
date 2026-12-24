@@ -13,7 +13,14 @@ use crate::PtyEvent;
 #[cfg(windows)]
 use super::scanner::ConPtyStartup;
 use super::scanner::TitleScanner;
-use super::{Terminal, lock};
+use super::{READER_DRAIN_GRACE, Terminal, lock};
+
+struct ReaderDoneGuard(Arc<Terminal>);
+impl Drop for ReaderDoneGuard {
+    fn drop(&mut self) {
+        self.0.mark_reader_done();
+    }
+}
 
 impl Terminal {
     pub(crate) fn start_watcher(
@@ -29,6 +36,10 @@ impl Terminal {
                     .ok()
                     .map(|status| i32::try_from(status.exit_code()).unwrap_or(-1));
                 drop(child);
+                // Wait briefly for the reader thread to drain trailing PTY output
+                // before emitting `Exited`, without hanging on grandchildren that
+                // still hold the slave FD open.
+                terminal.wait_reader_done(READER_DRAIN_GRACE);
                 terminal.mark_exited(exit);
             })?;
         lock(&self.threads).push(handle);
@@ -43,6 +54,7 @@ impl Terminal {
         let handle = thread::Builder::new()
             .name(format!("escape-pty-read-{}", self.id))
             .spawn(move || {
+                let _done_guard = ReaderDoneGuard(Arc::clone(&terminal));
                 let mut chunk = vec![0_u8; 32 * 1024].into_boxed_slice();
                 let mut titles = TitleScanner::default();
                 #[cfg(windows)]

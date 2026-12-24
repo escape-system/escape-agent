@@ -14,7 +14,7 @@ use self::core::{
 use self::extensions::{
     AUTOMATION, BLOB_STORE, CONTEXT_BOX, CONTEXT_BOX_PROJECT_RESET_MEMORY, CONTEXT_BOX_SCOPE,
     DEPLOY_AUDIT, GOAL_WAIT_STARTED, GOAL_WAIT_UNTIL, JOB, MESSAGE_ASSISTANT_TIME_IDX, MESSAGE_FTS,
-    MISSION_LEDGER, SESSION_IDLE_REASON, VERIFICATION_LEDGER,
+    MISSION_LEDGER, SESSION_IDLE_REASON, STORE_PERF_INDEXES, VERIFICATION_LEDGER,
 };
 use self::wire::WIRE;
 
@@ -145,6 +145,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0024_blob_store",
         sql: BLOB_STORE,
+        column_guard: None,
+    },
+    Migration {
+        id: "0025_store_perf_indexes",
+        sql: STORE_PERF_INDEXES,
         column_guard: None,
     },
 ];

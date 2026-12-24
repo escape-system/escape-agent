@@ -51,7 +51,16 @@ import { SubagentTaskCard, taskAgentName, ToolRegistry, type ContextGroupPart } 
 import { GenericTool } from "../components/basic-tool"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
-import { isPeerNotice, timelineCategory, type TimelineDetail } from "./detail"
+import {
+  isPeerNotice,
+  parseJobCompletedText,
+  parseJobRestartText,
+  parseScheduledJobText,
+  parseStructuredEventPayload,
+  timelineCategory,
+  type StructuredEventPayload,
+  type TimelineDetail,
+} from "./detail"
 import { currentToolFailed } from "../message/current-tool-state"
 import { userMessageRuns, userRunSpring } from "./user-runs"
 import { attached } from "../components/message-file"
@@ -678,7 +687,63 @@ export function createSessionTimelineRowRenderer(input: {
       }
     }
 
-    return { label: message.description ?? message.text }
+    const trimmed = message.text.trim()
+    const jobCompleted = parseJobCompletedText(trimmed)
+    if (source === "job" || jobCompleted) {
+      const status = jobCompleted?.status ?? (Predicate.isString(message.metadata?.status) ? message.metadata.status : undefined)
+      const outcome: Outcome = status === "failed" ? "error" : status === "cancelled" ? "cancelled" : "completed"
+      const actor = jobCompleted?.lane ? `Job (${jobCompleted.lane.split(":")[0]})` : "Job"
+      const duration = formatCompactDuration(jobCompleted?.durationMs)
+      const detailParts = [
+        jobCompleted?.command || jobCompleted?.id || (Predicate.isString(message.metadata?.jobID) ? message.metadata.jobID : undefined),
+        duration,
+        outcome === "error" ? jobCompleted?.reason : undefined,
+      ].filter((part): part is string => !!part)
+
+      return {
+        label: i18n.t(outcomeNoticeKey(outcome), { actor }),
+        data: detailParts.join(" · ") || message.description,
+        outcome,
+        icon: outcomeNoticeIcon(outcome),
+      }
+    }
+
+    const jobRestart = parseJobRestartText(trimmed)
+    if (source === "job_restart" || jobRestart) {
+      const duration = formatCompactDuration(jobRestart?.downtimeMs)
+      const detailParts = [jobRestart?.reason, duration, jobRestart?.prompt].filter((part): part is string => !!part)
+      return {
+        label: i18n.t("ui.sessionTimeline.notice.restart"),
+        data: detailParts.join(" · ") || message.description,
+      }
+    }
+
+    const scheduled = parseScheduledJobText(trimmed)
+    if (source === "scheduled_job" || scheduled) {
+      const label = scheduled?.run ? `Scheduled job #${scheduled.run}` : "Scheduled job"
+      const detail = scheduled?.prompt ?? scheduled?.id ?? message.description ?? trimmed.split("\n")[0]
+      return { label, data: detail }
+    }
+
+    if (source === "observer") {
+      return { label: "Observer", data: message.description ?? firstLine(trimmed) }
+    }
+
+    if (source === "automation") {
+      return { label: "Automation", data: message.description ?? firstLine(trimmed) }
+    }
+
+    if (Predicate.isString(source) && source.startsWith("runtime:")) {
+      const label =
+        source === "runtime:auto_retry"
+          ? "Auto retry"
+          : source === "runtime:recovery_resume"
+            ? "Recovery resume"
+            : capitalizeAgent(source.slice("runtime:".length).replaceAll("_", " "))
+      return { label, data: message.description ?? firstLine(trimmed) }
+    }
+
+    return { label: message.description ?? firstLine(trimmed) }
   }
 
   const Frame = (props: { row: FramedTimelineRow; grow?: boolean; children: JSX.Element }) => (
@@ -1008,6 +1073,12 @@ export function createSessionTimelineRowRenderer(input: {
 
     const peer = createMemo(() => readPeerMetadata(message()))
 
+    const structured = createMemo(() => {
+      const value = message()
+      if (!value || value.type !== "synthetic" || isPeerNotice(value)) return undefined
+      return parseStructuredEventPayload(value.text, value.metadata, value.description)
+    })
+
     const content = createMemo(() => {
       const value = message()
 
@@ -1071,7 +1142,18 @@ export function createSessionTimelineRowRenderer(input: {
         <Show when={peer()}>
           <PeerMessage messageID={props.messageID} grouped={props.grouped} />
         </Show>
-        <Show when={!peer() && compaction()}>
+        <Show when={!peer() && structured()}>
+          {(payload) => (
+            <div
+              data-slot="session-timeline-notice"
+              data-structured-kind={payload().kind}
+              class={`w-full ${props.grouped ? "py-1" : "pt-2 pb-1"} ${inset()}`}
+            >
+              <StructuredEventCard payload={payload()} compact />
+            </div>
+          )}
+        </Show>
+        <Show when={!peer() && !structured() && compaction()}>
           {(message) => (
             <div data-slot="session-turn-message-container" class={`w-full ${inset()}`}>
               <div data-slot="session-turn-compaction">
@@ -1081,12 +1163,12 @@ export function createSessionTimelineRowRenderer(input: {
           )}
         </Show>
         <Show
-          when={!peer() && moved()}
+          when={!peer() && !structured() && moved()}
           fallback={
             <Show
-              when={!peer() && model()}
+              when={!peer() && !structured() && model()}
               fallback={
-                <Show when={!peer() && content()}>
+                <Show when={!peer() && !structured() && content()}>
                   {(content) => (
                     <Show
                       when={content().items?.length}
@@ -1315,27 +1397,43 @@ export function createSessionTimelineRowRenderer(input: {
           <Show when={message()}>
             {(message) => {
               const presentation = () => input.presentation(message())
+              const structured = createMemo(() => parseStructuredEventPayload(message().text, message().metadata))
 
               return (
-                <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-                  <div data-slot="session-turn-message-content" aria-live="off">
-                    <SessionUserMessage
-                      sessionID={input.sessionID()}
-                      message={message()}
-                      displayText={presentation()?.displayText}
-                      comments={presentation()?.comments}
-                      references={presentation()?.references}
-                      voice={presentation()?.voice}
-                      historicalAgent={context()?.agent ?? ""}
-                      historicalModel={context()?.model ?? { id: "", providerID: "" }}
-                      actions={input.actions}
-                      run={joined()}
-                      fold={input.foldUserMessages?.()}
-                      expanded={input.disclosure.value(`user-expanded:${message().id}`)}
-                      onExpandedChange={(open) => input.disclosure.set(`user-expanded:${message().id}`, open)}
-                    />
-                  </div>
-                </div>
+                <Show
+                  when={structured()}
+                  fallback={
+                    <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
+                      <div data-slot="session-turn-message-content" aria-live="off">
+                        <SessionUserMessage
+                          sessionID={input.sessionID()}
+                          message={message()}
+                          displayText={presentation()?.displayText}
+                          comments={presentation()?.comments}
+                          references={presentation()?.references}
+                          voice={presentation()?.voice}
+                          historicalAgent={context()?.agent ?? ""}
+                          historicalModel={context()?.model ?? { id: "", providerID: "" }}
+                          actions={input.actions}
+                          run={joined()}
+                          fold={input.foldUserMessages?.()}
+                          expanded={input.disclosure.value(`user-expanded:${message().id}`)}
+                          onExpandedChange={(open) => input.disclosure.set(`user-expanded:${message().id}`, open)}
+                        />
+                      </div>
+                    </div>
+                  }
+                >
+                  {(payload) => (
+                    <div
+                      data-slot="session-turn-message-container"
+                      data-structured-kind={payload().kind}
+                      class={`w-full ${padding()} pt-2 pb-1`}
+                    >
+                      <StructuredEventCard payload={payload()} compact />
+                    </div>
+                  )}
+                </Show>
               )
             }}
           </Show>
@@ -1740,6 +1838,294 @@ export function createSessionTimelineRowRenderer(input: {
 
 function capitalizeAgent(agent: string) {
   return agent.slice(0, 1).toUpperCase() + agent.slice(1)
+}
+
+function firstLine(text: string) {
+  return text.split("\n").map((line) => line.trim()).find(Boolean) ?? text
+}
+
+function formatCompactDuration(ms: number | undefined) {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined
+  if (ms < 1_000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(ms < 10_000 ? 1 : 0)}s`
+  const mins = Math.floor(ms / 60_000)
+  const secs = Math.round((ms % 60_000) / 1_000)
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`
+}
+
+export function StructuredEventCard(props: { payload: StructuredEventPayload; compact?: boolean }) {
+  const i18n = useI18n()
+  const [expanded, setExpanded] = createSignal(false)
+
+  const meta = createMemo(() => {
+    const p = props.payload
+    switch (p.kind) {
+      case "job_completed": {
+        const status = p.data.status?.toLowerCase()
+        const tone: "success" | "danger" | "warning" | "muted" =
+          status === "succeeded" || status === "ok"
+            ? "success"
+            : status === "failed" || status === "error"
+              ? "danger"
+              : status === "cancelled"
+                ? "warning"
+                : "muted"
+        const label =
+          tone === "success"
+            ? i18n.t("ui.sessionTimeline.event.jobSucceeded")
+            : tone === "danger"
+              ? i18n.t("ui.sessionTimeline.event.jobFailed")
+              : tone === "warning"
+                ? i18n.t("ui.sessionTimeline.event.jobCancelled")
+                : i18n.t("ui.sessionTimeline.event.jobCompleted")
+        const chips = [
+          p.data.id,
+          p.data.lane ? p.data.lane.split(":")[0] : undefined,
+          formatCompactDuration(p.data.durationMs),
+          p.data.exit !== undefined ? i18n.t("ui.sessionTimeline.event.exitCode", { code: p.data.exit }) : undefined,
+        ].filter((v): v is string => !!v)
+        const summary = p.data.command ?? p.data.reason
+        const hasDetails = !!(
+          p.data.tail ||
+          p.data.outputPath ||
+          p.data.reason ||
+          (p.data.command && p.data.command.length > 90)
+        )
+        return {
+          tone,
+          label,
+          chips,
+          summary,
+          reason: tone === "danger" ? p.data.reason : undefined,
+          command: p.data.command,
+          outputPath: p.data.outputPath,
+          body: p.data.tail,
+          hasDetails,
+        }
+      }
+      case "job_restart": {
+        const chips = [p.data.id, formatCompactDuration(p.data.downtimeMs)].filter((v): v is string => !!v)
+        const hasDetails = !!(p.data.body && p.data.body !== p.data.prompt)
+        return {
+          tone: "warning" as const,
+          label: i18n.t("ui.sessionTimeline.event.restartCompleted"),
+          chips,
+          summary: p.data.reason ?? p.data.prompt,
+          reason: undefined,
+          command: undefined,
+          outputPath: undefined,
+          body: p.data.body,
+          hasDetails,
+        }
+      }
+      case "scheduled_job": {
+        const chips = [p.data.id, p.data.run ? `#${p.data.run}` : undefined].filter((v): v is string => !!v)
+        const hasDetails = !!(p.data.body && p.data.body !== p.data.prompt)
+        return {
+          tone: "info" as const,
+          label: i18n.t("ui.sessionTimeline.event.scheduledJob"),
+          chips,
+          summary: p.data.prompt,
+          reason: undefined,
+          command: undefined,
+          outputPath: undefined,
+          body: p.data.body,
+          hasDetails,
+        }
+      }
+      case "subagent": {
+        const state = p.data.state?.toLowerCase()
+        const tone: "success" | "danger" | "warning" | "info" =
+          state === "completed" || state === "succeeded"
+            ? "success"
+            : state === "failed" || state === "error"
+              ? "danger"
+              : state === "cancelled" || state === "interrupted"
+                ? "warning"
+                : "info"
+        const label =
+          tone === "success"
+            ? i18n.t("ui.sessionTimeline.event.subagentCompleted")
+            : tone === "danger"
+              ? i18n.t("ui.sessionTimeline.event.subagentFailed")
+              : tone === "warning"
+                ? i18n.t("ui.sessionTimeline.event.subagentCancelled")
+                : i18n.t("ui.sessionTimeline.event.subagentUpdate")
+        const chips = [p.data.agent, p.data.id, p.data.model].filter((v): v is string => !!v)
+        const hasDetails = !!(p.data.body && p.data.body !== p.data.summary)
+        return {
+          tone,
+          label,
+          chips,
+          summary: p.data.summary,
+          reason: undefined,
+          command: undefined,
+          outputPath: undefined,
+          body: p.data.body,
+          hasDetails,
+        }
+      }
+      case "observer": {
+        const chips = [p.data.kind].filter((v): v is string => !!v)
+        const hasDetails = !!(p.data.body && p.data.body !== p.data.summary)
+        return {
+          tone: "muted" as const,
+          label: i18n.t("ui.sessionTimeline.event.observer"),
+          chips,
+          summary: p.data.summary,
+          reason: undefined,
+          command: undefined,
+          outputPath: undefined,
+          body: p.data.body,
+          hasDetails,
+        }
+      }
+      case "runtime": {
+        const label =
+          p.data.variant === "retry"
+            ? i18n.t("ui.sessionTimeline.event.runtimeRetry")
+            : p.data.variant === "resume"
+              ? i18n.t("ui.sessionTimeline.event.runtimeResume")
+              : p.data.variant === "continuation"
+                ? i18n.t("ui.sessionTimeline.event.runtimeContinuation")
+                : p.data.variant === "automation"
+                  ? i18n.t("ui.sessionTimeline.event.automation")
+                  : capitalizeAgent(p.data.label)
+        const hasDetails = !!(p.data.body && p.data.body !== p.data.summary)
+        return {
+          tone: (p.data.variant === "retry" ? "warning" : "info") as "warning" | "info",
+          label,
+          chips: [] as string[],
+          summary: p.data.summary,
+          reason: undefined,
+          command: undefined,
+          outputPath: undefined,
+          body: p.data.body,
+          hasDetails,
+        }
+      }
+    }
+  })
+
+  return (
+    <div
+      data-component="structured-event-card"
+      data-event-kind={props.payload.kind}
+      data-event-category={props.payload.category}
+      data-tone={meta().tone}
+      class="w-full max-w-full rounded-lg border px-2.5 py-2 text-[12px] leading-4 transition-colors"
+      classList={{
+        "border-v2-state-border-danger/60 bg-v2-state-bg-danger/30": meta().tone === "danger",
+        "border-v2-state-border-warning/60 bg-v2-state-bg-warning/25": meta().tone === "warning",
+        "border-v2-border-border-base/80 bg-v2-background-bg-layer-01/75":
+          meta().tone !== "danger" && meta().tone !== "warning",
+        "max-w-[78ch]": props.compact,
+      }}
+    >
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          class="size-1.5 shrink-0 rounded-full"
+          classList={{
+            "bg-v2-state-fg-success": meta().tone === "success",
+            "bg-v2-state-fg-danger": meta().tone === "danger",
+            "bg-v2-state-fg-warning": meta().tone === "warning",
+            "bg-v2-text-text-accent": meta().tone === "info",
+            "bg-v2-text-text-faint": meta().tone === "muted",
+          }}
+        />
+        <span
+          class="shrink-0 font-[530]"
+          classList={{
+            "text-v2-state-fg-danger": meta().tone === "danger",
+            "text-v2-state-fg-warning": meta().tone === "warning",
+            "text-v2-state-fg-success": meta().tone === "success",
+            "text-v2-text-text-base": meta().tone !== "danger" && meta().tone !== "warning" && meta().tone !== "success",
+          }}
+        >
+          {meta().label}
+        </span>
+        <For each={meta().chips}>
+          {(chip) => (
+            <span class="shrink-0 rounded bg-v2-background-bg-layer-02/90 px-1.5 py-px font-mono text-[10.5px] leading-4 text-v2-text-text-muted">
+              {chip}
+            </span>
+          )}
+        </For>
+        <Show when={meta().hasDetails}>
+          <button
+            type="button"
+            class="ms-auto shrink-0 rounded px-1.5 py-px text-[11px] font-[500] text-v2-text-text-accent hover:bg-v2-overlay-simple-overlay-hover"
+            aria-expanded={expanded()}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded()
+              ? i18n.t("ui.sessionTimeline.event.hideDetails")
+              : i18n.t("ui.sessionTimeline.event.showDetails")}
+          </button>
+        </Show>
+      </div>
+      <Show when={meta().summary}>
+        {(summary) => (
+          <div
+            class="mt-1 truncate text-[12px] text-v2-text-text-muted"
+            classList={{ "font-mono text-[11px]": props.payload.kind === "job_completed" }}
+            title={summary()}
+            dir="auto"
+          >
+            {summary()}
+          </div>
+        )}
+      </Show>
+      <Show when={meta().reason && meta().reason !== meta().summary}>
+        {(reason) => (
+          <div class="mt-1 text-[11.5px] text-v2-state-fg-danger" dir="auto">
+            {reason()}
+          </div>
+        )}
+      </Show>
+      <Show when={expanded()}>
+        <div class="mt-2 flex flex-col gap-1.5 border-t border-v2-border-border-base/60 pt-2">
+          <Show when={meta().command}>
+            {(cmd) => (
+              <div class="flex flex-col gap-0.5">
+                <span class="text-[10.5px] font-medium uppercase tracking-wide text-v2-text-text-faint">
+                  {i18n.t("ui.sessionTimeline.event.command")}
+                </span>
+                <pre class="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-v2-background-bg-base/80 px-2 py-1 font-mono text-[11px] text-v2-text-text-base">
+                  {cmd()}
+                </pre>
+              </div>
+            )}
+          </Show>
+          <Show when={meta().outputPath}>
+            {(logPath) => (
+              <div class="flex items-center gap-1.5 text-[11px] text-v2-text-text-muted">
+                <span class="shrink-0 text-[10.5px] font-medium uppercase tracking-wide text-v2-text-text-faint">
+                  {i18n.t("ui.sessionTimeline.event.logPath")}
+                </span>
+                <span class="min-w-0 truncate font-mono text-[11px]" title={logPath()}>
+                  {logPath()}
+                </span>
+              </div>
+            )}
+          </Show>
+          <Show when={meta().body}>
+            {(body) => (
+              <div class="flex flex-col gap-0.5">
+                <span class="text-[10.5px] font-medium uppercase tracking-wide text-v2-text-text-faint">
+                  {i18n.t("ui.sessionTimeline.event.output")}
+                </span>
+                <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-v2-background-bg-base/80 px-2 py-1.5 font-mono text-[11px] leading-4 text-v2-text-text-muted">
+                  {body()}
+                </pre>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </div>
+  )
 }
 
 function outcomeNoticeIcon(outcome: Outcome) {

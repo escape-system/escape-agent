@@ -134,9 +134,24 @@ pub(crate) async fn deliver_subagent_result(
     child: &str,
     agent: &str,
     description: &str,
-    (state, text, reason): (String, String, Option<String>),
+    outcome: (String, String, Option<String>),
 ) {
-    persist_child_outcome(runtime, child, &state).await;
+    deliver_subagent_result_with_persist(runtime, parent, child, agent, description, outcome, true)
+        .await;
+}
+
+pub(super) async fn deliver_subagent_result_with_persist(
+    runtime: &Runtime,
+    parent: &str,
+    child: &str,
+    agent: &str,
+    description: &str,
+    (state, text, reason): (String, String, Option<String>),
+    persist_outcome: bool,
+) {
+    if persist_outcome {
+        persist_child_outcome(runtime, child, &state).await;
+    }
     if escape_types::is_automation_run_session(child) {
         return;
     }

@@ -9,7 +9,7 @@ mod session;
 mod types;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use serde_json::Value;
@@ -47,6 +47,13 @@ impl State {
     }
 }
 
+#[derive(Debug, Default)]
+struct RefreshGate {
+    lock: tokio::sync::Mutex<()>,
+    requested: AtomicU64,
+    completed: AtomicU64,
+}
+
 struct Inner {
     server: String,
     directory: PathBuf,
@@ -60,8 +67,13 @@ struct Inner {
     status_handler: RwLock<Option<StatusHandler>>,
     change_handler: RwLock<Option<ChangeHandler>>,
     reconnect_lock: tokio::sync::Mutex<()>,
+    tools_refresh: RefreshGate,
+    prompts_refresh: RefreshGate,
+    resources_refresh: RefreshGate,
     generation: AtomicU64,
     closed: AtomicBool,
+    closed_tx: tokio::sync::watch::Sender<bool>,
+    shutdown_emitted: AtomicBool,
 }
 
 impl std::fmt::Debug for Inner {
@@ -87,8 +99,21 @@ impl Inner {
             .clone()
     }
 
+    fn current_transport_and_generation(&self) -> (Arc<dyn Transport>, u64) {
+        let slot = self
+            .transport
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.generation.load(Ordering::SeqCst);
+        (slot.clone(), generation)
+    }
+
     fn set_status(&self, status: McpStatus) {
         lock(&self.state).status = Some(status.clone());
+        self.emit_status_event(status);
+    }
+
+    fn emit_status_event(&self, status: McpStatus) {
         let handler = self
             .status_handler
             .read()

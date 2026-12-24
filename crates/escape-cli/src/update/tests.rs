@@ -280,3 +280,130 @@ async fn github_check_supports_etag_304_and_verified_range_download() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn download_verified_resets_part_file_on_http_416() {
+    let payload = b"fresh-release-archive-bytes-after-416-reset".to_vec();
+    let expected_hash = sha256_hex(&payload);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let archive_url = format!("http://{addr}/archive.tar.gz");
+    let payload_dl = payload.clone();
+    let app = Router::new().route(
+        "/archive.tar.gz",
+        get(move |headers: HeaderMap| {
+            let bytes = payload_dl.clone();
+            async move {
+                if headers.contains_key(header::RANGE) {
+                    return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                }
+                (StatusCode::OK, Body::from(bytes)).into_response()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("archive.tar.gz");
+    // Seed an oversized corrupt `.part` file to force HTTP 416.
+    fs::write(dest.with_extension("part"), vec![b'x'; payload.len() + 32]).unwrap();
+    let dl = build_download_client(true).unwrap();
+    let total = download_verified(
+        &dl,
+        &archive_url,
+        &dest,
+        &expected_hash,
+        None,
+        true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(total, payload.len() as u64);
+    assert_eq!(fs::read(&dest).unwrap(), payload);
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_binary_version_drains_large_stderr_without_deadlock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let stderr_file = tmp.path().join("stderr.bin");
+    fs::write(&stderr_file, vec![b'e'; 128 * 1024]).unwrap();
+    let script = tmp.path().join("fake-escape-agent");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncat '{}' >&2\necho 'escape-agent 1.2.3'\n",
+            stderr_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).unwrap();
+
+    super::swap::verify_binary_version(&script, "1.2.3").unwrap();
+}
+
+#[test]
+fn pid_alive_and_watchdog_rollback_skip_db_restore_while_server_alive() {
+    let self_pid = std::process::id();
+    assert!(super::watchdog::pid_alive(self_pid));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("escape-agent");
+    let bin_bak = tmp.path().join("escape-agent.bak-1");
+    let db = tmp.path().join("escape.db");
+    let db_wal = tmp.path().join("escape.db-wal");
+    let db_shm = tmp.path().join("escape.db-shm");
+    let db_bak = tmp.path().join("escape.db.bak-1");
+    fs::write(&bin, b"new-bin").unwrap();
+    fs::write(&bin_bak, b"old-bin").unwrap();
+    fs::write(&db, b"live-db").unwrap();
+    fs::write(&db_wal, b"live-wal").unwrap();
+    fs::write(&db_shm, b"live-shm").unwrap();
+    fs::write(&db_bak, b"backup-db").unwrap();
+
+    let state = UpdateState {
+        phase: UpdatePhase::HealthChecking,
+        to_version: Some("0.13.0".to_owned()),
+        bin_path: Some(bin.clone()),
+        bin_backup_path: Some(bin_bak),
+        db_path: Some(db.clone()),
+        db_backup_path: Some(db_bak),
+        pre_update_user_version: Some(1),
+        old_pid: Some(self_pid),
+        new_pid: Some(self_pid),
+        watchdog_pid: Some(4242),
+        supervised: true,
+        ..UpdateState::default()
+    };
+    let state_file = tmp.path().join("update-state.json");
+    super::watchdog::execute_rollback(&state_file, state, "health timeout".to_owned()).unwrap();
+
+    assert_eq!(fs::read(&bin).unwrap(), b"old-bin");
+    assert_eq!(fs::read(&db).unwrap(), b"live-db");
+    assert!(db_wal.exists());
+    assert!(db_shm.exists());
+
+    let reloaded: UpdateState = load_json(&state_file).unwrap().unwrap();
+    assert_eq!(reloaded.phase, UpdatePhase::RollingBack);
+    assert!(reloaded.watchdog_pid.is_none());
+    assert!(
+        reloaded
+            .rollback_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("skipped DB restore"))
+    );
+    let raw = fs::read_to_string(&state_file).unwrap();
+    assert!(
+        !raw.contains("watchdogPid"),
+        "None field must be omitted: {raw}"
+    );
+}

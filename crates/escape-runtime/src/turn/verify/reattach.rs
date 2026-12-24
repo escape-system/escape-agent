@@ -50,6 +50,29 @@ impl Runtime {
                     continue;
                 };
                 let Some(job) = jobs.job(job_id).await else {
+                    if !row.id.trim().is_empty() && !row.repo_root.trim().is_empty() {
+                        let spec = VerificationWatchSpec {
+                            session_id: row.session_id.clone(),
+                            verification_id: VerificationId::from_wire(row.id.clone()),
+                            repo_root: row.repo_root.clone(),
+                            snapshot_hash: row.snapshot_hash.clone(),
+                            scope: scope_from_wire(&row.scope),
+                            paths: row.paths.clone(),
+                            recipe_id: row.recipe_id.clone(),
+                            job_id: job_id.to_owned(),
+                            command: row.command.clone(),
+                            timeout_ms: super::watcher::DEFAULT_TIMEOUT_MS,
+                            started_emitted: row.status == VerifyStatus::Running.as_str(),
+                        };
+                        self.emit_verification_recorded(
+                            &spec,
+                            VerifyStatus::Degraded,
+                            None,
+                            None,
+                            Some("restart:job_missing".to_owned()),
+                        )
+                        .await;
+                    }
                     continue;
                 };
                 let meta = recipe::parse_verification_job_metadata(job.metadata.as_ref());

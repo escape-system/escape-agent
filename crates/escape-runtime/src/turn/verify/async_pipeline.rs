@@ -102,20 +102,21 @@ impl Runtime {
             "verify:{}:{}:{}:{}",
             mission.id, repo_root_str, snapshot_hash, recipe.id
         );
-        let claimed = self
+        // Fast pre-check so already-recorded recipes do not enqueue a throwaway
+        // job; the authoritative idempotency claim runs AFTER enqueue succeeds
+        // so a failed enqueue never permanently poisons `mission_delivery`.
+        if let Ok(existing) = self
             .inner
             .config
             .store
-            .claim_delivery(
-                &key,
-                &mission.id,
-                "out",
-                Some(session_id),
-                verification_id.as_str(),
-                now_millis(),
-            )
-            .await?;
-        if !claimed {
+            .list_verifications(Some(&repo_root_str), Some(&snapshot_hash), None, 200)
+            .await
+            && existing.iter().any(|row| {
+                row.mission_id.as_deref() == Some(mission.id.as_str())
+                    && row.recipe_id.as_deref() == Some(recipe.id.as_str())
+                    && matches!(row.status.as_str(), "queued" | "running" | "passed")
+            })
+        {
             return Ok(None);
         }
 
@@ -144,6 +145,8 @@ impl Runtime {
             timeout_ms,
             &command,
         );
+        // Do not set `tree_rev` here: distinct recipes or missions sharing the
+        // same command/cwd/snapshot must not coalesce onto the same job.
         let new_job = NewJob {
             kind: JobKind::Command,
             command: job_command,
@@ -155,15 +158,39 @@ impl Runtime {
             prompt: None,
             reason: Some(format!("verification recipe {}", recipe.id)),
             label: Some(format!("verify:{}", recipe.id)),
-            tree_rev: Some(snapshot_hash.clone()),
+            tree_rev: None,
             depends_on: Vec::new(),
             hold: false,
             schedule: None,
         };
-        let enqueued = jobs
-            .enqueue_with_metadata(lane, new_job, metadata)
-            .await
-            .map_err(|error| RuntimeError::Task(format!("verification enqueue failed: {error}")))?;
+        // Claim idempotency atomically before enqueuing so concurrent calls
+        // never create duplicate jobs; release the claim if enqueue fails so
+        // retries are never permanently poisoned.
+        let claimed = self
+            .inner
+            .config
+            .store
+            .claim_delivery(
+                &key,
+                &mission.id,
+                "out",
+                Some(session_id),
+                verification_id.as_str(),
+                now_millis(),
+            )
+            .await?;
+        if !claimed {
+            return Ok(None);
+        }
+        let enqueued = match jobs.enqueue_with_metadata(lane, new_job, metadata).await {
+            Ok(enqueued) => enqueued,
+            Err(error) => {
+                let _ = self.inner.config.store.release_delivery(&key).await;
+                return Err(RuntimeError::Task(format!(
+                    "verification enqueue failed: {error}"
+                )));
+            }
+        };
         let job_id = enqueued.id;
         let directory = self.resolve_session_directory(session_id).await;
         let payload = VerificationQueued {

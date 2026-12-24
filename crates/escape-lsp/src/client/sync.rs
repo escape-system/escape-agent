@@ -1,6 +1,7 @@
 //! Document synchronization and pull diagnostics.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
@@ -40,7 +41,7 @@ impl LspClient {
         }
         let text = String::from_utf8_lossy(&tokio::fs::read(&canonical).await?).into_owned();
         let uri = path_to_uri(&canonical);
-        let baseline = self.inner.diagnostics_sequence();
+        let baseline = self.inner.diagnostics_sequence(&canonical);
 
         self.sync_document(&canonical, &uri, &text).await?;
         self.pull_diagnostics(&canonical, &uri).await;
@@ -56,19 +57,10 @@ impl LspClient {
     }
 
     async fn sync_document(&self, canonical: &Path, uri: &str, text: &str) -> Result<(), LspError> {
-        let version = {
-            let mut open = self.inner.open_files.lock();
-            if let Some(version) = open.get_mut(canonical) {
-                *version = version.saturating_add(1);
-                Some(*version)
-            } else {
-                open.insert(canonical.to_path_buf(), 0);
-                None
-            }
-        };
+        let current_version = self.inner.open_files.lock().get(canonical).copied();
 
         self.inner.touch();
-        match version {
+        match current_version {
             None => {
                 self.notify(
                     "workspace/didChangeWatchedFiles",
@@ -87,8 +79,16 @@ impl LspClient {
                     }),
                 )
                 .await?;
+                if !self.inner.shutdown_started.load(Ordering::Acquire) {
+                    self.inner
+                        .open_files
+                        .lock()
+                        .entry(canonical.to_path_buf())
+                        .or_insert(0);
+                }
             }
             Some(version) => {
+                let next_version = version.saturating_add(1);
                 self.notify(
                     "workspace/didChangeWatchedFiles",
                     json!({ "changes": [{ "uri": uri, "type": 2 }] }),
@@ -97,11 +97,17 @@ impl LspClient {
                 self.notify(
                     "textDocument/didChange",
                     json!({
-                        "textDocument": { "uri": uri, "version": version },
+                        "textDocument": { "uri": uri, "version": next_version },
                         "contentChanges": [{ "text": text }],
                     }),
                 )
                 .await?;
+                if !self.inner.shutdown_started.load(Ordering::Acquire) {
+                    let mut open = self.inner.open_files.lock();
+                    if let Some(recorded) = open.get_mut(canonical) {
+                        *recorded = (*recorded).max(next_version);
+                    }
+                }
             }
         }
         Ok(())

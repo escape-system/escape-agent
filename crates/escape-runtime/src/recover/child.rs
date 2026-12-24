@@ -34,6 +34,7 @@ impl Runtime {
         };
         let parent_messages = self.list_all_messages(&parent).await?;
         let mut offered = false;
+        let mut delivered_after_offer = false;
         let mut agent = node.agent.clone();
         let mut description = "recovered subagent".to_owned();
         for message in &parent_messages {
@@ -42,11 +43,10 @@ impl Runtime {
                     .get("text")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if text.contains(&format!("sessionID=\"{child}\"")) {
-                    return Ok(());
-                }
-                if message.pointer("/metadata/childID").and_then(Value::as_str) == Some(child) {
-                    return Ok(());
+                if text.contains(&format!("sessionID=\"{child}\""))
+                    || message.pointer("/metadata/childID").and_then(Value::as_str) == Some(child)
+                {
+                    delivered_after_offer = true;
                 }
             }
             for part in message
@@ -65,6 +65,7 @@ impl Runtime {
                 }
                 let input = part.pointer("/state/input");
                 offered = true;
+                delivered_after_offer = false;
                 if let Some(value) = input
                     .and_then(|value| value.get("agent"))
                     .and_then(Value::as_str)
@@ -80,7 +81,7 @@ impl Runtime {
                 }
             }
         }
-        if !offered {
+        if !offered || delivered_after_offer {
             return Ok(());
         }
         for item in self.inner.config.store.list_inbox(&parent).await? {

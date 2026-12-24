@@ -12,7 +12,9 @@ use super::super::super::protocol::{RequestPermissionOutcome, SessionInfoEntry};
 use super::super::super::session::DEFAULT_REQUEST_TIMEOUT;
 use super::super::AntigravityAcpManager;
 use super::super::handler::{PendingPermissionKind, PendingQuestionKind};
-use super::super::types::{AcpManagerEvent, AcpSessionSummary};
+use super::super::types::{
+    AcpManagerEvent, AcpSessionSummary, PendingPermissionSnapshot, PendingQuestionSnapshot,
+};
 
 impl AntigravityAcpManager {
     /// Updates client-side permission policy mode (`default`, `auto`, `auto_edit`, `yolo`).
@@ -90,6 +92,28 @@ impl AntigravityAcpManager {
                 meta: None,
             })
             .collect())
+    }
+
+    /// Lists pending permission requests parked for `session_id` (useful for
+    /// recovering from broadcast `RecvError::Lagged`).
+    pub async fn pending_permissions(&self, session_id: &str) -> Vec<PendingPermissionSnapshot> {
+        self.shared
+            .pending_permissions_for_session(session_id)
+            .await
+    }
+
+    /// Lists pending interactive questions scoped to `session_id` (useful for
+    /// recovering from broadcast `RecvError::Lagged`).
+    pub async fn pending_questions(&self, session_id: &str) -> Vec<PendingQuestionSnapshot> {
+        self.shared.pending_questions_for_session(session_id).await
+    }
+
+    /// Re-emits `PermissionRequested` and `QuestionRequested` snapshots for
+    /// currently parked requests (optionally filtered to `session_id`) so a
+    /// subscriber recovering from `RecvError::Lagged` can catch up without
+    /// losing interactive prompts.
+    pub async fn reemit_pending(&self, session_id: Option<&str>) -> usize {
+        self.shared.reemit_pending_snapshots(session_id).await
     }
 
     /// Closes an active session on the agent (when supported) and removes local state.

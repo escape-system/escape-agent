@@ -150,14 +150,23 @@ pub async fn reset_budget(
         ErrorResponse::from(ApiError::service_unavailable("observer is not attached"))
     })?;
     let budget = engine.reset_budget(&root);
+    let mut directory = state.directory().to_string_lossy().into_owned();
     if let Some(runtime) = state.runtime() {
         let mut sessions = vec![root.clone()];
-        if let Some(store) = state.store()
-            && let Ok(nodes) = store.session_tree(&root, 500).await
-        {
-            for node in nodes {
-                if !sessions.iter().any(|s| s == &node.id) {
-                    sessions.push(node.id);
+        if let Some(store) = state.store() {
+            if let Ok(Some(session)) = store.get_session(&root).await
+                && let Some(dir) = session
+                    .pointer("/location/directory")
+                    .and_then(Value::as_str)
+                    .filter(|dir| !dir.is_empty())
+            {
+                dir.clone_into(&mut directory);
+            }
+            if let Ok(nodes) = store.session_tree(&root, 500).await {
+                for node in nodes {
+                    if !sessions.iter().any(|s| s == &node.id) {
+                        sessions.push(node.id);
+                    }
                 }
             }
         }
@@ -173,6 +182,14 @@ pub async fn reset_budget(
             }
         }
         runtime.clear_liveness_ladder_for(&sessions, &call_ids);
+    } else if let Some(store) = state.store()
+        && let Ok(Some(session)) = store.get_session(&root).await
+        && let Some(dir) = session
+            .pointer("/location/directory")
+            .and_then(Value::as_str)
+            .filter(|dir| !dir.is_empty())
+    {
+        dir.clone_into(&mut directory);
     }
     let budget_json = budget_value(&budget);
     let mut envelope = escape_types::EventEnvelope::now(
@@ -182,9 +199,7 @@ pub async fn reset_budget(
             "budget": budget_json,
         }),
     );
-    envelope.location = Some(escape_types::EventLocation {
-        directory: state.directory().to_string_lossy().into_owned(),
-    });
+    envelope.location = Some(escape_types::EventLocation { directory });
     let _ = state.bus().send(std::sync::Arc::new(envelope));
     Ok(Json(json!({
         "data": {

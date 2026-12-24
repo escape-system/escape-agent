@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use rusqlite::params;
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Transaction, params, params_from_iter};
 use serde_json::Value;
 
 use crate::db::{DEFAULT_LIMIT, MAX_LIMIT, Store, in_tx};
@@ -165,71 +166,19 @@ impl Store {
 
     /// Removes terminal job rows (`succeeded`, `failed`, `cancelled`, `merged`) from
     /// both `job` and legacy `lane_ticket` tables, skipping any id still referenced
-    /// in `depends_on` by an active `waiting_dep` job. Returns total deleted rows.
+    /// in `depends_on` by an active `waiting_dep` or `held` job. Returns total deleted rows.
     pub async fn delete_terminal_jobs(&self, lane: Option<&str>) -> Result<usize, StoreError> {
         let lane = lane.map(str::to_owned);
         self.write(move |connection| {
             in_tx(connection, |tx| {
-                let mut protected = HashSet::new();
-                {
-                    let mut stmt = tx.prepare(
-                        "SELECT payload_json FROM job WHERE state_kind = 'waiting_dep'",
-                    )?;
-                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                    for raw in rows {
-                        let raw = raw?;
-                        if let Ok(val) = serde_json::from_str::<Value>(&raw)
-                            && let Some(deps) = val
-                                .pointer("/state/dependsOn")
-                                .or_else(|| val.get("dependsOn"))
-                                .and_then(Value::as_array)
-                        {
-                            for dep in deps.iter().filter_map(Value::as_str) {
-                                protected.insert(dep.to_owned());
-                            }
-                        }
-                    }
-                }
-
-                let mut deleted = 0usize;
-                let collect_deletable = |table: &str, state_col: &str| -> Result<Vec<String>, rusqlite::Error> {
-                    let sql = if lane.is_some() {
-                        format!(
-                            "SELECT id FROM {table} WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged') AND lane = ?1"
-                        )
-                    } else {
-                        format!(
-                            "SELECT id FROM {table} WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged')"
-                        )
-                    };
-                    let mut stmt = tx.prepare(&sql)?;
-                    let mut ids = Vec::new();
-                    if let Some(ref lane_name) = lane {
-                        let rows = stmt.query_map(params![lane_name], |r| r.get::<_, String>(0))?;
-                        for id in rows {
-                            let id = id?;
-                            if !protected.contains(&id) {
-                                ids.push(id);
-                            }
-                        }
-                    } else {
-                        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                        for id in rows {
-                            let id = id?;
-                            if !protected.contains(&id) {
-                                ids.push(id);
-                            }
-                        }
-                    }
-                    Ok(ids)
-                };
-
-                for id in collect_deletable("job", "state_kind")? {
-                    deleted += tx.execute("DELETE FROM job WHERE id = ?1", params![id])?;
-                }
-                for id in collect_deletable("lane_ticket", "state")? {
-                    deleted += tx.execute("DELETE FROM lane_ticket WHERE id = ?1", params![id])?;
-                }
+                let protected = collect_protected_dep_ids(tx)?;
+                let extra = lane
+                    .as_deref()
+                    .map(|name| ("AND lane = ?1", SqlValue::Text(name.to_owned())));
+                let filter = extra.as_ref().map(|(clause, val)| (*clause, val));
+                let mut deleted =
+                    delete_terminal_rows(tx, "job", "state_kind", filter, &protected)?;
+                deleted += delete_terminal_rows(tx, "lane_ticket", "state", filter, &protected)?;
                 Ok(deleted)
             })
         })
@@ -238,58 +187,111 @@ impl Store {
 
     /// Removes terminal job rows older than `older_than_ms` (preserving recent
     /// forensics for Session Audit and self-update restarts, and never deleting
-    /// ids still referenced by an active `waiting_dep` job).
+    /// ids still referenced by an active `waiting_dep` or `held` job).
     pub async fn delete_terminal_jobs_older_than(
         &self,
         older_than_ms: i64,
     ) -> Result<usize, StoreError> {
         self.write(move |connection| {
             in_tx(connection, |tx| {
-                let mut protected = HashSet::new();
-                {
-                    let mut stmt = tx.prepare(
-                        "SELECT payload_json FROM job WHERE state_kind = 'waiting_dep'",
-                    )?;
-                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                    for raw in rows {
-                        let raw = raw?;
-                        if let Ok(val) = serde_json::from_str::<Value>(&raw)
-                            && let Some(deps) = val
-                                .pointer("/state/dependsOn")
-                                .or_else(|| val.get("dependsOn"))
-                                .and_then(Value::as_array)
-                        {
-                            for dep in deps.iter().filter_map(Value::as_str) {
-                                protected.insert(dep.to_owned());
-                            }
-                        }
-                    }
-                }
-                let mut deleted = 0usize;
-                let collect_old = |table: &str, state_col: &str| -> Result<Vec<String>, rusqlite::Error> {
-                    let sql = format!(
-                        "SELECT id FROM {table} WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged') AND queued < ?1"
-                    );
-                    let mut stmt = tx.prepare(&sql)?;
-                    let rows = stmt.query_map(params![older_than_ms], |r| r.get::<_, String>(0))?;
-                    let mut ids = Vec::new();
-                    for id in rows {
-                        let id = id?;
-                        if !protected.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
-                    Ok(ids)
-                };
-                for id in collect_old("job", "state_kind")? {
-                    deleted += tx.execute("DELETE FROM job WHERE id = ?1", params![id])?;
-                }
-                for id in collect_old("lane_ticket", "state")? {
-                    deleted += tx.execute("DELETE FROM lane_ticket WHERE id = ?1", params![id])?;
-                }
+                let protected = collect_protected_dep_ids(tx)?;
+                let cutoff = SqlValue::Integer(older_than_ms);
+                let filter = Some(("AND queued < ?1", &cutoff));
+                let mut deleted =
+                    delete_terminal_rows(tx, "job", "state_kind", filter, &protected)?;
+                deleted += delete_terminal_rows(tx, "lane_ticket", "state", filter, &protected)?;
                 Ok(deleted)
             })
         })
         .await
     }
+}
+
+fn collect_protected_dep_ids(tx: &Transaction<'_>) -> Result<HashSet<String>, StoreError> {
+    let mut protected = HashSet::new();
+    let mut stmt =
+        tx.prepare("SELECT payload_json FROM job WHERE state_kind IN ('waiting_dep', 'held')")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    for raw in rows {
+        let raw = raw?;
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            for pointer in ["/state/dependsOn", "/dependsOn"] {
+                if let Some(deps) = val.pointer(pointer).and_then(Value::as_array) {
+                    for dep in deps.iter().filter_map(Value::as_str) {
+                        protected.insert(dep.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(protected)
+}
+
+fn delete_terminal_rows(
+    tx: &Transaction<'_>,
+    table: &str,
+    state_col: &str,
+    extra_filter: Option<(&str, &SqlValue)>,
+    protected: &HashSet<String>,
+) -> Result<usize, StoreError> {
+    if protected.is_empty() {
+        let deleted = if let Some((clause, val)) = extra_filter {
+            let sql = format!(
+                "DELETE FROM {table}
+                 WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged') {clause}"
+            );
+            tx.execute(&sql, params![val])?
+        } else {
+            let sql = format!(
+                "DELETE FROM {table}
+                 WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged')"
+            );
+            tx.execute(&sql, [])?
+        };
+        return Ok(deleted);
+    }
+
+    let ids: Vec<String> = {
+        let sql = if let Some((clause, _)) = extra_filter {
+            format!(
+                "SELECT id FROM {table}
+                 WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged') {clause}"
+            )
+        } else {
+            format!(
+                "SELECT id FROM {table}
+                 WHERE {state_col} IN ('succeeded', 'failed', 'cancelled', 'merged')"
+            )
+        };
+        let mut stmt = tx.prepare(&sql)?;
+        let mut out = Vec::new();
+        if let Some((_, val)) = extra_filter {
+            let rows = stmt.query_map(params![val], |r| r.get::<_, String>(0))?;
+            for id in rows {
+                let id = id?;
+                if !protected.contains(&id) {
+                    out.push(id);
+                }
+            }
+        } else {
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for id in rows {
+                let id = id?;
+                if !protected.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        out
+    };
+
+    let mut deleted = 0usize;
+    for chunk in ids.chunks(500) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("DELETE FROM {table} WHERE id IN ({placeholders})");
+        deleted += tx.execute(&sql, params_from_iter(chunk.iter()))?;
+    }
+    Ok(deleted)
 }

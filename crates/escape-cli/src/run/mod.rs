@@ -25,7 +25,7 @@ use self::host::{
 };
 use self::permission::PermissionPrompt;
 use self::status::{print_chat_help, print_session_status};
-use self::stream::{stream_turn, wait_compaction};
+use self::stream::{latest_event_seq, stream_turn, wait_compaction};
 
 /// Execute a single prompt in the terminal and exit when the turn settles.
 pub(crate) async fn run_once(options: RunOptions) -> anyhow::Result<()> {
@@ -62,6 +62,7 @@ pub(crate) async fn run_once(options: RunOptions) -> anyhow::Result<()> {
     .await?;
 
     let mut rx = host.state.bus().subscribe();
+    let initial_cursor = latest_event_seq(host.services.store.as_ref(), &session_id).await?;
     enqueue_user_prompt(&host.state, &session_id, &text).await?;
 
     let mut stdin_lines = (ask_permissions && !json_mode && std::io::stdin().is_terminal())
@@ -71,7 +72,15 @@ pub(crate) async fn run_once(options: RunOptions) -> anyhow::Result<()> {
     } else {
         PermissionPrompt::AutoApprove
     };
-    let outcome = stream_turn(&host, &session_id, &mut rx, json_mode, &mut prompt_mode).await;
+    let outcome = stream_turn(
+        &host,
+        &session_id,
+        &mut rx,
+        initial_cursor,
+        json_mode,
+        &mut prompt_mode,
+    )
+    .await;
     host.shutdown().await;
     outcome
 }
@@ -254,6 +263,7 @@ pub(crate) async fn run_chat(options: ChatOptions) -> anyhow::Result<()> {
         }
 
         let mut rx = host.state.bus().subscribe();
+        let initial_cursor = latest_event_seq(host.services.store.as_ref(), &session_id).await?;
         enqueue_user_prompt(&host.state, &session_id, trimmed).await?;
         let interactive_tty = ask_permissions && std::io::stdin().is_terminal();
         let mut prompt_mode = if ask_permissions {
@@ -261,7 +271,15 @@ pub(crate) async fn run_chat(options: ChatOptions) -> anyhow::Result<()> {
         } else {
             PermissionPrompt::AutoApprove
         };
-        if let Err(error) = stream_turn(&host, &session_id, &mut rx, false, &mut prompt_mode).await
+        if let Err(error) = stream_turn(
+            &host,
+            &session_id,
+            &mut rx,
+            initial_cursor,
+            false,
+            &mut prompt_mode,
+        )
+        .await
         {
             eprintln!("\x1b[31m{error}\x1b[0m");
         }

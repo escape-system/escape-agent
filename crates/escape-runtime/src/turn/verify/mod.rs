@@ -63,6 +63,5 @@ pub(in crate::turn) use repo::{RepoFileGroup, group_changed_files};
 pub(in crate::turn) use shell_metadata::{shell_failure_reason, shell_verification_pending};
 pub(in crate::turn) use shell_nested::nested_shell_commands;
 pub(in crate::turn) use shell_parse::{ShellSegment, strip_command_wrappers, tokenize_shell};
-pub(in crate::turn) use shell_split::{
-    is_piped_stream_shaper, split_shell_pipeline_segments, split_shell_segments,
-};
+pub(crate) use shell_split::split_shell_segments;
+pub(in crate::turn) use shell_split::{is_piped_stream_shaper, split_shell_pipeline_segments};

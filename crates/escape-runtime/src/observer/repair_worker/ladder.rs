@@ -105,9 +105,7 @@ impl Runtime {
             delivery,
         })
         .await?;
-        if matches!(delivery, Delivery::Steer) {
-            self.notify_local(session).await?;
-        }
+        self.notify_local(session).await?;
         Ok(true)
     }
 

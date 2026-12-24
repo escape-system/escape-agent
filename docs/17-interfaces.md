@@ -2601,6 +2601,45 @@ Landed surfaces for direct Fireworks AI / Nexus Auto and compatible LLM gateways
 - **Web UI (`ui/app`)**:
   - Unified 36 px Agent Control Bar (`agent-panels.tsx`) with mutually-exclusive Subagents & Observer popovers (default closed), root-vs-target budget distinction + countdown + Check/Reset buttons, all 11 `RepairKind` badges, per-row Subagent Stop & 2-click Switch Model actions, `ResizeObserver` header height sync, and mobile segmented drawer.
 
+### Messaging, Queue, Conveyor & Bridge Reliability Rework (2026-12-24)
+
+- **`escape-store`**:
+  - Migration `0025_store_perf_indexes`: adds `session_message_fts_map` (O(log N) FTS deletes without rebuilding the inverted index), `verification_created_id_idx`, and `job_state_queued_idx`.
+  - `Store::release_delivery(idempotency_key)` removes a `mission_delivery` claim when the guarded side effect fails to enqueue.
+  - `enqueue_steer` / `enqueue_materialized`: enforce `materializable(&new.kind)`, store `metadata.{inboxID, delivered:false}`, update FTS, and return `StoreError::Conflict` on cross-session `session_message.id` collisions. `cancel_inbox` / `project_inbox_cancelled` mark any undelivered materialized row `metadata.cancelled = true` (`mark_delivered_materialized` refuses cancelled rows). `update_inbox_payload` validates object JSON and calls `touch_session`.
+  - `events_in_open_window` uses `BINARY`-indexable `[kind., kind/)` range bounds instead of `LIKE`. `slim_redundant_events(apply: false)` runs on `self.read`. `delete_terminal_jobs*` protect `Held` deps too and batch deletes.
+- **`escape-jobs`**:
+  - `JobEvents::updated_silent(&self, _job: &Job)` (default no-op) for silent persistence without duplicate terminal SSE/notifications.
+  - `JobService::is_job_suppressed_for(id, session_id)` (backed by internal `suppressed_sessions`, preserving `owner_session` and wire shape), `JobService::jobs_for_sessions(session_ids, include_terminal)` (no global `TERMINAL_CAP = 50`), and `cancellation_token(id)` reading `entry.cancel` directly.
+  - `suppress_notification*` and `set_metadata` follow `Merged` chains (32-hop cap) and emit `updated_silent` on terminal jobs. `split_job` rollback resets `dispatcher_started`. `merge_jobs` rejects scheduled jobs, defers token removal, and tracks quiet sources. Atomic `lane.active/limit/notify` replaces `Semaphore` swap in `update_lanes`. `finish` emits `changed` before pruning. `emit_prompt_due` awaits `persist_sync` before `prompt_due`. `unsubscribe` persists silently and shifts `notify_session_id`.
+- **`escape-subagents`**:
+  - Enforces `from_coord == to_coord` on sibling `allow_peers` messaging (including wildcard grants), preserving documented unowned-root-worker scope inside a top-level coordinator and asymmetric `kind="answer"` replies.
+- **`escape-cli`**:
+  - `<job-completed>`, `<job-restart-complete>`, and `prompt_due` (`runtime:*` and scheduled prompts) deliver as `kind: "synthetic"` with `Delivery::Steer` and structured metadata (`source`, `jobID`, ...), using the session's `/location/directory`.
+  - `completion_suppressed_for_target` waits cleanly while `WaitStatus::Foreground` is held (2s grace if wait disappears) and re-checks `is_job_suppressed_for` / `notify_on_finish` immediately before `enqueue`.
+  - `BusJobEvents` serializes `changed`/`updated_silent`/`persist_sync` strictly FIFO and deduplicates terminal notifications.
+  - `stream_turn` seeds `cursor` from `latest_event_seq`, filters `permission.asked` by session, clears `deadline` on catch-up; `wait_compaction` requires matching `inboxID` and paginates. Update/watchdog: portable Unix `pid_alive`, no DB overwrite while server PID alive, HTTP 416 reset, pipe draining on `--version`, `resume_and_wake_after_update().await`.
+- **`escape-runtime`**:
+  - `transcript.rs` skips `metadata.delivered == false` and `metadata.cancelled == true`, escapes peer XML attrs/breakouts, aligns `compaction/keep.rs` with `!summary.trim().is_empty()`.
+  - `actor.rs` adds bounded backoff/quarantine on persistent pre-promotion `drain()` failures and notifies `roster_wake` after `finalize_actor_failure`.
+  - `Runtime::cancel_job_with_retry_cleanup`, `Runtime::wake_pending_sessions`, `Runtime::resume_and_wake_after_update`. `is_idle_for_update()` checks `running` flags rather than `!actors.is_empty()`. `update_resume` wakes resumed sessions and checks `session_inbox` idempotency. `interrupt` clears watchers owned by stopped parents.
+  - `has_pending_retry` keeps `PendingRetry` alive across a 15s `JobKind::Prompt` dispatch grace. `settle` checks `cancel` before scheduling retry. `collect_tree_goal_linkage` uses `jobs_for_sessions` and scopes clears by command family/package so `fmt`-only passes cannot clear test failures.
+  - Observer fallback `notify` uses `Delivery::Steer` + `notify_local`; `has_pending_deliverable` excludes `metadata.observer == true`; `requeue_job` preserves `notify_on_finish`/`metadata`/`depends_on`; `apply_restart_subagent` reads `latest_wave_prompt`.
+  - `talk` never replaces active non-talk `subagent` watchers; `has_peer_reply_since` checks `since_ms` on inbox and `reply_to`; sibling talk timeout never kills the peer; correlated foreman `answer` and topic-optional coordinator `answer` replies permitted; `job queue/schedule` enforce `team_coord` + `can_message`; `job notify` adds `team_coord`, `SiblingBudget`, `messageID`, and `subagent.peer.message`; `read_compact_tail` reads only tail bytes; `async_pipeline` claims `mission_delivery` before enqueue with `release_delivery` rollback; `automation` claims `run_count` before side effects, tracks `runningJobID`, uses `Delivery::Steer` + `synthetic`; `mcp_bridge` settles observer strips on `Drop`.
+- **`escape-server`**:
+  - `PermissionBroker::reply_async` eliminates the 25ms sleep race and awaits durable enqueue + `session.inbox.enqueued` + `notify` (including drained `Reject`/`Always` siblings); `PendingGuard::drop` emits `permission.replied` reject; `rules::persist()` tracks `in_flight` rules atomically.
+  - `DELETE /api/session/:sid` deletes before publishing `session.deleted`; `POST /api/job/{id}/cancel` calls `cancel_job_with_retry_cleanup`; `skill`/`subagent` cancel retry and deliver `Steer`; `compaction` coalesce emits `session.inbox.delivery.changed`; `form.cancelled` emits `message`; `boxes` filters `expected_revision > 0`.
+  - `/api/event` and `/log` emit `server.lagged` (`data.lagged`) before closing on overflow; `location.directory` populated on `mcp.status.changed`, `lsp.*`, `antigravity.acp.*`, `models-dev.refreshed`, observer, and persistent PTY events. ACP turn hook tracks `PermissionRequested` tasks in a `JoinSet` and cancels cleanly on lag.
+- **`escape-antigravity`, `escape-lsp`, `escape-pty`, `escape-mcp`, `escape-plugin`**:
+  - ACP: `EVENT_BUS_CAPACITY = 4096`, lag re-emits pending snapshots, public `pending_permissions`/`pending_questions`/`reemit_pending`, refcounted `active_turn_sessions`, per-session `SessionActivitySlot`, `wait_for_session_idle`, `runtime_respawned` notices.
+  - LSP: bounded non-blocking `response_writer_loop`, `CANCEL_WRITE_TIMEOUT`, RAII `BudgetLease`, single-owner spawn/backoff, `generation` reload cancellation, per-file wrap-safe `diag_seq`, shutdown-guarded debounce, `open_files` after `didOpen` success.
+  - PTY: `Weak<Terminal>` writer thread + `writer_tx` close on `mark_exited`, `READER_DRAIN_GRACE`, `master -> size` lock order, `WRITER_QUEUE_MAX_BYTES = 4 MiB`, `EVENT_CAPACITY = 4096`.
+  - MCP: bounded stdio close/cancel/response sends & inbound concurrency, `spawn_blocking` `kill_tree`, serialized `reconnect`/`shutdown` with atomic `generation` commit, refresh-before-emit serialized catalogs, HTTP GET SSE EOF reconnect + `closed_rx` + non-blocking dispatch + monotonic `last_event_id`.
+  - Plugin: bounded `OUTBOUND_QUEUE_CAPACITY = 256` + `MAX_FRAME_BYTES`, `MAX_CONCURRENT_CALLBACKS = 32`, single `plugin.shutdown` + grace wait before `spawn_blocking` `kill_tree`, checked `request_frame`.
+- **Web UI (`ui/app`)**:
+  - Deep **Eş Mesajlar** (`SessionPeerDrawer`) rework: `Eş` / `İşler` / `Sistem` / `Tümü` filter tabs (default excludes `<job-completed>` noise), reusable `StructuredEventCard` for both new `synthetic` and legacy `user` `<job-completed>`/`<job-restart-complete>`/`<subagent>`/`observer`/`runtime:*` rows, rich `peer` badges/status pills (`queued`/`steering`/`delivered`/`cancelled`/`failed`), optimistic `local:` dedup without false `unread`.
+  - Client/SSE/composer fixes: `mcp.status.changed` before `!event.location`, `stopRequests` cleared on retry/status, reconnect resync for `retry`/`permission`/`form`/jobs, `pending.sync` `consumedInbox` safety, `removeSession` cleanup, `compaction.ended/.failed` `removePending`/`inputID`, index-based `session.revert.committed`, `antigravity.acp.turn_failed` reading `data.failure.message`, `job.deploy.phase` scoping, cancelled peer excluded as turn opener, no queued user prompt duplication on queued synthetic, `queue.ts` error reporting & optimistic `steer()`, reconnect backoff/jitter.
+
 ## Handoff format (every agent)
 
 Return ≤ 80 lines:

@@ -258,10 +258,14 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; index: nu
                   {language.plural("session.queue.attachments", entry.attachments)}
                 </span>
               </Show>
-              {/* A queued peer post is read-only: it has no draft to edit or undo, so the strip names its origin. */}
+              {/* A queued synthetic row is read-only: it has no draft to edit or undo, so the strip names its origin. */}
               <Show when={entry.synthetic}>
-                <span class="shrink-0 whitespace-nowrap rounded-sm bg-v2-overlay-simple-overlay-hover px-1 text-[11px] font-[530] uppercase leading-4 text-v2-text-text-muted">
-                  {language.t("session.peer.badge")}
+                <span
+                  data-slot="session-queue-source"
+                  data-source={entry.source ?? "system"}
+                  class="shrink-0 whitespace-nowrap rounded-sm bg-v2-overlay-simple-overlay-hover px-1 text-[11px] font-[530] uppercase leading-4 text-v2-text-text-muted"
+                >
+                  {entry.source === "peer" ? language.t("session.peer.badge") : (entry.source ?? "system")}
                 </span>
               </Show>
             </div>
@@ -278,7 +282,7 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; index: nu
             <Show when={entry.pending}>
               <Loader class="size-3.5 text-v2-text-text-faint" />
             </Show>
-            <Show when={!editing() && !entry.pending && !entry.synthetic}>
+            <Show when={!editing() && !entry.pending}>
               <Tooltip
                 placement="top"
                 inactive={!props.queue.working()}
@@ -297,6 +301,8 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; index: nu
                   {props.queue.working() ? language.t("session.queue.steer") : language.t("session.queue.send")}
                 </Button>
               </Tooltip>
+            </Show>
+            <Show when={!editing() && !entry.pending && !entry.synthetic}>
               <Tooltip placement="top" value={language.t("session.queue.undo")}>
                 <IconButton
                   data-action="session-queue-undo"

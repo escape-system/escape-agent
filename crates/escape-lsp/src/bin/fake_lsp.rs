@@ -1,7 +1,8 @@
 //! Deterministic fake LSP server used by the integration tests.
 //!
 //! Controlled through environment variables:
-//! - `FAKE_LSP_MODE`: `normal` (default), `crash`, `hang`, `stubborn-exit`.
+//! - `FAKE_LSP_MODE`: `normal` (default), `crash`, `hang`, `stubborn-exit`,
+//!   `flood-init`.
 //! - `FAKE_LSP_TRACE`: append every received message / notable event here.
 //! - `FAKE_LSP_EXIT_MARKER`: written on a clean `exit` notification.
 //!
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
             .ok()
             .map(PathBuf::from),
         pending: HashMap::new(),
+        flood_received: 0,
     };
     server.trace_line("start");
 
@@ -77,6 +79,13 @@ fn main() -> ExitCode {
                 let error_json = error.as_ref().map_or(Value::Null, |error| {
                     serde_json::to_value(error).unwrap_or(Value::Null)
                 });
+                if label == "flood" {
+                    server.flood_received += 1;
+                    if server.flood_received == FLOOD_REQUEST_COUNT {
+                        server.trace_line("flood-complete");
+                    }
+                    continue;
+                }
                 server.trace_line(&format!(
                     "response {label} result={} error={}",
                     compact(&result.unwrap_or(Value::Null)),
@@ -93,11 +102,14 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+const FLOOD_REQUEST_COUNT: usize = 120;
+
 struct Server {
     mode: String,
     trace: Option<PathBuf>,
     marker: Option<PathBuf>,
     pending: HashMap<RequestId, &'static str>,
+    flood_received: usize,
 }
 
 impl Server {
@@ -176,6 +188,27 @@ impl Server {
                 }
             }),
         );
+        if self.mode == "flood-init" {
+            let pad = "x".repeat(1024);
+            for offset in 0..FLOOD_REQUEST_COUNT {
+                let request_id = 1000 + i64::try_from(offset).unwrap_or(0);
+                self.pending.insert(RequestId::Number(request_id), "flood");
+                send(
+                    out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "workspace/configuration",
+                        "params": {
+                            "items": [{ "section": "fake" }],
+                            "pad": pad,
+                        },
+                    }),
+                );
+            }
+            self.trace_line("flood-sent");
+            return;
+        }
         self.request_from_client(out, 900, "configuration");
         self.request_from_client(out, 901, "progress");
         self.request_from_client(out, 902, "register");

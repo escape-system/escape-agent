@@ -37,9 +37,10 @@ pub(super) async fn durable_rules(
 }
 
 /// Writes every resource of an `always` answer to the session's project.
-/// Returns whether all writes committed; the caller mirrors the rule in memory
-/// otherwise.
-pub(super) async fn persist(store: &Store, entry: &Pending) -> bool {
+/// Returns the resources that failed to commit (empty when all committed); the
+/// caller mirrors only those resources in memory so already-durable rules never
+/// linger in the in-memory mirror.
+pub(super) async fn persist(store: &Store, entry: &Pending) -> Vec<String> {
     let project_id = match project_of(store, &entry.session_id).await {
         Ok(Some(project_id)) => project_id,
         Ok(None) => {
@@ -47,7 +48,7 @@ pub(super) async fn persist(store: &Store, entry: &Pending) -> bool {
                 session = %entry.session_id,
                 "saved permission rule kept in memory: the session row is missing"
             );
-            return false;
+            return entry.resources.clone();
         }
         Err(error) => {
             tracing::warn!(
@@ -55,10 +56,10 @@ pub(super) async fn persist(store: &Store, entry: &Pending) -> bool {
                 error = %error,
                 "saved permission rule kept in memory: the session lookup failed"
             );
-            return false;
+            return entry.resources.clone();
         }
     };
-    let mut persisted = true;
+    let mut failed = Vec::new();
     for resource in &entry.resources {
         if let Err(error) = store
             .save_permission_rule(&project_id, &entry.action, resource)
@@ -71,8 +72,8 @@ pub(super) async fn persist(store: &Store, entry: &Pending) -> bool {
                 error = %error,
                 "saved permission write failed"
             );
-            persisted = false;
+            failed.push(resource.clone());
         }
     }
-    persisted
+    failed
 }

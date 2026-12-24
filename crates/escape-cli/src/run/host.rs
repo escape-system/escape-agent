@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use escape_server::AppState;
-use escape_store::{Delivery, NewInbox, NewSession, SessionPatch};
+use escape_store::{Delivery, NewInbox, NewSession, SessionPatch, Store, StoreError};
 use escape_types::{
     CompactionCommandArgs, CompactionLevel, EventPayload, InboxItem, MessageId, ModelRef,
     ServerInfo, ServerPaths, SessionId, SessionInboxEnqueued, now_millis,
@@ -202,7 +202,7 @@ pub(super) async fn enqueue_user_prompt(
             session_id: session_id.to_owned(),
             kind: "user".to_owned(),
             payload: json!({ "text": text }),
-            delivery: Delivery::Queue,
+            delivery: Delivery::Steer,
         })
         .await
         .context("enqueue user prompt")?;
@@ -237,30 +237,11 @@ pub(super) async fn enqueue_compaction(
         .into_iter()
         .find(|item| item.get("type").and_then(Value::as_str) == Some("compaction"));
     if let Some(existing) = pending
-        && let Some(existing_id) = existing.get("id").and_then(Value::as_str)
+        && let Some(existing_id) =
+            try_coalesce_compaction(store, session_id, &existing, &extra).await?
     {
-        if existing.get("delivery").and_then(Value::as_str) != Some("steer") {
-            store
-                .set_delivery(session_id, existing_id, Delivery::Steer)
-                .await
-                .context("upgrade pending compaction delivery")?;
-        }
-        if !extra.is_empty() {
-            let mut merged = existing
-                .get("payload")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            for (k, v) in extra {
-                merged.insert(k, v);
-            }
-            store
-                .update_inbox_payload(session_id, existing_id, &Value::Object(merged))
-                .await
-                .context("update pending compaction payload")?;
-        }
         runtime.notify(session_id).await.context("notify runtime")?;
-        return Ok(existing_id.to_owned());
+        return Ok(existing_id);
     }
     let id = MessageId::new().into_inner();
     let item = store
@@ -276,6 +257,46 @@ pub(super) async fn enqueue_compaction(
     publish_inbox(state, session_id, &id, &item).await?;
     runtime.notify(session_id).await.context("notify runtime")?;
     Ok(id)
+}
+
+async fn try_coalesce_compaction(
+    store: &Store,
+    session_id: &str,
+    existing: &Value,
+    extra: &Map<String, Value>,
+) -> anyhow::Result<Option<String>> {
+    let Some(existing_id) = existing.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if existing.get("delivery").and_then(Value::as_str) != Some("steer") {
+        match store
+            .set_delivery(session_id, existing_id, Delivery::Steer)
+            .await
+        {
+            Ok(()) => {}
+            Err(StoreError::NotFound(_)) => return Ok(None),
+            Err(err) => return Err(err).context("upgrade pending compaction delivery"),
+        }
+    }
+    if !extra.is_empty() {
+        let mut merged = existing
+            .get("payload")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (k, v) in extra {
+            merged.insert(k.clone(), v.clone());
+        }
+        match store
+            .update_inbox_payload(session_id, existing_id, &Value::Object(merged))
+            .await
+        {
+            Ok(()) => {}
+            Err(StoreError::NotFound(_)) => return Ok(None),
+            Err(err) => return Err(err).context("update pending compaction payload"),
+        }
+    }
+    Ok(Some(existing_id.to_owned()))
 }
 
 async fn publish_inbox(
@@ -358,6 +379,51 @@ mod tests {
                 variant: Some("low".to_owned()),
                 credential_id: None,
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn coalesce_compaction_returns_none_when_row_disappeared() {
+        let store = Store::open_memory().await.expect("store");
+        store
+            .create_session(NewSession {
+                id: "ses_cmp_gone".to_owned(),
+                parent_id: None,
+                project_id: "prj_1".to_owned(),
+                directory: "/tmp/cmp".to_owned(),
+                title: None,
+                agent: None,
+                model: None,
+                metadata: None,
+                permissions: None,
+                time_created: now_millis(),
+            })
+            .await
+            .expect("session");
+        let stale_pending = json!({
+            "id": "msg_consumed",
+            "delivery": "queue",
+            "payload": { "level": "standard" }
+        });
+        let mut extra = Map::new();
+        extra.insert("note".to_owned(), json!("focus"));
+        assert_eq!(
+            try_coalesce_compaction(&store, "ses_cmp_gone", &stale_pending, &extra)
+                .await
+                .expect("not found should fall through"),
+            None
+        );
+
+        let stale_steer = json!({
+            "id": "msg_consumed_steer",
+            "delivery": "steer",
+            "payload": {}
+        });
+        assert_eq!(
+            try_coalesce_compaction(&store, "ses_cmp_gone", &stale_steer, &extra)
+                .await
+                .expect("not found on payload update should fall through"),
+            None
         );
     }
 }

@@ -141,6 +141,8 @@ pub(crate) struct UpdateState {
     pub(crate) old_pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) new_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) watchdog_pid: Option<u32>,
     #[serde(default = "default_health_timeout_secs")]
     pub(crate) health_timeout_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

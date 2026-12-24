@@ -7,7 +7,7 @@ use escape_antigravity::ANTIGRAVITY_PROVIDER_ID;
 use escape_antigravity::acp::ACP_PROVIDER_ID;
 use escape_llm::catalog::refresh;
 use escape_llm::{Catalog, ModelInfo};
-use escape_types::{ApiError, DataEnvelope, EventEnvelope};
+use escape_types::{ApiError, DataEnvelope, EventEnvelope, EventLocation};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -106,7 +106,11 @@ pub(crate) fn publish_catalog(
 ) -> usize {
     let count = catalog.model_count();
     cell.replace(catalog);
-    state.publish(EventEnvelope::now("models-dev.refreshed", json!({})));
+    let mut envelope = EventEnvelope::now("models-dev.refreshed", json!({}));
+    envelope.location = Some(EventLocation {
+        directory: state.directory().to_string_lossy().into_owned(),
+    });
+    state.publish(envelope);
     count
 }
 

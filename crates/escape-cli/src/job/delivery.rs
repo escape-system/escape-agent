@@ -37,10 +37,41 @@ pub(super) async fn deliver_completion_notifications(
     job: &Job,
     targets: &[String],
 ) {
-    if completion_suppressed(runtime, job).await {
-        return;
-    }
     let status = job.state.label();
+    let mut body: Option<String> = None;
+    let now = now_millis();
+
+    for sid in targets {
+        if completion_suppressed_for_target(runtime, job, targets, sid).await {
+            continue;
+        }
+        let text = body.get_or_insert_with(|| format_completion_body(job, status));
+        let msg_id = format!("msg_job_{}_{sid}", job.id);
+        let metadata = json!({
+            "source": "job",
+            "jobID": job.id,
+            "lane": job.lane,
+            "status": status,
+        });
+        deliver_session_message_with_kind(
+            store,
+            bus,
+            dir,
+            runtime,
+            sid,
+            &msg_id,
+            "synthetic",
+            text,
+            Some(metadata),
+            Delivery::Steer,
+            Some(&job.id),
+            now,
+        )
+        .await;
+    }
+}
+
+fn format_completion_body(job: &Job, status: &str) -> String {
     let duration_ms = match (job.started_ms, job.finished_ms) {
         (Some(s), Some(f)) => f.saturating_sub(s),
         _ => 0,
@@ -71,93 +102,80 @@ pub(super) async fn deliver_completion_notifications(
         body.push_str(&tail);
     }
     body.push_str("\n</job-completed>");
-    let now = now_millis();
-
-    for sid in targets {
-        let msg_id = format!("msg_job_{}_{sid}", job.id);
-        deliver_session_message(store, bus, dir, runtime, sid, &msg_id, &body, now).await;
-    }
+    body
 }
 
-/// Whether the terminal completion notification for `job` was intentionally
-/// suppressed by a foreground waiter.
+/// Whether the terminal completion notification for `job` and `target_sid` was
+/// intentionally suppressed by a foreground waiter.
 ///
 /// The foreground shell tool calls `JobService::suppress_notification` only
 /// after `jobs.wait` returns the terminal job, while the job service reports
-/// the terminal transition synchronously to this bridge. Checking the live job
-/// and waiting briefly for the already-woken foreground waiter to flip the
-/// flag closes that race: normal foreground completions produce no
-/// `<job-completed>` notice, while detached/background completions keep
-/// `notify_on_finish` true and deliver normally.
-async fn completion_suppressed(runtime: Option<&Arc<escape_runtime::Runtime>>, job: &Job) -> bool {
+/// the terminal transition synchronously to this bridge. Waiting while any
+/// foreground shell wait remains active (plus a 2s grace period once the wait
+/// disappears) closes that race under heavy contention without causing
+/// duplicate `<job-completed>` notices, while detached completions deliver
+/// immediately.
+async fn completion_suppressed_for_target(
+    runtime: Option<&Arc<escape_runtime::Runtime>>,
+    job: &Job,
+    targets: &[String],
+    target_sid: &str,
+) -> bool {
     let Some(runtime) = runtime else {
         return false;
     };
     let Some(jobs) = runtime.jobs() else {
         return false;
     };
-    if let Some(live) = jobs.job(&job.id).await
-        && !live.notify_on_finish
-    {
-        return true;
-    }
-    let mut foreground_wait = false;
-    let mut detached_wait = false;
-    for session in finish_targets(job) {
-        for wait in runtime.waits_snapshot(&session) {
-            if wait.kind == WaitKind::Shell && wait.target_id == job.id {
-                match wait.status {
-                    WaitStatus::Foreground => foreground_wait = true,
-                    WaitStatus::Detached => detached_wait = true,
-                    _ => {}
+    let mut grace_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        if jobs.is_job_suppressed_for(&job.id, target_sid).await {
+            return true;
+        }
+        let live = jobs.job(&job.id).await;
+        if live.as_ref().is_some_and(|j| !j.notify_on_finish) {
+            return true;
+        }
+
+        let mut any_foreground = false;
+        let mut target_detached = false;
+        for session in targets {
+            for wait in runtime.waits_snapshot(session) {
+                if wait.kind == WaitKind::Shell && wait.target_id == job.id {
+                    match wait.status {
+                        WaitStatus::Foreground => any_foreground = true,
+                        WaitStatus::Detached if session == target_sid => {
+                            target_detached = true;
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
-    }
-    if detached_wait && !foreground_wait {
-        return false;
-    }
-    // The foreground shell tool suppresses the notification right after its
-    // terminal wait settles. The waiter was woken by the same transition that
-    // reported this terminal state, so give it a bounded chance to flip the
-    // live job flag before deciding (detached/background jobs keep the flag
-    // true and deliver after the grace period).
-    let grace = if foreground_wait {
-        Duration::from_millis(500)
-    } else {
-        Duration::from_millis(250)
-    };
-    let deadline = tokio::time::Instant::now() + grace;
-    loop {
-        if let Some(live) = jobs.job(&job.id).await {
-            if !live.notify_on_finish {
-                return true;
-            }
-        } else {
+
+        if any_foreground {
+            // Keep waiting while a foreground waiter is still active (even if
+            // the job was already pruned from memory) so contention never
+            // emits a duplicate `<job-completed>` notice.
+            grace_deadline = None;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            continue;
+        }
+        if target_detached {
             return false;
         }
+        if live.is_none() {
+            // No foreground wait remains and the job is no longer in memory;
+            // exit promptly rather than lingering during shutdown or pruning.
+            return false;
+        }
+        let deadline = *grace_deadline
+            .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(2));
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn deliver_session_message(
-    store: &Store,
-    bus: &tokio::sync::broadcast::Sender<Arc<EventEnvelope>>,
-    dir: &str,
-    runtime: Option<&Arc<escape_runtime::Runtime>>,
-    session_id: &str,
-    message_id: &str,
-    text: &str,
-    created_ms: i64,
-) {
-    deliver_session_message_with_kind(
-        store, bus, dir, runtime, session_id, message_id, "user", text, None, created_ms,
-    )
-    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -171,14 +189,36 @@ pub(super) async fn deliver_session_message_with_kind(
     kind: &str,
     text: &str,
     metadata: Option<Value>,
+    delivery: Delivery,
+    suppress_guard_job_id: Option<&str>,
     created_ms: i64,
 ) {
-    let Ok(Some(session)) = store.get_session(session_id).await else {
-        return;
+    let session = match store.get_session(session_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(session = %session_id, message_id = %message_id, %error, "load session for job notification failed");
+            return;
+        }
     };
     if session
         .pointer("/time/archived")
         .is_some_and(|v| !v.is_null())
+    {
+        return;
+    }
+    let session_dir = session
+        .pointer("/location/directory")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(dir);
+    if let (Some(rt), Some(job_id)) = (runtime, suppress_guard_job_id)
+        && let Some(jobs) = rt.jobs()
+        && (jobs.is_job_suppressed_for(job_id, session_id).await
+            || jobs
+                .job(job_id)
+                .await
+                .is_some_and(|live| !live.notify_on_finish))
     {
         return;
     }
@@ -195,13 +235,24 @@ pub(super) async fn deliver_session_message_with_kind(
             session_id: session_id.to_owned(),
             kind: kind.to_owned(),
             payload,
-            delivery: Delivery::Queue,
+            delivery,
         })
         .await
     {
         Ok(item_val) => {
-            if let Ok(item) = serde_json::from_value::<InboxItem>(item_val) {
-                publish_inbox_enqueued(store, bus, dir, session_id, message_id, &item).await;
+            match serde_json::from_value::<InboxItem>(item_val) {
+                Ok(item) => {
+                    publish_inbox_enqueued(store, bus, session_dir, session_id, message_id, &item)
+                        .await;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session = %session_id,
+                        message_id = %message_id,
+                        %error,
+                        "decode enqueued job inbox item failed"
+                    );
+                }
             }
             if let Some(rt) = runtime
                 && let Err(error) = rt.notify(session_id).await
@@ -209,7 +260,14 @@ pub(super) async fn deliver_session_message_with_kind(
                 tracing::warn!(session = %session_id, %error, "wake session after job event failed");
             }
         }
-        Err(StoreError::Conflict(_)) => {}
+        Err(StoreError::Conflict(error)) => {
+            tracing::debug!(
+                session = %session_id,
+                message_id = %message_id,
+                %error,
+                "job notification already enqueued"
+            );
+        }
         Err(error) => {
             tracing::warn!(session = %session_id, %error, "enqueue job notification failed");
         }
@@ -232,7 +290,7 @@ async fn publish_inbox_enqueued(
     let created = now_millis();
     let id = EventId::new();
     let data = payload.data();
-    let Ok(seq) = store
+    let seq = match store
         .append_event(NewEvent {
             id: id.as_str().to_owned(),
             aggregate_id: session_id.to_owned(),
@@ -243,8 +301,17 @@ async fn publish_inbox_enqueued(
             created,
         })
         .await
-    else {
-        return;
+    {
+        Ok(seq) => seq,
+        Err(error) => {
+            tracing::warn!(
+                session = %session_id,
+                inbox_id = %inbox_id,
+                %error,
+                "append session.inbox.enqueued event failed"
+            );
+            return;
+        }
     };
     let envelope = EventEnvelope::from_parts(
         id,

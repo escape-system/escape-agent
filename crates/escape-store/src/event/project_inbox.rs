@@ -74,23 +74,35 @@ pub(super) fn project_inbox_delivered(
         "DELETE FROM session_inbox WHERE id = ?1 AND session_id = ?2",
         params![inbox_id, session_id],
     )?;
-    // A row admitted through `enqueue_materialized` already owns its message;
-    // replaying this event must flip its delivery marker instead of inserting a
-    // second transcript row (which would also re-allocate `seq`).
-    if crate::inbox::mark_delivered_materialized(transaction, session_id, inbox_id)?.is_none()
-        && kind != "move"
-        && kind != "compaction"
-    {
-        let kind = crate::inbox::message_kind(&kind);
-        let payload: Value = db::decode_json(&payload)?;
-        let body = message::body_with_time(&payload, created)?;
-        let encoded = db::encode_json(&body)?;
-        transaction.execute(
-            "INSERT OR IGNORE INTO session_message
-                (id, session_id, type, seq, data, time_created, time_updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![inbox_id, session_id, kind, seq, encoded, created],
-        )?;
+    // A row admitted through `enqueue_materialized` or `enqueue_steer` already
+    // owns its message; replaying this event must flip its delivery marker
+    // (or preserve a cancelled marker) instead of inserting a second row.
+    match crate::inbox::mark_delivered_materialized(transaction, session_id, inbox_id)? {
+        crate::inbox::MaterializedDelivery::Delivered(_)
+        | crate::inbox::MaterializedDelivery::Cancelled => {}
+        crate::inbox::MaterializedDelivery::NotMaterialized => {
+            if kind != "move" && kind != "compaction" {
+                let kind = crate::inbox::message_kind(&kind);
+                let payload: Value = db::decode_json(&payload)?;
+                let body = message::body_with_time(&payload, created)?;
+                let fts_body = crate::doctor::extract_fts_body(&body);
+                let encoded = db::encode_json(&body)?;
+                let inserted = transaction.execute(
+                    "INSERT OR IGNORE INTO session_message
+                        (id, session_id, type, seq, data, time_created, time_updated)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![inbox_id, session_id, kind, seq, encoded, created],
+                )?;
+                if inserted > 0 {
+                    crate::doctor::upsert_message_fts_body(
+                        transaction,
+                        session_id,
+                        inbox_id,
+                        &fts_body,
+                    )?;
+                }
+            }
+        }
     }
     db::touch_session(transaction, session_id, created)?;
     Ok(())
@@ -107,9 +119,10 @@ pub(super) fn project_inbox_cancelled(
         "DELETE FROM session_inbox WHERE id = ?1 AND session_id = ?2",
         params![inbox_id, session_id],
     )?;
-    // Replaying the cancellation keeps a peer message with a cancelled marker,
-    // exactly like `Store::cancel_inbox`; other kinds keep delete-only history.
-    crate::inbox::cancel_peer_message(transaction, session_id, inbox_id, true)?;
+    // Replaying the cancellation keeps any undelivered materialised message
+    // (or legacy peer row) with a cancelled marker, matching
+    // `Store::cancel_inbox`.
+    crate::inbox::cancel_materialized_message(transaction, session_id, inbox_id)?;
     Ok(())
 }
 

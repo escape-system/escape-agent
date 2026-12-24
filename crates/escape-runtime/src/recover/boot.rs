@@ -153,6 +153,22 @@ impl Runtime {
                     ExecutionWindow::Settled(_) => {}
                 }
                 repaired.push(id.to_owned());
+            } else if session.get("outcome").and_then(Value::as_str).is_some()
+                && (session.get("parentID").and_then(Value::as_str).is_some()
+                    || session
+                        .pointer("/metadata/peerID")
+                        .and_then(Value::as_str)
+                        .is_some()
+                    || session
+                        .pointer("/metadata/coordinatorID")
+                        .and_then(Value::as_str)
+                        .is_some())
+            {
+                // A child may have committed its durable idle outcome before
+                // crash while the parent watcher died before delivering it.
+                // `settle_recovered_child` is idempotent against the parent
+                // transcript and pending inbox.
+                repaired.push(id.to_owned());
             }
         }
 

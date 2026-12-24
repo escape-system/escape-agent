@@ -18,7 +18,9 @@ use super::super::types::{AcpManagerEvent, AcpSessionPolicy, PendingQuestionSnap
 use super::permissions::{
     build_permission_snapshot, evaluate_mode_auto_outcome, policy_blocks_tool_call,
 };
-use super::state::{PendingPermissionKind, PendingQuestionKind, SharedRouterState};
+use super::state::{
+    ActiveTurnLookup, PendingPermissionKind, PendingQuestionKind, SharedRouterState,
+};
 
 #[derive(Debug)]
 pub(in super::super) struct ManagerClientHandler {
@@ -33,16 +35,41 @@ impl AcpClientHandler for ManagerClientHandler {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<String> {
-        let active_id = self
-            .shared
-            .active_turn_session_id
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(active_session_id) = active_id else {
-            return Err(AcpError::InvalidParams(
-                "no active ACP turn session to confine file reads".to_owned(),
-            ));
+        self.read_text_file_for_session(None, path, line, limit)
+            .await
+    }
+
+    async fn read_text_file_for_session(
+        &self,
+        session_id: Option<&str>,
+        path: &str,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<String> {
+        let active_session_id = if let Some(sid) =
+            session_id.map(str::trim).filter(|s| !s.is_empty())
+        {
+            if !self.shared.is_turn_active(sid) {
+                return Err(AcpError::InvalidParams(format!(
+                    "ACP session '{sid}' has no active turn to confine file reads"
+                )));
+            }
+            sid.to_owned()
+        } else {
+            match self.shared.unique_active_turn_session() {
+                ActiveTurnLookup::Unique(sid) => sid,
+                ActiveTurnLookup::None => {
+                    return Err(AcpError::InvalidParams(
+                        "no active ACP turn session to confine file reads".to_owned(),
+                    ));
+                }
+                ActiveTurnLookup::Ambiguous => {
+                    return Err(AcpError::InvalidParams(
+                        "multiple active ACP turn sessions; cannot confine fs/read_text_file without sessionId or serialize_prompts"
+                            .to_owned(),
+                    ));
+                }
+            }
         };
         let entry = self
             .shared
@@ -175,15 +202,25 @@ impl AcpClientHandler for ManagerClientHandler {
     }
 
     async fn elicit(&self, params: Value) -> Result<Value> {
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.elicit_for_session(session_id.as_deref(), params).await
+    }
+
+    async fn elicit_for_session(&self, session_id: Option<&str>, params: Value) -> Result<Value> {
         let Some(form) = extract_elicitation_form(params.get("requestedSchema")) else {
             return Ok(json!({ "action": "cancel" }));
         };
-        let session_id = self
-            .shared
-            .active_turn_session_id
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let session_id = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| match self.shared.unique_active_turn_session() {
+                ActiveTurnLookup::Unique(sid) => Some(sid),
+                ActiveTurnLookup::None | ActiveTurnLookup::Ambiguous => None,
+            });
         let req_id = self.shared.next_request_id("ques");
         let snapshot = PendingQuestionSnapshot {
             request_id: req_id.clone(),

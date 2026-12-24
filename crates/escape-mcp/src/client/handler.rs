@@ -94,7 +94,9 @@ impl TransportEventHandler for ClientHandler {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        if inner.generation.load(Ordering::SeqCst) != self.generation {
+        if inner.generation.load(Ordering::SeqCst) != self.generation
+            || inner.closed.load(Ordering::SeqCst)
+        {
             return;
         }
         let change = match method {
@@ -106,39 +108,63 @@ impl TransportEventHandler for ClientHandler {
                 return;
             }
         };
-        inner.emit_change(change);
         let client = McpClient {
             inner: inner.clone(),
         };
-        tokio::spawn(async move {
-            let result = match change {
-                McpChange::Tools => client.refresh_tools().await.map(|_| ()),
-                McpChange::Prompts => client.refresh_prompts().await.map(|_| ()),
-                McpChange::Resources => client.refresh_resources().await.map(|_| ()),
-            };
-            if let Err(error) = result {
-                tracing::warn!(server = %client.inner.server, %error, "background MCP catalog refresh failed");
+        let result = match change {
+            McpChange::Tools => client
+                .refresh_tools_for_change(Some(self.generation))
+                .await
+                .map(|refreshed| refreshed.is_some()),
+            McpChange::Prompts => client
+                .refresh_prompts_for_change(Some(self.generation))
+                .await
+                .map(|refreshed| refreshed.is_some()),
+            McpChange::Resources => client
+                .refresh_resources_for_change(Some(self.generation))
+                .await
+                .map(|refreshed| refreshed.is_some()),
+        };
+        match result {
+            Ok(true) => {
+                if !inner.closed.load(Ordering::SeqCst) {
+                    inner.emit_change(change);
+                }
             }
-        });
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(server = %inner.server, %error, "MCP catalog refresh failed");
+            }
+        }
     }
 
     async fn on_close(&self, reason: String) {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        if inner.generation.load(Ordering::SeqCst) != self.generation
-            || inner.closed.load(Ordering::SeqCst)
+        let status = McpStatus::Failed {
+            error: reason.clone(),
+        };
         {
-            return;
-        }
-        {
+            let _transport_guard = inner
+                .transport
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if inner.generation.load(Ordering::SeqCst) != self.generation
+                || inner.closed.load(Ordering::SeqCst)
+            {
+                return;
+            }
             let mut state = lock(&inner.state);
             state.clear_catalog();
+            state.status = Some(status.clone());
         }
-        inner.set_status(McpStatus::Failed {
-            error: reason.clone(),
-        });
-        tracing::warn!(server = %inner.server, %reason, "MCP connection closed");
+        if inner.generation.load(Ordering::SeqCst) == self.generation
+            && !inner.closed.load(Ordering::SeqCst)
+        {
+            inner.emit_status_event(status);
+            tracing::warn!(server = %inner.server, %reason, "MCP connection closed");
+        }
     }
 
     fn on_error(&self, message: String) {

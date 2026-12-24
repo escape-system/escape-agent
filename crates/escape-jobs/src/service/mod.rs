@@ -15,7 +15,7 @@ mod traits;
 mod watch;
 
 use std::{
-    collections::{BinaryHeap, HashMap},
+    collections::{BinaryHeap, HashMap, HashSet},
     fmt,
     sync::{Arc, Mutex as StdMutex, PoisonError, atomic::AtomicU64},
     time::Duration,
@@ -23,7 +23,7 @@ use std::{
 
 use escape_config::WorkspaceBudgets;
 use escape_observer::Clock;
-use tokio::sync::{Mutex, Notify, Semaphore, watch as tokio_watch};
+use tokio::sync::{Mutex, Notify, watch as tokio_watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -184,11 +184,8 @@ impl JobService {
             if let Some(entry) = state.lanes.get_mut(&lane_name)
                 && entry.limit != target_permits
             {
-                let busy = entry.active;
-                let available = target_permits.saturating_sub(busy);
-                entry.semaphore = Arc::new(Semaphore::new(available));
                 entry.limit = target_permits;
-                entry.notify.notify_waiters();
+                entry.notify.notify_one();
             }
         }
         self.inner.scheduler_notify.notify_waiters();
@@ -426,16 +423,47 @@ pub(super) struct State {
     pending_wakeups: Vec<RestartWakeup>,
 }
 
+pub(super) const MAX_MERGE_HOPS: usize = 32;
+
+pub(super) async fn emit_prompt_due(events: &Arc<dyn JobEvents>, job: &Job, run: u32, due_ms: i64) {
+    if let Err(err) = events.persist_sync(job).await {
+        eprintln!(
+            "escape-jobs: failed to persist prompt job `{}` before firing: {err}",
+            job.id
+        );
+        return;
+    }
+    events.prompt_due(job, run, due_ms);
+}
+
+pub(super) fn resolve_merged_target(state: &State, id: &str) -> Result<String, JobError> {
+    let mut current = id.to_owned();
+    for _ in 0..MAX_MERGE_HOPS {
+        let entry = state
+            .jobs
+            .get(&current)
+            .ok_or_else(|| JobError::UnknownJob(current.clone()))?;
+        match &entry.job.state {
+            JobState::Merged { target_id } if state.jobs.contains_key(target_id) => {
+                current.clone_from(target_id);
+            }
+            _ => return Ok(current),
+        }
+    }
+    Err(JobError::UnknownJob(id.to_owned()))
+}
+
 struct JobEntry {
     job: Job,
     sender: tokio_watch::Sender<Job>,
     cancel: CancellationToken,
     sequence: u64,
     coalesce: Option<CoalesceKey>,
+    suppressed_sessions: HashSet<String>,
+    schedule_anchor_ms: Option<i64>,
 }
 
 struct LaneState {
-    semaphore: Arc<Semaphore>,
     notify: Arc<Notify>,
     queue: BinaryHeap<Queued>,
     active: usize,
@@ -447,7 +475,6 @@ impl LaneState {
     fn new(concurrency: usize) -> Self {
         let limit = concurrency.max(1);
         Self {
-            semaphore: Arc::new(Semaphore::new(limit)),
             notify: Arc::new(Notify::new()),
             queue: BinaryHeap::new(),
             active: 0,

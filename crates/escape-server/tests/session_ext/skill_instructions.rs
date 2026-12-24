@@ -30,6 +30,7 @@ async fn skill_activation_enqueues_skill_content() {
     assert_eq!(status, StatusCode::OK);
     let item = inbox.unwrap()["data"][0].clone();
     assert_eq!(item["type"], "synthetic");
+    assert_eq!(item["delivery"], "steer");
     let text = item["payload"]["text"].as_str().unwrap();
     assert!(text.contains("<skill_content name=\"Demo\">"));
     assert!(text.contains("Do the demo."));

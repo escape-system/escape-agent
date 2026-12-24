@@ -19,7 +19,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use escape_lsp::LspSupervisor;
-use escape_types::{ApiError, EventEnvelope, LocationEnvelope};
+use escape_types::{ApiError, EventEnvelope, EventLocation, LocationEnvelope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -41,13 +41,17 @@ pub(crate) fn bridge_events(
         return;
     };
     let mut events = supervisor.subscribe();
+    let directory = supervisor.workspace_root().to_string_lossy().into_owned();
     let bus = bus.clone();
     handle.spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    bus.send(Arc::new(EventEnvelope::now(event.name(), event.payload())))
-                        .ok();
+                    let mut envelope = EventEnvelope::now(event.name(), event.payload());
+                    envelope.location = Some(EventLocation {
+                        directory: directory.clone(),
+                    });
+                    bus.send(Arc::new(envelope)).ok();
                 }
                 Err(RecvError::Lagged(missed)) => {
                     tracing::warn!(missed, "LSP event bridge lagged");

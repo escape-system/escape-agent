@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,9 +27,21 @@ enum Outgoing {
 }
 
 #[derive(Debug)]
+struct PendingRequest {
+    tx: oneshot::Sender<Result<Value>>,
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct SessionActivitySlot {
+    seq: AtomicU64,
+    notify: Notify,
+}
+
+#[derive(Debug)]
 struct Shared {
     tx: mpsc::Sender<Outgoing>,
-    pending: Mutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>,
+    pending: Mutex<HashMap<RequestId, PendingRequest>>,
     next_id: AtomicI64,
     handler: Arc<dyn AcpClientHandler>,
     updates: broadcast::Sender<SessionUpdateEvent>,
@@ -39,19 +51,42 @@ struct Shared {
     last_session_id: Mutex<Option<String>>,
     auth_url_tx: Option<mpsc::UnboundedSender<String>>,
     dispatch_permits: Arc<Semaphore>,
-    activity_notify: Notify,
+    session_activity: Mutex<HashMap<String, (usize, Arc<SessionActivitySlot>)>>,
+    cancel_settle_notify: Notify,
 }
 
 struct PendingGuard<'a> {
-    pending: &'a Mutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>,
+    pending: &'a Mutex<HashMap<RequestId, PendingRequest>>,
+    cancel_settle_notify: &'a Notify,
     id: RequestId,
     active: bool,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        if self.active {
-            lock(self.pending).remove(&self.id);
+        if self.active
+            && let Some(removed) = lock(self.pending).remove(&self.id)
+            && removed.session_id.is_some()
+        {
+            self.cancel_settle_notify.notify_waiters();
+        }
+    }
+}
+
+struct SessionActivityGuard<'a> {
+    map: &'a Mutex<HashMap<String, (usize, Arc<SessionActivitySlot>)>>,
+    session_id: String,
+}
+
+impl Drop for SessionActivityGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = lock(self.map);
+        if let Some((count, _)) = guard.get_mut(&self.session_id) {
+            if *count <= 1 {
+                guard.remove(&self.session_id);
+            } else {
+                *count -= 1;
+            }
         }
     }
 }
@@ -65,8 +100,55 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Shared {
     fn fail_pending(&self, make: impl Fn() -> AcpError) {
         let pending = std::mem::take(&mut *lock(&self.pending));
-        for (_, sender) in pending {
-            let _ = sender.send(Err(make()));
+        let mut notify_settled = false;
+        for (_, req) in pending {
+            notify_settled |= req.session_id.is_some();
+            let _ = req.tx.send(Err(make()));
+        }
+        if notify_settled {
+            self.cancel_settle_notify.notify_waiters();
+        }
+    }
+
+    fn register_session_activity(
+        &self,
+        session_id: &str,
+    ) -> (Arc<SessionActivitySlot>, SessionActivityGuard<'_>) {
+        let slot = {
+            let mut guard = lock(&self.session_activity);
+            let entry = guard
+                .entry(session_id.to_owned())
+                .or_insert_with(|| (0, Arc::new(SessionActivitySlot::default())));
+            entry.0 += 1;
+            Arc::clone(&entry.1)
+        };
+        let activity_guard = SessionActivityGuard {
+            map: &self.session_activity,
+            session_id: session_id.to_owned(),
+        };
+        (slot, activity_guard)
+    }
+
+    fn note_session_activity(&self, session_id: &str) {
+        let slot = lock(&self.session_activity)
+            .get(session_id)
+            .map(|(_, slot)| Arc::clone(slot));
+        if let Some(slot) = slot {
+            slot.seq.fetch_add(1, Ordering::Release);
+            slot.notify.notify_waiters();
+        }
+    }
+
+    fn note_unscoped_request_activity(&self) {
+        let slot = {
+            let guard = lock(&self.session_activity);
+            (guard.len() == 1)
+                .then(|| guard.values().next().map(|(_, slot)| Arc::clone(slot)))
+                .flatten()
+        };
+        if let Some(slot) = slot {
+            slot.seq.fetch_add(1, Ordering::Release);
+            slot.notify.notify_waiters();
         }
     }
 
@@ -151,7 +233,8 @@ impl AcpConnection {
             last_session_id: Mutex::new(None),
             auth_url_tx,
             dispatch_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DISPATCH)),
-            activity_notify: Notify::new(),
+            session_activity: Mutex::new(HashMap::new()),
+            cancel_settle_notify: Notify::new(),
         });
         tokio::spawn(writer_loop(stdin, rx, Arc::clone(&shared)));
         if let Some(stderr) = stderr {
@@ -212,9 +295,12 @@ impl AcpConnection {
         cancel_session_id: Option<&str>,
         timeout: Duration,
     ) -> Result<Value> {
-        let (id, mut rx) = self.begin_request(method, params).await?;
+        let (id, mut rx) = self
+            .begin_request_for_session(method, params, cancel_session_id)
+            .await?;
         let mut guard = PendingGuard {
             pending: &self.shared.pending,
+            cancel_settle_notify: &self.shared.cancel_settle_notify,
             id: id.clone(),
             active: true,
         };
@@ -238,10 +324,12 @@ impl AcpConnection {
     /// Sends a session-scoped request guarded by an idle timeout rather than a
     /// fixed wall-clock cap.
     ///
-    /// Progress (`session/update` notifications matching `session_id` or
-    /// agent-initiated requests) resets the deadline. When the deadline fires,
-    /// `is_waiting` is polled so prompts parked on user permission/question
-    /// replies do not time out prematurely.
+    /// Progress is tracked per `session_id` directly on incoming
+    /// `session/update` notifications and agent-initiated requests (bypassing
+    /// the broadcast channel so unrelated session floods or `Lagged` errors can
+    /// never reset the deadline). When the deadline fires, `is_waiting` is
+    /// polled so prompts parked on user permission/question replies do not time
+    /// out prematurely.
     pub async fn request_with_idle_timeout<F, Fut>(
         &self,
         method: &str,
@@ -254,18 +342,32 @@ impl AcpConnection {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
-        let mut updates_rx = self.shared.updates.subscribe();
-        let (id, mut rx) = self.begin_request(method, params).await?;
+        let (slot, _activity_guard) = self.shared.register_session_activity(session_id);
+        let mut last_seq = slot.seq.load(Ordering::Acquire);
+        let (id, mut rx) = self
+            .begin_request_for_session(method, params, Some(session_id))
+            .await?;
         let mut guard = PendingGuard {
             pending: &self.shared.pending,
+            cancel_settle_notify: &self.shared.cancel_settle_notify,
             id: id.clone(),
             active: true,
         };
         let mut deadline = tokio::time::Instant::now() + idle_timeout;
         loop {
+            let notified = slot.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let cur_seq = slot.seq.load(Ordering::Acquire);
+            if cur_seq != last_seq {
+                last_seq = cur_seq;
+                deadline = tokio::time::Instant::now() + idle_timeout;
+                continue;
+            }
             let sleep = tokio::time::sleep_until(deadline);
             tokio::pin!(sleep);
             tokio::select! {
+                biased;
                 res = &mut rx => {
                     guard.active = false;
                     break match res {
@@ -273,21 +375,17 @@ impl AcpConnection {
                         Err(_) => Err(AcpError::Closed),
                     };
                 }
-                update = updates_rx.recv() => {
-                    match update {
-                        Ok(ev) if ev.session_id == session_id => {
-                            deadline = tokio::time::Instant::now() + idle_timeout;
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            deadline = tokio::time::Instant::now() + idle_timeout;
-                        }
-                        Ok(_) | Err(broadcast::error::RecvError::Closed) => {}
-                    }
-                }
-                () = self.shared.activity_notify.notified() => {
+                () = &mut notified => {
+                    last_seq = slot.seq.load(Ordering::Acquire);
                     deadline = tokio::time::Instant::now() + idle_timeout;
                 }
                 () = &mut sleep => {
+                    let cur_seq = slot.seq.load(Ordering::Acquire);
+                    if cur_seq != last_seq {
+                        last_seq = cur_seq;
+                        deadline = tokio::time::Instant::now() + idle_timeout;
+                        continue;
+                    }
                     if is_waiting().await {
                         deadline = tokio::time::Instant::now() + idle_timeout;
                         continue;
@@ -300,17 +398,49 @@ impl AcpConnection {
         }
     }
 
-    async fn begin_request(
+    /// Waits up to `timeout` for any in-flight session-scoped request on
+    /// `session_id` to receive its response (or for the connection to close).
+    /// Returns `true` if settled, or `false` if `timeout` elapsed first.
+    pub async fn wait_for_session_idle(&self, session_id: &str, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.shared.cancel_settle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let in_flight = lock(&self.shared.pending)
+                .values()
+                .any(|req| req.session_id.as_deref() == Some(session_id));
+            if !in_flight || self.is_closed() {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return false;
+            }
+        }
+    }
+
+    async fn begin_request_for_session(
         &self,
         method: &str,
         params: Option<Value>,
+        session_id: Option<&str>,
     ) -> Result<(RequestId, oneshot::Receiver<Result<Value>>)> {
         let id = RequestId::Number(self.shared.next_id.fetch_add(1, Ordering::SeqCst) + 1);
         let (tx, rx) = oneshot::channel();
-        lock(&self.shared.pending).insert(id.clone(), tx);
+        lock(&self.shared.pending).insert(
+            id.clone(),
+            PendingRequest {
+                tx,
+                session_id: session_id.map(str::to_owned),
+            },
+        );
         let request = Incoming::Request(Request::new(id.clone(), method, params));
         if let Err(error) = self.shared.send(&request).await {
-            lock(&self.shared.pending).remove(&id);
+            if let Some(removed) = lock(&self.shared.pending).remove(&id)
+                && removed.session_id.is_some()
+            {
+                self.shared.cancel_settle_notify.notify_waiters();
+            }
             return Err(error);
         }
         Ok((id, rx))
@@ -441,7 +571,7 @@ async fn reader_loop(shared: Arc<Shared>, mut stdout: tokio::process::ChildStdou
 fn dispatch(shared: &Arc<Shared>, message: Incoming) {
     match message {
         Incoming::Response(response) => {
-            let Some(sender) = lock(&shared.pending).remove(&response.id) else {
+            let Some(pending) = lock(&shared.pending).remove(&response.id) else {
                 tracing::debug!(id = %response.id, "unmatched ACP response");
                 return;
             };
@@ -452,7 +582,10 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
                     "response has neither result nor error".to_owned(),
                 )),
             };
-            let _ = sender.send(result);
+            let _ = pending.tx.send(result);
+            if pending.session_id.is_some() {
+                shared.cancel_settle_notify.notify_waiters();
+            }
         }
         Incoming::Notification(notification) => {
             if notification.method == "session/update" {
@@ -461,6 +594,7 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
                         match serde_json::from_value::<SessionUpdateNotification>(params) {
                             Ok(parsed) => {
                                 *lock(&shared.last_session_id) = Some(parsed.session_id.clone());
+                                shared.note_session_activity(&parsed.session_id);
                                 let _ = shared.updates.send(SessionUpdateEvent {
                                     session_id: parsed.session_id,
                                     update: parsed.update,
@@ -488,7 +622,16 @@ fn dispatch(shared: &Arc<Shared>, message: Incoming) {
             });
         }
         Incoming::Request(request) => {
-            shared.activity_notify.notify_waiters();
+            if let Some(session_id) = request
+                .params
+                .as_ref()
+                .and_then(|p| p.get("sessionId"))
+                .and_then(Value::as_str)
+            {
+                shared.note_session_activity(session_id);
+            } else {
+                shared.note_unscoped_request_activity();
+            }
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
                 let Ok(_permit) = Arc::clone(&shared.dispatch_permits).acquire_owned().await else {
@@ -533,8 +676,9 @@ async fn handle_agent_request(shared: &Arc<Shared>, request: &Request) -> Respon
                 .get("limit")
                 .and_then(Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok());
+            let session_id = params.get("sessionId").and_then(Value::as_str);
             handler
-                .read_text_file(path, line, limit)
+                .read_text_file_for_session(session_id, path, line, limit)
                 .await
                 .map(|content| json!({ "content": content }))
         }
@@ -564,7 +708,15 @@ async fn handle_agent_request(shared: &Arc<Shared>, request: &Request) -> Respon
                 .await
                 .map(|()| json!({}))
         }
-        "elicitation/create" => handler.elicit(params).await,
+        "elicitation/create" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            handler
+                .elicit_for_session(session_id.as_deref(), params)
+                .await
+        }
         other => Err(AcpError::MethodNotFound(other.to_owned())),
     };
     match result {
@@ -605,4 +757,105 @@ fn maybe_forward_auth_line(shared: &Shared, line: &str) -> bool {
         let _ = tx.send(url);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::client::DenyAllClient;
+
+    fn test_connection() -> AcpConnection {
+        let (tx, _rx) = mpsc::channel(8);
+        let (updates, _) = broadcast::channel(8);
+        let shared = Arc::new(Shared {
+            tx,
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(0),
+            handler: Arc::new(DenyAllClient),
+            updates,
+            closed: AtomicBool::new(false),
+            close_notified: AtomicBool::new(false),
+            stderr: Mutex::new(Vec::new()),
+            last_session_id: Mutex::new(None),
+            auth_url_tx: None,
+            dispatch_permits: Arc::new(Semaphore::new(1)),
+            session_activity: Mutex::new(HashMap::new()),
+            cancel_settle_notify: Notify::new(),
+        });
+        AcpConnection { shared }
+    }
+
+    #[test]
+    fn session_activity_isolates_sessions_and_unscoped_requests() {
+        let conn = test_connection();
+        let (slot_a, guard_a) = conn.shared.register_session_activity("ses_a");
+
+        // Single active waiter receives unscoped request activity.
+        conn.shared.note_unscoped_request_activity();
+        assert_eq!(slot_a.seq.load(Ordering::Acquire), 1);
+
+        // Register a second overlapping waiter.
+        let (slot_b, guard_b) = conn.shared.register_session_activity("ses_b");
+
+        // Activity for ses_b must never advance ses_a.
+        conn.shared.note_session_activity("ses_b");
+        assert_eq!(slot_a.seq.load(Ordering::Acquire), 1);
+        assert_eq!(slot_b.seq.load(Ordering::Acquire), 1);
+
+        // Unscoped requests with multiple active waiters must not reset either session.
+        conn.shared.note_unscoped_request_activity();
+        assert_eq!(slot_a.seq.load(Ordering::Acquire), 1);
+        assert_eq!(slot_b.seq.load(Ordering::Acquire), 1);
+
+        // Dropping guard_b leaves guard_a alone; unscoped activity flows to ses_a again.
+        drop(guard_b);
+        conn.shared.note_unscoped_request_activity();
+        assert_eq!(slot_a.seq.load(Ordering::Acquire), 2);
+        drop(guard_a);
+        assert!(lock(&conn.shared.session_activity).is_empty());
+    }
+
+    #[tokio::test]
+    async fn wait_for_session_idle_settles_on_removal_and_times_out_when_stuck() {
+        let conn = test_connection();
+        assert!(
+            conn.wait_for_session_idle("ses_a", Duration::from_millis(50))
+                .await
+        );
+
+        let id = RequestId::Number(1);
+        let (tx, _rx) = oneshot::channel();
+        lock(&conn.shared.pending).insert(
+            id.clone(),
+            PendingRequest {
+                tx,
+                session_id: Some("ses_a".to_owned()),
+            },
+        );
+
+        // Different session is idle immediately.
+        assert!(
+            conn.wait_for_session_idle("ses_b", Duration::from_millis(50))
+                .await
+        );
+        // Stuck request times out cleanly.
+        assert!(
+            !conn
+                .wait_for_session_idle("ses_a", Duration::from_millis(30))
+                .await
+        );
+
+        let conn_clone = conn.clone();
+        let waiter = tokio::spawn(async move {
+            conn_clone
+                .wait_for_session_idle("ses_a", Duration::from_secs(2))
+                .await
+        });
+        tokio::task::yield_now().await;
+        if let Some(removed) = lock(&conn.shared.pending).remove(&id) {
+            let _ = removed.tx.send(Ok(json!({ "stopReason": "cancelled" })));
+            conn.shared.cancel_settle_notify.notify_waiters();
+        }
+        assert!(waiter.await.expect("waiter join"));
+    }
 }

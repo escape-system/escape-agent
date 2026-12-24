@@ -328,6 +328,99 @@ async fn shutdown_stops_the_process() {
     sidecar.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn concurrent_shutdown_sends_single_rpc() {
+    let sidecar = Arc::new(
+        Sidecar::start(
+            config("shutdown_count").with_shutdown_grace(Duration::from_millis(200)),
+            vec!["fake.pkg".to_string()],
+        )
+        .await
+        .unwrap(),
+    );
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let sidecar = Arc::clone(&sidecar);
+        tasks.spawn(async move { sidecar.shutdown().await });
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.unwrap().unwrap();
+    }
+    assert_eq!(sidecar.status(), SidecarStatus::Stopped);
+    let counts: Vec<_> = sidecar
+        .logs()
+        .into_iter()
+        .filter(|log| log.message.starts_with("shutdown.count="))
+        .collect();
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    assert_eq!(counts[0].message, "shutdown.count=1");
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_grace_before_killing() {
+    let sidecar = Sidecar::start(
+        config("shutdown_grace").with_shutdown_grace(Duration::from_secs(1)),
+        vec!["fake.pkg".to_string()],
+    )
+    .await
+    .unwrap();
+    sidecar.shutdown().await.unwrap();
+    assert_eq!(sidecar.status(), SidecarStatus::Stopped);
+    assert!(
+        wait_until(|| {
+            sidecar
+                .logs()
+                .iter()
+                .any(|log| log.message == "graceful.exit")
+        })
+        .await,
+        "sidecar was killed before graceful exit: {:?}",
+        sidecar.logs()
+    );
+}
+
+#[tokio::test]
+async fn shutdown_kills_after_grace_when_unresponsive() {
+    let sidecar = Sidecar::start(
+        config("hang_after_ready").with_shutdown_grace(Duration::from_millis(150)),
+        vec!["fake.pkg".to_string()],
+    )
+    .await
+    .unwrap();
+    let started = Instant::now();
+    sidecar.shutdown().await.unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(sidecar.status(), SidecarStatus::Stopped);
+    assert!(elapsed >= Duration::from_millis(120), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn oversized_outbound_request_fails_without_leaving_pending() {
+    let sidecar = start("ok").await;
+    let started = Instant::now();
+    let mut event =
+        json!({ "blob": "x".repeat(escape_plugin::sidecar::protocol::MAX_FRAME_BYTES) });
+    let error = sidecar
+        .hook(Hook::ToolExecuteBefore, &mut event)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        PluginError::Sidecar(RpcError::InvalidInput { .. })
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(sidecar.is_ready());
+
+    let mut normal = json!({ "tool": "read" });
+    sidecar
+        .hook(Hook::ToolExecuteBefore, &mut normal)
+        .await
+        .unwrap();
+    assert_eq!(normal["sidecar"], "fake");
+    sidecar.shutdown().await.unwrap();
+}
+
 #[derive(Default)]
 struct Recorder {
     calls: AtomicUsize,

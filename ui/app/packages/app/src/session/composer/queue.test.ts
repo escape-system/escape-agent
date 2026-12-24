@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test"
 import type { SessionInboxInfo } from "@escape/client/promise"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
-import { queuedPromptAttachments, queuedPromptRows, undoQueuedPrompt, type SentEdit } from "./queue"
+import {
+  queuedPromptAttachments,
+  queuedPromptRows,
+  queuedPromptText,
+  syntheticSourceBadge,
+  undoQueuedPrompt,
+  type SentEdit,
+} from "./queue"
 
 const queued = [
   {
@@ -100,6 +107,40 @@ describe("queuedPromptRows", () => {
 
   test("hides prompts the server confirmed gone until its events catch up", () => {
     expect(queuedPromptRows([queued[0], other], [], ["msg_original"])).toEqual([row(other)])
+  })
+
+  test("labels synthetic rows by source and summarizes structured job/restart/scheduled payloads", () => {
+    const syn = (id: string, text: string, metadata?: Record<string, string>) =>
+      ({
+        id,
+        sessionID: "ses_1",
+        time: { created: 1 },
+        type: "synthetic" as const,
+        delivery: "queue" as const,
+        payload: { text, ...(metadata ? { metadata } : {}) },
+      }) satisfies SessionInboxInfo
+
+    expect(syntheticSourceBadge(syn("s1", "hi", { source: "peer" }))).toBe("peer")
+    expect(
+      syntheticSourceBadge(
+        syn("s2", '<job-completed id="job_1" status="succeeded">\ncommand: bun test\n</job-completed>', { source: "job" }),
+      ),
+    ).toBe("job")
+    expect(syntheticSourceBadge(syn("s3", "<job-restart-complete id=\"j\" downtime_ms=\"10\">resume</job-restart-complete>"))).toBe(
+      "restart",
+    )
+    expect(syntheticSourceBadge(syn("s4", "[Scheduled Job `job_2` (run #3)]\nping", { source: "scheduled_job" }))).toBe(
+      "schedule",
+    )
+    expect(syntheticSourceBadge(syn("s5", "retry", { source: "runtime:auto_retry" }))).toBe("retry")
+    expect(syntheticSourceBadge(syn("s6", "obs", { source: "observer" }))).toBe("observer")
+    expect(syntheticSourceBadge(syn("s7", "auto", { source: "automation" }))).toBe("automation")
+    expect(syntheticSourceBadge(syn("s8", "plain"))).toBe("system")
+    expect(
+      queuedPromptText(
+        syn("s2", '<job-completed id="job_1" status="failed">\ncommand: bun test\n</job-completed>', { source: "job" }),
+      ),
+    ).toBe("Job failed: bun test")
   })
 })
 

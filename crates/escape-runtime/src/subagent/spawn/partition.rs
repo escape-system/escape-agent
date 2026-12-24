@@ -3,7 +3,10 @@ use escape_types::WaitStatus;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::super::wait::{finish_foreground, register_subagent_wait, spawn_watcher_tracked};
+use super::super::wait::{
+    finish_foreground, register_subagent_wait, spawn_coordinator_watcher_tracked,
+    spawn_watcher_tracked,
+};
 use super::prepare::{create_and_notify_child, reserve_spawn_slots};
 use super::{PartitionMeta, SpawnContext, SpawnedPartitionChild};
 
@@ -82,16 +85,29 @@ pub(super) async fn execute_partitioned(
                 ctx_spawn.settings.timeout,
                 ctx_spawn.role,
             );
-            spawn_watcher_tracked(
-                ctx_spawn.runtime.clone(),
-                report_target.clone(),
-                child.session_id.clone(),
-                ctx_spawn.agent.clone(),
-                slice_desc,
-                child.prompt_id,
-                child_timeout,
-                wait,
-            );
+            if ctx_spawn.role == escape_subagents::Role::Coordinator {
+                spawn_coordinator_watcher_tracked(
+                    ctx_spawn.runtime.clone(),
+                    report_target.clone(),
+                    child.session_id.clone(),
+                    ctx_spawn.agent.clone(),
+                    slice_desc,
+                    child.prompt_id,
+                    child_timeout,
+                    wait,
+                );
+            } else {
+                spawn_watcher_tracked(
+                    ctx_spawn.runtime.clone(),
+                    report_target.clone(),
+                    child.session_id.clone(),
+                    ctx_spawn.agent.clone(),
+                    slice_desc,
+                    child.prompt_id,
+                    child_timeout,
+                    wait,
+                );
+            }
             sessions_meta.push(json!({
                 "sessionID": child.session_id,
                 "waitID": wait_id,

@@ -364,11 +364,11 @@ async fn failed_steer_append_removes_the_inbox_row() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body:?}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
     assert_eq!(
         body.unwrap()["_tag"],
-        "InternalError",
-        "the append failure is the error returned to the caller"
+        "ConflictError",
+        "cross-session message ID collisions return 409 Conflict"
     );
 
     // The text must not be deliverable: neither as a pending inbox row nor as a

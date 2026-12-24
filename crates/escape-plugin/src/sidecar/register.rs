@@ -7,7 +7,7 @@ use serde_json::Value;
 use tracing::{debug, info, warn};
 
 use super::protocol::{self, CallbackParams, Incoming, LogParams, RegisterParams, UpdateParams};
-use super::{Inner, SidecarLog, SidecarPlugin};
+use super::{Inner, MAX_CONCURRENT_CALLBACKS, SidecarLog, SidecarPlugin};
 use crate::domain::Domain;
 use crate::hook::Hook;
 use crate::info::{PluginFeatures, PluginSource, PluginState};
@@ -56,12 +56,10 @@ pub(super) fn handle_incoming(inner: &Arc<Inner>, incoming: Incoming) {
             } else {
                 let error = RpcError::MethodNotFound {
                     namespace: "host".to_string(),
-                    method: method.clone(),
+                    method,
                 }
                 .to_object();
-                let _ = inner
-                    .outbound
-                    .send(protocol::error_response(id, &error).to_string());
+                try_send_error_response(inner, id, &error);
             }
         }
     }
@@ -160,19 +158,88 @@ fn handle_log(inner: &Arc<Inner>, params: Value) {
     });
 }
 
+fn try_send_error_response(inner: &Inner, id: Value, error: &RpcErrorObject) {
+    match protocol::encode_outgoing_value(&protocol::error_response(id, error)) {
+        Ok(encoded) => inner.try_send_outbound(encoded),
+        Err(encode_error) => warn!(
+            target: "escape_plugin::sidecar",
+            %encode_error,
+            "dropping outbound error response"
+        ),
+    }
+}
+
+async fn send_callback_response(inner: &Inner, id: Value, response: Result<Value, RpcError>) {
+    let frame = match response {
+        Ok(value) => protocol::ok_response(id.clone(), value),
+        Err(error) => protocol::error_response(id.clone(), &error.to_object()),
+    };
+    let encoded = match protocol::encode_outgoing_value(&frame) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            warn!(
+                target: "escape_plugin::sidecar",
+                %error,
+                "callback response frame rejected"
+            );
+            let fallback = RpcError::Failed {
+                message: error.message,
+                data: None,
+            }
+            .to_object();
+            match protocol::encode_outgoing_value(&protocol::error_response(id, &fallback)) {
+                Ok(encoded) => encoded,
+                Err(fallback_error) => {
+                    warn!(
+                        target: "escape_plugin::sidecar",
+                        %fallback_error,
+                        "dropping oversized callback error response"
+                    );
+                    return;
+                }
+            }
+        }
+    };
+    if let Err(error) = inner
+        .send_outbound(encoded, inner.config.request_timeout)
+        .await
+    {
+        warn!(
+            target: "escape_plugin::sidecar",
+            %error,
+            "failed to send callback response"
+        );
+    }
+}
+
 fn spawn_callback(inner: &Arc<Inner>, id: Value, params: Value) {
+    let Ok(permit) = Arc::clone(&inner.callback_permits).try_acquire_owned() else {
+        warn!(
+            target: "escape_plugin::sidecar",
+            limit = MAX_CONCURRENT_CALLBACKS,
+            "rejecting callback because concurrency limit was reached"
+        );
+        let error = RpcError::Unavailable {
+            message: format!("too many concurrent callbacks (limit {MAX_CONCURRENT_CALLBACKS})"),
+        }
+        .to_object();
+        try_send_error_response(inner, id, &error);
+        return;
+    };
     let inner = Arc::clone(inner);
     tokio::spawn(async move {
+        let _permit = permit;
         let parsed: CallbackParams = match serde_json::from_value(params) {
             Ok(parsed) => parsed,
             Err(error) => {
-                let object = RpcError::InvalidInput {
-                    message: format!("invalid callback params: {error}"),
-                }
-                .to_object();
-                let _ = inner
-                    .outbound
-                    .send(protocol::error_response(id, &object).to_string());
+                send_callback_response(
+                    &inner,
+                    id,
+                    Err(RpcError::InvalidInput {
+                        message: format!("invalid callback params: {error}"),
+                    }),
+                )
+                .await;
                 return;
             }
         };
@@ -197,10 +264,122 @@ fn spawn_callback(inner: &Arc<Inner>, id: Value, params: Value) {
                 }
             }
         };
-        let frame = match response {
-            Ok(value) => protocol::ok_response(id, value),
-            Err(error) => protocol::error_response(id, &error.to_object()),
-        };
-        let _ = inner.outbound.send(frame.to_string());
+        send_callback_response(&inner, id, response).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use async_trait::async_trait;
+    use serde_json::json;
+    use tokio::sync::watch;
+
+    use super::*;
+    use crate::sidecar::inner::test_inner;
+    use crate::sidecar::{HostServices, SidecarConfig};
+
+    struct BlockingHost {
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        release: watch::Sender<bool>,
+    }
+
+    impl BlockingHost {
+        fn new() -> Self {
+            let (release, _) = watch::channel(false);
+            Self {
+                active: AtomicUsize::new(0),
+                max_active: AtomicUsize::new(0),
+                release,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl HostServices for BlockingHost {
+        async fn callback(
+            &self,
+            _request_id: &str,
+            _method: &str,
+            _args: &Value,
+        ) -> Result<Value, RpcError> {
+            let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(current, Ordering::SeqCst);
+            let mut released = self.release.subscribe();
+            let _ = released.wait_for(|&go| go).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Ok(json!({ "ok": true }))
+        }
+    }
+
+    #[tokio::test]
+    async fn callback_concurrency_is_capped_and_rejects_excess() {
+        let host = Arc::new(BlockingHost::new());
+        let (inner, mut rx) = test_inner(
+            SidecarConfig::default().with_timeouts(Duration::from_secs(5), Duration::from_secs(5)),
+            Some(host.clone()),
+        );
+        let excess = 10usize;
+        for index in 0..(MAX_CONCURRENT_CALLBACKS + excess) {
+            handle_incoming(
+                &inner,
+                Incoming::Request {
+                    id: json!(index),
+                    method: protocol::METHOD_CALLBACK.to_string(),
+                    params: json!({
+                        "requestId": format!("r-{index}"),
+                        "method": "session.read",
+                        "args": {}
+                    }),
+                },
+            );
+        }
+
+        let started = Instant::now();
+        while host.active.load(Ordering::SeqCst) < MAX_CONCURRENT_CALLBACKS {
+            assert!(started.elapsed() < Duration::from_secs(2));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        assert_eq!(
+            host.max_active.load(Ordering::SeqCst),
+            MAX_CONCURRENT_CALLBACKS
+        );
+        assert_eq!(inner.callback_permits.available_permits(), 0);
+
+        let mut rejected = 0usize;
+        while let Ok(frame) = rx.try_recv() {
+            let parsed: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(parsed["error"]["code"], -32002);
+            assert!(
+                parsed["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("too many concurrent callbacks")
+            );
+            rejected += 1;
+        }
+        assert_eq!(rejected, excess);
+
+        host.release.send_replace(true);
+        let mut completed = 0usize;
+        while completed < MAX_CONCURRENT_CALLBACKS {
+            let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let parsed: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(parsed["result"], json!({ "ok": true }));
+            completed += 1;
+        }
+        let started = Instant::now();
+        while inner.callback_permits.available_permits() < MAX_CONCURRENT_CALLBACKS {
+            assert!(started.elapsed() < Duration::from_secs(2));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }

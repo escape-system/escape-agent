@@ -137,6 +137,10 @@ async fn mcp_connect_disconnect_204_status_and_catalogs() {
     assert_eq!(event.kind, "mcp.status.changed");
     assert_eq!(event.data["server"], "remote");
     assert_eq!(event.data["status"], "connected");
+    assert_eq!(
+        event.location.as_ref().map(|loc| loc.directory.as_str()),
+        Some(workspace.path().to_string_lossy().as_ref())
+    );
 
     let (status, value) = call(&app, Method::GET, "/api/mcp", None).await;
     assert_eq!(status, StatusCode::OK);

@@ -8,7 +8,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use escape_mcp::McpError;
-use escape_types::{ApiError, EventEnvelope, LocationEnvelope};
+use escape_types::{ApiError, EventEnvelope, EventLocation, LocationEnvelope};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -49,10 +49,12 @@ fn mcp_error(error: McpError) -> ErrorResponse {
 }
 
 fn publish_status(state: &AppState, server: &str, status: &str) {
-    state.publish(EventEnvelope::now(
-        STATUS_EVENT,
-        json!({"server": server, "status": status}),
-    ));
+    let mut envelope =
+        EventEnvelope::now(STATUS_EVENT, json!({"server": server, "status": status}));
+    envelope.location = Some(EventLocation {
+        directory: state.directory().to_string_lossy().into_owned(),
+    });
+    state.publish(envelope);
 }
 
 /// `GET /api/mcp`

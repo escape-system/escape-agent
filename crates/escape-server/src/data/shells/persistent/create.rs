@@ -22,6 +22,7 @@ pub(super) fn create_persistent(
     command: Option<String>,
     args: Vec<String>,
     cwd: PathBuf,
+    event_directory: Option<String>,
     title: String,
     mut env: BTreeMap<String, String>,
     size: Option<PtySize>,
@@ -69,7 +70,8 @@ pub(super) fn create_persistent(
         json!({ "sessionID": session_id, "terminal": terminal }),
     );
     event.location = Some(EventLocation {
-        directory: state.directory().to_string_lossy().into_owned(),
+        directory: event_directory
+            .unwrap_or_else(|| state.directory().to_string_lossy().into_owned()),
     });
     state.publish(event);
     Ok(terminal)

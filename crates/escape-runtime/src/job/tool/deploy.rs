@@ -31,6 +31,14 @@ impl JobTool {
             .unwrap_or_else(|| ctx.session_id.clone());
         self.ensure_session_in_tree(&ctx.session_id, &session_id)
             .await?;
+        self.ensure_coordinator_scope(
+            &ctx.session_id,
+            &session_id,
+            ctx,
+            "job",
+            "PermissionDeniedError",
+        )
+        .await?;
         let request = DeployRequest {
             service_id,
             repo_id: optional_any(input, "repoID", "repo_id")?

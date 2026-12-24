@@ -137,7 +137,7 @@ impl Runtime {
         {
             return Ok(outcome);
         }
-        let Some(prompt) = self.session_text(session_id, "user", Order::Asc).await? else {
+        let Some(prompt) = self.latest_wave_prompt(session_id).await? else {
             tracing::warn!(
                 session = %session_id,
                 "restart_subagent skipped: the child has no user prompt to replay"

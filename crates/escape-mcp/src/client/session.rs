@@ -83,6 +83,7 @@ impl McpClient {
         factory: Option<Arc<dyn TransportFactory>>,
         options: ClientOptions,
     ) -> McpResult<Self> {
+        let (closed_tx, _) = tokio::sync::watch::channel(false);
         let inner = Arc::new(Inner {
             server: name.to_owned(),
             directory: options.directory.clone(),
@@ -96,8 +97,13 @@ impl McpClient {
             status_handler: RwLock::new(options.status_handler.clone()),
             change_handler: RwLock::new(options.change_handler.clone()),
             reconnect_lock: tokio::sync::Mutex::new(()),
+            tools_refresh: super::RefreshGate::default(),
+            prompts_refresh: super::RefreshGate::default(),
+            resources_refresh: super::RefreshGate::default(),
             generation: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            closed_tx,
+            shutdown_emitted: AtomicBool::new(false),
         });
         let client = Self {
             inner: inner.clone(),
@@ -133,7 +139,14 @@ impl McpClient {
     }
 
     pub(super) async fn reconnect(&self, observed_generation: u64) -> McpResult<()> {
+        let closed_error = || McpError::NotConnected {
+            server: self.inner.server.clone(),
+            reason: "client is shut down".to_owned(),
+        };
         let _guard = self.inner.reconnect_lock.lock().await;
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(closed_error());
+        }
         if self.inner.generation.load(Ordering::SeqCst) != observed_generation {
             return Ok(());
         }
@@ -146,49 +159,112 @@ impl McpClient {
                 reason: "session expired".to_owned(),
             });
         };
+        let mut closed_rx = self.inner.closed_tx.subscribe();
+        if *closed_rx.borrow() {
+            return Err(closed_error());
+        }
         let previous = self.inner.current_transport();
-        let transport = factory.create().await?;
+        let transport = tokio::select! {
+            biased;
+            _ = closed_rx.changed() => return Err(closed_error()),
+            result = factory.create() => result?,
+        };
+        if self.inner.closed.load(Ordering::SeqCst) {
+            transport.shutdown().await;
+            return Err(closed_error());
+        }
         let generation = observed_generation + 1;
         transport.set_event_handler(Arc::new(ClientHandler::new(&self.inner, generation)));
-        let init = match handshake(&self.inner, &transport).await {
-            Ok(init) => init,
-            Err(error) => {
+        let init = tokio::select! {
+            biased;
+            _ = closed_rx.changed() => {
                 transport.shutdown().await;
+                return Err(closed_error());
+            }
+            result = handshake(&self.inner, &transport) => match result {
+                Ok(init) => init,
+                Err(error) => {
+                    transport.shutdown().await;
+                    if !self.inner.closed.load(Ordering::SeqCst) {
+                        self.inner.set_status(McpStatus::Failed {
+                            error: error.to_string(),
+                        });
+                    }
+                    return Err(error);
+                }
+            }
+        };
+        if self.inner.closed.load(Ordering::SeqCst) {
+            transport.shutdown().await;
+            return Err(closed_error());
+        }
+        transport.set_protocol_version(&init.protocol_version);
+        let notify = tokio::select! {
+            biased;
+            _ = closed_rx.changed() => {
+                transport.shutdown().await;
+                return Err(closed_error());
+            }
+            result = transport.notify("notifications/initialized", None) => result,
+        };
+        if let Err(error) = notify {
+            transport.shutdown().await;
+            if !self.inner.closed.load(Ordering::SeqCst) {
                 self.inner.set_status(McpStatus::Failed {
                     error: error.to_string(),
                 });
-                return Err(error);
             }
-        };
-        transport.set_protocol_version(&init.protocol_version);
-        apply_init(&self.inner, init);
-        if let Err(error) = transport.notify("notifications/initialized", None).await {
-            transport.shutdown().await;
-            self.inner.set_status(McpStatus::Failed {
-                error: error.to_string(),
-            });
             return Err(error);
         }
-        *self
-            .inner
-            .transport
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = transport;
-        self.inner.generation.store(generation, Ordering::SeqCst);
+        let committed = {
+            let mut slot = self
+                .inner
+                .transport
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.inner.closed.load(Ordering::SeqCst) {
+                false
+            } else {
+                // Advance generation before releasing the transport lock so an
+                // old transport's on_close() cannot match the new connection.
+                self.inner.generation.store(generation, Ordering::SeqCst);
+                *slot = transport.clone();
+                let mut state = lock(&self.inner.state);
+                state.protocol_version = Some(init.protocol_version);
+                state.capabilities = init.capabilities;
+                state.server_info = init.server_info;
+                state.instructions = init.instructions;
+                state.status = Some(McpStatus::Connected);
+                true
+            }
+        };
+        if !committed {
+            transport.shutdown().await;
+            return Err(closed_error());
+        }
         tokio::spawn(async move {
             previous.shutdown().await;
         });
-        self.inner.set_status(McpStatus::Connected);
+        self.inner.emit_status_event(McpStatus::Connected);
         Ok(())
     }
 
     /// Closes the transport and marks the client disabled.
     pub async fn shutdown(&self) {
-        if self.inner.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
+        // Signal cancellation immediately so any in-flight reconnect aborts
+        // promptly, then serialize teardown under reconnect_lock.
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let _ = self.inner.closed_tx.send(true);
+        let _guard = self.inner.reconnect_lock.lock().await;
         self.inner.current_transport().shutdown().await;
-        lock(&self.inner.state).clear_catalog();
-        self.inner.set_status(McpStatus::Disabled);
+        let emit_disabled = {
+            let mut state = lock(&self.inner.state);
+            state.clear_catalog();
+            state.status = Some(McpStatus::Disabled);
+            !self.inner.shutdown_emitted.swap(true, Ordering::SeqCst)
+        };
+        if emit_disabled {
+            self.inner.emit_status_event(McpStatus::Disabled);
+        }
     }
 }

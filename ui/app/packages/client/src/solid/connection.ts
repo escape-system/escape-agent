@@ -31,11 +31,19 @@ export type ClientConnectionOptions = {
 
 const connectTimeout = 2_000
 const reconnectDelay = 1_000
+const maxReconnectDelay = 30_000
+const healthyStreamMs = 5_000
+const maxPendingEvents = 500
 const connectionHistoryLimit = 50
 export const defaultIdleTimeout = 45_000
-// Longer than one server keepalive interval: a stream that is silent this long when the page
-// returns to the foreground is probably half-open after the device slept.
-export const foregroundIdleThreshold = 20_000
+// Match the idle watchdog so returning to a quiet but healthy tab does not tear down its stream.
+export const foregroundIdleThreshold = defaultIdleTimeout
+
+export function computeReconnectDelay(attempt: number, random = Math.random) {
+  const exp = Math.min(maxReconnectDelay, reconnectDelay * 2 ** Math.max(0, attempt - 1))
+  const jitter = 0.75 + random() * 0.25
+  return Math.round(exp * jitter)
+}
 
 export function createClientConnection(initialApi: OpenCodeClient, options: ClientConnectionOptions) {
   const abort = new AbortController()
@@ -64,9 +72,19 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
 
   let flushRaf: number | undefined
 
+  function cancelScheduledFlush() {
+    if (flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
+    }
+    if (flushRaf !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(flushRaf)
+      flushRaf = undefined
+    }
+  }
+
   function flushPending() {
-    flushTimer = undefined
-    flushRaf = undefined
+    cancelScheduledFlush()
     const events = pending
     pending = []
     if (events.length === 0) return
@@ -75,6 +93,11 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
 
   function publish(event: OpenCodeEvent) {
     pending.push(event)
+    // Prevent unbounded growth in throttled background tabs or slow consumers.
+    if (pending.length >= maxPendingEvents) {
+      flushPending()
+      return
+    }
     if (flushTimer || flushRaf !== undefined) return
     if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
       flushRaf = requestAnimationFrame(flushPending)
@@ -165,7 +188,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
       const result = await connect(controller.signal, attempt)
       abort.signal.removeEventListener("abort", cancel)
       if (abort.signal.aborted || !started || generation !== active) return
-      if (result.connectedAt !== undefined && Date.now() - result.connectedAt >= reconnectDelay) attempt = 0
+      if (result.connectedAt !== undefined && Date.now() - result.connectedAt >= healthyStreamMs) attempt = 0
       attempt += 1
       const message = errorMessage(result.error)
       record("disconnected", attempt, message)
@@ -188,7 +211,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
         forced = false
         continue
       }
-      await wait(reconnectDelay, controller.signal)
+      await wait(computeReconnectDelay(attempt), controller.signal)
     }
   }
 
@@ -213,14 +236,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     if (!started) return
     started = false
     generation += 1
-    if (flushTimer) {
-      clearTimeout(flushTimer)
-      flushTimer = undefined
-    }
-    if (flushRaf !== undefined && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(flushRaf)
-      flushRaf = undefined
-    }
+    cancelScheduledFlush()
     stream?.abort()
     // Nothing is listening once stopped, so consumers must treat their data as stale until start() reconnects.
     setConnection({ status: "connecting", attempt: 0, error: undefined })
@@ -240,7 +256,12 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     // Locking a phone or switching apps hides the document without a pagehide; the socket usually
     // dies while the page is suspended, and the browser may never report that on the hung read.
     const visibility = () => {
-      if (document.visibilityState !== "visible") return
+      if (document.visibilityState !== "visible") {
+        // An rAF queued just before hiding would pause indefinitely while events keep buffering.
+        if (pending.length > 0 && flushRaf !== undefined) flushPending()
+        return
+      }
+      if (pending.length > 0) flushPending()
       if (Date.now() - lastActivity < foregroundIdleThreshold) return
       resync("Page returned to the foreground after the event stream went quiet")
     }

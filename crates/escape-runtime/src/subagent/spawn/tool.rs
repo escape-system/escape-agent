@@ -411,6 +411,34 @@ async fn check_duplicate_retry_spawn(
             }
         }
     }
+    if let Ok(Some(owner_node)) = store.session_node(owner).await
+        && let Ok(rows) = store.session_tree(&owner_node.root_id, 512).await
+    {
+        for row in rows {
+            if row.id == owner || children.iter().any(|c| c.id == row.id) {
+                continue;
+            }
+            let coordinated = if row.coordinator_id.as_deref() == Some(owner) {
+                true
+            } else {
+                row.coordinator_id.is_none()
+                    && store
+                        .get_session(&row.id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|s| {
+                            s.pointer("/metadata/coordinatorID")
+                                .and_then(Value::as_str)
+                                .map(|coord| coord == owner)
+                        })
+                        == Some(true)
+            };
+            if coordinated {
+                children.push(row);
+            }
+        }
+    }
     if children.is_empty() {
         return Ok(());
     }

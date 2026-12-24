@@ -196,20 +196,82 @@ struct OutgoingRequest<'a> {
     params: Option<&'a Value>,
 }
 
-/// Serialize a host request frame (without the trailing newline).
-#[must_use]
-pub fn request_frame(id: u64, method: &str, params: Option<&Value>) -> String {
-    serde_json::to_string(&OutgoingRequest {
-        jsonrpc: JSONRPC_VERSION,
-        id,
-        method,
-        params,
-    })
-    .unwrap_or_else(|error| {
-        // Only reachable for non-string keys / NaN, which `Value` cannot hold.
-        tracing::error!(target: "escape_plugin::sidecar", %error, "failed to encode request frame");
-        String::new()
-    })
+struct BoundedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    overflowed: bool,
+}
+
+impl std::io::Write for BoundedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.overflowed = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "outbound frame exceeds 8 MiB",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_bounded<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<String, ProtocolError> {
+    let mut writer = BoundedWriter {
+        buf: Vec::new(),
+        // Reserve one byte for the trailing `\n` appended by `write_loop`.
+        limit: MAX_FRAME_BYTES.saturating_sub(1),
+        overflowed: false,
+    };
+    serde_json::to_writer(&mut writer, value).map_err(|error| {
+        if writer.overflowed {
+            ProtocolError::new(format!("outbound {label} frame exceeds 8 MiB"))
+        } else {
+            ProtocolError::new(format!("failed to encode {label} frame: {error}"))
+        }
+    })?;
+    String::from_utf8(writer.buf)
+        .map_err(|error| ProtocolError::new(format!("failed to encode {label} frame: {error}")))
+}
+
+/// Ensure an encoded outbound frame plus its trailing `\n` fits within
+/// [`MAX_FRAME_BYTES`].
+pub(super) fn check_frame_size(frame: &str) -> Result<(), ProtocolError> {
+    if frame.len().saturating_add(1) > MAX_FRAME_BYTES {
+        return Err(ProtocolError::new(format!(
+            "outbound frame exceeds 8 MiB ({} bytes)",
+            frame.len().saturating_add(1)
+        )));
+    }
+    Ok(())
+}
+
+/// Serialize an outgoing JSON value frame (without the trailing newline),
+/// enforcing [`MAX_FRAME_BYTES`].
+pub(super) fn encode_outgoing_value(value: &Value) -> Result<String, ProtocolError> {
+    encode_bounded(value, "response")
+}
+
+/// Serialize a host request frame (without the trailing newline), enforcing
+/// [`MAX_FRAME_BYTES`].
+pub fn request_frame(
+    id: u64,
+    method: &str,
+    params: Option<&Value>,
+) -> Result<String, ProtocolError> {
+    encode_bounded(
+        &OutgoingRequest {
+            jsonrpc: JSONRPC_VERSION,
+            id,
+            method,
+            params,
+        },
+        "request",
+    )
 }
 
 /// Successful response frame.
@@ -295,5 +357,39 @@ pub fn parse_incoming(line: &str) -> Result<Incoming, ProtocolError> {
             }
         }
         (None, None) => Err(ProtocolError::new("frame has neither id nor method")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn request_frame_enforces_max_frame_bytes_with_newline() {
+        let base = request_frame(1, "hook", Some(&json!({ "data": "" }))).unwrap();
+        let exact_pad = MAX_FRAME_BYTES - 1 - base.len();
+        let exact =
+            request_frame(1, "hook", Some(&json!({ "data": "a".repeat(exact_pad) }))).unwrap();
+        assert_eq!(exact.len() + 1, MAX_FRAME_BYTES);
+        assert!(check_frame_size(&exact).is_ok());
+
+        let error = request_frame(
+            1,
+            "hook",
+            Some(&json!({ "data": "a".repeat(exact_pad + 1) })),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("exceeds 8 MiB"), "{}", error.message);
+
+        let too_big = "x".repeat(MAX_FRAME_BYTES);
+        assert!(check_frame_size(&too_big).is_err());
+    }
+
+    #[test]
+    fn encode_outgoing_value_rejects_oversized_frame() {
+        let value = json!({ "data": "b".repeat(MAX_FRAME_BYTES) });
+        let error = encode_outgoing_value(&value).unwrap_err();
+        assert!(error.message.contains("exceeds 8 MiB"), "{}", error.message);
     }
 }

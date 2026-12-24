@@ -208,17 +208,26 @@ async fn post_compact_coalescing_upgrades_queued_compaction_to_steer() {
     assert_eq!(inbox.len(), 1, "{inbox:?}");
     assert_eq!(inbox[0]["delivery"], "steer", "{inbox:?}");
 
-    let enqueued = store
-        .events_after(&sid, 0, 1_000)
-        .await
-        .expect("event log")
-        .into_iter()
+    let events = store.events_after(&sid, 0, 1_000).await.expect("event log");
+    let enqueued = events
+        .iter()
         .filter(|event| event.kind == "session.inbox.enqueued")
         .count();
     assert_eq!(
         enqueued, 1,
         "upgrading delivery must not duplicate session.inbox.enqueued"
     );
+    let delivery_changed: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "session.inbox.delivery.changed")
+        .collect();
+    assert_eq!(
+        delivery_changed.len(),
+        1,
+        "upgrading delivery must emit durable session.inbox.delivery.changed: {events:?}"
+    );
+    assert_eq!(delivery_changed[0].data["inboxID"], "msg_cmp_queue");
+    assert_eq!(delivery_changed[0].data["delivery"], "steer");
 }
 
 /// `/compact`, `/compaction`, and `/compress` resolve through one unified graded

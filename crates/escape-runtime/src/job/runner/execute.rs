@@ -179,7 +179,14 @@ impl JobRunner for ProcessJobRunner {
             );
 
             let mut waited = None;
-            if let Some(token) = self.token_table().get(&job.id) {
+            let cancel_token = if let Some(jobs) = self.jobs_handle() {
+                jobs.cancellation_token(&job.id)
+                    .await
+                    .or_else(|| self.token_table().get(&job.id))
+            } else {
+                self.token_table().get(&job.id)
+            };
+            if let Some(token) = cancel_token {
                 tokio::select! {
                     biased;
                     () = token.cancelled() => {

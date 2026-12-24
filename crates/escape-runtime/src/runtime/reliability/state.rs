@@ -11,10 +11,17 @@ pub(crate) struct ReliabilityState {
 #[derive(Debug, Default)]
 pub(super) struct TreeMutationState {
     pub(super) unverified_files: BTreeSet<String>,
-    pub(super) failed_verifications: Vec<String>,
-    pub(super) degraded_verifications: Vec<String>,
+    pub(super) failed_verifications: Vec<VerificationIssue>,
+    pub(super) degraded_verifications: Vec<VerificationIssue>,
     pub(super) last_mutation_ms: i64,
     pub(super) last_verified_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct VerificationIssue {
+    pub(super) command: String,
+    pub(super) label: String,
+    pub(super) at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -23,6 +30,7 @@ pub(crate) struct PendingRetry {
     pub(crate) job_id: Option<String>,
     pub(crate) at_ms: i64,
     pub(crate) message: String,
+    pub(crate) dispatched_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]

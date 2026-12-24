@@ -196,3 +196,35 @@ async fn synthetic_compact_and_unimplemented_runtimes() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body.unwrap()["_tag"], "CommandNotFoundError");
 }
+
+#[tokio::test]
+async fn log_follow_overflow_emits_lagged_and_closes() {
+    let harness = harness().await;
+    let app = router(harness.state.clone());
+    let sid = session_id(&create_session(&app, json!({"title": "lag"})).await);
+
+    let stream = sse(&app, &format!("/api/session/{sid}/log?after=0&follow=true")).await;
+    let mut reader = SseReader::new(stream);
+    let created = reader.next_event().await.unwrap();
+    assert_eq!(created["type"], "session.created");
+    let synced = reader.next_event().await.unwrap();
+    assert_eq!(synced["type"], "log.synced");
+
+    for index in 0..5000 {
+        harness
+            .state
+            .publish(escape_types::EventEnvelope::now("test.flood", json!(index)));
+    }
+
+    let lagged = reader.next_event().await.expect("server.lagged frame");
+    assert_eq!(lagged["type"], "server.lagged");
+    assert_eq!(lagged["aggregateID"], sid);
+    assert!(
+        lagged["data"]["lagged"].as_u64().unwrap_or(0) > 0,
+        "expected positive lagged count: {lagged}"
+    );
+    assert!(
+        reader.next_event().await.is_none(),
+        "lagged /log stream must end after server.lagged"
+    );
+}

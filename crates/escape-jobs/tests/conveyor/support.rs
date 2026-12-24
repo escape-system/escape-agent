@@ -35,14 +35,21 @@ impl Clock for TestClock {
 
 #[derive(Debug, Default)]
 pub(crate) struct RecordingEvents {
-    changed: StdMutex<Vec<Job>>,
+    pub(crate) changed: StdMutex<Vec<Job>>,
+    pub(crate) silent: StdMutex<Vec<Job>>,
     pub(crate) prompts: StdMutex<Vec<(String, String, u32)>>,
     pub(crate) sync_persisted: StdMutex<Vec<String>>,
+    pub(crate) order: StdMutex<Vec<String>>,
+    pub(crate) fail_persist_sync: AtomicBool,
 }
 
 impl JobEvents for RecordingEvents {
     fn changed(&self, job: &Job) {
         self.changed.lock().expect("changed").push(job.clone());
+        self.order
+            .lock()
+            .expect("order")
+            .push(format!("changed:{}:{}", job.id, job.state.label()));
     }
 
     fn persist_sync<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, Result<(), String>> {
@@ -50,7 +57,19 @@ impl JobEvents for RecordingEvents {
             .lock()
             .expect("sync")
             .push(format!("{}:{}", job.id, job.state.label()));
-        Box::pin(async { Ok(()) })
+        self.order.lock().expect("order").push(format!(
+            "persist_sync:{}:{}",
+            job.id,
+            job.state.label()
+        ));
+        let fail = self.fail_persist_sync.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if fail {
+                Err("simulated sync persistence failure".to_owned())
+            } else {
+                Ok(())
+            }
+        })
     }
 
     fn prompt_due(&self, job: &Job, run_number: u32, _due_ms: i64) {
@@ -58,6 +77,19 @@ impl JobEvents for RecordingEvents {
             job.id.clone(),
             job.prompt.clone().unwrap_or_default(),
             run_number,
+        ));
+        self.order
+            .lock()
+            .expect("order")
+            .push(format!("prompt_due:{}:{run_number}", job.id));
+    }
+
+    fn updated_silent(&self, job: &Job) {
+        self.silent.lock().expect("silent").push(job.clone());
+        self.order.lock().expect("order").push(format!(
+            "updated_silent:{}:{}",
+            job.id,
+            job.state.label()
         ));
     }
 }

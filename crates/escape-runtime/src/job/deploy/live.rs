@@ -167,7 +167,7 @@ impl DeployExecutor {
                 )
                 .await;
         }
-        match self
+        if let Err(error) = self
             .emit_phase(
                 plan,
                 job,
@@ -181,14 +181,13 @@ impl DeployExecutor {
             )
             .await
         {
-            Ok(()) => {
-                stage::cleanup_staging(&plan.workspace_root, &job.id);
-                RunnerResult::success()
-            }
-            Err(error) => {
-                stage::cleanup_staging(&plan.workspace_root, &job.id);
-                RunnerResult::failure(-1, format!("deploy failed in succeeded: {error}"))
-            }
+            tracing::error!(
+                deploy_job = %job.id,
+                %error,
+                "deploy succeeded and passed verification live, but failed to emit succeeded phase; returning success to avoid rolling back a healthy binary"
+            );
         }
+        stage::cleanup_staging(&plan.workspace_root, &job.id);
+        RunnerResult::success()
     }
 }

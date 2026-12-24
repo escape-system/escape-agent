@@ -244,3 +244,45 @@ async fn goal_transition_without_row_publishes_nothing() {
         "a missing goal row must not publish goal.updated"
     );
 }
+
+#[tokio::test]
+async fn observer_events_use_session_directory_over_host_fallback() {
+    let (notifier, mut rx, store, _root) = notifier_fixture().await;
+    store
+        .create_session(escape_store::NewSession {
+            id: "ses_custom_dir".to_owned(),
+            parent_id: None,
+            project_id: "prj_obs".to_owned(),
+            directory: "/tmp/custom-session-dir".to_owned(),
+            title: None,
+            agent: None,
+            model: None,
+            metadata: None,
+            permissions: None,
+            time_created: escape_types::now_millis(),
+        })
+        .await
+        .expect("create session");
+    notifier.notify(ObserverNotice::Escalated {
+        root_id: "ses_custom_dir".to_owned(),
+        reason: "budget exhausted".to_owned(),
+        budget: escape_observer::BudgetState {
+            root_used: 5,
+            root_limit: 5,
+            targets: Vec::new(),
+            exhausted: true,
+            target_exhausted: false,
+            window_ms: 600_000,
+            next_reset_ms: Some(600_000),
+        },
+    });
+    let event = next_event(&mut rx).await;
+    assert_eq!(event.kind, "observer.escalated");
+    assert_eq!(
+        event
+            .location
+            .as_ref()
+            .map(|location| location.directory.as_str()),
+        Some("/tmp/custom-session-dir")
+    );
+}

@@ -112,6 +112,9 @@ async fn subagent_tree_and_peer_message() {
     assert_eq!(transcript_row["peer"], true);
     assert_eq!(transcript_row["metadata"]["source"], "peer");
     assert_eq!(transcript_row["metadata"]["from"], "user");
+    assert_eq!(transcript_row["metadata"]["agent"], "user");
+    assert_eq!(transcript_row["metadata"]["kind"], "note");
+    assert_eq!(transcript_row["metadata"]["messageID"], steer_id);
 }
 
 #[tokio::test]

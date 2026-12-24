@@ -59,6 +59,7 @@ pub(super) struct AutomationInner {
     sink: Mutex<Option<Arc<dyn EventSink>>>,
     doorbell: Arc<Notify>,
     inflight: Mutex<HashMap<String, usize>>,
+    shutdown: Mutex<Option<CancellationToken>>,
 }
 
 /// RAII guard decrementing an automation's inflight run count on completion or drop.
@@ -101,6 +102,7 @@ impl AutomationService {
                 sink: Mutex::new(None),
                 doorbell: Arc::new(Notify::new()),
                 inflight: Mutex::new(HashMap::new()),
+                shutdown: Mutex::new(None),
             }),
         }
     }
@@ -161,6 +163,19 @@ impl AutomationService {
     /// Wakes the background scheduler loop immediately.
     pub fn wake(&self) {
         self.inner.doorbell.notify_one();
+    }
+
+    pub(super) fn shutdown_token(&self) -> Option<CancellationToken> {
+        self.inner
+            .shutdown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutdown_token()
+            .is_some_and(|token| token.is_cancelled())
     }
 
     /// Returns the resolved [`JobService`] (explicit override else `runtime.jobs()`).
@@ -407,6 +422,7 @@ impl AutomationService {
             None
         };
 
+        let action_changed = patch.action.is_some();
         let action = match patch.action {
             Some(raw_action) => {
                 let creator = match existing.session_id.as_ref() {
@@ -432,6 +448,7 @@ impl AutomationService {
             None => None,
         };
 
+        let reset_retry_at = (patch.trigger.is_some() || action_changed).then_some(None);
         let updated = self
             .inner
             .store
@@ -445,7 +462,7 @@ impl AutomationService {
                     expires_at,
                     next_due_at,
                     status: None,
-                    retry_at: None,
+                    retry_at: reset_retry_at,
                     failures: None,
                 },
                 now_ms,
@@ -673,6 +690,11 @@ impl AutomationService {
     /// On startup, re-wakes every session holding an undelivered inbox item
     /// referenced by `automation.last_message_id` (including `done` one-shots).
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
+        *self
+            .inner
+            .shutdown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shutdown.clone());
         self.rewake_pending_sessions().await;
         super::shell::recover_inflight_shell_automations(&self).await;
         loop {

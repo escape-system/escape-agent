@@ -16,7 +16,7 @@ import {
   TimelineRow,
   type PartGroup,
 } from "./projection"
-import { timelinePresets } from "./detail"
+import { isLegacyStructuredUserMessage, parseStructuredEventPayload, timelinePresets } from "./detail"
 import { compactionFrom } from "./compaction-state"
 
 const context = (key: string, partIDs: string[], identity: { userMessageID?: string; messageID?: string } = {}) =>
@@ -801,5 +801,94 @@ describe("reasoningHeading", () => {
     expect(
       reasoningHeading("**Designing Interactive Experience**\n\n**Note** that this line ends with **bold**"),
     ).toBe("Designing Interactive Experience")
+  })
+})
+
+describe("cancelled peer messages and structured synthetic notices", () => {
+  test("a cancelled peer message does not become the turn opener for later assistant replies", () => {
+    const messages: SessionMessageInfo[] = [
+      { id: "msg_u1", type: "user", text: "first", time: { created: 1 } },
+      {
+        id: "msg_cancelled_peer",
+        type: "synthetic",
+        text: "cancelled steer",
+        metadata: { source: "peer", from: "user", cancelled: true },
+        time: { created: 2 },
+      },
+      {
+        id: "msg_a1",
+        type: "assistant",
+        agent: "engineer",
+        model: { id: "m", providerID: "p" },
+        content: [{ type: "text", text: "reply to first" }],
+        time: { created: 3, completed: 4 },
+      },
+    ]
+    const projection = createTimelineProjection({
+      sessionMessages: messages,
+      status: { type: "idle" },
+      reasoningMode: "hidden",
+    })
+    expect(projection.assistantMessagesByParent.get("msg_u1")?.map((m) => m.id)).toEqual(["msg_a1"])
+    expect(projection.assistantMessagesByParent.has("msg_cancelled_peer")).toBe(false)
+    expect(projection.rows.find((row) => row._tag === "AssistantPart")?.userMessageID).toBe("msg_u1")
+  })
+
+  test("structured synthetic notices without description still project as notices", () => {
+    const messages: SessionMessageInfo[] = [
+      { id: "msg_u1", type: "user", text: "run job", time: { created: 1 } },
+      {
+        id: "msg_job",
+        type: "synthetic",
+        text: '<job-completed id="job_1" status="succeeded" duration_ms="1200">\ncommand: bun test\n</job-completed>',
+        metadata: { source: "job", jobID: "job_1" },
+        time: { created: 2 },
+      },
+      {
+        id: "msg_retry",
+        type: "synthetic",
+        text: "Retrying after 429",
+        metadata: { source: "runtime:auto_retry" },
+        time: { created: 3 },
+      },
+    ]
+    const projection = createTimelineProjection({
+      sessionMessages: messages,
+      status: { type: "idle" },
+      reasoningMode: "hidden",
+    })
+    expect(projection.rows.filter((row) => row._tag === "Notice").map((row) => row.messageID)).toEqual([
+      "msg_job",
+      "msg_retry",
+    ])
+  })
+
+  test("parseStructuredEventPayload parses legacy job XML with output path/tail and flags legacy user rows", () => {
+    const legacyXml =
+      '<job-completed id="job_2494" lane="cargo:/repo" status="failed" duration_ms="12500" exit=101 reason="build failed" output_path="/tmp/job_2494.log">\ncommand: cargo test --workspace\n\nCompiling yimalloc-preload\nerror[E0425]: boom\n</job-completed>'
+    expect(parseStructuredEventPayload(legacyXml)).toEqual({
+      kind: "job_completed",
+      category: "job",
+      data: {
+        id: "job_2494",
+        lane: "cargo:/repo",
+        status: "failed",
+        durationMs: 12500,
+        exit: "101",
+        reason: "build failed",
+        outputPath: "/tmp/job_2494.log",
+        command: "cargo test --workspace",
+        tail: "Compiling yimalloc-preload\nerror[E0425]: boom",
+      },
+    })
+    expect(isLegacyStructuredUserMessage({ id: "u1", type: "user", text: legacyXml, time: { created: 1 } })).toBe(true)
+    expect(isLegacyStructuredUserMessage({ id: "u2", type: "user", text: "Fix the bug", time: { created: 2 } })).toBe(
+      false,
+    )
+    expect(parseStructuredEventPayload("[Step Budget Continuation] finish edits")?.kind).toBe("runtime")
+    expect(parseStructuredEventPayload("[observer stall] nudge")?.kind).toBe("observer")
+    expect(parseStructuredEventPayload('<subagent id="ses_1" state="completed" agent="docs">ok</subagent>')?.kind).toBe(
+      "subagent",
+    )
   })
 })

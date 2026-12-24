@@ -16,6 +16,7 @@ use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 use url::Url;
 
@@ -33,6 +34,33 @@ pub(super) const ERROR_BODY_BYTES: usize = 8 * 1024;
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Timeout for posting notifications and responses to server requests.
 pub(super) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Timeout for posting `notifications/cancelled` after a caller timeout.
+const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
+/// Initial reconnect delay after a standalone GET SSE stream hits clean EOF.
+const EVENT_STREAM_RECONNECT_BASE: Duration = Duration::from_millis(250);
+/// Maximum reconnect delay for the standalone GET SSE stream.
+const EVENT_STREAM_RECONNECT_MAX: Duration = Duration::from_secs(5);
+/// If a GET stream stayed open this long before EOF, reset reconnect backoff.
+pub(super) const EVENT_STREAM_RESET_AFTER: Duration = Duration::from_secs(5);
+/// Maximum concurrent server-initiated request handler tasks.
+pub(super) const MAX_INBOUND_REQUESTS: usize = 32;
+/// Bounded queue depth for server-initiated requests waiting for a slot.
+pub(super) const INBOUND_REQUEST_CAPACITY: usize = 64;
+/// Bounded queue depth for serialized server-initiated notifications.
+pub(super) const INBOUND_NOTIFICATION_CAPACITY: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamExit {
+    Shutdown,
+    Unsupported,
+    Eof { made_progress: bool },
+}
+
+#[derive(Clone)]
+pub(super) struct InboundDispatcher {
+    pub(super) notif_tx: mpsc::Sender<Notification>,
+    pub(super) req_tx: mpsc::Sender<Request>,
+}
 
 /// Options for a streamable HTTP connection.
 #[derive(Debug, Clone)]
@@ -61,8 +89,9 @@ pub struct HttpTransport {
     pub(super) closed: AtomicBool,
     stream_started: AtomicBool,
     pub(super) stream_unsupported: AtomicBool,
-    pub(super) shutdown_notify: tokio::sync::Notify,
-    self_ref: Mutex<Weak<Self>>,
+    pub(super) closed_tx: tokio::sync::watch::Sender<bool>,
+    pub(super) inbound: Mutex<Option<InboundDispatcher>>,
+    pub(super) self_ref: Mutex<Weak<Self>>,
 }
 
 impl std::fmt::Debug for HttpTransport {
@@ -102,6 +131,7 @@ impl HttpTransport {
             .user_agent(format!("escape-agent/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| McpError::Transport(error.to_string()))?;
+        let (closed_tx, _) = tokio::sync::watch::channel(false);
         let transport = Arc::new(Self {
             server: options.server,
             http,
@@ -115,7 +145,8 @@ impl HttpTransport {
             closed: AtomicBool::new(false),
             stream_started: AtomicBool::new(false),
             stream_unsupported: AtomicBool::new(false),
-            shutdown_notify: tokio::sync::Notify::new(),
+            closed_tx,
+            inbound: Mutex::new(None),
             self_ref: Mutex::new(Weak::new()),
         });
         *lock(&transport.self_ref) = Arc::downgrade(&transport);
@@ -234,15 +265,54 @@ impl HttpTransport {
         }
         let transport = self.clone();
         tokio::spawn(async move {
-            let res = transport.event_stream().await;
-            transport.stream_started.store(false, Ordering::SeqCst);
-            if let Err(error) = res
-                && let Some(handler) = transport.handler()
-            {
-                handler
-                    .on_close(format!("MCP event stream ended: {error}"))
-                    .await;
+            let mut attempt: u32 = 0;
+            loop {
+                if transport.closed.load(Ordering::SeqCst)
+                    || transport.stream_unsupported.load(Ordering::Acquire)
+                {
+                    break;
+                }
+                match transport.event_stream().await {
+                    Ok(StreamExit::Shutdown | StreamExit::Unsupported) => break,
+                    Ok(StreamExit::Eof { made_progress }) => {
+                        if transport.closed.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if made_progress {
+                            attempt = 0;
+                        }
+                        let delay = EVENT_STREAM_RECONNECT_BASE
+                            .saturating_mul(1_u32 << attempt.min(5))
+                            .min(EVENT_STREAM_RECONNECT_MAX);
+                        attempt = attempt.saturating_add(1).min(5);
+                        let mut closed_rx = transport.closed_tx.subscribe();
+                        if *closed_rx.borrow() {
+                            break;
+                        }
+                        tracing::debug!(
+                            server = %transport.server,
+                            ?delay,
+                            "MCP event stream reached EOF; reconnecting"
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = closed_rx.changed() => break,
+                            () = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                    Err(error) => {
+                        if !transport.closed.load(Ordering::SeqCst)
+                            && let Some(handler) = transport.handler()
+                        {
+                            handler
+                                .on_close(format!("MCP event stream ended: {error}"))
+                                .await;
+                        }
+                        break;
+                    }
+                }
             }
+            transport.stream_started.store(false, Ordering::SeqCst);
         });
     }
 }
@@ -278,7 +348,9 @@ impl Transport for HttpTransport {
                         "reason": format!("request timed out after {elapsed:?}"),
                     })),
                 );
-                let _ = self.post_one_way(Message::Notification(cancelled)).await;
+                let _ = self
+                    .post_one_way_timeout(Message::Notification(cancelled), CANCEL_TIMEOUT)
+                    .await;
                 Err(McpError::Timeout(elapsed))
             }
             Err(error) => Err(error),
@@ -314,7 +386,8 @@ impl Transport for HttpTransport {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.shutdown_notify.notify_waiters();
+        let _ = self.closed_tx.send(true);
+        lock(&self.inbound).take();
         let session = self.session_snapshot();
         if session.is_some() {
             let request = self.build(Method::DELETE);

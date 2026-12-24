@@ -7,10 +7,12 @@ use escape_antigravity::acp::{AcpManagerEvent, AntigravityAcpManager};
 use escape_runtime::{HarnessStreamEvent, HarnessToolStatus, HarnessTurnRequest};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use super::outcome::UsageAccumulator;
 use super::permissions::decide_acp_permission;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_manager_event(
     acp: &Arc<AntigravityAcpManager>,
     request: &HarnessTurnRequest,
@@ -19,7 +21,9 @@ pub(super) fn handle_manager_event(
     tx: &mpsc::UnboundedSender<HarnessStreamEvent>,
     emitted_output: &mut bool,
     usage: &mut UsageAccumulator,
+    permission_tasks: &mut JoinSet<()>,
 ) {
+    while permission_tasks.try_join_next().is_some() {}
     match event {
         AcpManagerEvent::SessionUpdate { session_id, update } if session_id == active_sid => {
             project_session_update(&update, tx, emitted_output, usage);
@@ -27,7 +31,7 @@ pub(super) fn handle_manager_event(
         AcpManagerEvent::PermissionRequested { request: perm } if perm.session_id == active_sid => {
             let acp = Arc::clone(acp);
             let req = request.clone();
-            tokio::spawn(async move {
+            permission_tasks.spawn(async move {
                 let chosen = decide_acp_permission(&req, &perm).await;
                 let _ = acp
                     .reply_permission(&perm.request_id, chosen.as_deref())
@@ -36,6 +40,17 @@ pub(super) fn handle_manager_event(
         }
         _ => {}
     }
+}
+
+/// Abort all in-flight permission decision tasks so cancelled or finished turns
+/// never leave unanswered asks parked in `PermissionBroker`, and wait briefly
+/// for cancellation cleanup to settle.
+pub(super) async fn cleanup_permission_tasks(tasks: &mut JoinSet<()>) {
+    tasks.abort_all();
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
 }
 
 fn project_session_update(

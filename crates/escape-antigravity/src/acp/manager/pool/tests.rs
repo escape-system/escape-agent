@@ -186,7 +186,7 @@ async fn handler_enforces_active_session_confinement_and_policy_in_yolo_mode() {
 
     // With ses_a active: reading ws_b file must fail (even when ses_b is open),
     // and direct-tool read restriction on ses_a also blocks read_text_file.
-    *manager.shared.active_turn_session_id.write().expect("lock") = Some("ses_a".to_owned());
+    manager.shared.enter_active_turn("ses_a");
 
     let cross_read = handler
         .read_text_file(ws_b.join("secret.txt").to_str().expect("s"), None, None)

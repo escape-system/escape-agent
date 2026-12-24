@@ -288,6 +288,21 @@ async fn child_exit_clears_stale_sessions_and_reattaches_session() {
     assert_eq!(reattached.session_id, first.session_id);
     assert!(mgr.status().await.connected);
 
+    let mut saw_respawn_notice = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let escape_antigravity::acp::AcpManagerEvent::SessionUpdate { session_id, update } = ev
+            && session_id == first.session_id
+            && update.get("sessionUpdate").and_then(|v| v.as_str()) == Some("notice")
+            && update.get("code").and_then(|v| v.as_str()) == Some("runtime_respawned")
+        {
+            saw_respawn_notice = true;
+        }
+    }
+    assert!(
+        saw_respawn_notice,
+        "expected runtime_respawned notice event after child exit and respawn"
+    );
+
     let second_outcome = mgr
         .send_prompt(&reattached.session_id, "after respawn", &[])
         .await
@@ -500,5 +515,46 @@ async fn cancel_prompt_releases_parked_permission_and_sends_session_cancel() {
         std::fs::read_to_string(&cancel_file).expect("cancel recorded"),
         "session/cancel"
     );
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_prompt_waits_for_stop_acknowledgement() {
+    use escape_antigravity::acp::{AntigravityAcpConfig, AntigravityAcpManager};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().expect("tempdir cancel settle");
+    let cancel_file = tmp.path().join("cancel_method");
+    let cwd = std::env::current_dir().expect("cwd");
+    let mut cfg = AntigravityAcpConfig::new(tmp.path().to_path_buf());
+    cfg.configured_binary = Some(std::path::PathBuf::from(env!(
+        "CARGO_BIN_EXE_fake_acp_agent"
+    )));
+    cfg.prompt_idle_timeout = Duration::from_secs(10);
+    cfg.extra_env = vec![(
+        "FAKE_STALL_UNTIL_CANCEL_FILE".to_owned(),
+        cancel_file.display().to_string(),
+    )];
+    let mgr = Arc::new(AntigravityAcpManager::new(cfg));
+    let session = mgr
+        .new_session(&cwd, Some("yolo"), None)
+        .await
+        .expect("new");
+    let mgr_clone = Arc::clone(&mgr);
+    let sid = session.session_id.clone();
+    let task = tokio::spawn(async move { mgr_clone.send_prompt(&sid, "stall", &[]).await });
+
+    // Give the prompt task time to dispatch session/prompt before cancelling.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    mgr.cancel_prompt(&session.session_id)
+        .await
+        .expect("cancel prompt");
+
+    assert_eq!(
+        std::fs::read_to_string(&cancel_file).expect("cancel ack written before return"),
+        "session/cancel"
+    );
+    let out = task.await.expect("join").expect("cancelled turn outcome");
+    assert_eq!(out.stop_reason, "cancelled");
     mgr.shutdown().await;
 }

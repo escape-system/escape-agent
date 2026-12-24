@@ -21,6 +21,7 @@ mod tests;
 pub use cleanup::{cleanup_stale_job_logs, cleanup_stale_lane_logs};
 
 type TokenSlot = Arc<Mutex<Option<CancellationTokens>>>;
+type JobServiceSlot = Arc<Mutex<Option<JobService>>>;
 type ConfigSlot = Arc<Mutex<Option<Arc<ConfigService>>>>;
 type StoreSlot = Arc<Mutex<Option<Arc<Store>>>>;
 
@@ -28,6 +29,7 @@ type StoreSlot = Arc<Mutex<Option<Arc<Store>>>>;
 #[derive(Debug, Clone, Default)]
 pub struct ProcessJobRunner {
     tokens: TokenSlot,
+    jobs: JobServiceSlot,
     config: ConfigSlot,
     store: StoreSlot,
 }
@@ -41,6 +43,7 @@ impl ProcessJobRunner {
     pub fn new(tokens: CancellationTokens) -> Self {
         Self {
             tokens: Arc::new(Mutex::new(Some(tokens))),
+            jobs: Arc::default(),
             config: Arc::default(),
             store: Arc::default(),
         }
@@ -55,12 +58,15 @@ impl ProcessJobRunner {
     /// Builds a runner bound to an existing `JobService`.
     #[must_use]
     pub fn for_service(service: &JobService) -> Self {
-        Self::new(service.tokens())
+        let runner = Self::new(service.tokens());
+        runner.bind(service);
+        runner
     }
 
-    /// Attaches the cancellation table of `service`.
+    /// Attaches the cancellation table and handle of `service`.
     pub fn bind(&self, service: &JobService) {
         *self.tokens.lock().unwrap_or_else(PoisonError::into_inner) = Some(service.tokens());
+        *self.jobs.lock().unwrap_or_else(PoisonError::into_inner) = Some(service.clone());
     }
 
     /// Attaches configuration and store handles so command jobs inherit
@@ -77,6 +83,13 @@ impl ProcessJobRunner {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or_default()
+    }
+
+    fn jobs_handle(&self) -> Option<JobService> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn store_handle(&self) -> Option<Arc<Store>> {

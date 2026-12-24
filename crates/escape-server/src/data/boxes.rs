@@ -145,7 +145,7 @@ pub async fn write(
                 kind: body.kind,
                 tags: body.tags,
                 content: body.content,
-                expected_revision: body.expected_revision,
+                expected_revision: body.expected_revision.filter(|r| *r > 0),
             },
             body.append.unwrap_or(false),
         )

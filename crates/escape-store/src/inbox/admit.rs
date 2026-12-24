@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 
 use crate::db::{self, Store, in_tx, now_ms};
 use crate::error::StoreError;
-use crate::message;
 
 use super::types::{
     Delivery, InboxRow, NewInbox, inbox_value, insert_inbox_row, materializable, materialized_body,
@@ -55,20 +54,27 @@ impl Store {
     /// commits the inbox row and the message row together, so a failed message
     /// insert leaves no executable row behind.
     ///
-    /// The message body is the inbox payload plus `time.created` (the same
-    /// contract [`Self::promote_inbox`] applies) and the message type is the
+    /// The message body is the inbox payload plus `time.created` and delivery
+    /// bookkeeping under `metadata` (`inboxID` and `delivered: false`, plus
+    /// `source: "peer"` only for `peer` rows — matching
+    /// [`Self::enqueue_materialized`]), and the message type is the
     /// wire-normalized kind: the additive `peer`/`observer` kinds materialise
     /// as `synthetic` exactly like [`Self::promote_inbox`] does, because the
-    /// message union has no such type. Only [`Delivery::Steer`] is accepted:
-    /// `queue` and control kinds stay inbox-only until the runtime promotes
-    /// them, and a materialised `queue` row would leak into the running turn.
+    /// message union has no such type. Control kinds (`move`, `compaction`) and
+    /// non-`steer` deliveries are rejected: `queue` and control kinds stay
+    /// inbox-only until the runtime promotes them, and a materialised `queue`
+    /// row would leak into the running turn.
     ///
-    /// A message id that already exists in another session violates the
-    /// database-wide `session_message.id` primary key; the resulting
-    /// [`StoreError::Sqlite`] is surfaced unchanged (matching
-    /// [`Self::append_message`]) and the transaction rolls back both rows.
+    /// A message id that already exists in another session maps to
+    /// [`StoreError::Conflict`] and rolls back both rows.
     pub async fn enqueue_steer(&self, new: NewInbox) -> Result<Value, StoreError> {
         validate_inbox(&new)?;
+        if !materializable(&new.kind) {
+            return Err(StoreError::Invalid(format!(
+                "inbox type {:?} cannot be materialised",
+                new.kind
+            )));
+        }
         if new.delivery != Delivery::Steer {
             return Err(StoreError::Invalid(
                 "materialised admission requires steer delivery".to_owned(),
@@ -85,9 +91,11 @@ impl Store {
         // `observer` steer must not materialise an off-union message type. The
         // row itself is stored under the normalized kind, which is idempotent
         // for every other kind.
-        let kind = message_kind(&kind).to_owned();
+        let raw_kind = kind;
+        let kind = message_kind(&raw_kind).to_owned();
         let time = now_ms();
-        let body = message::body_with_time(&payload, time)?;
+        let body = materialized_body(&payload, &id, &raw_kind, time)?;
+        let fts_body = crate::doctor::extract_fts_body(&body);
         let encoded_payload = db::encode_json(&payload)?;
         let encoded_body = db::encode_json(&body)?;
         let item = json!({
@@ -111,15 +119,15 @@ impl Store {
                     delivery,
                     time,
                 )?;
-                let message_seq = db::next_seq(transaction, &session_id)?;
-                transaction.execute(
-                    "INSERT INTO session_message
-                        (id, session_id, type, seq, data, time_created, time_updated)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                    params![&id, &session_id, &kind, message_seq, &encoded_body, time],
-                )?;
-                db::touch_session(transaction, &session_id, time)?;
-                Ok(())
+                insert_materialized_message(
+                    transaction,
+                    &id,
+                    &session_id,
+                    &kind,
+                    &encoded_body,
+                    &fts_body,
+                    time,
+                )
             })
         })
         .await?;
@@ -164,6 +172,7 @@ impl Store {
         let kind = message_kind(&item.kind).to_owned();
         let time = now_ms();
         let body = materialized_body(&item.payload, &item.id, &item.kind, time)?;
+        let fts_body = crate::doctor::extract_fts_body(&body);
         let encoded_payload = db::encode_json(&item.payload)?;
         let encoded_body = db::encode_json(&body)?;
         let delivery = item.delivery;
@@ -179,17 +188,15 @@ impl Store {
                     delivery,
                     time,
                 )?;
-                // Same sequence source as `append_message`, so the row is
-                // chronologically ordered where it was admitted.
-                let seq = db::next_seq(transaction, &session_id)?;
-                transaction.execute(
-                    "INSERT INTO session_message
-                        (id, session_id, type, seq, data, time_created, time_updated)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                    params![&id, &session_id, &kind, seq, &encoded_body, time],
-                )?;
-                db::touch_session(transaction, &session_id, time)?;
-                Ok(())
+                insert_materialized_message(
+                    transaction,
+                    &id,
+                    &session_id,
+                    &kind,
+                    &encoded_body,
+                    &fts_body,
+                    time,
+                )
             })
         })
         .await?;
@@ -240,4 +247,35 @@ impl Store {
         })
         .await
     }
+}
+
+fn insert_materialized_message(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+    session_id: &str,
+    kind: &str,
+    encoded_body: &str,
+    fts_body: &str,
+    time: i64,
+) -> Result<(), StoreError> {
+    let existing: Option<i64> = transaction
+        .query_row("SELECT 1 FROM session_message WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if existing.is_some() {
+        return Err(StoreError::Conflict(format!("message {id} already exists")));
+    }
+    // Same sequence source as `append_message`, so the row is chronologically
+    // ordered where it was admitted.
+    let seq = db::next_seq(transaction, session_id)?;
+    transaction.execute(
+        "INSERT INTO session_message
+            (id, session_id, type, seq, data, time_created, time_updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![id, session_id, kind, seq, encoded_body, time],
+    )?;
+    crate::doctor::upsert_message_fts_body(transaction, session_id, id, fts_body)?;
+    db::touch_session(transaction, session_id, time)?;
+    Ok(())
 }

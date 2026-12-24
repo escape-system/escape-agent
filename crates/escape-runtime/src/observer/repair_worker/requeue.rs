@@ -93,28 +93,30 @@ impl Runtime {
         } else {
             format!("observer requeue: {note}")
         };
-        let queued = jobs
-            .enqueue_detailed(
-                job.lane.clone(),
-                NewJob {
-                    kind: job.kind,
-                    command: job.command.clone(),
-                    cwd: job.cwd.clone(),
-                    priority: job.priority,
-                    owner_session: job.owner_session.clone(),
-                    notify_session_id: job.notify_session_id.clone(),
-                    notify_on_finish: job.notify_on_finish || job.notify_session_id.is_some(),
-                    prompt: job.prompt.clone(),
-                    reason: Some(reason),
-                    label: job.label.clone(),
-                    tree_rev: job.tree_rev.clone(),
-                    depends_on: Vec::new(),
-                    hold: false,
-                    schedule: None,
-                },
-            )
-            .await
-            .map_err(|error| RuntimeError::Task(format!("requeue job {target} failed: {error}")))?;
+        let new_job = NewJob {
+            kind: job.kind,
+            command: job.command.clone(),
+            cwd: job.cwd.clone(),
+            priority: job.priority,
+            owner_session: job.owner_session.clone(),
+            notify_session_id: job.notify_session_id.clone(),
+            notify_on_finish: job.notify_on_finish,
+            prompt: job.prompt.clone(),
+            reason: Some(reason),
+            label: job.label.clone(),
+            tree_rev: job.tree_rev.clone(),
+            depends_on: job.depends_on.clone(),
+            hold: false,
+            schedule: None,
+        };
+        let queued = match job.metadata.clone() {
+            Some(metadata) => {
+                jobs.enqueue_with_metadata(job.lane.clone(), new_job, metadata)
+                    .await
+            }
+            None => jobs.enqueue_detailed(job.lane.clone(), new_job).await,
+        }
+        .map_err(|error| RuntimeError::Task(format!("requeue job {target} failed: {error}")))?;
         self.record_ladder_attempt(&keys);
         Ok(applied(format!(
             "requeued job {target} as {} on lane {}",
@@ -163,7 +165,7 @@ impl Runtime {
                 &found.session_id,
                 &root,
                 &text,
-                Delivery::Queue,
+                Delivery::Steer,
                 "notify",
                 Some(fallback_extra),
             )

@@ -1795,3 +1795,151 @@ async function wait(check: () => boolean) {
     await Bun.sleep(10)
   }
 }
+
+test("revert.committed uses array order for opaque IDs and cleans pending/livePending", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const url = new URL((input instanceof Request ? input : new Request(input, init)).url)
+      if (url.pathname.endsWith("/message")) {
+        return Response.json({
+          data: [
+            { id: "msg_a", type: "user", text: "second", time: { created: 2 } },
+            { id: "msg_z", type: "user", text: "first", time: { created: 1 } },
+          ],
+          cursor: {},
+        })
+      }
+      return Response.json({ data: [] })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    emit: (details: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: details.type, details })),
+    dispose,
+  }))
+  try {
+    await setup.data.session.message.sync("ses_rev")
+    expect(setup.data.session.message.list("ses_rev").map((m) => m.id)).toEqual(["msg_z", "msg_a"])
+    setup.emit({
+      id: "evt_e",
+      created: 3,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_rev", seq: 1, version: 1 },
+      data: { sessionID: "ses_rev", inboxID: "msg_a", item: { type: "user", delivery: "queue", payload: { text: "second" } } },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_r",
+      created: 4,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_rev", seq: 2, version: 1 },
+      data: { sessionID: "ses_rev", to: "msg_a" },
+    } as OpenCodeEvent)
+    expect(setup.data.session.message.list("ses_rev").map((m) => m.id)).toEqual(["msg_z"])
+    expect(setup.data.session.pending.list("ses_rev")).toEqual([])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("session.deleted clears retry state, and server.connected reconciles retry, permission, form, and failed active()", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const errors: unknown[] = []
+  let failActive = false
+  let permRows: unknown[] = [{ id: "perm_1", sessionID: "ses_rec", action: "shell", resource: ["ls"] }]
+  let formRows: unknown[] = [{ id: "frm_1", sessionID: "ses_rec", title: "Pick", fields: [] }]
+  const infoRec: SessionInfo = { ...session(1), id: "ses_rec" }
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const url = new URL((input instanceof Request ? input : new Request(input, init)).url)
+      if (url.pathname === "/api/session/active") {
+        if (failActive) return new Response("boom", { status: 500 })
+        return Response.json({ data: {} })
+      }
+      if (url.pathname === "/api/session/ses_rec") return Response.json({ data: infoRec })
+      if (url.pathname === "/api/session/ses_rec/permission") return Response.json({ data: permRows })
+      if (url.pathname === "/api/session/ses_rec/form") return Response.json({ data: formRows })
+      if (url.pathname === "/api/project") return Response.json({ data: [] })
+      if (url.pathname === "/api/location") return Response.json({ directory: "/project", project: { id: "p", time: { created: 0, updated: 0, active: 0 } } })
+      return Response.json({ location: { directory: "/project" }, data: [] })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      onError: (error) => errors.push(error),
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    emit: (details: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: details.type, details })),
+    dispose,
+  }))
+  try {
+    setup.data.session.remember(infoRec)
+    await setup.data.session.permission.sync("ses_rec")
+    await setup.data.session.form.sync("ses_rec")
+    setup.emit({
+      id: "evt_retry",
+      created: 1,
+      type: "session.retry.scheduled",
+      durable: { aggregateID: "ses_rec", seq: 1, version: 1 },
+      data: { sessionID: "ses_rec", assistantMessageID: "msg_a", attempt: 1, at: Date.now() + 30_000, error: { type: "rate", message: "429" } },
+    } as OpenCodeEvent)
+    expect(setup.data.session.retry("ses_rec")).toBeDefined()
+
+    permRows = []
+    formRows = []
+    setup.emit({ id: "evt_c1", created: 2, type: "server.connected", data: {} } as OpenCodeEvent)
+    await wait(
+      () =>
+        setup.data.session.retry("ses_rec") === undefined &&
+        (setup.data.session.permission.list("ses_rec")?.length ?? 0) === 0 &&
+        (setup.data.session.form.list("ses_rec")?.length ?? 0) === 0,
+    )
+
+    // session.deleted clears retry state cleanly.
+    setup.emit({
+      id: "evt_retry_2",
+      created: 3,
+      type: "session.retry.scheduled",
+      durable: { aggregateID: "ses_del", seq: 1, version: 1 },
+      data: { sessionID: "ses_del", assistantMessageID: "msg_a", attempt: 1, at: Date.now() + 30_000, error: { type: "rate", message: "429" } },
+    } as OpenCodeEvent)
+    expect(setup.data.session.retry("ses_del")).toBeDefined()
+    setup.emit({ id: "evt_del", created: 4, type: "session.deleted", durable: { aggregateID: "ses_del", seq: 2, version: 1 }, data: { sessionID: "ses_del" } } as OpenCodeEvent)
+    expect(setup.data.session.retry("ses_del")).toBeUndefined()
+
+    // Failed session.active() reports error and reconciles previously running sessions via session.sync.
+    setup.emit({
+      id: "evt_start",
+      created: 5,
+      type: "session.execution.started",
+      durable: { aggregateID: "ses_rec", seq: 2, version: 1 },
+      data: { sessionID: "ses_rec" },
+    } as OpenCodeEvent)
+    expect(setup.data.session.status("ses_rec")).toBe("running")
+    failActive = true
+    setup.emit({ id: "evt_c2", created: 6, type: "server.connected", data: {} } as OpenCodeEvent)
+    await wait(() => errors.length > 0 && setup.data.session.status("ses_rec") === "idle")
+  } finally {
+    setup.dispose()
+  }
+})

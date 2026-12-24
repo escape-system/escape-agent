@@ -15,6 +15,29 @@ use super::fault::{BusFault, is_terminal, settled_outcome};
 /// Page size of the log scan; the store caps a page at 1000 events.
 const PAGE: usize = 1_000;
 
+/// Returns the highest durable sequence recorded for `session_id` (or `0` when
+/// the log is empty). Called before enqueuing a new turn so a `Lagged` resync
+/// never replays an earlier turn's terminal event.
+pub(in crate::run) async fn latest_event_seq(
+    store: &Store,
+    session_id: &str,
+) -> anyhow::Result<i64> {
+    let mut cursor = 0_i64;
+    loop {
+        let batch = store
+            .events_after(session_id, cursor, PAGE)
+            .await
+            .with_context(|| format!("read durable event cursor for {session_id}"))?;
+        let Some(last) = batch.last() else {
+            return Ok(cursor);
+        };
+        cursor = last.seq;
+        if batch.len() < PAGE {
+            return Ok(cursor);
+        }
+    }
+}
+
 /// What to do after the live bus misbehaved.
 #[derive(Debug)]
 pub(super) enum Recovery {

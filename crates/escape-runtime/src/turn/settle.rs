@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use escape_jobs::{JobKind, JobScheduleSpec, NewJob};
 use escape_store::{MissionRow, NewMessage, PlanNodeRow};
@@ -10,7 +11,7 @@ use escape_types::payload::{
 use escape_types::{InterruptReason, MessageId, SessionStatus};
 use serde_json::{Map, Value, json};
 
-use crate::runtime::{Runtime, RuntimeError, TerminalState};
+use crate::runtime::{CancelToken, Runtime, RuntimeError, TerminalState};
 
 use super::types::ExecutionOutcome;
 
@@ -72,8 +73,9 @@ impl Runtime {
         &self,
         session: &str,
         directory: &str,
-        outcome: ExecutionOutcome,
+        mut outcome: ExecutionOutcome,
         terminal: &TerminalState,
+        cancel: &Arc<CancelToken>,
     ) -> Result<(), RuntimeError> {
         let should_check_goal = matches!(
             outcome,
@@ -83,18 +85,31 @@ impl Runtime {
             ExecutionOutcome::Failed(error) => {
                 if !terminal.outcome_published()
                     && !terminal.idle_published()
+                    && !cancel.is_cancelled()
                     && self
                         .maybe_schedule_transient_retry(session, directory, error)
                         .await
                         .is_some()
                 {
-                    terminal.mark_idle();
-                    terminal.mark_outcome();
-                    #[cfg(feature = "profile")]
-                    escape_alloc::flush_profile_thread();
-                    return Ok(());
+                    if !cancel.is_cancelled() {
+                        terminal.mark_idle();
+                        terminal.mark_outcome();
+                        #[cfg(feature = "profile")]
+                        escape_alloc::flush_profile_thread();
+                        return Ok(());
+                    }
+                    // Interrupt raced with scheduling the auto-retry job; cancel
+                    // it immediately and settle cleanly as interrupted.
+                    let _ = self.cancel_pending_retry(session).await;
+                    outcome = ExecutionOutcome::Interrupted(cancel.reason());
+                } else if cancel.is_cancelled() {
+                    outcome = ExecutionOutcome::Interrupted(cancel.reason());
                 }
-                self.note_observer_execution(session, true).await;
+                self.note_observer_execution(
+                    session,
+                    matches!(outcome, ExecutionOutcome::Failed(_)),
+                )
+                .await;
                 self.clear_retry_state(session);
             }
             ExecutionOutcome::Interrupted(_) => {

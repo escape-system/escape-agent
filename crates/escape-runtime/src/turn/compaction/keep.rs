@@ -74,23 +74,32 @@ impl Runtime {
         let boundary = messages.iter().rposition(|message| {
             message.get("type").and_then(Value::as_str) == Some("compaction")
                 && message.get("status").and_then(Value::as_str) == Some("completed")
+                && message
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .is_some_and(|summary| !summary.trim().is_empty())
         });
         let start = boundary.map_or(0, |index| index + 1);
         let candidates: Vec<&Value> = messages[start..]
             .iter()
             .filter(|message| {
-                matches!(
-                    message.get("type").and_then(Value::as_str),
-                    Some(
-                        "user"
-                            | "synthetic"
-                            | "system"
-                            | "skill"
-                            | "peer"
-                            | "observer"
-                            | "assistant"
+                let is_undelivered_or_cancelled = message.get("metadata").is_some_and(|meta| {
+                    meta.get("delivered").and_then(Value::as_bool) == Some(false)
+                        || meta.get("cancelled").and_then(Value::as_bool) == Some(true)
+                });
+                !is_undelivered_or_cancelled
+                    && matches!(
+                        message.get("type").and_then(Value::as_str),
+                        Some(
+                            "user"
+                                | "synthetic"
+                                | "system"
+                                | "skill"
+                                | "peer"
+                                | "observer"
+                                | "assistant"
+                        )
                     )
-                )
             })
             .collect();
         if candidates.is_empty() {

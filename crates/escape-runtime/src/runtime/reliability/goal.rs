@@ -219,7 +219,7 @@ impl Runtime {
             return;
         }
         let directory = self.resolve_session_directory(root_id).await;
-        let _ = jobs
+        if let Err(error) = jobs
             .enqueue(
                 "prompt".to_owned(),
                 NewJob {
@@ -245,7 +245,15 @@ impl Runtime {
                     }),
                 },
             )
-            .await;
+            .await
+        {
+            tracing::warn!(
+                root_id = %root_id,
+                goal_id = %goal_id,
+                %error,
+                "failed to enqueue boot recovery resume job"
+            );
+        }
     }
 
     /// Triggers an immediate observer goal evaluation when a session settles cleanly
@@ -264,6 +272,9 @@ impl Runtime {
                 // a single `yield_now` race.
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
                 loop {
+                    let notified = runtime.inner.roster_wake.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
                     let watcher_active = runtime
                         .inner
                         .subagents
@@ -278,7 +289,7 @@ impl Runtime {
                     tokio::select! {
                         biased;
                         () = runtime.inner.shutdown.cancelled() => return,
-                        () = runtime.inner.roster_wake.notified() => {}
+                        () = &mut notified => {}
                         () = tokio::time::sleep_until(deadline) => break,
                     }
                 }

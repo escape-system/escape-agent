@@ -9,8 +9,9 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use escape_store::{NewSession, Order, SessionPatch, SessionQuery};
 use escape_types::{
-    ApiError, EventPayload, SessionArchived, SessionDeleted, SessionId, SessionMetadataUpdated,
-    SessionOutcome, SessionPermissions, SessionRenamed, SessionUnarchived, now_millis,
+    ApiError, EventEnvelope, EventId, EventLocation, EventPayload, SessionArchived, SessionDeleted,
+    SessionId, SessionMetadataUpdated, SessionOutcome, SessionPermissions, SessionRenamed,
+    SessionUnarchived, now_millis,
 };
 use serde_json::{Map, Value, json};
 
@@ -250,10 +251,18 @@ pub async fn delete(
     State(state): State<AppState>,
 ) -> Result<Response, ErrorResponse> {
     let store = require_store(&state)?;
-    store
+    let session = store
         .get_session(&session_id)
         .await?
         .ok_or_else(|| session_not_found(&session_id))?;
+    let directory = session
+        .pointer("/location/directory")
+        .and_then(Value::as_str)
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(
+            || state.directory().to_string_lossy().into_owned(),
+            str::to_owned,
+        );
 
     // DELETE must cancel an in-flight provider call before the rows disappear;
     // otherwise the actor keeps the stream (and its connection/tokens) alive
@@ -286,15 +295,18 @@ pub async fn delete(
         }
     }
 
-    publish_durable(
-        &state,
-        &session_id,
-        SessionDeleted::TYPE,
-        json!({ "sessionID": &session_id }),
-        SessionDeleted::VERSION,
-    )
-    .await?;
+    // Delete from SQLite first so a failed delete never emits `session.deleted`,
+    // and publish on the bus afterwards without re-creating `event_sequence`.
     store.delete_session(&session_id).await?;
+    state.publish(EventEnvelope::from_parts(
+        EventId::new(),
+        Some(now_millis()),
+        SessionDeleted::TYPE,
+        None,
+        Some(EventLocation { directory }),
+        json!({ "sessionID": &session_id }),
+        None,
+    ));
     Ok(no_content())
 }
 

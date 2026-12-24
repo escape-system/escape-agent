@@ -1,6 +1,12 @@
 import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createStore, reconcile } from "solid-js/store"
+import {
+  parseStructuredEventPayload,
+  type StructuredEventPayload,
+  type StructuredFeedCategory,
+} from "@escape/session-ui/timeline/detail"
 import { isConfigObject } from "@/settings/agentic/config"
+import { authTokenFromCredentials } from "@/runtime/server/api"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import {
@@ -79,9 +85,13 @@ export interface AgentEvents {
 }
 
 /** A peer message plus its place in the inbox/transcript lifecycle. */
-export type PeerRow = PeerMessage & { status?: "queued" | "sent"; delivery?: "queue" | "steer" }
+export type PeerRow = PeerMessage & {
+  status?: "queued" | "sent" | "cancelled" | "failed"
+  delivery?: "queue" | "steer"
+  category?: StructuredFeedCategory
+}
 
-/** One Q&A entry in the peer drawer: a prompt/peer question or a subagent assistant reply. */
+/** One chronological entry in the peer drawer: peer/user question, assistant answer, or structured system/job event. */
 export type PeerThreadRow =
   | (PeerRow & { role: "question"; origin: "user" | "peer" })
   | {
@@ -92,6 +102,15 @@ export type PeerThreadRow =
       created: number
       streaming?: boolean
       error?: string
+    }
+  | {
+      id: string
+      role: "event"
+      category: Exclude<StructuredFeedCategory, "peer">
+      created: number
+      text: string
+      status?: "queued" | "sent" | "cancelled" | "failed"
+      structured: StructuredEventPayload
     }
 
 /** Peer messages for one child session, hydrated from the durable inbox and transcript. */
@@ -105,6 +124,7 @@ export interface PeerFeed {
   unread: Accessor<number>
   add(message: PeerMessage, delivery?: "queue" | "steer"): void
   markRead(): void
+  refresh?(): Promise<void>
   steer?(inboxID: string): Promise<void>
   cancel?(inboxID: string): Promise<void>
 }
@@ -128,6 +148,62 @@ export function createAgentEvents(input: {
   const [deploy, setDeploy] = createSignal<DeployPhaseEvent>()
 
   let lastSessionID = input.sessionID()
+  let jobHydrateGen = 0
+  let jobAbort: AbortController | undefined
+  let touchedTickets: Set<string> | undefined
+
+  const hydrateJobs = async (targetSessionID: string | undefined, replace: boolean) => {
+    if (!targetSessionID) return
+    const http = (sdk as { http?: { url?: string; password?: string } }).http
+    if (!http?.url) return
+    jobAbort?.abort()
+    const controller = new AbortController()
+    jobAbort = controller
+    const gen = ++jobHydrateGen
+    const touched = new Set<string>()
+    touchedTickets = touched
+    try {
+      const base = http.url.endsWith("/") ? http.url : `${http.url}/`
+      const headers = new Headers()
+      if (http.password) {
+        headers.set("Authorization", `Basic ${authTokenFromCredentials({ password: http.password })}`)
+      }
+      const response = await fetch(new URL("api/job", base), { headers, signal: controller.signal })
+      if (!response.ok) return
+      const body: unknown = await response.json()
+      if (gen !== jobHydrateGen || controller.signal.aborted || input.sessionID() !== targetSessionID) return
+      const rows = isConfigObject(body) && Array.isArray(body.jobs) ? body.jobs : []
+      const next: Record<string, LaneTicket> = {}
+      for (const row of rows) {
+        const ticket = parseLaneTicket(row)
+        if (!ticket || ticket.owner !== targetSessionID) continue
+        next[ticket.id] = ticket
+      }
+      if (replace) {
+        for (const id of touched) {
+          if (tickets[id]) next[id] = tickets[id]
+        }
+        setTickets(reconcile(next))
+      } else {
+        for (const [id, ticket] of Object.entries(next)) {
+          if (!touched.has(id)) setTickets(id, ticket)
+        }
+      }
+    } catch {
+      // Ignore aborted or unavailable job snapshot reads; live SSE events still update tickets.
+    } finally {
+      if (touchedTickets === touched) touchedTickets = undefined
+      if (jobAbort === controller) jobAbort = undefined
+    }
+  }
+
+  onCleanup(() => {
+    jobHydrateGen += 1
+    jobAbort?.abort()
+    jobAbort = undefined
+    touchedTickets = undefined
+  })
+
   createEffect(() => {
     const nextSessionID = input.sessionID()
     if (nextSessionID !== lastSessionID) {
@@ -135,7 +211,10 @@ export function createAgentEvents(input: {
       setEscalation(undefined)
       setRepairs([])
       setGoal(undefined)
+      setDeploy(undefined)
+      setTickets(reconcile({}))
     }
+    void hydrateJobs(nextSessionID, true)
   })
 
   const ours = (rootID: string | undefined) => !!rootID && (rootID === input.sessionID() || rootID === input.root())
@@ -149,6 +228,7 @@ export function createAgentEvents(input: {
     switch (raw.type) {
       case "server.connected": {
         setEscalation(undefined)
+        void hydrateJobs(sessionID, true)
 
         return
       }
@@ -176,6 +256,7 @@ export function createAgentEvents(input: {
       }
       case "job.deploy.phase": {
         if (!isConfigObject(data)) return
+        if (!ours(asText(data.rootID)) && !ours(asText(data.sessionID))) return
         const jobID = asText(data.jobID)
         const serviceID = asText(data.serviceID)
         const phase = asText(data.phase)
@@ -204,6 +285,7 @@ export function createAgentEvents(input: {
       case "lane.cancelled": {
         const ticket = parseLaneTicket(data)
         if (!ticket || ticket.owner !== sessionID) return
+        touchedTickets?.add(ticket.id)
         setTickets(ticket.id, ticket)
 
         return
@@ -268,10 +350,45 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
   // `Object.values` is not tracked by the memo below, which left event-only rows
   // invisible until the next store write.
   const add = (message: PeerMessage, delivery?: "queue" | "steer") => {
-    const entry: PeerRow = { ...message, status: "queued", ...(delivery ? { delivery } : {}) }
+    const entry: PeerRow = { ...message, status: "queued", category: "peer", ...(delivery ? { delivery } : {}) }
+    const duplicate = live().some(
+      (row) => row.id === message.id || (!!message.inboxID && (row.id === message.inboxID || row.inboxID === message.inboxID)),
+    )
     setSeen(message.id, true)
-    setLive((current) => (current.some((row) => row.id === message.id) ? current : [...current, entry]))
-    if (!message.own) setUnread((current) => current + 1)
+    if (message.inboxID) setSeen(message.inboxID, true)
+    setLive((current) => {
+      // Replace optimistic `local:` placeholder when a matching own server row arrives.
+      const withoutLocal =
+        !message.id.startsWith("local:") && message.own
+          ? current.filter(
+              (row) =>
+                !(
+                  row.id.startsWith("local:") &&
+                  row.own &&
+                  row.text === message.text &&
+                  Math.abs(row.created - message.created) < 10_000
+                ),
+            )
+          : current
+      if (
+        withoutLocal.some(
+          (row) =>
+            row.id === message.id || (!!message.inboxID && (row.id === message.inboxID || row.inboxID === message.inboxID)),
+        )
+      )
+        return withoutLocal
+      return [...withoutLocal, entry]
+    })
+    if (!message.own && !duplicate) setUnread((current) => current + 1)
+  }
+
+  const refresh = async () => {
+    const id = sessionID()
+    if (!id) return
+    const pending = server.ctx.data.session.pending as { hydrate?: (sessionID: string) => Promise<unknown> }
+    const messages = server.ctx.data.session.message as { hydrate?: (sessionID: string) => Promise<unknown> }
+    await Promise.allSettled([pending.hydrate?.(id), messages.hydrate?.(id)])
+    setLive((current) => current.filter((row) => !row.id.startsWith("local:")))
   }
 
   const stop = sdk.event.listen((event) => {
@@ -299,9 +416,24 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
     }
     if (raw.type !== "subagent.peer.message") return
     const message = parsePeerMessage(raw.data, id)
-    if (message && !seen[message.id]) {
+    if (message && !seen[message.id] && !(message.inboxID && seen[message.inboxID])) {
+      const matchesStored = (row: unknown) => {
+        if (!isConfigObject(row)) return false
+        const rowID = asText(row.id)
+        const meta = isConfigObject(row.metadata) ? row.metadata : undefined
+        const rowInboxID = asText(meta?.inboxID) ?? asText(meta?.inbox_id)
+        return (
+          rowID === message.id ||
+          (!!message.inboxID && (rowID === message.inboxID || rowInboxID === message.inboxID)) ||
+          (!!rowInboxID && rowInboxID === message.id)
+        )
+      }
+      const alreadyStored =
+        server.ctx.data.session.pending.list(id).some(matchesStored) ||
+        server.ctx.data.session.message.list(id).some(matchesStored)
       setSeen(message.id, true)
-      add(message)
+      if (message.inboxID) setSeen(message.inboxID, true)
+      if (!alreadyStored) add(message)
     }
   })
   onCleanup(stop)
@@ -376,8 +508,27 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
 
     const rows = new Map<string, PeerRow>()
     const questions = new Map<string, PeerThreadRow & { role: "question" }>()
+    const events = new Map<string, PeerThreadRow & { role: "event" }>()
     const answers: (PeerThreadRow & { role: "answer" })[] = []
     const pendingIDs = new Set<string>()
+    const inboxToRowID = new Map<string, string>()
+
+    const registerPeer = (entry: PeerRow, status: "delivered" | "pending") => {
+      const key =
+        (entry.inboxID && inboxToRowID.get(entry.inboxID)) ||
+        inboxToRowID.get(entry.id) ||
+        entry.id
+      if (status === "delivered") {
+        rows.set(key, entry)
+        questions.set(key, { ...entry, role: "question", origin: "peer", category: "peer" })
+      } else {
+        pendingIDs.add(key)
+        rows.set(key, entry)
+        questions.set(key, { ...entry, role: "question", origin: "peer", category: "peer" })
+      }
+      if (entry.inboxID) inboxToRowID.set(entry.inboxID, key)
+      inboxToRowID.set(entry.id, key)
+    }
 
     // Delivered transcript rows first, then live SSE events not yet in transcript,
     // and finally active inbox rows so any item still in `session_inbox` (including
@@ -385,8 +536,12 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
     for (const item of transcript) {
       const peer = deliveredRow(item)
       if (peer) {
-        rows.set(peer.id, peer)
-        questions.set(peer.id, { ...peer, role: "question", origin: "peer" })
+        registerPeer(peer, "delivered")
+        continue
+      }
+      const event = structuredEventRow(item)
+      if (event) {
+        events.set(event.id, event)
         continue
       }
       const user = userQuestionRow(item)
@@ -398,19 +553,30 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
       if (answer) answers.push(answer)
     }
     for (const message of liveRows) {
-      pendingIDs.add(message.id)
-      if (!rows.has(message.id)) {
-        const entry: PeerRow = { ...message, status: "queued" }
-        rows.set(message.id, entry)
-        questions.set(message.id, { ...entry, role: "question", origin: "peer" })
+      const key = (message.inboxID && inboxToRowID.get(message.inboxID)) || inboxToRowID.get(message.id) || message.id
+      if (
+        message.id.startsWith("local:") &&
+        message.own &&
+        [...rows.values()].some(
+          (row) => row.own && row.text === message.text && Math.abs(row.created - message.created) < 10_000,
+        )
+      )
+        continue
+      pendingIDs.add(key)
+      if (!rows.has(key)) {
+        const entry: PeerRow = { ...message, status: "queued", category: "peer" }
+        registerPeer(entry, "pending")
       }
     }
     for (const item of pending) {
       const row = queuedRow(item)
       if (row) {
-        pendingIDs.add(row.id)
-        rows.set(row.id, row)
-        questions.set(row.id, { ...row, role: "question", origin: "peer" })
+        registerPeer(row, "pending")
+        continue
+      }
+      const queuedEvent = queuedStructuredEventRow(item)
+      if (queuedEvent) {
+        events.set(queuedEvent.id, queuedEvent)
       }
     }
 
@@ -420,6 +586,7 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
     const sortedMessages = [...rows.values()].sort(sortChrono)
     const deliveredThread = [
       ...[...questions.values()].filter((row) => !pendingIDs.has(row.id)),
+      ...events.values(),
       ...answers,
     ].sort(sortChrono)
     const pendingThread = [...questions.values()].filter((row) => pendingIDs.has(row.id)).sort(sortChrono)
@@ -465,6 +632,7 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
     unread,
     add,
     markRead: () => setUnread(0),
+    refresh,
     steer,
     cancel,
   }
@@ -500,16 +668,24 @@ function queuedRow(item: unknown): PeerRow | undefined {
 
   const from = senderOf(payload, "peer")
   const delivery = item.delivery === "steer" || item.delivery === "queue" ? item.delivery : undefined
+  const metadata = payload && isConfigObject(payload.metadata) ? payload.metadata : undefined
+  const topic = metadata ? asText(metadata.topic) : undefined
+  const replyTo = metadata ? (asText(metadata.replyTo) ?? asText(metadata.reply_to)) : undefined
+  const requestReply = metadata ? metadata.requestReply === true || metadata.request_reply === true : false
 
   return {
     id,
     from,
-    agent: payload && isConfigObject(payload.metadata) ? asText(payload.metadata.agent) : undefined,
-    kind: payload && isConfigObject(payload.metadata) ? asText(payload.metadata.kind) : undefined,
+    agent: metadata ? asText(metadata.agent) : undefined,
+    kind: metadata ? asText(metadata.kind) : undefined,
+    ...(topic ? { topic } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(requestReply ? { requestReply: true } : {}),
     own: from === "user",
     text,
     created: createdOf(item) ?? 0,
     status: "queued",
+    category: "peer",
     delivery,
   }
 }
@@ -528,16 +704,81 @@ function deliveredRow(item: unknown): PeerRow | undefined {
   if (!marker) return undefined
   const metadata = isConfigObject(item.metadata) ? item.metadata : undefined
   const own = metadata?.from === "user" || (isConfigObject(item.payload) && senderOf(item.payload, undefined) === "user")
+  const cancelled = metadata?.cancelled === true
+  const error = metadata ? asText(metadata.error) : undefined
+  const failed = metadata?.state === "error" || metadata?.failed === true || !!error
+  const topic = metadata ? asText(metadata.topic) : undefined
+  const replyTo = metadata ? (asText(metadata.replyTo) ?? asText(metadata.reply_to)) : undefined
+  const requestReply = metadata ? metadata.requestReply === true || metadata.request_reply === true : false
+  const inboxID = metadata ? (asText(metadata.inboxID) ?? asText(metadata.inbox_id)) : undefined
 
   return {
     id,
     from: senderOf(item, metadata?.from),
     agent: metadata ? asText(metadata.agent) : undefined,
     kind: metadata ? asText(metadata.kind) : undefined,
+    ...(topic ? { topic } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(requestReply ? { requestReply: true } : {}),
+    ...(inboxID ? { inboxID } : {}),
+    ...(error ? { error } : {}),
     own,
     text,
     created: createdOf(item) ?? 0,
-    status: "sent",
+    status: cancelled ? "cancelled" : failed ? "failed" : "sent",
+    category: "peer",
+  }
+}
+
+function structuredEventRow(item: unknown): (PeerThreadRow & { role: "event" }) | undefined {
+  if (!isConfigObject(item)) return undefined
+  const type = asText(item.type)
+  if (type !== "user" && type !== "synthetic") return undefined
+  if (type === "synthetic" && isPeerPayload(item)) return undefined
+  const id = asText(item.id)
+  const text = asText(item.text)
+  if (!id || !text) return undefined
+  const metadata = isConfigObject(item.metadata) ? item.metadata : undefined
+  const description = asText(item.description)
+  const structured = parseStructuredEventPayload(text, metadata, description)
+  if (!structured) return undefined
+  const cancelled = metadata?.cancelled === true
+  const failed =
+    metadata?.state === "error" ||
+    metadata?.failed === true ||
+    (structured.kind === "job_completed" && structured.data.status === "failed")
+  return {
+    id,
+    role: "event",
+    category: structured.category,
+    created: createdOf(item) ?? 0,
+    text,
+    status: cancelled ? "cancelled" : failed ? "failed" : "sent",
+    structured,
+  }
+}
+
+function queuedStructuredEventRow(item: unknown): (PeerThreadRow & { role: "event" }) | undefined {
+  if (!isConfigObject(item)) return undefined
+  const type = asText(item.type)
+  if (type !== "user" && type !== "synthetic") return undefined
+  if (isPeerPayload(item.payload)) return undefined
+  const id = asText(item.id)
+  const payload = isConfigObject(item.payload) ? item.payload : undefined
+  const text = payload ? asText(payload.text) : undefined
+  if (!id || !text) return undefined
+  const metadata = payload && isConfigObject(payload.metadata) ? payload.metadata : undefined
+  const description = payload ? asText(payload.description) : undefined
+  const structured = parseStructuredEventPayload(text, metadata, description)
+  if (!structured) return undefined
+  return {
+    id,
+    role: "event",
+    category: structured.category,
+    created: createdOf(item) ?? 0,
+    text,
+    status: "queued",
+    structured,
   }
 }
 
@@ -552,16 +793,19 @@ function userQuestionRow(item: unknown): (PeerThreadRow & { role: "question" }) 
   const id = asText(item.id)
   const text = asText(item.text)
   if (!id || !text) return undefined
+  const metadata = isConfigObject(item.metadata) ? item.metadata : undefined
+  if (parseStructuredEventPayload(text, metadata)) return undefined
 
   return {
     id,
     role: "question",
     origin: "user",
+    category: "peer",
     from: "user",
     own: true,
     text,
     created: createdOf(item) ?? 0,
-    status: "sent",
+    status: metadata?.cancelled === true ? "cancelled" : "sent",
   }
 }
 

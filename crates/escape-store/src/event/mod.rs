@@ -159,19 +159,21 @@ impl Store {
         kind: &str,
     ) -> Result<Vec<StoredEvent>, StoreError> {
         let aggregate = session_id.to_owned();
-        let terminal_prefixes: Vec<String> = terminal_kinds
+        let terminal_bounds: Vec<(String, String)> = terminal_kinds
             .iter()
-            .map(|item| format!("{item}.%"))
+            .map(|item| kind_prefix_bounds(item))
             .collect();
-        let kind_prefix = format!("{kind}.%");
+        let (kind_start, kind_end) = kind_prefix_bounds(kind);
         self.read(move |connection| {
             let mut last_terminal = 0_i64;
             let mut term_stmt = connection.prepare_cached(
-                "SELECT COALESCE(MAX(seq), 0) FROM event WHERE aggregate_id = ?1 AND type LIKE ?2",
+                "SELECT COALESCE(MAX(seq), 0)
+                 FROM event
+                 WHERE aggregate_id = ?1 AND type >= ?2 AND type < ?3",
             )?;
-            for prefix in &terminal_prefixes {
+            for (start, end) in &terminal_bounds {
                 let seq: i64 =
-                    term_stmt.query_row(params![&aggregate, prefix], |row| row.get(0))?;
+                    term_stmt.query_row(params![&aggregate, start, end], |row| row.get(0))?;
                 if seq > last_terminal {
                     last_terminal = seq;
                 }
@@ -179,10 +181,11 @@ impl Store {
             let mut statement = connection.prepare_cached(
                 "SELECT id, aggregate_id, seq, created, type, data
                  FROM event
-                 WHERE aggregate_id = ?1 AND seq > ?2 AND type LIKE ?3
+                 WHERE aggregate_id = ?1 AND type >= ?2 AND type < ?3 AND seq > ?4
                  ORDER BY seq ASC",
             )?;
-            let mut rows = statement.query(params![&aggregate, last_terminal, &kind_prefix])?;
+            let mut rows =
+                statement.query(params![&aggregate, &kind_start, &kind_end, last_terminal])?;
             let mut events = Vec::new();
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
@@ -206,6 +209,13 @@ impl Store {
         })
         .await
     }
+}
+
+/// Returns the half-open `BINARY` byte bounds matching `<kind>.<version>`.
+/// `'/'` (0x2F) immediately follows `'.'` (0x2E), enabling index range scans
+/// on `event_aggregate_type_seq` without `LIKE` wildcard or collation hazards.
+fn kind_prefix_bounds(kind: &str) -> (String, String) {
+    (format!("{kind}."), format!("{kind}/"))
 }
 
 fn split_type(stored_type: &str, event_id: &str) -> Result<(String, u32), StoreError> {

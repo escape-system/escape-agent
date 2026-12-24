@@ -19,7 +19,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::{delete, get, post};
 use escape_antigravity::acp::{AcpError, AcpManagerEvent, AntigravityAcpManager};
-use escape_types::{ApiError, EventEnvelope};
+use escape_types::{ApiError, EventEnvelope, EventLocation};
 use serde_json::json;
 use tokio::sync::broadcast;
 
@@ -123,11 +123,12 @@ pub fn routes() -> Router<AppState> {
 pub fn spawn_bus_bridge(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
     let acp = state.antigravity_acp()?.clone();
     let bus = state.bus().clone();
+    let directory = state.directory().to_string_lossy().into_owned();
     Some(tokio::spawn(async move {
         let mut rx = acp.subscribe();
         loop {
             match rx.recv().await {
-                Ok(event) => publish_acp_event(&bus, &event),
+                Ok(event) => publish_acp_event_with_location(&bus, &event, &directory),
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "Antigravity ACP bus bridge lagged");
                 }
@@ -139,7 +140,27 @@ pub fn spawn_bus_bridge(state: &AppState) -> Option<tokio::task::JoinHandle<()>>
 
 /// Projects one [`AcpManagerEvent`] onto the server SSE event bus.
 pub fn publish_acp_event(bus: &broadcast::Sender<Arc<EventEnvelope>>, event: &AcpManagerEvent) {
-    let (kind, payload) = match event {
+    let (kind, payload) = acp_event_parts(event);
+    let _ = bus.send(Arc::new(EventEnvelope::now(kind, payload)));
+}
+
+/// Projects one [`AcpManagerEvent`] onto the server SSE event bus tagged with
+/// `location.directory`.
+pub fn publish_acp_event_with_location(
+    bus: &broadcast::Sender<Arc<EventEnvelope>>,
+    event: &AcpManagerEvent,
+    directory: &str,
+) {
+    let (kind, payload) = acp_event_parts(event);
+    let mut envelope = EventEnvelope::now(kind, payload);
+    envelope.location = Some(EventLocation {
+        directory: directory.to_owned(),
+    });
+    let _ = bus.send(Arc::new(envelope));
+}
+
+fn acp_event_parts(event: &AcpManagerEvent) -> (&'static str, serde_json::Value) {
+    match event {
         AcpManagerEvent::SessionUpdate { session_id, update } => (
             "antigravity.acp.session_update",
             json!({ "sessionID": session_id, "update": update }),
@@ -182,8 +203,7 @@ pub fn publish_acp_event(bus: &broadcast::Sender<Arc<EventEnvelope>>, event: &Ac
             "antigravity.acp.usage_updated",
             json!({ "profileID": profile_id, "report": report }),
         ),
-    };
-    let _ = bus.send(Arc::new(EventEnvelope::now(kind, payload)));
+    }
 }
 
 pub(super) fn require_acp(state: &AppState) -> Result<&Arc<AntigravityAcpManager>, ErrorResponse> {

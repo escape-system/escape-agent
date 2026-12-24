@@ -20,7 +20,12 @@ impl LspClient {
         path: &Path,
         timeout: Duration,
     ) -> Option<CachedDiagnostics> {
-        self.inner.wait_for_diagnostics(path, 0, timeout).await
+        let canonical = tokio::fs::canonicalize(path)
+            .await
+            .unwrap_or_else(|_| path.to_path_buf());
+        self.inner
+            .wait_for_diagnostics(&canonical, 0, timeout)
+            .await
     }
 
     /// Cached diagnostics without waiting.
@@ -60,13 +65,14 @@ impl LspClient {
 }
 
 impl Inner {
-    pub(super) fn diagnostics_sequence(&self) -> u64 {
-        *self.diag_seq.borrow()
+    pub(super) fn diagnostics_sequence(&self, path: &Path) -> u64 {
+        self.diag_seq.borrow().get(path).copied().unwrap_or(0)
     }
 
-    pub(super) fn bump_diagnostics(&self) {
-        self.diag_seq.send_modify(|sequence| {
-            *sequence = sequence.wrapping_add(1);
+    pub(super) fn bump_diagnostics(&self, path: &Path) {
+        self.diag_seq.send_modify(|sequences| {
+            let entry = sequences.entry(path.to_path_buf()).or_insert(0);
+            *entry = entry.wrapping_add(1);
         });
     }
 
@@ -88,7 +94,7 @@ impl Inner {
             .and_then(Value::as_str)
             .map(str::to_owned);
         self.diagnostics.lock().put_pull(path, items, result_id);
-        self.bump_diagnostics();
+        self.bump_diagnostics(path);
     }
 
     pub(super) async fn wait_for_diagnostics(
@@ -103,8 +109,8 @@ impl Inner {
         tokio::time::sleep(debounce).await;
         let mut seen = baseline;
         loop {
-            let sequence = self.diagnostics_sequence();
-            if sequence > seen {
+            let sequence = receiver.borrow_and_update().get(path).copied().unwrap_or(0);
+            if sequence != seen {
                 seen = sequence;
                 if let Some(entry) = self.diagnostics.lock().peek(path) {
                     return Some(entry);

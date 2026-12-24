@@ -95,11 +95,12 @@ export function createTimelineController(input: { session: TimelineSessionSource
     )
   }
 
-  // A queued peer message is a conversation turn, so it stays in the timeline for every session.
-  // A queued user prompt belongs to the composer's queue strip in a root session, and to the
-  // timeline only in a child, where there is no strip.
-  const showsQueuedInTimeline = createMemo(() => {
-    if (input.session.data.parentID()) return true
+  // A queued synthetic/peer message stays in the timeline for every session, while a queued user
+  // prompt belongs to the composer's queue strip in a root session and to the timeline only in a
+  // child session (where there is no strip).
+  const isChildSession = createMemo(() => !!input.session.data.parentID())
+  const showsQueuedSyntheticInTimeline = createMemo(() => {
+    if (isChildSession()) return true
     const id = input.session.identity.sessionID()
 
     if (!id) return false
@@ -116,7 +117,10 @@ export function createTimelineController(input: { session: TimelineSessionSource
       input.session.history.messages(),
       id ? data.session.pending.list(id) : [],
       input.session.data.info()?.revert?.messageID,
-      { includeQueued: showsQueuedInTimeline() },
+      {
+        includeQueued: isChildSession(),
+        includeQueuedSynthetic: showsQueuedSyntheticInTimeline(),
+      },
     )
   })
 
@@ -135,7 +139,8 @@ export function createTimelineController(input: { session: TimelineSessionSource
     const id = input.session.identity.sessionID()
 
     if (!id) return new Set<string>()
-    const includeQueued = showsQueuedInTimeline()
+    const includeQueuedUser = isChildSession()
+    const includeQueuedSynthetic = showsQueuedSyntheticInTimeline()
 
     return new Set(
       data.session.pending
@@ -145,7 +150,8 @@ export function createTimelineController(input: { session: TimelineSessionSource
             item.delivery === "steer" &&
             data.session.pending.status(id, item.id) !== "starting") ||
           (item.type === "synthetic" && item.delivery !== "queue") ||
-          (includeQueued && (item.type === "user" || item.type === "synthetic") && item.delivery === "queue")
+          (includeQueuedUser && item.type === "user" && item.delivery === "queue") ||
+          (includeQueuedSynthetic && item.type === "synthetic" && item.delivery === "queue")
             ? [item.id]
             : [],
         ),

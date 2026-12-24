@@ -31,6 +31,33 @@ use super::tools::{
 use super::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
 use crate::capability;
 
+struct StripSettleGuard {
+    observer: Option<Arc<escape_observer::ObserverEngine>>,
+    call_id: String,
+    settled: bool,
+}
+
+impl StripSettleGuard {
+    fn disarm(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for StripSettleGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        if let Some(engine) = self.observer.as_deref() {
+            engine.observe_settle(
+                &self.call_id,
+                escape_observer::StripState::Error,
+                Some("dropped"),
+            );
+        }
+    }
+}
+
 struct PreparedBridgeTool {
     turn: ResolvedTurn,
     tool: Arc<dyn Tool>,
@@ -224,6 +251,11 @@ impl Runtime {
 
         let tool_token = prepared.cancel.token.child_token();
         let call_id = &prepared.pending.id;
+        let mut strip_guard = StripSettleGuard {
+            observer: started_strip.then(|| self.observer()).flatten(),
+            call_id: call_id.clone(),
+            settled: false,
+        };
         let _tool_cancel =
             self.register_tool_cancel(call_id, session_id, tool_name, tool_token.clone());
         let ctx = ToolContext {
@@ -271,6 +303,7 @@ impl Runtime {
                 started_strip,
             )
             .await;
+        strip_guard.disarm();
         Ok(final_res)
     }
 

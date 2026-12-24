@@ -7,6 +7,8 @@ mod state;
 mod update;
 
 pub(super) use client::ManagerClientHandler;
+#[cfg(test)]
+pub(super) use state::ActiveTurnLookup;
 pub(super) use state::{
     PendingPermissionKind, PendingQuestionKind, SessionEntry, SharedRouterState,
 };

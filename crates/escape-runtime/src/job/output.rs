@@ -41,9 +41,26 @@ pub fn read_tail(path: &Path) -> io::Result<Tail> {
 }
 
 /// Reads a compact preview (`max_lines` / `max_bytes`) for async completion notifications.
+/// Reads only the trailing bytes so large logs never trigger a full-file line scan.
 pub fn read_compact_tail(path: &Path, max_lines: usize, max_bytes: usize) -> Option<String> {
-    let tail = read_tail(path).ok()?;
-    let trimmed = tail.text.trim();
+    if max_lines == 0 || max_bytes == 0 {
+        return None;
+    }
+    let length = fs::metadata(path).ok()?.len();
+    let window = max_bytes.saturating_mul(2).clamp(4096, MAX_BYTES) as u64;
+    let start_offset = length.saturating_sub(window);
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(start_offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let mut byte_offset = 0;
+    if start_offset > 0 {
+        while byte_offset < bytes.len() && (bytes[byte_offset] & 0b1100_0000) == 0b1000_0000 {
+            byte_offset += 1;
+        }
+    }
+    let tail = String::from_utf8_lossy(&bytes[byte_offset..]);
+    let trimmed = tail.trim();
     if trimmed.is_empty() {
         return None;
     }

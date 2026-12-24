@@ -73,12 +73,26 @@ pub async fn skill(
                 "text": text,
                 "description": format!("Activate skill {skill_id}"),
             }),
-            delivery: Delivery::Queue,
+            delivery: Delivery::Steer,
         })
         .await?;
-    publish_enqueued(&state, &session_id, &id, &item).await?;
-    if body.resume != Some(false) {
-        notify(&state, &session_id).await?;
+    let pub_res = publish_enqueued(&state, &session_id, &id, &item).await;
+    if pub_res.is_err() {
+        tracing::error!(
+            session = %session_id,
+            inbox_id = %id,
+            "failed to publish session.inbox.enqueued after skill commit; still notifying runtime"
+        );
+    }
+    if body.resume == Some(false) {
+        pub_res?;
+    } else {
+        if let Some(runtime) = state.runtime() {
+            runtime.cancel_session_retry(&session_id).await;
+        }
+        let notify_res = notify(&state, &session_id).await;
+        pub_res?;
+        notify_res?;
     }
     Ok(no_content())
 }

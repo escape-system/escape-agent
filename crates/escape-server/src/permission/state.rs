@@ -12,19 +12,24 @@
 //!   does not mean "nothing was written" — a partial write is possible and the
 //!   mirror only augments what committed.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use escape_runtime::{PermissionAsk, PermissionDecision};
-use escape_store::Store;
+use escape_store::{NewInbox, Store, StoreError};
 use escape_types::permission::{
     PermissionReply, PermissionRequest, PermissionSource, PermissionSourceKind,
 };
-use escape_types::{ApiError, EventEnvelope, PermissionRequestId, SessionId};
+use escape_types::{
+    ApiError, Durable, EventEnvelope, EventId, EventLocation, EventPayload, InboxItem, MessageId,
+    PermissionRequestId, SessionId, SessionInboxEnqueued, now_millis,
+};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use super::rules::{durable_rules, persist};
-use super::{DECLINED, PendingGuard, not_found};
+use super::{DECLINED, PendingGuard, RestoredPermissionNote, not_found};
 
 /// One unresolved question.
 pub(super) struct Pending {
@@ -114,12 +119,43 @@ fn replied(entry: &Pending, reply: PermissionReply, durable: bool) -> Value {
     })
 }
 
+/// In-flight `always` rule registered immediately before awaiting durable
+/// persistence so a concurrent `ask()` never double-prompts.
+#[derive(Debug, Clone)]
+struct InFlightRule {
+    token: u64,
+    session_id: String,
+    action: String,
+    resources: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct SavedState {
+    /// In-memory mirror of `always` answers whose durable write failed.
+    mirror: Vec<SavedRule>,
+    /// Rules currently being persisted to SQLite.
+    in_flight: Vec<InFlightRule>,
+}
+
+/// Deferred durable work for an `always` reply so callers can either await it
+/// synchronously (`reply_async`) or spawn it (`reply`).
+pub(super) struct AlwaysWork {
+    entry: Pending,
+    token: u64,
+    store: Arc<Store>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct State {
     pub(super) pending: Mutex<Vec<Pending>>,
-    /// In-memory mirror of `always` answers. Only populated when a durable rule
-    /// could not be written, so deleting a `psv_` row always takes effect.
-    saved: Mutex<Vec<SavedRule>>,
+    /// In-memory mirror of failed `always` answers plus currently persisting
+    /// `always` rules. Never populated with rules that already committed.
+    saved: Mutex<SavedState>,
+    next_in_flight: AtomicU64,
+    /// `(session_id, request_id)` pairs captured by the most recent
+    /// `snapshot_pending()` call so `clear_for_update()` can detect and reject
+    /// asks that arrived after the snapshot.
+    snapshotted_for_update: Mutex<Option<HashSet<(String, String)>>>,
 }
 
 impl State {
@@ -145,9 +181,9 @@ impl State {
     }
 
     fn memory_rules(&self, session_id: &str) -> Vec<Rule> {
-        self.saved
-            .lock()
-            .expect("permission saved")
+        let saved = self.saved.lock().expect("permission saved");
+        saved
+            .mirror
             .iter()
             .filter(|rule| rule.session_id == session_id)
             .map(|rule| Rule {
@@ -155,22 +191,69 @@ impl State {
                 resources: rule.resources.clone(),
                 durable: false,
             })
+            .chain(
+                saved
+                    .in_flight
+                    .iter()
+                    .filter(|rule| rule.session_id == session_id)
+                    .map(|rule| Rule {
+                        action: rule.action.clone(),
+                        resources: rule.resources.clone(),
+                        durable: false,
+                    }),
+            )
             .collect()
     }
 
-    /// Remember an `always` answer whose durable write did not commit.
-    fn remember(&self, entry: &Pending) {
-        if entry.resources.is_empty() {
+    /// Remember an `always` answer's unpersisted resources in memory.
+    fn remember_resources(&self, session_id: &str, action: &str, resources: Vec<String>) {
+        if resources.is_empty() {
             return;
         }
         self.saved
             .lock()
             .expect("permission saved")
+            .mirror
             .push(SavedRule {
-                session_id: entry.session_id.clone(),
-                action: entry.action.clone(),
-                resources: entry.resources.clone(),
+                session_id: session_id.to_owned(),
+                action: action.to_owned(),
+                resources,
             });
+    }
+
+    fn register_in_flight(&self, entry: &Pending) -> u64 {
+        let token = self.next_in_flight.fetch_add(1, Ordering::Relaxed);
+        if !entry.resources.is_empty() {
+            self.saved
+                .lock()
+                .expect("permission saved")
+                .in_flight
+                .push(InFlightRule {
+                    token,
+                    session_id: entry.session_id.clone(),
+                    action: entry.action.clone(),
+                    resources: entry.resources.clone(),
+                });
+        }
+        token
+    }
+
+    fn finish_in_flight(
+        &self,
+        token: u64,
+        session_id: &str,
+        action: &str,
+        failed_resources: Vec<String>,
+    ) {
+        let mut saved = self.saved.lock().expect("permission saved");
+        saved.in_flight.retain(|rule| rule.token != token);
+        if !failed_resources.is_empty() {
+            saved.mirror.push(SavedRule {
+                session_id: session_id.to_owned(),
+                action: action.to_owned(),
+                resources: failed_resources,
+            });
+        }
     }
 
     async fn resolve_saved(&self, store: Option<&Store>, request: &PermissionAsk) -> bool {
@@ -222,9 +305,11 @@ impl State {
             Self::publish(tx, "permission.asked", value);
         }
         // An interrupted execution drops this future; the guard then removes
-        // the request so the UI never lists an unanswerable question.
+        // the request and publishes a reject reply so the UI never lists a dead
+        // unanswerable prompt.
         let _guard = PendingGuard {
             state: Arc::clone(self),
+            tx: tx.clone(),
             id: request_id,
         };
 
@@ -236,14 +321,89 @@ impl State {
         }
     }
 
-    pub(super) fn remove(&self, request_id: &str) {
-        let mut pending = self.pending.lock().expect("permission pending");
-        if let Some(index) = pending.iter().position(|entry| entry.id == request_id) {
-            pending.remove(index);
+    pub(super) fn remove_and_publish_cancelled(
+        &self,
+        tx: &broadcast::Sender<Arc<EventEnvelope>>,
+        request_id: &str,
+    ) {
+        let removed = {
+            let mut pending = self.pending.lock().expect("permission pending");
+            pending
+                .iter()
+                .position(|entry| entry.id == request_id)
+                .map(|index| pending.remove(index))
+        };
+        if let Some(entry) = removed {
+            Self::publish(
+                tx,
+                "permission.replied",
+                replied(&entry, PermissionReply::Reject, true),
+            );
         }
     }
 
-    pub(super) fn reply(
+    /// Apply a `Reject` reply: fail the answered ask, drain every sibling ask
+    /// of the same session, publish `permission.replied` for each, and return
+    /// restored notes for every entry without a live `oneshot` waiter.
+    fn apply_reject(
+        &self,
+        tx: &broadcast::Sender<Arc<EventEnvelope>>,
+        session_id: &str,
+        entry: &Pending,
+        sender: Option<oneshot::Sender<PermissionDecision>>,
+        message: Option<String>,
+    ) -> Vec<RestoredPermissionNote> {
+        let mut restored_notes = Vec::new();
+        let message = message.unwrap_or_default();
+        let detail = (!message.is_empty()).then_some(message.as_str());
+        if let Some(sender) = sender {
+            let _ = sender.send(PermissionDecision::Deny {
+                message: message.clone(),
+            });
+        } else {
+            restored_notes.push(build_restored_note(entry, "reject", detail));
+        }
+        // A reject leaves no saved state, so it is durable as soon as the asker
+        // was failed.
+        let durable = true;
+        // The answered request is published first, then the siblings it failed
+        // (same order as the `always` path).
+        Self::publish(
+            tx,
+            "permission.replied",
+            replied(entry, PermissionReply::Reject, durable),
+        );
+        let drained = {
+            let mut pending = self.pending.lock().expect("permission pending");
+            let mut drained = Vec::new();
+            let mut index = 0;
+            while index < pending.len() {
+                if pending[index].session_id == session_id {
+                    drained.push(pending.remove(index));
+                } else {
+                    index += 1;
+                }
+            }
+            drained
+        };
+        for mut sibling in drained {
+            if let Some(sender) = sibling.sender.take() {
+                let _ = sender.send(PermissionDecision::Deny {
+                    message: message.clone(),
+                });
+            } else {
+                restored_notes.push(build_restored_note(&sibling, "reject", detail));
+            }
+            Self::publish(
+                tx,
+                "permission.replied",
+                replied(&sibling, PermissionReply::Reject, durable),
+            );
+        }
+        restored_notes
+    }
+
+    pub(super) fn reply_parts(
         self: &Arc<Self>,
         tx: &broadcast::Sender<Arc<EventEnvelope>>,
         store: Option<&Arc<Store>>,
@@ -251,7 +411,7 @@ impl State {
         request_id: &str,
         reply: PermissionReply,
         message: Option<String>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(Vec<RestoredPermissionNote>, Option<AlwaysWork>), ApiError> {
         let mut pending = self.pending.lock().expect("permission pending");
         let Some(index) = pending
             .iter()
@@ -261,8 +421,10 @@ impl State {
         };
         let mut entry = pending.remove(index);
         let sender = entry.sender.take();
-        let restored_without_live_waiter = sender.is_none();
         drop(pending);
+
+        let mut restored_notes = Vec::new();
+        let mut always_work = None;
 
         match reply {
             PermissionReply::Reject => {
@@ -270,63 +432,13 @@ impl State {
                 // request of that session. Tools in one step run concurrently,
                 // so denying only the answered ask would leave its siblings
                 // waiting forever (there is no timeout).
-                let message = message.unwrap_or_default();
-                if let Some(sender) = sender {
-                    let _ = sender.send(PermissionDecision::Deny {
-                        message: message.clone(),
-                    });
-                } else if restored_without_live_waiter && let Some(store) = store {
-                    enqueue_restored_permission_note(
-                        store,
-                        &entry.session_id,
-                        &entry.id,
-                        &entry.action,
-                        &entry.resources,
-                        "reject",
-                        (!message.is_empty()).then_some(message.as_str()),
-                    );
-                }
-                // A reject leaves no saved state, so it is durable as soon as
-                // the asker was failed.
-                let durable = true;
-                // The answered request is published first, then the siblings
-                // it failed (same order as the `always` path).
-                Self::publish(tx, "permission.replied", replied(&entry, reply, durable));
-                let drained = {
-                    let mut pending = self.pending.lock().expect("permission pending");
-                    let mut drained = Vec::new();
-                    let mut index = 0;
-                    while index < pending.len() {
-                        if pending[index].session_id == session_id {
-                            drained.push(pending.remove(index));
-                        } else {
-                            index += 1;
-                        }
-                    }
-                    drained
-                };
-                for mut sibling in drained {
-                    if let Some(sender) = sibling.sender.take() {
-                        let _ = sender.send(PermissionDecision::Deny {
-                            message: message.clone(),
-                        });
-                    }
-                    Self::publish(tx, "permission.replied", replied(&sibling, reply, durable));
-                }
+                restored_notes = self.apply_reject(tx, session_id, &entry, sender, message);
             }
             PermissionReply::Once => {
                 if let Some(sender) = sender {
                     let _ = sender.send(PermissionDecision::Allow);
-                } else if restored_without_live_waiter && let Some(store) = store {
-                    enqueue_restored_permission_note(
-                        store,
-                        &entry.session_id,
-                        &entry.id,
-                        &entry.action,
-                        &entry.resources,
-                        "once",
-                        None,
-                    );
+                } else {
+                    restored_notes.push(build_restored_note(&entry, "once", None));
                 }
                 // A one-shot allow persists nothing.
                 Self::publish(tx, "permission.replied", replied(&entry, reply, true));
@@ -334,84 +446,103 @@ impl State {
             PermissionReply::Always => {
                 if let Some(sender) = sender {
                     let _ = sender.send(PermissionDecision::Allow);
-                } else if restored_without_live_waiter && let Some(store) = store {
-                    enqueue_restored_permission_note(
-                        store,
-                        &entry.session_id,
-                        &entry.id,
-                        &entry.action,
-                        &entry.resources,
-                        "always",
-                        None,
-                    );
+                } else {
+                    restored_notes.push(build_restored_note(&entry, "always", None));
                 }
-                self.always(tx, store, entry);
+                if let Some(store) = store {
+                    // Register in-flight immediately so a concurrent `ask()`
+                    // never double-prompts before persistence completes.
+                    let token = self.register_in_flight(&entry);
+                    always_work = Some(AlwaysWork {
+                        entry,
+                        token,
+                        store: Arc::clone(store),
+                    });
+                } else {
+                    tracing::warn!(
+                        session = %entry.session_id,
+                        "no store attached: saved permission rule stays in memory"
+                    );
+                    restored_notes.extend(self.remember_and_resolve(tx, &entry));
+                }
             }
         }
-        Ok(())
+        Ok((restored_notes, always_work))
     }
 
-    /// Turn an `always` answer into a durable rule, then publish and
-    /// auto-resolve the covered siblings. Falls back to the in-memory mirror
-    /// when there is no store or no runtime to write on.
-    fn always(
+    /// Persist an `always` answer, update the mirror with only unpersisted
+    /// resources, publish `permission.replied`, and auto-resolve covered
+    /// siblings (returning restored notes for any drained siblings without a
+    /// live waiter).
+    pub(super) async fn finish_always(
         self: &Arc<Self>,
         tx: &broadcast::Sender<Arc<EventEnvelope>>,
-        store: Option<&Arc<Store>>,
-        entry: Pending,
-    ) {
-        let Some(store) = store else {
-            tracing::warn!(
-                session = %entry.session_id,
-                "no store attached: saved permission rule stays in memory"
-            );
-            self.remember_and_resolve(tx, &entry);
-            return;
-        };
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
-                session = %entry.session_id,
-                "no tokio runtime for the saved permission write: rule stays in memory"
-            );
-            self.remember_and_resolve(tx, &entry);
-            return;
-        };
-        let state = Arc::clone(self);
-        let tx = tx.clone();
-        let store = Arc::clone(store);
-        handle.spawn(async move {
-            // Write first, event second: a received `permission.replied` means
-            // the rule committed, or — when `durable` is false — that it lives
-            // only in this process's memory until a restart.
-            let durable = persist(&store, &entry).await;
-            if !durable {
-                state.remember(&entry);
-            }
-            // Read saved rules and release `store` before publishing so
-            // subscribers reacting to `permission.replied` (including
-            // restart-style store reopens) never race this task's `Arc<Store>`
-            // drop against the exclusive DB lock file.
-            let rules = state.rules(Some(&store), &entry.session_id).await;
-            drop(store);
-            State::publish(
-                &tx,
-                "permission.replied",
-                replied(&entry, PermissionReply::Always, durable),
-            );
-            state.auto_resolve(&tx, &entry.session_id, &rules);
-        });
+        work: AlwaysWork,
+    ) -> Vec<RestoredPermissionNote> {
+        let AlwaysWork {
+            entry,
+            token,
+            store,
+        } = work;
+        let failed = persist(&store, &entry).await;
+        let durable = failed.is_empty();
+        self.finish_in_flight(token, &entry.session_id, &entry.action, failed);
+        // Read saved rules and release `store` before publishing so subscribers
+        // reacting to `permission.replied` (including restart-style store
+        // reopens) never race this task's `Arc<Store>` drop against the
+        // exclusive DB lock file.
+        let rules = self.rules(Some(&store), &entry.session_id).await;
+        drop(store);
+        Self::publish(
+            tx,
+            "permission.replied",
+            replied(&entry, PermissionReply::Always, durable),
+        );
+        self.auto_resolve(tx, &entry.session_id, &rules)
+    }
+
+    /// Fallback for synchronous `reply()` when no Tokio runtime is active.
+    pub(super) fn fallback_always_no_runtime(
+        &self,
+        tx: &broadcast::Sender<Arc<EventEnvelope>>,
+        work: &AlwaysWork,
+    ) -> Vec<RestoredPermissionNote> {
+        tracing::warn!(
+            session = %work.entry.session_id,
+            "no tokio runtime for the saved permission write: rule stays in memory"
+        );
+        self.finish_in_flight(
+            work.token,
+            &work.entry.session_id,
+            &work.entry.action,
+            work.entry.resources.clone(),
+        );
+        Self::publish(
+            tx,
+            "permission.replied",
+            replied(&work.entry, PermissionReply::Always, false),
+        );
+        self.auto_resolve(
+            tx,
+            &work.entry.session_id,
+            &self.memory_rules(&work.entry.session_id),
+        )
     }
 
     /// In-memory `always`: remember the rule, publish the reply and resolve the
     /// covered siblings right away.
-    fn remember_and_resolve(&self, tx: &broadcast::Sender<Arc<EventEnvelope>>, entry: &Pending) {
-        self.remember(entry);
+    fn remember_and_resolve(
+        &self,
+        tx: &broadcast::Sender<Arc<EventEnvelope>>,
+        entry: &Pending,
+    ) -> Vec<RestoredPermissionNote> {
+        self.remember_resources(&entry.session_id, &entry.action, entry.resources.clone());
         Self::publish(
             tx,
             "permission.replied",
             replied(entry, PermissionReply::Always, false),
         );
-        self.auto_resolve(tx, &entry.session_id, &self.memory_rules(&entry.session_id));
+        self.auto_resolve(tx, &entry.session_id, &self.memory_rules(&entry.session_id))
     }
 
     /// Allow every other pending request of `session_id` that `rules` fully
@@ -425,8 +556,9 @@ impl State {
         tx: &broadcast::Sender<Arc<EventEnvelope>>,
         session_id: &str,
         rules: &[Rule],
-    ) {
+    ) -> Vec<RestoredPermissionNote> {
         let mut resolved = Vec::new();
+        let mut restored_notes = Vec::new();
         {
             let mut pending = self.pending.lock().expect("permission pending");
             let mut index = 0;
@@ -438,6 +570,8 @@ impl State {
                     let mut entry = pending.remove(index);
                     if let Some(sender) = entry.sender.take() {
                         let _ = sender.send(PermissionDecision::Allow);
+                    } else {
+                        restored_notes.push(build_restored_note(&entry, "always", None));
                     }
                     resolved.push((entry.id, durable));
                 } else {
@@ -457,6 +591,7 @@ impl State {
                 }),
             );
         }
+        restored_notes
     }
 
     pub(super) fn pending(&self, session_id: &str) -> Vec<Value> {
@@ -497,9 +632,8 @@ impl State {
     }
 
     pub(super) fn snapshot_pending(&self) -> Vec<super::PendingPermissionSnapshot> {
-        self.pending
-            .lock()
-            .expect("permission pending")
+        let pending = self.pending.lock().expect("permission pending");
+        let snapshot: Vec<super::PendingPermissionSnapshot> = pending
             .iter()
             .map(|entry| super::PendingPermissionSnapshot {
                 id: entry.id.clone(),
@@ -508,7 +642,17 @@ impl State {
                 resources: entry.resources.clone(),
                 request: entry.request.clone(),
             })
-            .collect()
+            .collect();
+        let keys: HashSet<(String, String)> = pending
+            .iter()
+            .map(|entry| (entry.session_id.clone(), entry.id.clone()))
+            .collect();
+        drop(pending);
+        *self
+            .snapshotted_for_update
+            .lock()
+            .expect("permission update snapshot") = Some(keys);
+        snapshot
     }
 
     pub(super) fn restore_pending(
@@ -519,7 +663,10 @@ impl State {
         let mut pending = self.pending.lock().expect("permission pending");
         let mut restored = 0;
         for item in items {
-            if pending.iter().any(|entry| entry.id == item.id) {
+            if pending
+                .iter()
+                .any(|entry| entry.session_id == item.session_id && entry.id == item.id)
+            {
                 continue;
             }
             let wire = item.request.clone();
@@ -537,10 +684,40 @@ impl State {
         restored
     }
 
-    /// Clear in-memory pending prompts without rejecting them on the wire
-    /// (used right after snapshotting them for a planned self-update restart).
-    pub(super) fn clear_for_update(&self) {
-        self.pending.lock().expect("permission pending").clear();
+    /// Clear snapshotted pending prompts silently for a planned self-update
+    /// restart; reject and log any prompts created after `snapshot_pending()`.
+    pub(super) fn clear_for_update(&self, tx: &broadcast::Sender<Arc<EventEnvelope>>) {
+        let snapshotted = self
+            .snapshotted_for_update
+            .lock()
+            .expect("permission update snapshot")
+            .take();
+        let drained: Vec<Pending> =
+            std::mem::take(&mut *self.pending.lock().expect("permission pending"));
+        let Some(snap_keys) = snapshotted else {
+            return;
+        };
+        for mut entry in drained {
+            if snap_keys.contains(&(entry.session_id.clone(), entry.id.clone())) {
+                continue;
+            }
+            tracing::warn!(
+                session = %entry.session_id,
+                request = %entry.id,
+                action = %entry.action,
+                "permission ask arrived after snapshot_pending() during self-update restart; rejecting"
+            );
+            if let Some(sender) = entry.sender.take() {
+                let _ = sender.send(PermissionDecision::Deny {
+                    message: DECLINED.to_owned(),
+                });
+            }
+            Self::publish(
+                tx,
+                "permission.replied",
+                replied(&entry, PermissionReply::Reject, true),
+            );
+        }
     }
 
     pub(super) fn reject_all(&self, tx: &broadcast::Sender<Arc<EventEnvelope>>, message: &str) {
@@ -567,45 +744,139 @@ impl State {
     }
 }
 
-fn enqueue_restored_permission_note(
-    store: &Arc<Store>,
-    session_id: &str,
-    request_id: &str,
-    action: &str,
-    resources: &[String],
+fn build_restored_note(
+    entry: &Pending,
     reply: &str,
     message: Option<&str>,
-) {
-    let store = Arc::clone(store);
-    let session_id = session_id.to_owned();
-    let request_id = request_id.to_owned();
-    let action = action.to_owned();
-    let resources_text = resources.join(", ");
-    let reply = reply.to_owned();
+) -> RestoredPermissionNote {
+    let resources_text = entry.resources.join(", ");
     let detail = message.map(|m| format!(" (note: {m})")).unwrap_or_default();
     let text = format!(
-        "<permission-reply requestID=\"{request_id}\" action=\"{action}\" resources=\"{resources_text}\" reply=\"{reply}\">\n\
+        "<permission-reply requestID=\"{}\" action=\"{}\" resources=\"{resources_text}\" reply=\"{reply}\">\n\
          Your permission prompt restored across a self-update restart has been answered: {reply}{detail}.\n\
          Continue accordingly.\n\
-         </permission-reply>"
+         </permission-reply>",
+        entry.id, entry.action
     );
-    let id = format!("msg_perm_resume_{request_id}");
-    tokio::spawn(async move {
-        let _ = store
-            .enqueue(escape_store::NewInbox {
+    RestoredPermissionNote {
+        session_id: entry.session_id.clone(),
+        message_id: format!("msg_perm_resume_{}", entry.id),
+        request_id: entry.id.clone(),
+        reply: reply.to_owned(),
+        text,
+    }
+}
+
+/// Durably enqueue and publish `session.inbox.enqueued` (with the session's
+/// stored directory) for restored permission notes on the synchronous `reply()`
+/// fallback path.
+pub(super) async fn enqueue_and_publish_restored_notes(
+    tx: broadcast::Sender<Arc<EventEnvelope>>,
+    store: Arc<Store>,
+    notes: Vec<RestoredPermissionNote>,
+) {
+    for note in notes {
+        enqueue_and_publish_one_note(&tx, &store, note).await;
+    }
+}
+
+async fn enqueue_and_publish_one_note(
+    tx: &broadcast::Sender<Arc<EventEnvelope>>,
+    store: &Store,
+    note: RestoredPermissionNote,
+) {
+    let item = match store
+        .enqueue(NewInbox {
+            id: note.message_id.clone(),
+            session_id: note.session_id.clone(),
+            kind: "synthetic".to_owned(),
+            payload: note.payload(),
+            delivery: escape_store::Delivery::Steer,
+        })
+        .await
+    {
+        Ok(item) => item,
+        Err(StoreError::Conflict(_)) => {
+            tracing::warn!(
+                session = %note.session_id,
+                request = %note.request_id,
+                "restored permission reply note already enqueued"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::error!(
+                session = %note.session_id,
+                request = %note.request_id,
+                %error,
+                "failed to enqueue restored permission reply note"
+            );
+            return;
+        }
+    };
+    let directory = store
+        .get_session(&note.session_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|session| {
+            session
+                .pointer("/location/directory")
+                .and_then(Value::as_str)
+                .filter(|dir| !dir.is_empty())
+                .map(str::to_owned)
+        });
+    let Ok(wire_item) = serde_json::from_value::<InboxItem>(item) else {
+        tracing::error!(
+            session = %note.session_id,
+            request = %note.request_id,
+            "restored permission inbox row is not a wire item"
+        );
+        return;
+    };
+    let payload = SessionInboxEnqueued {
+        session_id: SessionId::from_wire(&note.session_id),
+        inbox_id: MessageId::from_wire(&note.message_id),
+        item: wire_item,
+    }
+    .data();
+    let id = EventId::new();
+    let created = now_millis();
+    match store
+        .append_event(escape_store::NewEvent {
+            id: id.as_str().to_owned(),
+            aggregate_id: note.session_id.clone(),
+            kind: SessionInboxEnqueued::TYPE.to_owned(),
+            data: payload.clone(),
+            durable: true,
+            version: SessionInboxEnqueued::VERSION,
+            created,
+        })
+        .await
+    {
+        Ok(seq) => {
+            let envelope = EventEnvelope::from_parts(
                 id,
-                session_id,
-                kind: "synthetic".to_owned(),
-                payload: json!({
-                    "text": text,
-                    "metadata": {
-                        "source": "permission_resume",
-                        "requestID": request_id,
-                        "reply": reply,
-                    }
+                Some(created),
+                SessionInboxEnqueued::TYPE,
+                None,
+                directory.map(|dir| EventLocation { directory: dir }),
+                payload,
+                Some(Durable {
+                    aggregate_id: note.session_id.clone(),
+                    seq,
+                    version: SessionInboxEnqueued::VERSION,
                 }),
-                delivery: escape_store::Delivery::Steer,
-            })
-            .await;
-    });
+            );
+            let _ = tx.send(Arc::new(envelope));
+        }
+        Err(error) => {
+            tracing::error!(
+                session = %note.session_id,
+                request = %note.request_id,
+                %error,
+                "failed to append session.inbox.enqueued for restored permission note"
+            );
+        }
+    }
 }

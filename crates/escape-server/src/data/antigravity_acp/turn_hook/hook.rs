@@ -15,8 +15,9 @@ use escape_runtime::{
 use escape_types::ModelRef;
 use escape_types::message::FinishReason;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
-use super::events::handle_manager_event;
+use super::events::{cleanup_permission_tasks, handle_manager_event};
 use super::outcome::{
     UsageAccumulator, build_acp_structured_error, build_prompt_for_attempt, error_outcome,
     map_stop_reason,
@@ -170,10 +171,12 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
             tokio::pin!(prompt_fut);
 
             let mut emitted_output = false;
+            let mut permission_tasks = JoinSet::new();
             let outcome = loop {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => {
+                        cleanup_permission_tasks(&mut permission_tasks).await;
                         let _ = self.acp.cancel_prompt(&active_sid).await;
                         return HarnessTurnOutcome {
                             acp_session_id: Some(active_sid.clone()),
@@ -200,13 +203,23 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                                     &events,
                                     &mut emitted_output,
                                     &mut latest_usage,
+                                    &mut permission_tasks,
                                 );
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                                tracing::warn!(
+                                tracing::error!(
                                     session_id = %active_sid,
                                     skipped,
-                                    "ACP turn hook lagged behind session update stream"
+                                    "ACP turn hook lagged behind session event stream; failing turn to avoid dropped permission request"
+                                );
+                                cleanup_permission_tasks(&mut permission_tasks).await;
+                                let _ = self.acp.cancel_prompt(&active_sid).await;
+                                return error_outcome(
+                                    Some(active_sid.clone()),
+                                    format!(
+                                        "Antigravity ACP event stream lagged by {skipped} events; turn cancelled to avoid missing a permission request"
+                                    ),
+                                    latest_usage,
                                 );
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
@@ -224,8 +237,10 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     &events,
                     &mut emitted_output,
                     &mut latest_usage,
+                    &mut permission_tasks,
                 );
             }
+            cleanup_permission_tasks(&mut permission_tasks).await;
 
             let prompt_outcome = match outcome {
                 Ok(out) => out,

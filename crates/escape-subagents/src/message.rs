@@ -159,6 +159,17 @@ fn owning_coordinator_below<'a>(
     None
 }
 
+/// Resolves the effective owning coordinator for `node`, preferring the node's
+/// own field (which may carry a metadata fallback) over the tree row.
+fn effective_coordinator_id<'a>(
+    node: &'a SessionNode,
+    tree: &'a dyn TreeLookup,
+) -> Option<&'a str> {
+    node.coordinator_id
+        .as_deref()
+        .or_else(|| tree.coordinator_id(&node.id))
+}
+
 /// The coordinator scope isolates multiple coordinators sharing a root
 /// (`docs/05-subagents.md`):
 /// - Direct descendants of `coordinator` are always in scope.
@@ -170,10 +181,12 @@ fn owning_coordinator_below<'a>(
 ///   but may only write/manage its own descendants or sessions explicitly owned by it.
 /// - For writes (`!include_parent`), a top-level coordinator may not write to another
 ///   sibling `Role::Coordinator` that it does not own.
-fn in_coordinator_scope(
-    tree: &dyn TreeLookup,
+fn in_coordinator_scope<'a>(
+    tree: &'a dyn TreeLookup,
     coordinator: &str,
-    target: &str,
+    coordinator_owner: Option<&str>,
+    target: &'a str,
+    target_owner: Option<&'a str>,
     include_parent: bool,
 ) -> bool {
     if has_ancestor(tree, target, coordinator) {
@@ -185,24 +198,25 @@ fn in_coordinator_scope(
     if target == root {
         return include_parent;
     }
-    if let Some(my_owner) = tree.coordinator_id(coordinator) {
+    let effective_target_owner =
+        target_owner.or_else(|| owning_coordinator_below(tree, target, root));
+    if let Some(my_owner) = coordinator_owner {
         if target == my_owner {
             return include_parent;
         }
-        return has_ancestor(tree, target, root)
-            && owning_coordinator_below(tree, target, root) == Some(coordinator);
+        return has_ancestor(tree, target, root) && effective_target_owner == Some(coordinator);
     }
     if !has_ancestor(tree, target, root) {
         return false;
     }
-    if let Some(target_owner) = owning_coordinator_below(tree, target, root)
-        && target_owner != coordinator
+    if let Some(owner) = effective_target_owner
+        && owner != coordinator
     {
         return false;
     }
     include_parent
         || tree.role(target) != Some(Role::Coordinator)
-        || owning_coordinator_below(tree, target, root) == Some(coordinator)
+        || effective_target_owner == Some(coordinator)
 }
 
 /// Canonical agent id for grant matching (`builder` is the legacy alias of
@@ -290,25 +304,33 @@ pub(crate) fn message_decision_for_kind(
             Err(MessageError::ParentDisabled)
         };
     }
+    let from_coord = effective_coordinator_id(from, tree);
+    let to_coord = effective_coordinator_id(to, tree);
     // Coordinator scope: siblings, their descendants, and the parent (handled
     // above, where `allow_parent` still applies), symmetrically when either
     // sender or recipient is the coordinator.
-    if from.role == Role::Coordinator && in_coordinator_scope(tree, &from.id, &to.id, true) {
+    if from.role == Role::Coordinator
+        && in_coordinator_scope(tree, &from.id, from_coord, &to.id, to_coord, true)
+    {
         return Ok(());
     }
-    if to.role == Role::Coordinator && in_coordinator_scope(tree, &to.id, &from.id, false) {
+    if to.role == Role::Coordinator
+        && in_coordinator_scope(tree, &to.id, to_coord, &from.id, from_coord, false)
+    {
         return if limits.siblings_enabled {
             Ok(())
         } else {
             Err(MessageError::SiblingsDisabled)
         };
     }
-    // Siblings share a non-null parent. Subagent <-> subagent messaging is
-    // default-deny: the organizer must explicitly grant it through the
-    // child's `allow_peers` metadata. When `from` is replying with `kind == "answer"`,
-    // allow the reply if `to` had an explicit `allow_peers` grant targeting `from`.
+    // Siblings share a non-null parent and the same owning coordinator (both
+    // `None` for root-owned workers, or both owned by the same coordinator).
+    // Subagent <-> subagent messaging is default-deny: the organizer must
+    // explicitly grant it through the child's `allow_peers` metadata. When
+    // `from` is replying with `kind == "answer"`, allow the reply if `to` had
+    // an explicit `allow_peers` grant targeting `from`.
     let from_parent = tree.parent_id(&from.id);
-    if from_parent.is_some() && from_parent == tree.parent_id(&to.id) {
+    if from_parent.is_some() && from_parent == tree.parent_id(&to.id) && from_coord == to_coord {
         if !limits.siblings_enabled {
             return Err(MessageError::SiblingsDisabled);
         }
@@ -356,8 +378,12 @@ pub(crate) fn write_decision(
     if has_ancestor(tree, &to.id, &from.id) {
         return Ok(());
     }
+    let from_coord = effective_coordinator_id(from, tree);
+    let to_coord = effective_coordinator_id(to, tree);
     // Coordinator may write to siblings and their descendants; never upward.
-    if from.role == Role::Coordinator && in_coordinator_scope(tree, &from.id, &to.id, false) {
+    if from.role == Role::Coordinator
+        && in_coordinator_scope(tree, &from.id, from_coord, &to.id, to_coord, false)
+    {
         return Ok(());
     }
     if from.role == Role::Coordinator {

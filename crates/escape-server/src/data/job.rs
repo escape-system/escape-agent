@@ -436,9 +436,16 @@ pub async fn cancel(
     let jobs = state
         .jobs()
         .ok_or_else(|| ApiError::service_unavailable("job service not attached"))?;
-    jobs.cancel(&id)
-        .await
-        .map_err(|error| ErrorResponse::from(job_error(error)))?;
+    if let Some(runtime) = state.runtime() {
+        runtime
+            .cancel_job_with_retry_cleanup(&id)
+            .await
+            .map_err(|error| ErrorResponse::from(job_error(error)))?;
+    } else {
+        jobs.cancel(&id)
+            .await
+            .map_err(|error| ErrorResponse::from(job_error(error)))?;
+    }
     Ok(no_content())
 }
 

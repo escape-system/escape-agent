@@ -70,8 +70,16 @@ impl Runtime {
                     verification = %spec.verification_id.as_str(),
                     job = %spec.job_id,
                     %error,
-                    "failed to watch verification job"
+                    "failed to watch verification job; recording degraded terminal outcome"
                 );
+                self.emit_verification_recorded(
+                    &spec,
+                    VerifyStatus::Degraded,
+                    None,
+                    None,
+                    Some(format!("watch_error:{error}")),
+                )
+                .await;
                 return;
             }
         };
@@ -111,7 +119,42 @@ impl Runtime {
             };
             match waited {
                 Some(Some(_)) => {}
-                Some(None) => return,
+                Some(None) => {
+                    if let Some(final_job) = jobs.job(&spec.job_id).await
+                        && let Some(outcome) = terminal_outcome(&final_job, &spec.command)
+                    {
+                        self.emit_verification_recorded(
+                            &spec,
+                            outcome.status,
+                            outcome.exit_code,
+                            outcome.duration_ms,
+                            outcome.failure_signature,
+                        )
+                        .await;
+                    } else {
+                        let duration_ms = started_at.map(|started_at| {
+                            u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+                        });
+                        tracing::warn!(
+                            session = %spec.session_id,
+                            verification = %spec.verification_id.as_str(),
+                            job = %spec.job_id,
+                            "verification job disappeared mid-watch; recording degraded outcome"
+                        );
+                        self.emit_verification_recorded(
+                            &spec,
+                            VerifyStatus::Degraded,
+                            None,
+                            duration_ms,
+                            Some(format!(
+                                "job_evicted:{}",
+                                failure_signature(VerifyStatus::Degraded, None, &spec.command)
+                            )),
+                        )
+                        .await;
+                    }
+                    return;
+                }
                 None => {
                     let current = watch.current().clone();
                     let _ = jobs.cancel(&current.id).await;
@@ -158,7 +201,7 @@ impl Runtime {
         }
     }
 
-    async fn emit_verification_recorded(
+    pub(super) async fn emit_verification_recorded(
         &self,
         spec: &VerificationWatchSpec,
         status: VerifyStatus,

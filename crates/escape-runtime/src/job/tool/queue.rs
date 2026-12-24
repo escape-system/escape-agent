@@ -15,9 +15,39 @@ impl JobTool {
         ctx: &ToolContext,
         target: &str,
     ) -> Result<(), ToolError> {
+        if target == ctx.session_id {
+            return Ok(());
+        }
         self.ensure_session_in_tree(&ctx.session_id, target).await?;
+        let settings =
+            crate::subagent::settings::settings_for_session(&self.runtime, &ctx.session_id).await;
         let from_node = crate::subagent::tree::load_node(&self.runtime, &ctx.session_id).await?;
         let to_node = crate::subagent::tree::load_node(&self.runtime, target).await?;
+        let tree = crate::subagent::tree::load_tree(
+            &self.runtime,
+            &[ctx.session_id.clone(), target.to_owned()],
+        )
+        .await?;
+        if let Some(coord) = from_node.coordinator_id.as_deref()
+            && from_node.parent_id.as_deref() == Some(target)
+            && target != coord
+            && let Ok(Some(coord_row)) = self.runtime.inner.config.store.get_session(coord).await
+            && coord_row.pointer("/time/archived").is_none()
+            && !self
+                .runtime
+                .inner
+                .config
+                .store
+                .session_node(coord)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|node| matches!(node.status.as_str(), "failed" | "interrupted"))
+        {
+            return Err(ToolError::new(format!(
+                "SiblingScopeError: workers managed by coordinator {coord} must target {coord} instead of parent session {target} directly"
+            )));
+        }
         let directory = ctx.directory.to_string_lossy().into_owned();
         crate::subagent::rules::check_foreman_direct(
             &self.runtime,
@@ -28,7 +58,21 @@ impl JobTool {
             &from_node,
             &to_node,
         )
-        .await
+        .await?;
+        if let Err(error) =
+            escape_subagents::Policy::new(settings.limits).can_message(&from_node, &to_node, &tree)
+        {
+            return Err(crate::subagent::rules::message_denial(
+                &self.runtime,
+                &ctx.session_id,
+                &directory,
+                "job",
+                error,
+                target,
+            )
+            .await);
+        }
+        Ok(())
     }
 
     pub(super) async fn queue(

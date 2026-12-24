@@ -248,6 +248,7 @@ pub(crate) async fn run_execution(
                     &directory,
                     ExecutionOutcome::Failed(error.structured()),
                     &handle.terminal,
+                    cancel,
                 )
                 .await?;
             return Ok(());
@@ -263,6 +264,7 @@ pub(crate) async fn run_execution(
                 &directory,
                 ExecutionOutcome::Failed(error.structured()),
                 &handle.terminal,
+                cancel,
             )
             .await?;
         return Ok(());
@@ -306,7 +308,7 @@ pub(crate) async fn run_execution(
         .await;
     }
     runtime
-        .settle(session, &directory, outcome, &handle.terminal)
+        .settle(session, &directory, outcome, &handle.terminal, cancel)
         .await?;
     Ok(())
 }
@@ -322,7 +324,15 @@ async fn settle_harness_execution(
 ) -> Result<(), RuntimeError> {
     let outcome = runtime
         .run_harness_turn(session, info, turn, harness, cancel)
-        .await?;
+        .await;
+    runtime.reset_step_budget(session);
+    runtime
+        .inner
+        .subagents
+        .lock()
+        .expect("subagent state")
+        .clear_queue_ids_seen(session);
+    let outcome = outcome?;
     let answered = matches!(
         outcome,
         ExecutionOutcome::Succeeded | ExecutionOutcome::StepLimited { .. }
@@ -339,7 +349,7 @@ async fn settle_harness_execution(
         .await;
     }
     runtime
-        .settle(session, &turn.directory, outcome, &handle.terminal)
+        .settle(session, &turn.directory, outcome, &handle.terminal, cancel)
         .await
 }
 

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -293,14 +293,35 @@ pub(crate) fn upsert_message_fts_body(
     message_id: &str,
     body: &str,
 ) -> Result<(), StoreError> {
-    transaction.execute(
-        "DELETE FROM session_message_fts WHERE session_id = ?1 AND message_id = ?2",
-        params![session_id, message_id],
-    )?;
+    let existing: Option<i64> = transaction
+        .query_row(
+            "SELECT fts_rowid FROM session_message_fts_map
+             WHERE session_id = ?1 AND message_id = ?2",
+            params![session_id, message_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(fts_rowid) = existing {
+        transaction.execute(
+            "DELETE FROM session_message_fts WHERE rowid = ?1",
+            params![fts_rowid],
+        )?;
+        transaction.execute(
+            "DELETE FROM session_message_fts_map
+             WHERE session_id = ?1 AND message_id = ?2",
+            params![session_id, message_id],
+        )?;
+    }
     if !body.is_empty() {
         transaction.execute(
             "INSERT INTO session_message_fts (session_id, message_id, body) VALUES (?1, ?2, ?3)",
             params![session_id, message_id, body],
+        )?;
+        let fts_rowid = transaction.last_insert_rowid();
+        transaction.execute(
+            "INSERT OR REPLACE INTO session_message_fts_map (session_id, message_id, fts_rowid)
+             VALUES (?1, ?2, ?3)",
+            params![session_id, message_id, fts_rowid],
         )?;
     }
     Ok(())
@@ -446,48 +467,16 @@ impl Store {
     /// fields valid and leaving `session_message` untouched.
     pub async fn slim_redundant_events(&self, opts: SlimOptions) -> Result<SlimReport, StoreError> {
         let min_bytes = i64::try_from(opts.min_bytes).unwrap_or(i64::MAX);
+        if !opts.apply {
+            return self
+                .read(move |connection| scan_slim_candidates(connection, opts, min_bytes, false))
+                .await
+                .map(|(report, _)| report);
+        }
         self.write(move |connection| {
-            let sql = if opts.only_idle {
-                "SELECT e.id, e.type, e.data
-                 FROM event e
-                 LEFT JOIN session_v2 s ON s.id = e.aggregate_id
-                 WHERE e.type IN (?1, ?2)
-                   AND LENGTH(CAST(e.data AS BLOB)) >= ?3
-                   AND (s.id IS NULL OR s.time_idle IS NOT NULL)"
-            } else {
-                "SELECT e.id, e.type, e.data
-                 FROM event e
-                 WHERE e.type IN (?1, ?2)
-                   AND LENGTH(CAST(e.data AS BLOB)) >= ?3"
-            };
-            let mut updates: Vec<(String, String)> = Vec::new();
-            let mut bytes_before = 0u64;
-            let mut bytes_after = 0u64;
-            let mut candidates = 0usize;
-            {
-                let mut stmt = connection.prepare(sql)?;
-                let mut rows =
-                    stmt.query(params![SLIM_EVENT_TYPES[0], SLIM_EVENT_TYPES[1], min_bytes])?;
-                while let Some(row) = rows.next()? {
-                    let id: String = row.get(0)?;
-                    let event_type: String = row.get(1)?;
-                    let raw: String = row.get(2)?;
-                    let Some(slim) = slim_event_payload(&event_type, &raw) else {
-                        continue;
-                    };
-                    if slim.len() >= raw.len() {
-                        continue;
-                    }
-                    candidates += 1;
-                    bytes_before = bytes_before.saturating_add(raw.len() as u64);
-                    bytes_after = bytes_after.saturating_add(slim.len() as u64);
-                    if opts.apply {
-                        updates.push((id, slim));
-                    }
-                }
-            }
-            let slimmed = updates.len();
-            if opts.apply && !updates.is_empty() {
+            let (mut report, updates) = scan_slim_candidates(connection, opts, min_bytes, true)?;
+            report.slimmed = updates.len();
+            if !updates.is_empty() {
                 let tx = connection.transaction()?;
                 {
                     let mut upd = tx.prepare("UPDATE event SET data = ?1 WHERE id = ?2")?;
@@ -497,14 +486,7 @@ impl Store {
                 }
                 tx.commit()?;
             }
-            Ok(SlimReport {
-                applied: opts.apply,
-                candidates,
-                slimmed,
-                bytes_before,
-                bytes_after,
-                saved_bytes: bytes_before.saturating_sub(bytes_after),
-            })
+            Ok(report)
         })
         .await
     }
@@ -515,12 +497,18 @@ impl Store {
         self.write(|connection| {
             let tx = connection.transaction()?;
             tx.execute("DELETE FROM session_message_fts", [])?;
+            tx.execute("DELETE FROM session_message_fts_map", [])?;
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             {
                 let mut read = tx.prepare("SELECT session_id, id, data FROM session_message")?;
                 let mut insert = tx.prepare(
                     "INSERT INTO session_message_fts (session_id, message_id, body)
+                     VALUES (?1, ?2, ?3)",
+                )?;
+                let mut insert_map = tx.prepare(
+                    "INSERT OR REPLACE INTO session_message_fts_map
+                        (session_id, message_id, fts_rowid)
                      VALUES (?1, ?2, ?3)",
                 )?;
                 let mut rows = read.query([])?;
@@ -538,6 +526,8 @@ impl Store {
                         continue;
                     }
                     insert.execute(params![&session_id, &message_id, &body])?;
+                    let fts_rowid = tx.last_insert_rowid();
+                    insert_map.execute(params![&session_id, &message_id, fts_rowid])?;
                     indexed += 1;
                 }
             }
@@ -579,6 +569,61 @@ impl Store {
         })
         .await
     }
+}
+
+fn scan_slim_candidates(
+    connection: &Connection,
+    opts: SlimOptions,
+    min_bytes: i64,
+    collect_updates: bool,
+) -> Result<(SlimReport, Vec<(String, String)>), StoreError> {
+    let sql = if opts.only_idle {
+        "SELECT e.id, e.type, e.data
+         FROM event e
+         LEFT JOIN session_v2 s ON s.id = e.aggregate_id
+         WHERE e.type IN (?1, ?2)
+           AND LENGTH(CAST(e.data AS BLOB)) >= ?3
+           AND (s.id IS NULL OR s.time_idle IS NOT NULL)"
+    } else {
+        "SELECT e.id, e.type, e.data
+         FROM event e
+         WHERE e.type IN (?1, ?2)
+           AND LENGTH(CAST(e.data AS BLOB)) >= ?3"
+    };
+    let mut updates: Vec<(String, String)> = Vec::new();
+    let mut bytes_before = 0u64;
+    let mut bytes_after = 0u64;
+    let mut candidates = 0usize;
+    let mut stmt = connection.prepare(sql)?;
+    let mut rows = stmt.query(params![SLIM_EVENT_TYPES[0], SLIM_EVENT_TYPES[1], min_bytes])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let event_type: String = row.get(1)?;
+        let raw: String = row.get(2)?;
+        let Some(slim) = slim_event_payload(&event_type, &raw) else {
+            continue;
+        };
+        if slim.len() >= raw.len() {
+            continue;
+        }
+        candidates += 1;
+        bytes_before = bytes_before.saturating_add(raw.len() as u64);
+        bytes_after = bytes_after.saturating_add(slim.len() as u64);
+        if collect_updates {
+            updates.push((id, slim));
+        }
+    }
+    Ok((
+        SlimReport {
+            applied: opts.apply,
+            candidates,
+            slimmed: 0,
+            bytes_before,
+            bytes_after,
+            saved_bytes: bytes_before.saturating_sub(bytes_after),
+        },
+        updates,
+    ))
 }
 
 /// Reads `PRAGMA user_version` from a database file on disk without running

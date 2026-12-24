@@ -418,3 +418,53 @@ async function wait(predicate: () => boolean) {
   }
   throw new Error("Timed out waiting for request")
 }
+
+test("compaction ended removes pending and prefers inputID; failed matches inputID before fallback", () => {
+  using fixture = setup()
+  fixture.enqueue("ibx_ended", 1)
+  fixture.emit({
+    ...event,
+    type: "session.compaction.ended",
+    data: {
+      sessionID,
+      inputID: "msg_comp_ended",
+      inboxID: "ibx_ended",
+      reason: "manual",
+      model: { providerID: "demo", id: "model" },
+      text: "Done",
+      cost: 0,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+  } as OpenCodeEvent)
+  expect(fixture.data.session.pending.list(sessionID)).toEqual([])
+  expect(fixture.data.session.message.list(sessionID)).toMatchObject([
+    { id: "msg_comp_ended", inboxID: "ibx_ended", type: "compaction", status: "completed" },
+  ])
+
+  fixture.emit({
+    ...event,
+    id: "evt_s1",
+    type: "session.compaction.started",
+    data: { sessionID, inputID: "msg_c1", inboxID: "ibx_c1", reason: "auto" },
+  } as OpenCodeEvent)
+  fixture.emit({
+    ...event,
+    id: "evt_s2",
+    type: "session.compaction.started",
+    data: { sessionID, inputID: "msg_c2", inboxID: "ibx_c2", reason: "manual" },
+  } as OpenCodeEvent)
+  fixture.emit({
+    ...event,
+    id: "evt_f1",
+    type: "session.compaction.failed",
+    data: {
+      sessionID,
+      inputID: "msg_c1",
+      inboxID: "ibx_c1",
+      reason: "auto",
+      error: { type: "provider.error", message: "boom" },
+    },
+  } as OpenCodeEvent)
+  expect(fixture.data.session.message.get(sessionID, "msg_c1")).toMatchObject({ status: "failed" })
+  expect(fixture.data.session.message.get(sessionID, "msg_c2")).toMatchObject({ status: "running" })
+})

@@ -12,6 +12,8 @@ use crate::rpc::{self, RequestId, RpcError};
 use super::json::without_null_params;
 use super::{Inner, LspClient};
 
+const CANCEL_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
 impl LspClient {
     /// Send a request and await its result.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, LspError> {
@@ -73,7 +75,18 @@ impl Inner {
                     "method": "$/cancelRequest",
                     "params": { "id": id },
                 });
-                let _ = self.write(&cancel).await;
+                let cancel_timeout = timeout.min(CANCEL_WRITE_TIMEOUT);
+                if tokio::time::timeout(cancel_timeout, self.write(&cancel))
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!(
+                        server = %self.server_id,
+                        method,
+                        timeout_ms = u64::try_from(cancel_timeout.as_millis()).unwrap_or(u64::MAX),
+                        "timed out writing $/cancelRequest"
+                    );
+                }
                 Err(LspError::Timeout {
                     method: method.to_owned(),
                     millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),

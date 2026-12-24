@@ -152,6 +152,20 @@ impl Store {
         .await
     }
 
+    /// Removes an idempotency claim (used when the guarded side effect fails to
+    /// enqueue so a later retry is not permanently poisoned).
+    pub async fn release_delivery(&self, idempotency_key: &str) -> Result<bool, StoreError> {
+        let idempotency_key = idempotency_key.to_owned();
+        self.write(move |connection| {
+            let changed = connection.execute(
+                "DELETE FROM mission_delivery WHERE idempotency_key = ?1",
+                params![&idempotency_key],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+
     /// Lists delivery claims for a mission, newest first (capped at 500).
     pub async fn list_deliveries(
         &self,

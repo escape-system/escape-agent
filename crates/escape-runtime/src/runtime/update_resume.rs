@@ -175,6 +175,57 @@ impl Runtime {
         self.inner.update_draining.store(false, Ordering::SeqCst);
     }
 
+    /// Re-enable actor wakeups and wake every non-archived session holding a
+    /// deliverable inbox row admitted while update draining was active.
+    pub async fn resume_and_wake_after_update(&self) {
+        self.resume_admission_after_update();
+        self.wake_pending_sessions().await;
+    }
+
+    /// Wakes every non-archived session that has a deliverable inbox row.
+    pub async fn wake_pending_sessions(&self) {
+        if self.inner.shutdown.is_cancelled() || self.is_update_draining() {
+            return;
+        }
+        let sessions = match self.list_all_sessions().await {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                tracing::warn!(%error, "could not list sessions while waking pending inbox rows");
+                return;
+            }
+        };
+        for session in sessions {
+            if session
+                .pointer("/time/archived")
+                .is_some_and(|v| !v.is_null())
+            {
+                continue;
+            }
+            let Some(id) = session.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            match self.next_deliverable(id).await {
+                Ok(Some(_)) => {
+                    if let Err(error) = self.notify_local(id).await {
+                        tracing::warn!(
+                            session = %id,
+                            %error,
+                            "failed to wake session with pending inbox row"
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        session = %id,
+                        %error,
+                        "failed to inspect pending inbox rows"
+                    );
+                }
+            }
+        }
+    }
+
     /// Whether admission is currently paused for a planned self-update restart.
     #[must_use]
     pub fn is_update_draining(&self) -> bool {
@@ -183,8 +234,14 @@ impl Runtime {
 
     /// Whether zero active sessions, harness turns, or non-update running jobs remain.
     pub async fn is_idle_for_update(&self) -> bool {
-        let has_actors = !self.inner.actors.lock().expect("actors").is_empty();
-        if has_actors {
+        let has_running_actor = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .values()
+            .any(|handle| handle.running.load(Ordering::SeqCst));
+        if has_running_actor {
             return false;
         }
         let has_harness = !self
@@ -411,30 +468,118 @@ impl Runtime {
         if let Some(jobs) = self.jobs() {
             for job in &snapshot.interrupted_jobs {
                 if job.idempotent {
+                    let owner = job
+                        .owner_session
+                        .clone()
+                        .or_else(|| job.subscribers.first().cloned());
+                    let notify_sid = job.notify_session_id.clone().or_else(|| owner.clone());
+                    let extra_subs: Vec<String> = job
+                        .subscribers
+                        .iter()
+                        .filter(|sub| {
+                            owner.as_deref() != Some(sub.as_str())
+                                && notify_sid.as_deref() != Some(sub.as_str())
+                        })
+                        .cloned()
+                        .collect();
+                    let coalesce_rev = (!extra_subs.is_empty())
+                        .then(|| format!("update_resume:{update_id}:{}", job.id));
                     let res = jobs
-                        .enqueue(
+                        .enqueue_detailed(
                             job.lane.clone(),
                             NewJob {
                                 kind: JobKind::Command,
                                 command: job.command.clone(),
                                 cwd: PathBuf::from(&job.cwd),
                                 priority: 50,
-                                owner_session: job.owner_session.clone(),
-                                notify_session_id: job.notify_session_id.clone(),
+                                owner_session: owner,
+                                notify_session_id: notify_sid,
                                 notify_on_finish: job.notify_on_finish,
                                 prompt: None,
                                 reason: Some(format!("Re-queued after self-update {update_id}")),
                                 label: job.label.clone(),
-                                tree_rev: None,
+                                tree_rev: coalesce_rev.clone(),
                                 depends_on: job.depends_on.clone(),
                                 hold: false,
-                                schedule: Some(JobScheduleSpec::default()),
+                                schedule: if extra_subs.is_empty() {
+                                    Some(JobScheduleSpec::default())
+                                } else {
+                                    None
+                                },
                             },
                         )
                         .await;
-                    if res.is_ok() {
-                        summary.requeued_jobs += 1;
-                        continue;
+                    match res {
+                        Ok(enqueued) => {
+                            if let Some(rev) = coalesce_rev {
+                                for sub in extra_subs {
+                                    let active = jobs.job(&enqueued.id).await.is_some_and(|j| {
+                                        matches!(j.state, JobState::Queued | JobState::Running)
+                                    });
+                                    if !active {
+                                        tracing::warn!(
+                                            job = %enqueued.id,
+                                            subscriber = %sub,
+                                            "re-queued job settled before restoring subscriber"
+                                        );
+                                        continue;
+                                    }
+                                    match jobs
+                                        .enqueue_detailed(
+                                            job.lane.clone(),
+                                            NewJob {
+                                                kind: JobKind::Command,
+                                                command: job.command.clone(),
+                                                cwd: PathBuf::from(&job.cwd),
+                                                priority: 50,
+                                                owner_session: Some(sub.clone()),
+                                                notify_session_id: Some(sub.clone()),
+                                                notify_on_finish: job.notify_on_finish,
+                                                prompt: None,
+                                                reason: Some(format!(
+                                                    "Re-subscribe after self-update {update_id}"
+                                                )),
+                                                label: job.label.clone(),
+                                                tree_rev: Some(rev.clone()),
+                                                depends_on: Vec::new(),
+                                                hold: false,
+                                                schedule: None,
+                                            },
+                                        )
+                                        .await
+                                    {
+                                        Ok(sub_res) if !sub_res.subscribed => {
+                                            let _ = jobs.cancel(&sub_res.id).await;
+                                            tracing::warn!(
+                                                job = %enqueued.id,
+                                                cancelled_dup = %sub_res.id,
+                                                subscriber = %sub,
+                                                "cancelled duplicate job created while restoring subscriber"
+                                            );
+                                        }
+                                        Ok(_) => {}
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                job = %enqueued.id,
+                                                subscriber = %sub,
+                                                %error,
+                                                "failed to restore subscriber on re-queued job"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            summary.requeued_jobs += 1;
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                update_id = %update_id,
+                                job = %job.id,
+                                %error,
+                                "failed to re-queue idempotent job after update; surfacing to session"
+                            );
+                        }
                     }
                 }
                 summary.surfaced_jobs += 1;
@@ -470,6 +615,14 @@ impl Runtime {
                 .await?
                 .is_some()
             {
+                continue;
+            }
+            let already_in_inbox = store
+                .list_inbox(&sess.session_id)
+                .await?
+                .iter()
+                .any(|item| item.get("id").and_then(Value::as_str) == Some(msg_id.as_str()));
+            if already_in_inbox {
                 continue;
             }
             let mut body = String::new();
@@ -541,10 +694,29 @@ impl Runtime {
                 }),
                 delivery: Delivery::Steer,
             };
-            if self.enqueue_and_emit(item).await.is_ok() {
-                summary.resumed_sessions += 1;
+            match self.enqueue_and_emit(item).await {
+                Ok(_) => {
+                    summary.resumed_sessions += 1;
+                    if let Err(error) = self.notify(&sess.session_id).await {
+                        tracing::warn!(
+                            session = %sess.session_id,
+                            update_id = %update_id,
+                            %error,
+                            "failed to wake session after enqueueing update resume"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session = %sess.session_id,
+                        update_id = %update_id,
+                        %error,
+                        "failed to enqueue update resume prompt"
+                    );
+                }
             }
         }
+        self.wake_pending_sessions().await;
         Ok(summary)
     }
 }

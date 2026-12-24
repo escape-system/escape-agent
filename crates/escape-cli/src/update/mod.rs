@@ -175,6 +175,14 @@ impl UpdateService {
         self.emit("update.phase", payload);
     }
 
+    fn fail_update(&self, err: &anyhow::Error) {
+        {
+            let mut st = self.inner.state.lock().expect("update state");
+            st.last_error = Some(format!("{err:#}"));
+        }
+        self.set_phase(UpdatePhase::Failed, None, None);
+    }
+
     /// Run self-health checks & verbatim exact resume on boot if an update or
     /// rollback restart just happened.
     #[allow(clippy::too_many_lines)]
@@ -211,10 +219,64 @@ impl UpdateService {
                 self.persist_state(&st);
             }
             if let Err(error) = self.verify_local_http(&to_ver).await {
-                tracing::error!(%error, "self-update self-health check failed; triggering rollback");
-                let mut st = self.inner.state.lock().expect("update state");
-                st.last_error = Some(error.to_string());
-                self.persist_state(&st);
+                let watchdog_alive = snapshot_state.watchdog_pid.is_some_and(watchdog::pid_alive);
+                if watchdog_alive {
+                    tracing::error!(
+                        %error,
+                        "self-update self-health check failed; awaiting update-watchdog rollback"
+                    );
+                    let mut st = self.inner.state.lock().expect("update state");
+                    st.last_error = Some(error.to_string());
+                    self.persist_state(&st);
+                    return;
+                }
+                if snapshot_state.bin_backup_path.is_some() {
+                    let reason = format!(
+                        "self-health check failed without a running update-watchdog: {error}"
+                    );
+                    tracing::error!(%error, "self-update self-health check failed with no live watchdog; triggering in-process rollback");
+                    match swap::restore_from_backups(&snapshot_state, false) {
+                        Ok(()) => {
+                            let mut st = self.inner.state.lock().expect("update state");
+                            st.quarantine(&to_ver, reason.clone(), now_millis());
+                            st.phase = UpdatePhase::RollingBack;
+                            st.rollback_reason = Some(reason);
+                            let reason = st.rollback_reason.clone();
+                            st.last_error = reason;
+                            st.new_pid = None;
+                            st.watchdog_pid = None;
+                            self.persist_state(&st);
+                            self.inner
+                                .restart
+                                .request_update_restart(Duration::from_millis(500));
+                        }
+                        Err(rb_err) => {
+                            tracing::error!(%rb_err, "in-process rollback restore failed");
+                            {
+                                let mut st = self.inner.state.lock().expect("update state");
+                                st.last_error =
+                                    Some(format!("{reason}; rollback failed: {rb_err:#}"));
+                                st.phase = UpdatePhase::Failed;
+                                st.watchdog_pid = None;
+                                self.persist_state(&st);
+                            }
+                            self.inner.runtime.resume_and_wake_after_update().await;
+                        }
+                    }
+                    return;
+                }
+                tracing::error!(
+                    %error,
+                    "self-update self-health check failed; no watchdog or backup available for rollback"
+                );
+                {
+                    let mut st = self.inner.state.lock().expect("update state");
+                    st.last_error = Some(error.to_string());
+                    st.phase = UpdatePhase::Failed;
+                    st.watchdog_pid = None;
+                    self.persist_state(&st);
+                }
+                self.inner.runtime.resume_and_wake_after_update().await;
                 return;
             }
         }
@@ -265,7 +327,7 @@ impl UpdateService {
             }
             let _ = std::fs::remove_file(snap_path);
         } else {
-            self.inner.runtime.resume_admission_after_update();
+            self.inner.runtime.resume_and_wake_after_update().await;
         }
 
         let downtime_ms = snapshot_state
@@ -287,6 +349,7 @@ impl UpdateService {
             let mut st = self.inner.state.lock().expect("update state");
             st.phase = final_phase;
             st.resume_snapshot_path = None;
+            st.watchdog_pid = None;
             st.last_error = if rolled_back {
                 snapshot_state.rollback_reason.clone()
             } else {
@@ -414,11 +477,14 @@ impl UpdateService {
                                         .and_then(Value::as_str)
                                         .map(str::to_owned);
                                     if let Err(error) = self
-                                        .execute_apply(UpdateApplyRequest {
-                                            version: target,
-                                            force: false,
-                                            drain_grace_seconds: Some(cfg.drain_grace_seconds),
-                                        })
+                                        .execute_apply_with_policy(
+                                            UpdateApplyRequest {
+                                                version: target,
+                                                force: false,
+                                                drain_grace_seconds: Some(cfg.drain_grace_seconds),
+                                            },
+                                            cfg.apply_policy == UpdateApplyPolicy::IdleOnly,
+                                        )
                                         .await
                                     {
                                         tracing::warn!(%error, "auto-update apply failed");
@@ -523,8 +589,16 @@ impl UpdateService {
         }))
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn execute_apply(&self, req: UpdateApplyRequest) -> Result<UpdateAccepted> {
+        self.execute_apply_with_policy(req, false).await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn execute_apply_with_policy(
+        &self,
+        req: UpdateApplyRequest,
+        require_idle_before_drain: bool,
+    ) -> Result<UpdateAccepted> {
         let _guard = self.inner.op_lock.lock().await;
         let cfg = self.updates_config();
         let api_client = github::build_api_client()?;
@@ -603,18 +677,38 @@ impl UpdateService {
         }
 
         self.set_phase(UpdatePhase::Downloading, Some(0), release.archive.size);
-        let dl_client = download::build_download_client(self.inner.allow_loopback)?;
-        let sums_text = download::fetch_text_pinned(
+        let dl_client = match download::build_download_client(self.inner.allow_loopback) {
+            Ok(client) => client,
+            Err(err) => {
+                self.fail_update(&err);
+                return Err(err);
+            }
+        };
+        let sums_text = match download::fetch_text_pinned(
             &dl_client,
             &release.sha256sums.url,
             token.as_deref(),
             self.inner.allow_loopback,
         )
-        .await?;
-        let expected_sha = github::parse_sha256sums(&sums_text, &release.archive.name)
-            .with_context(|| format!("SHA256SUMS missing entry for `{}`", release.archive.name))?;
+        .await
+        {
+            Ok(text) => text,
+            Err(err) => {
+                self.fail_update(&err);
+                return Err(err);
+            }
+        };
+        let expected_sha = match github::parse_sha256sums(&sums_text, &release.archive.name)
+            .with_context(|| format!("SHA256SUMS missing entry for `{}`", release.archive.name))
+        {
+            Ok(sha) => sha,
+            Err(err) => {
+                self.fail_update(&err);
+                return Err(err);
+            }
+        };
         let this = self.clone();
-        download::download_verified(
+        if let Err(err) = download::download_verified(
             &dl_client,
             &release.archive.url,
             &archive_path,
@@ -625,20 +719,43 @@ impl UpdateService {
                 this.set_phase(UpdatePhase::Downloading, Some(downloaded), total);
             },
         )
-        .await?;
+        .await
+        {
+            let _ = std::fs::remove_dir_all(&work_dir);
+            self.fail_update(&err);
+            return Err(err);
+        }
 
         self.set_phase(UpdatePhase::Verifying, None, None);
-        let staged = swap::extract_and_locate(
+        let staged = match swap::extract_and_locate(
             &archive_path,
             &extract_dir,
             release.format,
             &release.version,
-        )?;
+        ) {
+            Ok(staged) => staged,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&work_dir);
+                self.fail_update(&err);
+                return Err(err);
+            }
+        };
         {
             let mut st = self.inner.state.lock().expect("update state");
             st.sha256 = Some(expected_sha);
             st.phase = UpdatePhase::Staged;
             self.persist_state(&st);
+        }
+
+        // Re-check idle state after download/verification completes so an
+        // `idle_only` auto-update does not drain work that started mid-download.
+        if require_idle_before_drain && !self.inner.runtime.is_idle_for_update().await {
+            let _ = std::fs::remove_dir_all(&work_dir);
+            self.set_phase(UpdatePhase::Available, None, None);
+            bail!(
+                "server became busy during download; deferring idle_only auto-update to {}",
+                release.version
+            );
         }
 
         // Wait briefly for short active turns to hit clean boundaries while holding new wakeups.
@@ -664,7 +781,9 @@ impl UpdateService {
             permissions: perm_snap,
         };
         if let Err(err) = save_json(&snap_path, &resume_snap) {
-            self.inner.runtime.resume_admission_after_update();
+            let _ = std::fs::remove_dir_all(&work_dir);
+            self.inner.runtime.resume_and_wake_after_update().await;
+            self.fail_update(&err);
             return Err(err);
         }
 
@@ -677,9 +796,13 @@ impl UpdateService {
             match self.inner.store.backup_into(&bak).await {
                 Ok(ver) => (Some(bak), Some(ver)),
                 Err(err) => {
+                    let err = anyhow::anyhow!("DB backup failed before update: {err}");
                     tracing::warn!(%err, "online DB backup failed; aborting update safely");
-                    self.inner.runtime.resume_admission_after_update();
-                    return Err(anyhow::anyhow!("DB backup failed before update: {err}"));
+                    let _ = std::fs::remove_file(&snap_path);
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    self.inner.runtime.resume_and_wake_after_update().await;
+                    self.fail_update(&err);
+                    return Err(err);
                 }
             }
         } else {
@@ -687,7 +810,16 @@ impl UpdateService {
         };
 
         self.set_phase(UpdatePhase::Swapping, None, None);
-        let bin_path = swap::resolve_target_exe()?;
+        let bin_path = match swap::resolve_target_exe() {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = std::fs::remove_file(&snap_path);
+                let _ = std::fs::remove_dir_all(&work_dir);
+                self.inner.runtime.resume_and_wake_after_update().await;
+                self.fail_update(&err);
+                return Err(err);
+            }
+        };
         let web_dist_target = self
             .inner
             .web_dist_override
@@ -696,8 +828,10 @@ impl UpdateService {
         let backups = match swap::atomic_swap(&bin_path, web_dist_target.as_deref(), &staged, &ts) {
             Ok(b) => b,
             Err(err) => {
-                self.inner.runtime.resume_admission_after_update();
-                self.set_phase(UpdatePhase::Failed, None, None);
+                let _ = std::fs::remove_file(&snap_path);
+                let _ = std::fs::remove_dir_all(&work_dir);
+                self.inner.runtime.resume_and_wake_after_update().await;
+                self.fail_update(&err);
                 return Err(err);
             }
         };
@@ -709,6 +843,7 @@ impl UpdateService {
             .await;
         self.inner.permissions.clear_for_update();
 
+        let state_file = self.state_file();
         {
             let mut st = self.inner.state.lock().expect("update state");
             st.phase = UpdatePhase::Restarting;
@@ -727,11 +862,22 @@ impl UpdateService {
             st.supervised = self.inner.supervised;
             st.old_pid = Some(std::process::id());
             st.new_pid = None;
+            st.watchdog_pid = None;
             self.persist_state(&st);
         }
 
-        if let Err(err) = watchdog::spawn_watchdog(&backups.bin_backup, &self.state_file()) {
-            tracing::warn!(%err, "could not spawn update-watchdog; proceeding with self-restart");
+        match watchdog::spawn_watchdog(&backups.bin_backup, &state_file) {
+            Ok(pid) => {
+                let mut st = self.inner.state.lock().expect("update state");
+                st.watchdog_pid = Some(pid);
+                self.persist_state(&st);
+            }
+            Err(err) => {
+                tracing::error!(
+                    %err,
+                    "could not spawn update-watchdog; post-boot self-health check will handle rollback in-process"
+                );
+            }
         }
         let _ = std::fs::remove_dir_all(&work_dir);
 
@@ -917,7 +1063,11 @@ pub(crate) async fn run_cli(command: UpdateCommand) -> Result<()> {
                 req = req.basic_auth("opencode", Some(pw));
             }
             let resp = req.send().await.context("send /api/update/apply")?;
+            let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                bail!("/api/update/apply returned HTTP {status}: {text}");
+            }
             println!("{text}");
             Ok(())
         }

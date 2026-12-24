@@ -38,11 +38,16 @@ impl CancellationTokens {
 }
 
 impl JobService {
-    /// Looks up the cancellation token for a live job.
+    /// Looks up the cancellation token for a job still present in memory.
+    /// Reads `entry.cancel` directly so callers observe cancellation even after
+    /// the job leaves the active token map.
     pub async fn cancellation_token(&self, id: &str) -> Option<CancellationToken> {
-        if !self.inner.state.lock().await.jobs.contains_key(id) {
-            return None;
-        }
-        self.inner.tokens.get(id)
+        self.inner
+            .state
+            .lock()
+            .await
+            .jobs
+            .get(id)
+            .map(|entry| entry.cancel.clone())
     }
 }

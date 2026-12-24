@@ -444,7 +444,28 @@ impl Runtime {
         {
             self.restore_acp_session_metadata(session, cleared_acp_metadata)
                 .await;
-            return Err(error.into());
+            let error_text = error.to_string();
+            let runtime_error: RuntimeError = error.into();
+            *failure_recorded = true;
+            if let Err(fail_err) = self
+                .fail_compaction(
+                    session,
+                    &turn.directory,
+                    request,
+                    &id,
+                    created,
+                    compaction_error_kind(&runtime_error),
+                    &error_text,
+                )
+                .await
+            {
+                tracing::warn!(
+                    session = %session,
+                    error = %fail_err,
+                    "failed to emit compaction failure after completed row write failed"
+                );
+            }
+            return Err(runtime_error);
         }
         let actor_handle = self
             .inner
@@ -477,9 +498,24 @@ impl Runtime {
                 "could not expire temporary context boxes after compaction"
             );
         }
-        let (tokens, cost) = self
+        let (tokens, cost) = match self
             .record_compaction_usage(session, &turn.directory, usage.as_ref())
-            .await?;
+            .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(
+                    session = %session,
+                    %error,
+                    "failed to persist billing usage for completed compaction summary"
+                );
+                let tokens = usage.as_ref().map(super::super::types::tokens_from_usage);
+                let cost = usage
+                    .as_ref()
+                    .and_then(|u| u.cost.map(escape_types::serde_helpers::finite_f64));
+                (tokens, cost)
+            }
+        };
         self.emit(
             session,
             &turn.directory,

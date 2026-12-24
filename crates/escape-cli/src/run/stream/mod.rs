@@ -18,4 +18,5 @@ mod tests;
 
 pub(super) use compaction::wait_compaction;
 pub(super) use fault::StreamFault;
+pub(super) use resync::latest_event_seq;
 pub(super) use turn::stream_turn;

@@ -189,3 +189,64 @@ test("treeStatus and treeRetry span root, peer coordinator, and workers across r
     setup.dispose()
   }
 })
+
+test("session.retry.scheduled and session.status retry/busy clear stopRequests so retry countdown stays visible", () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () => Response.json({ data: [] }),
+  })
+  let seq = 0
+  const emit = (type: string, payload: Record<string, unknown> = {}) => {
+    seq++
+    const event = {
+      id: `evt_${seq}`,
+      type,
+      created: seq,
+      durable: { aggregateID: sessionID, seq, version: 1 },
+      data: { sessionID, ...payload },
+    } as OpenCodeEvent
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+  }
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  try {
+    setup.data.session.remember(info)
+    setup.data.session.requestStop([sessionID])
+    expect(setup.data.session.isStopRequested(sessionID)).toBe(true)
+
+    const at = Date.now() + 10_000
+    emit("session.retry.scheduled", {
+      assistantMessageID: "msg_a",
+      attempt: 1,
+      at,
+      error: { type: "provider.rate-limit", message: "429" },
+    })
+    expect(setup.data.session.isStopRequested(sessionID)).toBe(false)
+    expect(setup.data.session.retry(sessionID)).toMatchObject({ attempt: 1, at, message: "429" })
+
+    setup.data.session.requestStop([sessionID])
+    emit("session.status", { status: { type: "retry", attempt: 2, next: at + 5_000, message: "503" } })
+    expect(setup.data.session.isStopRequested(sessionID)).toBe(false)
+    expect(setup.data.session.retry(sessionID)).toMatchObject({ attempt: 2, message: "503" })
+
+    setup.data.session.requestStop([sessionID])
+    emit("session.status", { status: { type: "busy" } })
+    expect(setup.data.session.isStopRequested(sessionID)).toBe(false)
+    expect(setup.data.session.status(sessionID)).toBe("running")
+  } finally {
+    setup.dispose()
+  }
+})

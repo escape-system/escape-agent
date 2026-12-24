@@ -1,10 +1,9 @@
-//! Conveyor semaphore dispatcher, terminal handler, and dependency resolution.
+//! Conveyor lane dispatcher, terminal handler, and dependency resolution.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use tokio::sync::OwnedSemaphorePermit;
 
 use crate::types::{Job, JobKind, JobState, RunnerResult};
 
@@ -16,7 +15,9 @@ impl super::Inner {
             let names: Vec<String> = state
                 .lanes
                 .iter()
-                .filter(|(_, lane)| !lane.queue.is_empty() || lane.active > 0)
+                .filter(|(_, lane)| {
+                    !lane.dispatcher_started && (!lane.queue.is_empty() || lane.active > 0)
+                })
                 .map(|(name, _)| name.clone())
                 .collect();
             for name in &names {
@@ -37,26 +38,46 @@ impl super::Inner {
     ) -> crate::service::BoxFuture<'static, ()> {
         Box::pin(async move {
             loop {
-                let (semaphore, notify) = {
-                    let state = self.state.lock().await;
+                let (next_job, notify) = {
+                    let mut state = self.state.lock().await;
                     if state.shutdown {
                         return;
                     }
-                    let Some(lane) = state.lanes.get(&lane_name) else {
+                    let state = &mut *state;
+                    let Some(lane) = state.lanes.get_mut(&lane_name) else {
                         return;
                     };
-                    (lane.semaphore.clone(), lane.notify.clone())
+                    if lane.active >= lane.limit {
+                        (None, lane.notify.clone())
+                    } else {
+                        let mut popped = None;
+                        while let Some(queued) = lane.queue.pop() {
+                            let Some(entry) = state.jobs.get_mut(&queued.id) else {
+                                continue;
+                            };
+                            if !matches!(entry.job.state, JobState::Queued) {
+                                continue;
+                            }
+                            let now = self.clock.now_ms();
+                            entry.job.state = JobState::Running;
+                            entry.job.started_ms = Some(now);
+                            let snap = entry.job.clone();
+                            let cancel = entry.cancel.clone();
+                            entry.sender.send_replace(snap.clone());
+                            lane.active += 1;
+                            popped = Some((snap, cancel));
+                            break;
+                        }
+                        (popped, lane.notify.clone())
+                    }
                 };
-                let Ok(permit) = semaphore.acquire_owned().await else {
-                    return;
-                };
-                let Some(job) = self.pop_next_queued(&lane_name, &notify).await else {
-                    return;
+                let Some((job, cancel)) = next_job else {
+                    notify.notified().await;
+                    continue;
                 };
                 self.events.changed(&job);
                 let runner = self.runner.clone();
                 let deploy_runner = self.deploy_runner();
-                let cancel = self.tokens.get(&job.id).unwrap_or_default();
                 let job_for_run = Arc::new(job);
                 let job_id = job_for_run.id.clone();
                 let finish_lane = lane_name.clone();
@@ -82,52 +103,13 @@ impl super::Inner {
                         .catch_unwind()
                         .await
                         .unwrap_or_else(|_| RunnerResult::failure(-1, "job runner panicked"));
-                    this.finish(&finish_lane, &job_id, result, permit).await;
+                    this.finish(&finish_lane, &job_id, result).await;
                 });
             }
         })
     }
 
-    async fn pop_next_queued(&self, lane_name: &str, notify: &tokio::sync::Notify) -> Option<Job> {
-        loop {
-            let mut state = self.state.lock().await;
-            if state.shutdown {
-                return None;
-            }
-            let now = self.clock.now_ms();
-            let queued = state.lanes.get_mut(lane_name)?.queue.pop();
-            let Some(queued) = queued else {
-                drop(state);
-                notify.notified().await;
-                continue;
-            };
-            let job = {
-                let Some(entry) = state.jobs.get_mut(&queued.id) else {
-                    continue;
-                };
-                if !matches!(entry.job.state, JobState::Queued) {
-                    continue;
-                }
-                entry.job.state = JobState::Running;
-                entry.job.started_ms = Some(now);
-                let snap = entry.job.clone();
-                entry.sender.send_replace(snap.clone());
-                snap
-            };
-            if let Some(lane) = state.lanes.get_mut(lane_name) {
-                lane.active += 1;
-            }
-            return Some(job);
-        }
-    }
-
-    pub(super) async fn finish(
-        self: &Arc<Self>,
-        lane_name: &str,
-        id: &str,
-        result: RunnerResult,
-        _permit: OwnedSemaphorePermit,
-    ) {
+    pub(super) async fn finish(self: &Arc<Self>, lane_name: &str, id: &str, result: RunnerResult) {
         self.tokens.remove(id);
         let RunnerResult {
             exit,
@@ -138,6 +120,7 @@ impl super::Inner {
             let mut state = self.state.lock().await;
             if let Some(lane) = state.lanes.get_mut(lane_name) {
                 lane.active = lane.active.saturating_sub(1);
+                lane.notify.notify_one();
             }
             let now = self.clock.now_ms();
             let Some(entry) = state.jobs.get_mut(id) else {
@@ -159,13 +142,20 @@ impl super::Inner {
             entry.job.finished_ms = Some(now);
             let snap = entry.job.clone();
             entry.sender.send_replace(snap.clone());
-            super::jobs::prune_terminal_excess(&mut state, super::jobs::IN_MEMORY_TERMINAL_CAP);
             snap
         };
         if changed.kind == JobKind::Deploy {
             let _ = self.events.persist_sync(&changed).await;
         }
         self.events.changed(&changed);
+        {
+            let mut state = self.state.lock().await;
+            super::jobs::prune_terminal_excess_except(
+                &mut state,
+                super::jobs::IN_MEMORY_TERMINAL_CAP,
+                Some(id),
+            );
+        }
         self.resolve_dependents(id, exit == 0).await;
     }
 
@@ -252,15 +242,7 @@ impl super::Inner {
             )
         };
         if let Some(spec) = schedule {
-            if let Ok(due) = crate::cron::initial_due_ms(&spec, now)
-                && let Some(entry) = state.jobs.get_mut(wid)
-            {
-                entry.job.state = JobState::Scheduled { run_at_ms: due };
-                let snap = entry.job.clone();
-                entry.sender.send_replace(snap.clone());
-                effects.changed.push(snap);
-                self.ensure_timer_started(state);
-            }
+            self.promote_scheduled_dependent(state, wid, &spec, now, effects);
             return;
         }
         match kind {
@@ -285,6 +267,41 @@ impl super::Inner {
                 entry.sender.send_replace(snap.clone());
                 effects.changed.push(snap);
                 effects.restart_ids.push(wid.to_owned());
+            }
+        }
+    }
+
+    fn promote_scheduled_dependent(
+        self: &Arc<Self>,
+        state: &mut super::State,
+        wid: &str,
+        spec: &crate::types::JobScheduleSpec,
+        now: i64,
+        effects: &mut DepEffects,
+    ) {
+        match crate::cron::initial_due_ms(spec, now) {
+            Ok(due) => {
+                if let Some(entry) = state.jobs.get_mut(wid) {
+                    entry.job.state = JobState::Scheduled { run_at_ms: due };
+                    let snap = entry.job.clone();
+                    entry.sender.send_replace(snap.clone());
+                    effects.changed.push(snap);
+                    self.ensure_timer_started(state);
+                }
+            }
+            Err(err) => {
+                if let Some(entry) = state.jobs.get_mut(wid) {
+                    entry.job.state = JobState::Failed {
+                        exit: -1,
+                        message: format!("invalid schedule after dependency resolved: {err}"),
+                    };
+                    entry.job.finished_ms = Some(now);
+                    self.tokens.remove(wid);
+                    let snap = entry.job.clone();
+                    entry.sender.send_replace(snap.clone());
+                    effects.failed_ids.push(wid.to_owned());
+                    effects.changed.push(snap);
+                }
             }
         }
     }
@@ -338,7 +355,7 @@ impl DepEffects {
             inner.events.changed(&snap);
         }
         for (job, run) in self.prompt_fires {
-            inner.events.prompt_due(&job, run, inner.clock.now_ms());
+            super::emit_prompt_due(&inner.events, &job, run, inner.clock.now_ms()).await;
         }
         for (lane, start) in self.wake_lanes {
             inner.launch_or_wake_lane(&lane, start).await;

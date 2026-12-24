@@ -91,7 +91,9 @@ impl Runtime {
         // Steered `compaction` rows run ahead of steered prompts at step
         // boundaries so steered messages remain verbatim after the summary;
         // `queue` compactions (e.g. `compact_context`) wait for turn end.
-        if state.step_number > 0 {
+        // Also run after a step-0 overflow compaction `Restart`
+        // (`state.auto_compactions > 0`).
+        if state.step_number > 0 || state.auto_compactions > 0 {
             let ran_compaction = match self
                 .run_boundary_steered_compactions(
                     session,

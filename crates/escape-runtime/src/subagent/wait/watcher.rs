@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::runtime::{Runtime, WaitHandle};
 
 use super::child::{TIMEOUT_SETTLE_GRACE, parse_timeout_detail, wait_child};
-use super::delivery::{deliver_subagent_result, persist_child_outcome};
+use super::delivery::{deliver_subagent_result_with_persist, persist_child_outcome};
 
 const COORDINATOR_TIMEOUT_FLOOR: Duration = Duration::from_secs(7200);
 const COORDINATOR_TIMEOUT_THRESHOLD: Duration = Duration::from_secs(60);
@@ -45,6 +45,8 @@ pub(in crate::subagent) fn spawn_watcher(
         timeout,
         None,
         None,
+        false,
+        true,
     );
 }
 
@@ -71,13 +73,14 @@ pub(in crate::subagent) fn spawn_watcher_tracked(
         timeout,
         None,
         Some(wait),
+        false,
+        true,
     );
 }
 
 /// Like [`spawn_watcher_tracked`], for `Role::Coordinator` spawns/resumes:
 /// skips the fallback `<subagent state="completed">` wake if the coordinator
-/// already delivered a `talk(kind="answer"|"note")` reply to `parent` since
-/// launch.
+/// already delivered a `talk(kind="answer")` reply to `parent` since launch.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::subagent) fn spawn_coordinator_watcher_tracked(
     runtime: Runtime,
@@ -99,11 +102,16 @@ pub(in crate::subagent) fn spawn_coordinator_watcher_tracked(
         timeout,
         Some(escape_types::now_millis()),
         Some(wait),
+        false,
+        true,
     );
 }
 
-/// Watch a child/coordinator turn woken via `talk`, delivering its final output
-/// if it finishes without sending an explicit `talk` reply back to `parent`.
+/// Watch a child/coordinator/sibling turn woken via `talk`, delivering its
+/// final output if it finishes without sending an explicit `talk` reply back
+/// to `parent`. Never replaces an active non-talk `subagent(...)` watcher, and
+/// when `owns_child == false` (sibling Q&A) never interrupts or mutates the
+/// sibling's durable outcome on timeout.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::subagent) fn spawn_talk_reply_watcher(
     runtime: Runtime,
@@ -114,6 +122,7 @@ pub(in crate::subagent) fn spawn_talk_reply_watcher(
     prompt_id: String,
     enqueued_ms: i64,
     timeout: Duration,
+    owns_child: bool,
 ) {
     spawn_watcher_inner(
         runtime,
@@ -125,6 +134,8 @@ pub(in crate::subagent) fn spawn_talk_reply_watcher(
         timeout,
         Some(enqueued_ms),
         None,
+        true,
+        owns_child,
     );
 }
 
@@ -135,14 +146,16 @@ async fn has_peer_reply_since(
     since_ms: i64,
     prompt_id: &str,
 ) -> bool {
-    // Only an explicit `kind == "answer"` (or direct `replyTo == prompt_id`)
+    // Only an explicit `kind == "answer"` whose `replyTo` is absent or matches
+    // `prompt_id`, OR any peer row directly carrying `replyTo == prompt_id`,
     // suppresses the fallback `<subagent state="completed">` wake; interim
-    // progress `note` updates must NEVER silence the coordinator's final report.
+    // progress `note` updates and answers to older questions must NEVER silence
+    // the current question/coordinator's final report.
     let matches_reply =
         |source: Option<&str>, from: Option<&str>, kind: Option<&str>, reply_to: Option<&str>| {
             source == Some("peer")
                 && from == Some(child)
-                && (kind == Some("answer") || reply_to == Some(prompt_id))
+                && (reply_to == Some(prompt_id) || (reply_to.is_none() && kind == Some("answer")))
         };
     if let Ok(messages) = runtime.list_all_messages(parent).await
         && messages.iter().rev().any(|msg| {
@@ -170,6 +183,11 @@ async fn has_peer_reply_since(
         .await
         .is_ok_and(|rows| {
             rows.iter().any(|row| {
+                let created = row
+                    .pointer("/time/created")
+                    .or_else(|| row.pointer("/payload/time/created"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
                 let kind_type = row.get("type").and_then(Value::as_str);
                 let is_peer_row = kind_type == Some("peer")
                     || (kind_type == Some("synthetic")
@@ -177,7 +195,8 @@ async fn has_peer_reply_since(
                             .pointer("/payload/metadata/source")
                             .and_then(Value::as_str)
                             == Some("peer"));
-                is_peer_row
+                created >= since_ms
+                    && is_peer_row
                     && matches_reply(
                         Some("peer"),
                         row.pointer("/payload/metadata/from")
@@ -204,34 +223,49 @@ fn spawn_watcher_inner(
     timeout: Duration,
     skip_if_peer_replied_since: Option<i64>,
     wait: Option<WaitHandle>,
+    is_talk_watcher: bool,
+    owns_child: bool,
 ) {
     let Some(watcher_id) = ({
         let mut state = runtime.inner.subagents.lock().expect("subagent state");
         let key = (parent.clone(), child.clone());
-        let same_prompt = state
-            .active_watchers
-            .get(&key)
-            .is_some_and(|(_, existing_prompt)| existing_prompt == &prompt_id);
-        if same_prompt {
+        let blocked_by_existing = match state.active_watchers.get(&key) {
+            Some((_, existing_prompt)) if existing_prompt == &prompt_id => true,
+            Some((existing_id, _))
+                if is_talk_watcher && !state.talk_watcher_ids.contains(existing_id) =>
+            {
+                true
+            }
+            _ => false,
+        };
+        if blocked_by_existing {
             None
         } else {
             let watcher_id = state.alloc_watcher_id();
-            state
+            if let Some((old_id, _)) = state
                 .active_watchers
-                .insert(key, (watcher_id, prompt_id.clone()));
+                .insert(key, (watcher_id, prompt_id.clone()))
+            {
+                state.talk_watcher_ids.remove(&old_id);
+            }
+            if is_talk_watcher {
+                state.talk_watcher_ids.insert(watcher_id);
+            }
             Some(watcher_id)
         }
     }) else {
         tracing::debug!(
             parent = %parent,
             child = %child,
-            "watcher already active for child; skipping duplicate watcher"
+            is_talk_watcher,
+            "watcher already active for child; skipping replacement"
         );
         if let Some(wait) = wait {
             // The existing watcher will deliver the result; this task only
             // settles the duplicate tool call's wait when the same prompt ends.
             tokio::spawn(async move {
-                let outcome = wait_for_delivery(&runtime, &child, &prompt_id, timeout).await;
+                let outcome =
+                    wait_for_delivery(&runtime, &child, &prompt_id, timeout, owns_child).await;
                 settle_wait_from_outcome(&wait, &outcome);
             });
         }
@@ -239,7 +273,7 @@ fn spawn_watcher_inner(
     };
 
     tokio::spawn(async move {
-        let outcome = wait_for_delivery(&runtime, &child, &prompt_id, timeout).await;
+        let outcome = wait_for_delivery(&runtime, &child, &prompt_id, timeout, owns_child).await;
         let is_current = {
             let state = runtime.inner.subagents.lock().expect("subagent state");
             state
@@ -255,15 +289,18 @@ fn spawn_watcher_inner(
                 _ => false,
             };
             if already_replied {
-                persist_child_outcome(&runtime, &child, &outcome.0).await;
+                if owns_child {
+                    persist_child_outcome(&runtime, &child, &outcome.0).await;
+                }
             } else {
-                deliver_subagent_result(
+                deliver_subagent_result_with_persist(
                     &runtime,
                     &parent,
                     &child,
                     &agent,
                     &description,
                     outcome.clone(),
+                    owns_child,
                 )
                 .await;
             }
@@ -281,6 +318,7 @@ fn spawn_watcher_inner(
             {
                 state.active_watchers.remove(&key);
             }
+            state.talk_watcher_ids.remove(&watcher_id);
         }
         runtime.inner.roster_wake.notify_waiters();
     });
@@ -291,11 +329,32 @@ async fn wait_for_delivery(
     child: &str,
     prompt_id: &str,
     timeout: Duration,
+    owns_child: bool,
 ) -> (String, String, Option<String>) {
     match wait_child(runtime, child, prompt_id, Some(timeout), None).await {
         Ok((state, detail)) if state == "running" => {
-            interrupt_timed_out(runtime, child, prompt_id).await;
-            timeout_failure(child, timeout, &detail)
+            if owns_child {
+                interrupt_timed_out(runtime, child, prompt_id).await;
+                timeout_failure(child, timeout, &detail)
+            } else {
+                let (kind, elapsed, idle) = parse_timeout_detail(&detail);
+                let reason = if kind == "wall_cap" {
+                    format!("wall_cap after {}s", elapsed.unwrap_or(timeout.as_secs()))
+                } else {
+                    format!("timeout after {}s", timeout.as_secs())
+                };
+                let timing = match (elapsed, idle) {
+                    (Some(elapsed), Some(idle)) => {
+                        format!("; elapsed {elapsed}s, last progress {idle}s ago")
+                    }
+                    _ => String::new(),
+                };
+                let message = format!(
+                    "sibling {child} did not reply within {}s ({kind}{timing}); sibling was left running because you do not own it.",
+                    timeout.as_secs()
+                );
+                ("failed".to_owned(), message, Some(reason))
+            }
         }
         Ok((state, text)) => (state, text, None),
         Err(error) => {
@@ -341,9 +400,12 @@ pub(super) fn spawn_timeout_watcher(
             None
         } else {
             let watcher_id = state.alloc_watcher_id();
-            state
+            if let Some((old_id, _)) = state
                 .active_watchers
-                .insert(key, (watcher_id, prompt_id.clone()));
+                .insert(key, (watcher_id, prompt_id.clone()))
+            {
+                state.talk_watcher_ids.remove(&old_id);
+            }
             Some(watcher_id)
         }
     }) else {
@@ -358,15 +420,25 @@ pub(super) fn spawn_timeout_watcher(
             None,
         )
         .await;
-        deliver_subagent_result(
-            &runtime,
-            &parent,
-            &child,
-            &agent,
-            &description,
-            timeout_failure(&child, timeout, &detail),
-        )
-        .await;
+        let is_current = {
+            let state = runtime.inner.subagents.lock().expect("subagent state");
+            state
+                .active_watchers
+                .get(&(parent.clone(), child.clone()))
+                .is_some_and(|(id, _)| *id == watcher_id)
+        };
+        if is_current {
+            deliver_subagent_result_with_persist(
+                &runtime,
+                &parent,
+                &child,
+                &agent,
+                &description,
+                timeout_failure(&child, timeout, &detail),
+                true,
+            )
+            .await;
+        }
         {
             let mut state = runtime.inner.subagents.lock().expect("subagent state");
             let key = (parent.clone(), child.clone());
@@ -377,6 +449,7 @@ pub(super) fn spawn_timeout_watcher(
             {
                 state.active_watchers.remove(&key);
             }
+            state.talk_watcher_ids.remove(&watcher_id);
         }
         runtime.inner.roster_wake.notify_waiters();
     });

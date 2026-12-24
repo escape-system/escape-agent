@@ -1,11 +1,12 @@
 //! Session bindings, the current-terminal pointer and PTY error mapping.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use escape_pty::{PtyError, PtyManager};
 use escape_types::ApiError;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::error::ErrorResponse;
@@ -39,6 +40,16 @@ pub(super) fn require_pty(state: &AppState) -> Result<&Arc<PtyManager>, ErrorRes
 pub(super) fn pty_not_found(id: &str) -> ApiError {
     ApiError::not_found("PtyNotFoundError", format!("PTY session not found: {id}"))
         .with("ptyID", json!(id))
+}
+
+pub(super) async fn session_directory(state: &AppState, session_id: &str) -> Option<PathBuf> {
+    let store = state.store()?;
+    let session = store.get_session(session_id).await.ok()??;
+    session
+        .pointer("/location/directory")
+        .and_then(Value::as_str)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
 }
 
 pub(super) fn pty_error(error: PtyError) -> ApiError {

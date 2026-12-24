@@ -130,8 +130,18 @@ export type PeerMessage = {
   from: string
   /** Sender agent id, when the event names one. */
   agent?: string
-  /** `note`, `question` or `answer` for `talk`; absent for a hand-written message. */
+  /** `note`, `question`, `answer` or `report` for `talk`; absent for a hand-written message. */
   kind?: string
+  /** Optional conversation/conveyor topic tag. */
+  topic?: string
+  /** Earlier message id this peer message replies to. */
+  replyTo?: string
+  /** Whether the sender requested a reply. */
+  requestReply?: boolean
+  /** Underlying durable inbox id when distinct from transcript message id. */
+  inboxID?: string
+  /** Delivery/execution failure text, if present. */
+  error?: string
   /** Written from this drawer, not delivered by a peer. */
   own?: boolean
   text: string
@@ -401,6 +411,12 @@ export function parsePeerMessage(value: unknown, sessionID: string): PeerMessage
     asText(value.sender) ??
     asText(value.source) ??
     "peer"
+  const own = from === "user" || from === "you"
+  const topic = asText(value.topic)
+  const replyTo = asText(value.replyTo) ?? asText(value.reply_to)
+  const requestReply = value.requestReply === true || value.request_reply === true
+  const inboxID = asText(value.inboxID) ?? asText(value.inbox_id)
+  const error = asText(value.error)
   const created = asCount(value.created) ?? timeOf(value.time) ?? Date.now()
   const id = asText(value.messageID) ?? asText(value.id) ?? `${from}:${created}`
 
@@ -409,6 +425,12 @@ export function parsePeerMessage(value: unknown, sessionID: string): PeerMessage
     from,
     agent: asText(value.agent),
     kind: asText(value.kind),
+    ...(topic ? { topic } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(requestReply ? { requestReply: true } : {}),
+    ...(inboxID ? { inboxID } : {}),
+    ...(error ? { error } : {}),
+    ...(own ? { own: true } : {}),
     text: textBody,
     created,
   }

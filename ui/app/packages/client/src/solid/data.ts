@@ -382,6 +382,7 @@ export function createData(config: CreateDataInput) {
   const stored = (message: SessionMessageInfo) => (config.omitToolFileData ? omitMessageFileData(message) : message)
   const sync = createSync()
   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
+  let activeRetryUpdates: Set<string> | undefined
   const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
   // Track message IDs mutated by live SSE events while `session.message.sync` is in flight so a
   // stale HTTP snapshot never wipes in-progress assistant steps, tool calls, or streamed text.
@@ -410,6 +411,7 @@ export function createData(config: CreateDataInput) {
   }
 
   const knownChildren = new Set<string>()
+  const createdEmptySessions = new Set<string>()
   const snapshotActive = new Set<string>()
 
   function sessionPeerID(metadata: unknown): string | undefined {
@@ -894,7 +896,16 @@ export function createData(config: CreateDataInput) {
 
   function removeSession(sessionID: string) {
     activeUpdates?.set(sessionID, undefined)
+    activeRetryUpdates?.delete(sessionID)
+    snapshotActive.delete(sessionID)
+    clearStopRequested(sessionID)
+    createdEmptySessions.delete(sessionID)
     livePending.delete(sessionID)
+    consumedInbox.delete(sessionID)
+    pendingUpdates.delete(sessionID)
+    messageUpdates.delete(sessionID)
+    missingMessageResyncs.delete(sessionID)
+    scheduledMessageHydrates.delete(sessionID)
     store.session.pending[sessionID]?.forEach((item) => outbox.delete(item.id))
     messageIndex.delete(sessionID)
     sync.invalidate(`session:${sessionID}`)
@@ -908,6 +919,7 @@ export function createData(config: CreateDataInput) {
       produce((draft) => {
         delete draft.info[sessionID]
         delete draft.active[sessionID]
+        delete draft.retry[sessionID]
         delete draft.message[sessionID]
         delete draft.messageCursor[sessionID]
         delete draft.messageLoading[sessionID]
@@ -932,11 +944,24 @@ export function createData(config: CreateDataInput) {
         const loadedMessages = Object.keys(store.session.message)
         const loadedPending = Object.keys(store.session.pending)
         const loadedFamilies = Object.keys(store.session.family)
+        const loadedPermissions = Object.keys(store.session.permission)
+        const loadedForms = Object.keys(store.session.form)
+        const globalFormLocations = new Map<string, LocationRef>()
+        if (loadedForms.includes("global")) {
+          const def = defaultLocation()
+          globalFormLocations.set(locationKey(def), def)
+          for (const form of store.session.form.global ?? []) {
+            if (form.location) globalFormLocations.set(locationKey(form.location), form.location)
+          }
+        }
         const previousRunning = Object.entries(store.session.active).flatMap(([id, status]) =>
           status === "running" ? [id] : [],
         )
+        const previousRetries = Object.entries(store.session.retry).flatMap(([id, entry]) => (entry ? [id] : []))
         const updates = new Map<string, DataSessionStatus | undefined>()
+        const retryUpdates = new Set<string>()
         activeUpdates = updates
+        activeRetryUpdates = retryUpdates
         refresh(() =>
           api()
             .session.active()
@@ -949,11 +974,20 @@ export function createData(config: CreateDataInput) {
                 snapshot.set(id, status)
               })
               activeUpdates = undefined
+              activeRetryUpdates = undefined
               snapshotActive.clear()
               snapshot.forEach((status, id) => {
                 if (status === "running") snapshotActive.add(id)
               })
               setStore("session", "active", reconcile(Object.fromEntries(snapshot)))
+              const now = Date.now()
+              for (const id of previousRetries) {
+                if (retryUpdates.has(id)) continue
+                const retry = store.session.retry[id]
+                if (!snapshot.has(id) || (retry !== undefined && retry.at <= now)) {
+                  setStore("session", "retry", id, undefined)
+                }
+              }
               const hydratedMessages = new Set<string>()
               const hydratedPending = new Set<string>()
               const hydrateLoadedSession = (id: string) => {
@@ -1009,11 +1043,43 @@ export function createData(config: CreateDataInput) {
               }
               for (const id of loadedMessages) hydrateLoadedSession(id)
               for (const id of loadedPending) hydrateLoadedSession(id)
+              // Sessions marked complete on `session.created` may have missed events while disconnected.
+              for (const id of new Set([...Object.keys(store.session.info), ...createdEmptySessions])) {
+                if (!hydratedMessages.has(id)) sync.invalidate(`session.message:${id}`)
+                if (!hydratedPending.has(id)) sync.invalidate(`session.pending:${id}`)
+              }
+              createdEmptySessions.clear()
             })
-            .catch(() => {
-              if (activeUpdates === updates) activeUpdates = undefined
+            .catch((error) => {
+              if (activeUpdates === updates) {
+                activeUpdates = undefined
+                activeRetryUpdates = undefined
+              }
+              snapshotActive.clear()
+              if (config.onError) config.onError(error)
+              else console.error("Failed to refresh active sessions", error)
+              for (const id of previousRunning) {
+                if (updates.has(id)) continue
+                result.session.invalidate(id)
+                refresh(() => result.session.sync(id))
+              }
             }),
         )
+        for (const id of loadedPermissions) {
+          result.session.permission.invalidate(id)
+          refresh(() => result.session.permission.sync(id))
+        }
+        for (const id of loadedForms) {
+          if (id === "global") {
+            globalFormLocations.forEach((loc) => {
+              result.session.form.invalidate("global", loc)
+              refresh(() => result.session.form.sync("global", loc))
+            })
+            continue
+          }
+          result.session.form.invalidate(id)
+          refresh(() => result.session.form.sync(id))
+        }
         refresh(() =>
           api()
             .location.get({ location: locationQuery(defaultLocation()) })
@@ -1050,6 +1116,7 @@ export function createData(config: CreateDataInput) {
         // For child sessions spawned in background, keep initial message/pending keys uncompleted
         // so opening the subagent always hydrates its initial prompt and peer history cleanly.
         if (!parentID) {
+          createdEmptySessions.add(event.data.sessionID)
           sync.complete(`session.pending:${event.data.sessionID}`)
           sync.complete(`session.message:${event.data.sessionID}`)
         }
@@ -1502,6 +1569,8 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.retry.scheduled":
+        clearStopRequested(event.data.sessionID)
+        activeRetryUpdates?.add(event.data.sessionID)
         setStore("session", "retry", event.data.sessionID, {
           attempt: event.data.attempt,
           at: event.data.at,
@@ -1513,17 +1582,21 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.status": {
-        const nextStatus: DataSessionStatus = event.data.status.type === "idle" ? "idle" : "running"
+        const statusType = event.data.status.type as string
+        const nextStatus: DataSessionStatus = statusType === "idle" ? "idle" : "running"
+        activeRetryUpdates?.add(event.data.sessionID)
         if (nextStatus === "idle") {
           clearStopRequested(event.data.sessionID)
           setStore("session", "retry", event.data.sessionID, undefined)
         } else if (event.data.status.type === "retry") {
+          clearStopRequested(event.data.sessionID)
           setStore("session", "retry", event.data.sessionID, {
             attempt: event.data.status.attempt,
             at: event.data.status.next,
             message: event.data.status.message,
           })
         } else {
+          if (statusType === "busy" || statusType === "running") clearStopRequested(event.data.sessionID)
           setStore("session", "retry", event.data.sessionID, undefined)
         }
         setSessionActive(event.data.sessionID, nextStatus)
@@ -1531,12 +1604,14 @@ export function createData(config: CreateDataInput) {
       }
       case "session.idle":
         clearStopRequested(event.data.sessionID)
+        activeRetryUpdates?.add(event.data.sessionID)
         setStore("session", "retry", event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "idle")
         return
       case "session.execution.started":
         // The server owns the state again: a requested stop that this execution outlived no longer applies.
         clearStopRequested(event.data.sessionID)
+        activeRetryUpdates?.add(event.data.sessionID)
         setStore("session", "retry", event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
@@ -1582,6 +1657,7 @@ export function createData(config: CreateDataInput) {
       case "session.execution.interrupted":
         // A terminal boundary settles any pending stop request, whichever side confirmed it.
         clearStopRequested(event.data.sessionID)
+        activeRetryUpdates?.add(event.data.sessionID)
         setStore("session", "retry", event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "idle")
         message.update(event.data.sessionID, (draft) => {
@@ -1634,23 +1710,52 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         return
-      case "session.revert.committed":
-        if (store.session.info[event.data.sessionID]) {
-          setStore("session", "info", event.data.sessionID, "revert", undefined)
+      case "session.revert.committed": {
+        const sessionID = event.data.sessionID
+        if (store.session.info[sessionID]) {
+          setStore("session", "info", sessionID, "revert", undefined)
         }
-        // The projector also deletes inbox items enqueued at or after the boundary without a cancel event.
-        setStore(
-          "session",
-          "pending",
-          event.data.sessionID,
-          (store.session.pending[event.data.sessionID] ?? []).filter((item) => item.id < event.data.to),
-        )
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findIndex((item) => item.id >= event.data.to)
+        const existing = store.session.message[sessionID] ?? []
+        const exactPos = existing.findIndex((item) => item.id === event.data.to)
+        const targetTime = exactPos >= 0 ? existing[exactPos]?.time.created : undefined
+        const removedIDs = new Set<string>()
+        message.update(sessionID, (draft, index) => {
+          const position =
+            exactPos >= 0
+              ? draft.findIndex((item) => item.id === event.data.to)
+              : draft.findIndex((item) => item.id >= event.data.to)
           if (position === -1) return
-          for (const item of draft.splice(position)) index.delete(item.id)
+          for (const item of draft.splice(position)) {
+            removedIDs.add(item.id)
+            index.delete(item.id)
+          }
         })
+        // The projector also deletes inbox items enqueued at or after the boundary without a cancel event.
+        const existingPending = store.session.pending[sessionID] ?? []
+        const keptPending = existingPending.filter((item) => {
+          if (removedIDs.has(item.id)) return false
+          if (exactPos >= 0) {
+            if (existing.some((msg, idx) => idx < exactPos && msg.id === item.id)) return true
+            return targetTime === undefined || item.time.created < targetTime
+          }
+          return item.id < event.data.to
+        })
+        const removedPendingIDs = existingPending
+          .filter((item) => !keptPending.includes(item))
+          .map((item) => item.id)
+        setStore("session", "pending", sessionID, keptPending)
+        const sessionLive = livePending.get(sessionID)
+        const sessionConsumed = consumedInbox.get(sessionID)
+        const sessionUpdates = pendingUpdates.get(sessionID)
+        for (const id of new Set([...removedIDs, ...removedPendingIDs])) {
+          sessionLive?.delete(id)
+          sessionConsumed?.delete(id)
+          sessionUpdates?.set(id, undefined)
+        }
+        if (sessionLive?.size === 0) livePending.delete(sessionID)
+        if (sessionConsumed?.size === 0) consumedInbox.delete(sessionID)
         return
+      }
       case "session.compaction.delta":
         if (!store.session.message[event.data.sessionID]) return
         message.update(event.data.sessionID, (draft) => {
@@ -1658,12 +1763,14 @@ export function createData(config: CreateDataInput) {
           if (current?.status === "running") current.summary += event.data.text
         })
         return
-      case "session.compaction.ended":
+      case "session.compaction.ended": {
+        const inputID = event.data.inputID
+        const inboxID = compactionInboxID(event.data)
+        if (inboxID) removePending(event.data.sessionID, inboxID)
+        else if (inputID) removePending(event.data.sessionID, inputID)
         // Drop the per-step number so a missed `started` row cannot leave a stale pre-compaction value.
         setStore("session", "lastStep", event.data.sessionID, undefined)
         message.update(event.data.sessionID, (draft, index) => {
-          const inputID = event.data.inputID
-          const inboxID = compactionInboxID(event.data)
           const position = draft.findLastIndex(
             (item) =>
               item.type === "compaction" &&
@@ -1689,7 +1796,7 @@ export function createData(config: CreateDataInput) {
             return
           }
           message.append(draft, index, {
-            id: SessionMessage.ID.fromEvent(event.id),
+            id: inputID ?? inboxID ?? SessionMessage.ID.fromEvent(event.id),
             type: "compaction",
             status: "completed",
             reason: event.data.reason,
@@ -1706,14 +1813,31 @@ export function createData(config: CreateDataInput) {
             time: { created: event.created },
           })
         })
+        const observed = compacting.get(event.data.sessionID)?.observed
+        if (observed) {
+          if (inputID) observed.add(inputID)
+          if (inboxID) observed.add(inboxID)
+        }
         return
+      }
       case "session.compaction.failed": {
         const inboxID = compactionInboxID(event.data)
         const inputID = event.data.inputID
         if (inboxID) removePending(event.data.sessionID, inboxID)
         else if (inputID) removePending(event.data.sessionID, inputID)
         message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
+          const matched =
+            inputID || inboxID
+              ? draft.findLastIndex(
+                  (item) =>
+                    item.type === "compaction" &&
+                    item.status === "running" &&
+                    (!inputID || item.id === inputID) &&
+                    (!inboxID || item.inboxID === undefined || item.inboxID === inboxID),
+                )
+              : -1
+          const position =
+            matched >= 0 ? matched : draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
             id: current?.id ?? event.data.inputID ?? SessionMessage.ID.fromEvent(event.id),
@@ -1791,6 +1915,26 @@ export function createData(config: CreateDataInput) {
       return
     }
 
+    // Authenticating an MCP integration reconnects its server, which emits mcp.status.changed,
+    // so the mcp list syncs here rather than off integration.updated. Handle it before the
+    // location guard so global MCP status updates without `location` are never dropped.
+    if (event.type === "mcp.status.changed") {
+      if (event.location) {
+        refreshMcpStatus(event.location)
+        return
+      }
+      const seen = new Set<string>()
+      for (const key of Object.keys(store.location)) {
+        const ref = JSON.parse(key) as [string, string | null]
+        const location = { directory: ref[0], workspaceID: ref[1] ?? undefined }
+        seen.add(locationKey(location))
+        refreshMcpStatus(location)
+      }
+      const def = defaultLocation()
+      if (!seen.has(locationKey(def))) refreshMcpStatus(def)
+      return
+    }
+
     if (!event.location) return
     const location = event.location
     switch (event.type) {
@@ -1863,15 +2007,6 @@ export function createData(config: CreateDataInput) {
       case "websearch.updated":
         if (hasLocation("websearch", location)) refresh(() => result.location.websearch.refresh(location))
         break
-      // Authenticating an MCP integration reconnects its server, which emits mcp.status.changed,
-      // so the mcp list syncs here rather than off integration.updated. The server emits one event
-      // per MCP server as each settles, so a location booting nine servers emitted nine refetches.
-      case "mcp.status.changed": {
-        const active = hasLocation("mcpServer", location)
-        result.location.mcp.server.invalidate(location)
-        if (active) settle(`mcp.status:${locationKey(location)}`, () => result.location.mcp.server.sync(location))
-        break
-      }
       case "mcp.resources.changed":
         refreshLocation("mcpResource", result.location.mcp.resource, location)
         break
@@ -1891,6 +2026,12 @@ export function createData(config: CreateDataInput) {
     const active = hasLocation(field, location)
     resource.invalidate(location)
     if (active) refresh(() => resource.sync(location))
+  }
+
+  function refreshMcpStatus(location: LocationRef) {
+    const active = hasLocation("mcpServer", location)
+    result.location.mcp.server.invalidate(location)
+    if (active) settle(`mcp.status:${locationKey(location)}`, () => result.location.mcp.server.sync(location))
   }
 
   // A cached per-location catalog. `sync` loads once per invalidation, keyed by the
@@ -2076,9 +2217,14 @@ export function createData(config: CreateDataInput) {
             pendingUpdates.set(sessionID, updates)
             try {
               const snapshot = await api().session.inbox.list({ sessionID })
+              const consumed = consumedInbox.get(sessionID)
+              const snapshotIDs = new Set(snapshot.map((item) => item.id))
               // Events can overtake this HTTP response on a remote connection.
-              // Reconcile them before an older snapshot can resurrect delivered input.
-              const current = new Map(snapshot.map((item) => [item.id, item]))
+              // Filter out IDs already consumed before applying live updates so an older snapshot
+              // can never resurrect a cancelled or delivered input.
+              const current = new Map(
+                snapshot.filter((item) => !consumed?.has(item.id)).map((item) => [item.id, item]),
+              )
               updates.forEach((item, id) => {
                 if (item === undefined) current.delete(id)
                 else if (typeof item === "string") {
@@ -2101,7 +2247,6 @@ export function createData(config: CreateDataInput) {
               // this snapshot (cleared on delivery, cancellation, or reconnect). A consumed row is
               // dropped instead: the snapshot may predate the delivery, and merging it back would
               // resurrect a badge the server already retired.
-              const consumed = consumedInbox.get(sessionID)
               const keepLive = (item: SessionInboxInfo) => !current.has(item.id) && !consumed?.has(item.id)
               const live = [...(livePending.get(sessionID)?.values() ?? [])].filter(keepLive)
               const seenIDs = new Set(live.map((item) => item.id))
@@ -2109,9 +2254,14 @@ export function createData(config: CreateDataInput) {
                 (item) =>
                   outbox.has(item.id) && !current.has(item.id) && !seenIDs.has(item.id) && !consumed?.has(item.id),
               )
-              // A snapshot that still lists the row is positive evidence it is pending, so it retires the
-              // mark; one that no longer lists it must not be read as a cancellation.
-              consumed?.clear()
+              // Only drop consumed marks that the server snapshot no longer lists; retaining IDs
+              // still present in a stale snapshot prevents the next stale read from resurrecting them.
+              if (consumed) {
+                for (const id of consumed) {
+                  if (!snapshotIDs.has(id)) consumed.delete(id)
+                }
+                if (consumed.size === 0) consumedInbox.delete(sessionID)
+              }
               const merged = live.length === 0 && inflight.length === 0 ? pending : [...pending, ...live, ...inflight]
               batch(() => {
                 setStore("session", "pending", sessionID, reconcile(merged))
@@ -2121,6 +2271,9 @@ export function createData(config: CreateDataInput) {
               if (pendingUpdates.get(sessionID) === updates) pendingUpdates.delete(sessionID)
             }
           })
+        },
+        setDelivery(sessionID: string, inboxID: string, delivery: SessionInbox.Delivery) {
+          updatePending(sessionID, inboxID, delivery)
         },
         invalidate(sessionID: string) {
           sync.invalidate(`session.pending:${sessionID}`)

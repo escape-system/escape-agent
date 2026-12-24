@@ -69,13 +69,8 @@ pub(super) async fn wait_compaction_on_bus(
                     if event_session != session_id {
                         continue;
                     }
-                    let event_inbox = envelope
-                        .data
-                        .get("inboxID")
-                        .and_then(Value::as_str);
-                    if let Some(id) = event_inbox
-                        && id != inbox_id
-                    {
+                    let event_inbox = envelope.data.get("inboxID").and_then(Value::as_str);
+                    if event_inbox != Some(inbox_id) {
                         continue;
                     }
                     match envelope.kind.as_str() {
@@ -91,7 +86,19 @@ pub(super) async fn wait_compaction_on_bus(
                         _ => {}
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        session = %session_id,
+                        inbox_id = %inbox_id,
+                        skipped,
+                        "event stream lagged while waiting for compaction; checking store"
+                    );
+                    if let Some(result) =
+                        settled_compaction_in_store(store, session_id, inbox_id).await?
+                    {
+                        return result;
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => {
                     if let Some(result) =
                         settled_compaction_in_store(store, session_id, inbox_id).await?
@@ -111,32 +118,38 @@ async fn settled_compaction_in_store(
     session_id: &str,
     inbox_id: &str,
 ) -> anyhow::Result<Option<anyhow::Result<()>>> {
-    let page = store
-        .list_messages(escape_store::MessageQuery {
-            session_id: session_id.to_owned(),
-            limit: 20,
-            order: escape_store::Order::Desc,
-            cursor: None,
-            kind: Some("compaction".to_owned()),
-        })
-        .await
-        .with_context(|| format!("read compaction messages for {session_id}"))?;
-    for message in page.items {
-        let matches_inbox = message.get("inboxID").and_then(Value::as_str) == Some(inbox_id);
-        if !matches_inbox {
-            continue;
-        }
-        match message.get("status").and_then(Value::as_str) {
-            Some("completed") => return Ok(Some(Ok(()))),
-            Some("failed") => {
-                let err = message
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("compaction failed");
-                return Ok(Some(Err(anyhow::anyhow!("{err}"))));
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = store
+            .list_messages(escape_store::MessageQuery {
+                session_id: session_id.to_owned(),
+                limit: 200,
+                order: escape_store::Order::Desc,
+                cursor,
+                kind: Some("compaction".to_owned()),
+            })
+            .await
+            .with_context(|| format!("read compaction messages for {session_id}"))?;
+        for message in page.items {
+            let matches_inbox = message.get("inboxID").and_then(Value::as_str) == Some(inbox_id);
+            if !matches_inbox {
+                continue;
             }
-            _ => {}
+            match message.get("status").and_then(Value::as_str) {
+                Some("completed") => return Ok(Some(Ok(()))),
+                Some("failed") => {
+                    let err = message
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("compaction failed");
+                    return Ok(Some(Err(anyhow::anyhow!("{err}"))));
+                }
+                _ => {}
+            }
+        }
+        cursor = page.cursor.next;
+        if cursor.is_none() {
+            return Ok(None);
         }
     }
-    Ok(None)
 }

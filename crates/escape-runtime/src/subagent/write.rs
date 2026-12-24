@@ -90,7 +90,7 @@ impl Tool for WriteSessionTool {
         let to_node = load_node(runtime, &to).await?;
         let tree = load_tree(runtime, &[caller.clone(), to.clone()]).await?;
         let directory = ctx.directory.to_string_lossy().into_owned();
-        super::rules::check_foreman_direct(
+        super::rules::check_foreman_direct_for_kind(
             runtime,
             &caller,
             &directory,
@@ -98,11 +98,13 @@ impl Tool for WriteSessionTool {
             "WriteScopeError",
             &from_node,
             &to_node,
+            Some(&kind),
+            reply_to.as_deref(),
         )
         .await?;
         let topic = optional_str(&input, "topic");
         if text.is_some() {
-            super::rules::check_conveyor_topic(
+            super::rules::check_conveyor_topic_for_kind(
                 runtime,
                 &caller,
                 &directory,
@@ -111,6 +113,8 @@ impl Tool for WriteSessionTool {
                 topic.as_deref(),
                 &from_node,
                 &to_node,
+                Some(&kind),
+                reply_to.as_deref(),
             )
             .await?;
         }
@@ -196,6 +200,9 @@ impl Tool for WriteSessionTool {
                     "kind": kind,
                     "from": caller,
                     "agent": from_node.agent,
+                    "sender_session_id": caller,
+                    "sender_agent": from_node.agent,
+                    "request_reply": false,
                     "metadata": metadata,
                 }),
                 delivery,
@@ -224,18 +231,25 @@ impl Tool for WriteSessionTool {
         // Always wake the target actor after enqueueing so `queue` deliveries reach
         // idle subagents instead of sitting inert in SQLite; `promote_steers`
         // keeps `queue` rows out of an in-flight turn until the next turn.
+        let _ = runtime.cancel_pending_retry(&to).await;
         runtime
             .notify(&to)
             .await
             .map_err(|error| runtime_error(&error))?;
         if caller != to {
             let to_info = load_info(runtime, &to).await.ok();
-            let report_target = to_info
-                .as_ref()
-                .and_then(|info| info.metadata.as_ref())
-                .and_then(|meta| meta.get("coordinatorID"))
-                .and_then(Value::as_str)
-                .map_or_else(|| caller.clone(), str::to_owned);
+            let caller_is_root =
+                from_node.depth == 0 && from_node.role == escape_subagents::Role::Primary;
+            let report_target = if caller_is_root {
+                caller.clone()
+            } else {
+                to_info
+                    .as_ref()
+                    .and_then(|info| info.metadata.as_ref())
+                    .and_then(|meta| meta.get("coordinatorID"))
+                    .and_then(Value::as_str)
+                    .map_or_else(|| caller.clone(), str::to_owned)
+            };
             // Do not clobber an active `subagent(...)` watcher on a non-interrupting
             // mid-turn steer/queue note; only attach a watcher when superseding via
             // `interrupt: true` or when no watcher is already active for this child.
@@ -262,6 +276,7 @@ impl Tool for WriteSessionTool {
                         item_id.clone(),
                         escape_types::now_millis(),
                         child_timeout,
+                        true,
                     );
                 } else {
                     super::wait::spawn_watcher(

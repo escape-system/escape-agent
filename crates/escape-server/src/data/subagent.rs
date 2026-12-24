@@ -157,7 +157,13 @@ pub async fn message(
     payload.insert("peer".to_owned(), Value::Bool(true));
     payload.insert(
         "metadata".to_owned(),
-        json!({ "source": "peer", "from": "user" }),
+        json!({
+            "source": "peer",
+            "from": "user",
+            "agent": "user",
+            "kind": "note",
+            "messageID": &id,
+        }),
     );
     let (row, _message_id) = store
         .enqueue_materialized(&NewInbox {
@@ -169,7 +175,14 @@ pub async fn message(
         })
         .await?;
     let item = row.to_wire();
-    publish_enqueued(&state, &session_id, &id, &item).await?;
+    let pub_res = publish_enqueued(&state, &session_id, &id, &item).await;
+    if pub_res.is_err() {
+        tracing::error!(
+            session = %session_id,
+            inbox_id = %id,
+            "failed to publish session.inbox.enqueued after peer message commit; still notifying runtime"
+        );
+    }
     state.publish(EventEnvelope::from_parts(
         EventId::new(),
         Some(now_millis()),
@@ -187,7 +200,12 @@ pub async fn message(
         }),
         None,
     ));
-    notify(&state, &session_id).await?;
+    if let Some(runtime) = state.runtime() {
+        runtime.cancel_session_retry(&session_id).await;
+    }
+    let notify_res = notify(&state, &session_id).await;
+    pub_res?;
+    notify_res?;
     Ok(Json(json!({ "data": item })))
 }
 

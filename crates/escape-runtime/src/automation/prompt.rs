@@ -69,6 +69,7 @@ async fn settle_and_record_prompt(
     row: &AutomationRow,
     cause: AutomationRunCause,
     started_ms: i64,
+    even_if_paused: bool,
     settlement: PromptSettlement,
 ) -> Result<(), AutomationError> {
     let finished_ms = now_millis().max(started_ms);
@@ -78,7 +79,7 @@ async fn settle_and_record_prompt(
         .settle_automation(
             &row.id,
             row.run_count,
-            false,
+            even_if_paused,
             AutomationSettle {
                 status: settlement.status,
                 next_due_at: settlement.next_due_at,
@@ -144,17 +145,66 @@ async fn has_pending_inbox_message(
     service: &AutomationService,
     session: &SessionId,
     message_id: &MessageId,
-) -> bool {
+) -> Result<bool, AutomationError> {
+    let inbox = service.inner.store.list_inbox(session.as_str()).await?;
+    Ok(inbox
+        .iter()
+        .any(|item| item.get("id").and_then(Value::as_str) == Some(message_id.as_str())))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal claim wrapper forwarding settle_automation fields."
+)]
+async fn claim_prompt_run(
+    service: &AutomationService,
+    row: &AutomationRow,
+    status: AutomationStatus,
+    next_due_at: Option<i64>,
+    run_count: u64,
+    outcome: AutomationOutcome,
+    target_session: &SessionId,
+    message_id: &MessageId,
+    started_ms: i64,
+) -> Result<bool, AutomationError> {
     service
         .inner
         .store
-        .list_inbox(session.as_str())
+        .settle_automation(
+            &row.id,
+            row.run_count,
+            false,
+            AutomationSettle {
+                status,
+                next_due_at,
+                run_count,
+                failures: 0,
+                last_run_at: Some(started_ms),
+                last_message_id: Some(message_id.clone()),
+                last_outcome: Some(outcome),
+                last_output: Some(format!("Dispatching prompt to session {target_session}")),
+                retry_at: None,
+                state: row.state.clone(),
+                time_updated: started_ms,
+            },
+        )
         .await
-        .is_ok_and(|inbox| {
-            inbox
-                .iter()
-                .any(|item| item.get("id").and_then(Value::as_str) == Some(message_id.as_str()))
-        })
+        .map_err(Into::into)
+}
+
+async fn record_claimed_prompt_failure(
+    service: &AutomationService,
+    row: &AutomationRow,
+    claimed_status: AutomationStatus,
+    claimed_run_count: u64,
+    cause: AutomationRunCause,
+    started_ms: i64,
+    message: &str,
+) -> Result<(), AutomationError> {
+    let mut claimed = row.clone();
+    claimed.status = claimed_status;
+    claimed.run_count = claimed_run_count;
+    settle_failure(service, &claimed, cause, started_ms, message).await
 }
 
 async fn execute_session_prompt(
@@ -174,13 +224,14 @@ async fn execute_session_prompt(
 
     // Coalesce when the previous prompt enqueued by this automation is still pending.
     if let Some(last_msg_id) = row.last_message_id.as_ref()
-        && has_pending_inbox_message(service, target_session, last_msg_id).await
+        && has_pending_inbox_message(service, target_session, last_msg_id).await?
     {
         return settle_and_record_prompt(
             service,
             row,
             cause,
             started_ms,
+            false,
             PromptSettlement {
                 status: next_status,
                 next_due_at,
@@ -212,6 +263,31 @@ async fn execute_session_prompt(
     }
 
     let msg_id = MessageId::new();
+    let next_run = row.run_count.saturating_add(1);
+    let outcome = launch_outcome(row, cause, started_ms);
+    // Keep one-shot `at` rows `active` (with `next_due_at = None`) until the
+    // final settle call below, because `settle_automation` refuses `status = 'done'`.
+    let claim_status = if next_status == AutomationStatus::Done {
+        AutomationStatus::Active
+    } else {
+        next_status
+    };
+    if !claim_prompt_run(
+        service,
+        row,
+        claim_status,
+        next_due_at,
+        next_run,
+        outcome,
+        target_session,
+        &msg_id,
+        started_ms,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+
     let payload = json!({
         "text": prompt_text,
         "metadata": {
@@ -222,9 +298,11 @@ async fn execute_session_prompt(
         },
     });
     if let Err(error) = enqueue_prompt(service, target_session, &msg_id, payload).await {
-        return settle_failure(
+        return record_claimed_prompt_failure(
             service,
             row,
+            claim_status,
+            next_run,
             cause,
             started_ms,
             &format!("failed to enqueue prompt: {error}"),
@@ -232,16 +310,29 @@ async fn execute_session_prompt(
         .await;
     }
 
+    let mut claimed = row.clone();
+    claimed.status = claim_status;
+    claimed.run_count = next_run;
+    let final_status = match service.inner.store.get_automation(&row.id).await? {
+        Some(fresh) if fresh.status == AutomationStatus::Paused => AutomationStatus::Paused,
+        _ => next_status,
+    };
+    let final_next_due = if final_status == AutomationStatus::Paused {
+        None
+    } else {
+        next_due_at
+    };
     settle_and_record_prompt(
         service,
-        row,
+        &claimed,
         cause,
         started_ms,
+        true,
         PromptSettlement {
-            status: next_status,
-            next_due_at,
-            run_count: row.run_count.saturating_add(1),
-            outcome: launch_outcome(row, cause, started_ms),
+            status: final_status,
+            next_due_at: final_next_due,
+            run_count: next_run,
+            outcome,
             output: format!("Queued prompt for session {target_session}"),
             target_session: target_session.clone(),
             message_id: msg_id,
@@ -298,6 +389,29 @@ async fn execute_subagent_prompt(
 
     let next_run = row.run_count.saturating_add(1);
     let child_id = automation_run_session_id(&row.id, next_run);
+    let msg_id = MessageId::new();
+    let outcome = launch_outcome(row, cause, started_ms);
+    let claim_status = if next_status == AutomationStatus::Done {
+        AutomationStatus::Active
+    } else {
+        next_status
+    };
+    if !claim_prompt_run(
+        service,
+        row,
+        claim_status,
+        next_due_at,
+        next_run,
+        outcome,
+        &child_id,
+        &msg_id,
+        started_ms,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+
     if let Err(err) = ensure_automation_child_session(
         service,
         row,
@@ -313,10 +427,18 @@ async fn execute_subagent_prompt(
     )
     .await
     {
-        return settle_failure(service, row, cause, started_ms, &err).await;
+        return record_claimed_prompt_failure(
+            service,
+            row,
+            claim_status,
+            next_run,
+            cause,
+            started_ms,
+            &err,
+        )
+        .await;
     }
 
-    let msg_id = MessageId::new();
     let payload = json!({
         "text": prompt_text,
         "metadata": {
@@ -328,9 +450,11 @@ async fn execute_subagent_prompt(
         },
     });
     if let Err(error) = enqueue_prompt(service, &child_id, &msg_id, payload).await {
-        return settle_failure(
+        return record_claimed_prompt_failure(
             service,
             row,
+            claim_status,
+            next_run,
             cause,
             started_ms,
             &format!("failed to enqueue subagent prompt: {error}"),
@@ -338,16 +462,29 @@ async fn execute_subagent_prompt(
         .await;
     }
 
+    let mut claimed = row.clone();
+    claimed.status = claim_status;
+    claimed.run_count = next_run;
+    let final_status = match service.inner.store.get_automation(&row.id).await? {
+        Some(fresh) if fresh.status == AutomationStatus::Paused => AutomationStatus::Paused,
+        _ => next_status,
+    };
+    let final_next_due = if final_status == AutomationStatus::Paused {
+        None
+    } else {
+        next_due_at
+    };
     settle_and_record_prompt(
         service,
-        row,
+        &claimed,
         cause,
         started_ms,
+        true,
         PromptSettlement {
-            status: next_status,
-            next_due_at,
+            status: final_status,
+            next_due_at: final_next_due,
             run_count: next_run,
-            outcome: launch_outcome(row, cause, started_ms),
+            outcome,
             output: format!("Started subagent {}", child_id.as_str()),
             target_session: child_id,
             message_id: msg_id,
@@ -368,9 +505,9 @@ async fn enqueue_prompt(
         .enqueue_and_emit(NewInbox {
             id: msg_id.as_str().to_owned(),
             session_id: session_id.as_str().to_owned(),
-            kind: "user".to_owned(),
+            kind: "synthetic".to_owned(),
             payload,
-            delivery: Delivery::Queue,
+            delivery: Delivery::Steer,
         })
         .await?;
     Ok(())

@@ -1,4 +1,4 @@
-use escape_subagents::{Limits, MessageError, Policy, Role, SpawnError};
+use escape_subagents::{Limits, MessageError, Policy, Role, SpawnError, WriteError};
 
 use super::helpers::{agents, child, node, root, tree};
 
@@ -107,6 +107,168 @@ fn worker_organizer_and_parent_child_messaging_is_preserved() {
         Err(MessageError::PeerMessagingDenied {
             from: "worker".to_owned(),
             to: "sib".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn cross_organizer_workers_cannot_message_even_with_allow_peers() {
+    let parent = root();
+    let mut org_a = node("org_a", Some("root"), "root", 0, Role::Coordinator, true);
+    org_a.agent = "organizer".to_owned();
+    let mut org_b = node("org_b", Some("root"), "root", 0, Role::Coordinator, true);
+    org_b.agent = "organizer".to_owned();
+    let mut worker_a1 = child("worker_a1", &parent, Role::Subagent);
+    worker_a1.coordinator_id = Some("org_a".to_owned());
+    worker_a1.group = Some("shared".to_owned());
+    let mut worker_a2 = child("worker_a2", &parent, Role::Subagent);
+    worker_a2.coordinator_id = Some("org_a".to_owned());
+    worker_a2.group = Some("shared".to_owned());
+    let mut worker_b = child("worker_b", &parent, Role::Subagent);
+    worker_b.coordinator_id = Some("org_b".to_owned());
+    worker_b.group = Some("shared".to_owned());
+    worker_b.allow_peers = vec!["*".to_owned()];
+    let mut unowned_1 = child("unowned_1", &parent, Role::Subagent);
+    unowned_1.allow_peers = vec!["*".to_owned()];
+    let unowned_2 = child("unowned_2", &parent, Role::Subagent);
+    let tree = tree(&[
+        parent,
+        org_a,
+        org_b,
+        worker_a1.clone(),
+        worker_a2.clone(),
+        worker_b.clone(),
+        unowned_1.clone(),
+        unowned_2.clone(),
+    ]);
+    let policy = Policy::default();
+
+    for grant in ["*", "agent:general", "group:shared", "worker_b"] {
+        let mut sender = worker_a1.clone();
+        sender.allow_peers = vec![grant.to_owned()];
+        for kind in ["note", "question", "answer"] {
+            assert_eq!(
+                policy.can_message_with_kind(&sender, &worker_b, kind, &tree),
+                Err(MessageError::NotSibling {
+                    from: "worker_a1".to_owned(),
+                    to: "worker_b".to_owned(),
+                }),
+                "grant {grant} kind {kind} must not cross coordinator boundaries"
+            );
+        }
+        assert_eq!(
+            policy.can_message_with_kind(&sender, &unowned_1, "note", &tree),
+            Err(MessageError::NotSibling {
+                from: "worker_a1".to_owned(),
+                to: "unowned_1".to_owned(),
+            }),
+            "grant {grant} must not cross from organizer-owned to unowned worker"
+        );
+        assert_eq!(
+            policy.can_message_with_kind(&unowned_1, &sender, "note", &tree),
+            Err(MessageError::NotSibling {
+                from: "unowned_1".to_owned(),
+                to: "worker_a1".to_owned(),
+            }),
+            "wildcard grant on unowned worker must not reach organizer-owned worker"
+        );
+    }
+
+    // Same-coordinator siblings keep allow_peers and asymmetric `answer` replies.
+    let mut granted_a1 = worker_a1.clone();
+    granted_a1.allow_peers = vec!["group:shared".to_owned()];
+    assert!(
+        policy
+            .can_message_with_kind(&granted_a1, &worker_a2, "question", &tree)
+            .is_ok()
+    );
+    assert!(
+        policy
+            .can_message_with_kind(&worker_a2, &granted_a1, "answer", &tree)
+            .is_ok()
+    );
+    assert_eq!(
+        policy.can_message_with_kind(&worker_a2, &granted_a1, "note", &tree),
+        Err(MessageError::PeerMessagingDenied {
+            from: "worker_a2".to_owned(),
+            to: "worker_a1".to_owned(),
+        })
+    );
+    assert!(
+        policy
+            .can_message_with_kind(&unowned_1, &unowned_2, "note", &tree)
+            .is_ok()
+    );
+}
+
+#[test]
+fn wildcard_allow_peers_on_coordinator_does_not_bypass_scope() {
+    let parent = root();
+    let mut org_a = node("org_a", Some("root"), "root", 0, Role::Coordinator, true);
+    org_a.agent = "organizer".to_owned();
+    org_a.allow_peers = vec!["*".to_owned()];
+    let mut worker_b = child("worker_b", &parent, Role::Subagent);
+    worker_b.coordinator_id = Some("org_b".to_owned());
+    let tree = tree(&[parent, org_a.clone(), worker_b.clone()]);
+    let policy = Policy::default();
+
+    assert_eq!(
+        policy.can_message_with_kind(&org_a, &worker_b, "note", &tree),
+        Err(MessageError::NotInScope {
+            from: "org_a".to_owned(),
+            to: "worker_b".to_owned(),
+        })
+    );
+    assert_eq!(
+        policy.can_write(&org_a, &worker_b, &tree),
+        Err(WriteError::NotInScope {
+            from: "org_a".to_owned(),
+            to: "worker_b".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn metadata_only_coordinator_id_still_isolates_when_tree_omits_it() {
+    let parent = root();
+    let mut org_a = node("org_a", Some("root"), "root", 0, Role::Coordinator, true);
+    org_a.agent = "organizer".to_owned();
+    let row_a = child("worker_a", &parent, Role::Subagent);
+    let row_b = child("worker_b", &parent, Role::Subagent);
+    // Simulate `load_tree` returning rows without the SQLite coordinator_id column.
+    let stale_tree = tree(&[parent, org_a.clone(), row_a.clone(), row_b.clone()]);
+    let mut node_a = row_a;
+    node_a.coordinator_id = Some("org_a".to_owned());
+    node_a.allow_peers = vec!["*".to_owned()];
+    let mut node_b = row_b;
+    node_b.coordinator_id = Some("org_b".to_owned());
+    let policy = Policy::default();
+
+    assert!(
+        policy
+            .can_message_with_kind(&org_a, &node_a, "note", &stale_tree)
+            .is_ok()
+    );
+    assert!(policy.can_write(&org_a, &node_a, &stale_tree).is_ok());
+    assert_eq!(
+        policy.can_message_with_kind(&org_a, &node_b, "note", &stale_tree),
+        Err(MessageError::NotInScope {
+            from: "org_a".to_owned(),
+            to: "worker_b".to_owned(),
+        })
+    );
+    assert_eq!(
+        policy.can_write(&org_a, &node_b, &stale_tree),
+        Err(WriteError::NotInScope {
+            from: "org_a".to_owned(),
+            to: "worker_b".to_owned(),
+        })
+    );
+    assert_eq!(
+        policy.can_message_with_kind(&node_a, &node_b, "note", &stale_tree),
+        Err(MessageError::NotSibling {
+            from: "worker_a".to_owned(),
+            to: "worker_b".to_owned(),
         })
     );
 }

@@ -34,11 +34,11 @@ mod status;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use tokio::process::Child;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::domain::Domain;
 use crate::hook::Hook;
@@ -56,6 +56,10 @@ use protocol::Exchange;
 const MAX_PROTOCOL_ERRORS: u32 = 3;
 /// Log lines retained for the inventory/debug endpoint.
 const MAX_LOGS: usize = 256;
+/// Maximum queued outbound frames before backpressure applies.
+pub(super) const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+/// Maximum concurrent sidecar-initiated host callbacks.
+pub(super) const MAX_CONCURRENT_CALLBACKS: usize = 32;
 
 struct Inner {
     config: SidecarConfig,
@@ -63,7 +67,10 @@ struct Inner {
     status: Mutex<SidecarStatus>,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Exchange, RpcError>>>>,
-    outbound: mpsc::UnboundedSender<String>,
+    outbound: mpsc::Sender<String>,
+    callback_permits: Arc<Semaphore>,
+    shutting_down: AtomicBool,
+    shutdown_lock: tokio::sync::Mutex<()>,
     child: tokio::sync::Mutex<Option<Child>>,
     plugins: Mutex<Vec<SidecarPlugin>>,
     logs: Mutex<VecDeque<SidecarLog>>,

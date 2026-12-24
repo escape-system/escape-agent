@@ -26,6 +26,7 @@ pub(super) fn coalesced_target(
     for session in [owner_session, notify_session].into_iter().flatten() {
         if !entry.job.subscribers.iter().any(|known| known == session) {
             entry.job.subscribers.push(session.to_owned());
+            entry.suppressed_sessions.remove(session);
             added = true;
         }
     }

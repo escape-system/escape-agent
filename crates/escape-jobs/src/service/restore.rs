@@ -1,6 +1,6 @@
 //! Boot restore of persisted jobs, restarts, timers, and dependencies.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use escape_observer::Clock;
@@ -125,6 +125,130 @@ fn restored_job(record: JobRecord, now_ms: i64) -> (Job, Option<RestartWakeup>, 
     )
 }
 
+fn collect_active_dep_targets(records: &[JobRecord]) -> HashSet<String> {
+    let by_id: HashMap<&str, &JobRecord> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut targets = HashSet::new();
+    for record in records {
+        let deps: &[String] = match &record.state {
+            JobState::WaitingDep { depends_on } => depends_on,
+            JobState::Held => &record.depends_on,
+            _ => continue,
+        };
+        for dep in deps {
+            let mut cur = dep.as_str();
+            for _ in 0..super::MAX_MERGE_HOPS {
+                if !targets.insert(cur.to_owned()) {
+                    break;
+                }
+                match by_id.get(cur).map(|r| &r.state) {
+                    Some(JobState::Merged { target_id }) => cur = target_id.as_str(),
+                    _ => break,
+                }
+            }
+        }
+    }
+    targets
+}
+
+fn resolve_dep_chain(state: &super::State, dep: &str) -> Option<String> {
+    let mut current = dep.to_owned();
+    for _ in 0..super::MAX_MERGE_HOPS {
+        match state.jobs.get(&current).map(|e| &e.job.state) {
+            Some(JobState::Merged { target_id }) if state.jobs.contains_key(target_id) => {
+                current.clone_from(target_id);
+            }
+            _ => return Some(current),
+        }
+    }
+    None
+}
+
+fn record_settled(
+    settled: &mut Vec<(String, bool)>,
+    seen: &mut HashSet<String>,
+    id: &str,
+    ok: bool,
+) {
+    if seen.insert(id.to_owned()) {
+        settled.push((id.to_owned(), ok));
+    }
+}
+
+fn rewrite_waiting_deps_and_collect_settled(
+    state: &mut super::State,
+    tokens: &super::CancellationTokens,
+    now: i64,
+    restored: &mut Vec<Job>,
+    settled: &mut Vec<(String, bool)>,
+    seen_settled: &mut HashSet<String>,
+) {
+    let waiting_ids: Vec<String> = state
+        .jobs
+        .iter()
+        .filter_map(|(id, entry)| match &entry.job.state {
+            JobState::WaitingDep { .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    for wid in waiting_ids {
+        let deps = match state.jobs.get(&wid).map(|e| &e.job.state) {
+            Some(JobState::WaitingDep { depends_on }) => depends_on.clone(),
+            _ => continue,
+        };
+        let mut resolved_deps = Vec::with_capacity(deps.len());
+        let mut rewritten = false;
+        let mut cycle_error = false;
+        for dep in &deps {
+            if let Some(target) = resolve_dep_chain(state, dep) {
+                if target != *dep {
+                    rewritten = true;
+                }
+                if !resolved_deps.contains(&target) {
+                    resolved_deps.push(target);
+                }
+            } else {
+                cycle_error = true;
+                break;
+            }
+        }
+        if cycle_error {
+            if let Some(entry) = state.jobs.get_mut(&wid) {
+                entry.job.state = JobState::Failed {
+                    exit: -1,
+                    message: "dependency merge cycle detected during restore".to_owned(),
+                };
+                entry.job.finished_ms = Some(now);
+                tokens.remove(&wid);
+                let snap = entry.job.clone();
+                entry.sender.send_replace(snap.clone());
+                restored.push(snap);
+                record_settled(settled, seen_settled, &wid, false);
+            }
+            continue;
+        }
+        if rewritten && let Some(entry) = state.jobs.get_mut(&wid) {
+            entry.job.state = JobState::WaitingDep {
+                depends_on: resolved_deps.clone(),
+            };
+            entry.job.depends_on.clone_from(&resolved_deps);
+            let snap = entry.job.clone();
+            entry.sender.send_replace(snap.clone());
+            restored.push(snap);
+        }
+        for dep in resolved_deps {
+            match state.jobs.get(&dep).map(|e| &e.job.state) {
+                Some(JobState::Succeeded { .. }) => {
+                    record_settled(settled, seen_settled, &dep, true);
+                }
+                Some(JobState::Failed { .. } | JobState::Cancelled) => {
+                    record_settled(settled, seen_settled, &dep, false);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl JobService {
     /// Restores queued, held, scheduled, dependency-waiting, terminal, and
     /// `PendingRestart` jobs from durable storage.
@@ -151,14 +275,8 @@ impl JobService {
         let mut restored = Vec::new();
         let mut needs_timer = false;
         let mut settled_for_deps: Vec<(String, bool)> = Vec::new();
-        let active_dep_targets: HashSet<String> = records
-            .iter()
-            .filter_map(|r| match &r.state {
-                JobState::WaitingDep { depends_on } => Some(depends_on.iter().cloned()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
+        let mut seen_settled: HashSet<String> = HashSet::new();
+        let active_dep_targets = collect_active_dep_targets(&records);
         {
             let mut state = self.inner.state.lock().await;
             let now = self.inner.clock.now_ms();
@@ -198,11 +316,11 @@ impl JobService {
                 } else if matches!(job.state, JobState::Succeeded { .. })
                     && (publish || active_dep_targets.contains(&id))
                 {
-                    settled_for_deps.push((id.clone(), true));
+                    record_settled(&mut settled_for_deps, &mut seen_settled, &id, true);
                 } else if matches!(job.state, JobState::Failed { .. } | JobState::Cancelled)
                     && (publish || active_dep_targets.contains(&id))
                 {
-                    settled_for_deps.push((id.clone(), false));
+                    record_settled(&mut settled_for_deps, &mut seen_settled, &id, false);
                 }
                 let (sender, _rx) = watch::channel(job.clone());
                 if publish {
@@ -216,9 +334,19 @@ impl JobService {
                         cancel,
                         sequence: seq,
                         coalesce: None,
+                        suppressed_sessions: HashSet::new(),
+                        schedule_anchor_ms: None,
                     },
                 );
             }
+            rewrite_waiting_deps_and_collect_settled(
+                &mut state,
+                &self.inner.tokens,
+                now,
+                &mut restored,
+                &mut settled_for_deps,
+                &mut seen_settled,
+            );
             if needs_timer {
                 self.inner.ensure_timer_started(&mut state);
             }

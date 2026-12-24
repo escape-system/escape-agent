@@ -124,21 +124,30 @@ async fn download_once<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
-    let existing = fs::metadata(part).map_or(0, |m| m.len());
-    let mut req = client.get(url).header(
-        USER_AGENT,
-        format!("escape-agent/{}", env!("CARGO_PKG_VERSION")),
-    );
-    if let Some(token) = github_token.filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(token);
-    }
-    if existing > 0 {
-        req = req.header(RANGE, format!("bytes={existing}-"));
-    }
-    let resp = tokio::time::timeout(CHUNK_IDLE_TIMEOUT, req.send())
-        .await
-        .context("timed out opening release download")?
-        .context("send release download request")?;
+    let mut reset_on_416 = false;
+    let (resp, existing) = loop {
+        let existing = fs::metadata(part).map_or(0, |m| m.len());
+        let mut req = client.get(url).header(
+            USER_AGENT,
+            format!("escape-agent/{}", env!("CARGO_PKG_VERSION")),
+        );
+        if let Some(token) = github_token.filter(|s| !s.is_empty()) {
+            req = req.bearer_auth(token);
+        }
+        if existing > 0 {
+            req = req.header(RANGE, format!("bytes={existing}-"));
+        }
+        let resp = tokio::time::timeout(CHUNK_IDLE_TIMEOUT, req.send())
+            .await
+            .context("timed out opening release download")?
+            .context("send release download request")?;
+        if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE && existing > 0 && !reset_on_416 {
+            reset_on_416 = true;
+            let _ = fs::remove_file(part);
+            continue;
+        }
+        break (resp, existing);
+    };
     let status = resp.status();
     let (mut file, mut downloaded, total) = if status == StatusCode::PARTIAL_CONTENT && existing > 0
     {
@@ -157,8 +166,6 @@ where
             .open(part)
             .with_context(|| format!("create {}", part.display()))?;
         (file, 0_u64, total)
-    } else if status == StatusCode::RANGE_NOT_SATISFIABLE && existing > 0 {
-        return Ok(existing);
     } else {
         bail!("release archive download returned HTTP {status}");
     };

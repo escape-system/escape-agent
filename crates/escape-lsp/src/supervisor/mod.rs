@@ -17,8 +17,7 @@ use futures_util::future::{BoxFuture, Shared};
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 
 use crate::LspEvent;
 use crate::client::{DIAGNOSTICS_WAIT, INIT_TIMEOUT, LspClient, REQUEST_TIMEOUT};
@@ -160,6 +159,7 @@ pub(super) struct Inner {
     pub(super) budget: Mutex<Budget>,
     pub(super) events: broadcast::Sender<LspEvent>,
     pub(super) shutting_down: AtomicBool,
+    pub(super) generation: watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -205,6 +205,7 @@ impl LspSupervisor {
         let max_servers = options.max_servers.max(1);
         config.max_servers = max_servers;
         let (events, _) = broadcast::channel(256);
+        let (generation, _) = watch::channel(0_u64);
         let inner = Arc::new(Inner {
             config: RwLock::new(config),
             workspace_root,
@@ -214,6 +215,7 @@ impl LspSupervisor {
             budget: Mutex::new(Budget::default()),
             events,
             shutting_down: AtomicBool::new(false),
+            generation,
         });
         if inner.options.start_sweeper {
             lifecycle::spawn_sweeper(Arc::downgrade(&inner), inner.options.sweep_interval);

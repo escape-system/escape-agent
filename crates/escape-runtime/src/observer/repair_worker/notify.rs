@@ -18,16 +18,30 @@ impl Runtime {
     ) -> Result<bool, RuntimeError> {
         if let Ok(pending) = self.inner.config.store.list_inbox(session).await {
             let already_pending = pending.iter().any(|item| {
-                item.get("type").and_then(Value::as_str) == Some("synthetic")
-                    && item
-                        .pointer("/payload/metadata/observer")
-                        .and_then(Value::as_bool)
-                        == Some(true)
+                let is_obs = matches!(
+                    item.get("type").and_then(Value::as_str),
+                    Some("synthetic" | "observer")
+                ) && item
+                    .pointer("/payload/metadata/observer")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if !is_obs {
+                    return false;
+                }
+                let payload = item.get("payload").unwrap_or(item);
+                let same_target =
+                    payload.pointer("/metadata/target").and_then(Value::as_str) == Some(root);
+                let same_repair = payload
+                    .pointer("/metadata/repair")
+                    .and_then(Value::as_str)
+                    .is_none();
+                let same_text = payload.get("text").and_then(Value::as_str) == Some(text);
+                same_target && same_repair && same_text
             });
             if already_pending {
                 tracing::debug!(
                     session = %session,
-                    "observer synthetic already pending in inbox; dropping duplicate"
+                    "identical observer synthetic already pending in inbox; dropping duplicate"
                 );
                 return Ok(false);
             }
@@ -120,6 +134,71 @@ impl Runtime {
             .map(str::to_owned))
     }
 
+    /// Latest real prompt text in a session's transcript, skipping legacy
+    /// `<job-completed>` / `[Scheduled Job` synthetic-in-user rows and
+    /// cancelled rows. Falls back to the latest `synthetic` row written by
+    /// `subagent` dispatch (`metadata.source == "subagent"`).
+    pub(super) async fn latest_wave_prompt(
+        &self,
+        session: &str,
+    ) -> Result<Option<String>, RuntimeError> {
+        let is_legacy_job_row = |text: &str| {
+            let trimmed = text.trim_start();
+            trimmed.starts_with("<job-completed") || trimmed.starts_with("[Scheduled Job")
+        };
+        let is_cancelled =
+            |msg: &Value| msg.pointer("/metadata/cancelled").and_then(Value::as_bool) == Some(true);
+        let users = self
+            .inner
+            .config
+            .store
+            .list_messages(MessageQuery {
+                session_id: session.to_owned(),
+                limit: 32,
+                order: Order::Desc,
+                cursor: None,
+                kind: Some("user".to_owned()),
+            })
+            .await?;
+        if let Some(text) = users.items.iter().find_map(|message| {
+            if is_cancelled(message) {
+                return None;
+            }
+            message
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty() && !is_legacy_job_row(text))
+                .map(str::to_owned)
+        }) {
+            return Ok(Some(text));
+        }
+        let synthetics = self
+            .inner
+            .config
+            .store
+            .list_messages(MessageQuery {
+                session_id: session.to_owned(),
+                limit: 32,
+                order: Order::Desc,
+                cursor: None,
+                kind: Some("synthetic".to_owned()),
+            })
+            .await?;
+        Ok(synthetics.items.iter().find_map(|message| {
+            if is_cancelled(message) {
+                return None;
+            }
+            if message.pointer("/metadata/source").and_then(Value::as_str) != Some("subagent") {
+                return None;
+            }
+            message
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+        }))
+    }
+
     /// Root session that owns `session` (the session itself when unknown).
     pub(super) async fn session_root(&self, session: &str) -> Result<String, RuntimeError> {
         Ok(match self.inner.config.store.session_node(session).await? {
@@ -130,18 +209,24 @@ impl Runtime {
 
     /// Whether the session has input the runner would deliver.
     ///
-    /// Queued `"observer"` notes are excluded so an earlier non-interrupting
-    /// observer note never permanently blocks `repost`.
+    /// Queued observer notes (stored as `"observer"` or normalized to
+    /// `"synthetic"` with `metadata.observer == true`) are excluded so an
+    /// earlier non-interrupting observer note never permanently blocks `repost`.
     pub(super) async fn has_pending_deliverable(
         &self,
         session: &str,
     ) -> Result<bool, RuntimeError> {
         let items = self.inner.config.store.list_inbox(session).await?;
         Ok(items.iter().any(|item| {
-            matches!(
-                item.get("type").and_then(Value::as_str),
-                Some("user" | "synthetic" | "peer" | "compaction")
-            )
+            let is_observer = item
+                .pointer("/payload/metadata/observer")
+                .and_then(Value::as_bool)
+                == Some(true);
+            !is_observer
+                && matches!(
+                    item.get("type").and_then(Value::as_str),
+                    Some("user" | "synthetic" | "peer" | "compaction")
+                )
         }))
     }
 

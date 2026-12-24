@@ -35,10 +35,36 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
-use state::{Pending, State, covered};
+use state::{Pending, State, covered, enqueue_and_publish_restored_notes};
 
 mod rules;
 mod state;
+
+/// Synthetic inbox notification emitted for a permission prompt that was
+/// restored across a self-update restart and had no live `oneshot` waiter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredPermissionNote {
+    pub session_id: String,
+    pub message_id: String,
+    pub request_id: String,
+    pub reply: String,
+    pub text: String,
+}
+
+impl RestoredPermissionNote {
+    /// Wire inbox payload for this synthetic note.
+    #[must_use]
+    pub fn payload(&self) -> Value {
+        json!({
+            "text": self.text,
+            "metadata": {
+                "source": "permission_resume",
+                "requestID": self.request_id,
+                "reply": self.reply,
+            }
+        })
+    }
+}
 
 /// Message carried by a `Deny` when the host tears the request down.
 const DECLINED: &str = "Permission request was declined because the server is shutting down.";
@@ -60,12 +86,13 @@ struct Inner {
 /// an interrupted execution abandons an unanswered question.
 struct PendingGuard {
     state: Arc<State>,
+    tx: broadcast::Sender<Arc<EventEnvelope>>,
     id: String,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        self.state.remove(&self.id);
+        self.state.remove_and_publish_cancelled(&self.tx, &self.id);
     }
 }
 
@@ -142,6 +169,8 @@ impl PermissionBroker {
 
     /// Register a request created by `POST .../permission` rather than by a
     /// running tool. Nothing awaits the decision; a reply simply clears it.
+    ///
+    /// Deduplicated by `(session_id, id)`, matching [`Self::restore_pending`].
     pub fn enqueue(
         &self,
         session_id: &str,
@@ -153,6 +182,12 @@ impl PermissionBroker {
         let (sender, _receiver) = oneshot::channel();
         {
             let mut pending = self.inner.state.pending.lock().expect("permission pending");
+            if pending
+                .iter()
+                .any(|entry| entry.session_id == session_id && entry.id == id)
+            {
+                return;
+            }
             pending.push(Pending {
                 id: id.to_owned(),
                 session_id: session_id.to_owned(),
@@ -165,11 +200,14 @@ impl PermissionBroker {
         }
     }
 
-    /// Resolve one request. Returns `PermissionNotFoundError` when it is not
-    /// pending for this session.
+    /// Resolve one request synchronously. Returns `PermissionNotFoundError`
+    /// when it is not pending for this session.
     ///
-    /// `always` returns once the asker was allowed; the saved rule is written
-    /// on a spawned task and `permission.replied` follows the commit.
+    /// `always` registers the rule in-flight immediately so a follow-up `ask()`
+    /// never double-prompts, persists on a spawned task, and publishes
+    /// `permission.replied` after commit. HTTP callers should prefer
+    /// [`Self::reply_async`] so persistence and restored permission notes
+    /// settle before responding.
     pub fn reply(
         &self,
         session_id: &str,
@@ -177,14 +215,80 @@ impl PermissionBroker {
         reply: PermissionReply,
         message: Option<String>,
     ) -> Result<(), ApiError> {
-        self.inner.state.reply(
+        let (mut notes, always_work) = self.inner.state.reply_parts(
             &self.inner.tx,
             self.inner.store.as_ref(),
             session_id,
             request_id,
             reply,
             message,
-        )
+        )?;
+        match (always_work, tokio::runtime::Handle::try_current()) {
+            (Some(work), Ok(handle)) => {
+                let state = Arc::clone(&self.inner.state);
+                let tx = self.inner.tx.clone();
+                let store = self.inner.store.clone();
+                handle.spawn(async move {
+                    notes.extend(state.finish_always(&tx, work).await);
+                    if !notes.is_empty()
+                        && let Some(store) = store
+                    {
+                        enqueue_and_publish_restored_notes(tx, store, notes).await;
+                    }
+                });
+            }
+            (Some(work), Err(_)) => {
+                notes.extend(
+                    self.inner
+                        .state
+                        .fallback_always_no_runtime(&self.inner.tx, &work),
+                );
+                if !notes.is_empty() {
+                    tracing::warn!(
+                        count = notes.len(),
+                        "no tokio runtime to enqueue restored permission reply notes"
+                    );
+                }
+            }
+            (None, Ok(handle)) if !notes.is_empty() => {
+                if let Some(store) = self.inner.store.clone() {
+                    let tx = self.inner.tx.clone();
+                    handle.spawn(enqueue_and_publish_restored_notes(tx, store, notes));
+                }
+            }
+            (None, Err(_)) if !notes.is_empty() => {
+                tracing::warn!(
+                    count = notes.len(),
+                    "no tokio runtime to enqueue restored permission reply notes"
+                );
+            }
+            (None, _) => {}
+        }
+        Ok(())
+    }
+
+    /// Resolve one request and await `always` persistence plus sibling
+    /// auto-resolution, returning synthetic inbox notes for every restored
+    /// prompt (direct or drained sibling) that had no live `oneshot` waiter.
+    pub async fn reply_async(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        reply: PermissionReply,
+        message: Option<String>,
+    ) -> Result<Vec<RestoredPermissionNote>, ApiError> {
+        let (mut notes, always_work) = self.inner.state.reply_parts(
+            &self.inner.tx,
+            self.inner.store.as_ref(),
+            session_id,
+            request_id,
+            reply,
+            message,
+        )?;
+        if let Some(work) = always_work {
+            notes.extend(self.inner.state.finish_always(&self.inner.tx, work).await);
+        }
+        Ok(notes)
     }
 
     /// Reject every pending request; used by shutdown paths that cannot wait
@@ -207,10 +311,11 @@ impl PermissionBroker {
         self.inner.state.restore_pending(&self.inner.tx, items)
     }
 
-    /// Release pending entries silently during a planned self-update restart
-    /// after [`Self::snapshot_pending`] has durably persisted them.
+    /// Release snapshotted pending entries silently during a planned
+    /// self-update restart after [`Self::snapshot_pending`] has durably
+    /// persisted them; reject and log any asks created after the snapshot.
     pub fn clear_for_update(&self) {
-        self.inner.state.clear_for_update();
+        self.inner.state.clear_for_update(&self.inner.tx);
     }
 
     /// Whether `(session_id, request_id)` was restored across a self-update

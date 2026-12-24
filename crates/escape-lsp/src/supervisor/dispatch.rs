@@ -11,9 +11,7 @@ use crate::config::{LspServerConfig, has_explicit_root_marker, resolve_root};
 use crate::error::LspError;
 use crate::{LspEvent, tools};
 
-use super::{
-    Budget, DiagnosticsReport, LspSupervisor, ServerKey, Slot, SlotState, canonical_or_owned,
-};
+use super::{DiagnosticsReport, LspSupervisor, ServerKey, Slot, SlotState, canonical_or_owned};
 
 impl LspSupervisor {
     /// Return a ready client for `file`, spawning lazily.
@@ -254,21 +252,34 @@ impl LspSupervisor {
     /// Shut every client down; used on reload and process exit.
     pub async fn shutdown_all(&self) {
         self.inner.shutting_down.store(true, Ordering::Release);
+        self.inner
+            .generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         let slots: Vec<Arc<Slot>> = {
             let mut map = self.inner.slots.lock();
             map.drain().map(|(_, slot)| slot).collect()
         };
         let mut clients = Vec::new();
+        let mut spawning = Vec::new();
         for slot in &slots {
-            let state = slot.state.lock().await;
-            if let SlotState::Ready { client, .. } = &*state {
-                clients.push(client.clone());
+            let mut state = slot.state.lock().await;
+            match std::mem::replace(&mut *state, SlotState::Cold) {
+                SlotState::Ready { client, .. } => {
+                    clients.push((client, slot.cost));
+                }
+                SlotState::Spawning(shared) => {
+                    spawning.push(shared);
+                }
+                SlotState::Cold | SlotState::Broken { .. } => {}
             }
         }
-        for client in clients {
+        for (client, cost) in clients {
             client.shutdown().await;
+            self.inner.release(cost);
         }
-        *self.inner.budget.lock() = Budget::default();
+        for shared in spawning {
+            let _ = shared.await;
+        }
         let _ = self.inner.events.send(LspEvent::Updated);
     }
 }

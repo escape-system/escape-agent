@@ -22,7 +22,9 @@ use crate::error::ErrorResponse;
 use super::super::util::lock;
 use super::super::{EXIT_WAIT, TICKET_HEADER};
 use super::create::create_persistent;
-use super::state::{BINDINGS, CURRENT, binding, pty_error, pty_not_found, require_pty};
+use super::state::{
+    BINDINGS, CURRENT, binding, pty_error, pty_not_found, require_pty, session_directory,
+};
 use super::wire::{end_cursor, persistent_info};
 use super::{PersistentCreate, PersistentListParams, PersistentUpdate};
 
@@ -66,16 +68,23 @@ pub(crate) async fn persistent_create(
             "sessionID is required to create a persistent PTY",
         )));
     };
+    let session_dir = session_directory(&state, &session_id).await;
+    let event_directory = session_dir
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
     let cwd = payload
         .cwd
         .filter(|value| !value.is_empty())
-        .map_or_else(|| state.directory().to_path_buf(), PathBuf::from);
+        .map(PathBuf::from)
+        .or(session_dir)
+        .unwrap_or_else(|| state.directory().to_path_buf());
     let value = create_persistent(
         &state,
         &session_id,
         payload.command,
         payload.args,
         cwd,
+        event_directory,
         payload.title,
         payload.env,
         payload.size,
@@ -161,18 +170,21 @@ pub async fn persistent_remove(
         .remove(&id)
         .map_err(|error| ErrorResponse::from(pty_error(error)))?;
     lock(&BINDINGS).remove(&id);
-    let mut current = lock(&CURRENT);
-    if current.get(&session_id).is_some_and(|value| value == &id) {
-        current.remove(&session_id);
+    {
+        let mut current = lock(&CURRENT);
+        if current.get(&session_id).is_some_and(|value| value == &id) {
+            current.remove(&session_id);
+        }
     }
-    drop(current);
+    let directory = session_directory(&state, &session_id).await.map_or_else(
+        || state.directory().to_string_lossy().into_owned(),
+        |path| path.to_string_lossy().into_owned(),
+    );
     let mut event = EventEnvelope::now(
         "persistent-pty.removed",
         json!({ "sessionID": session_id, "ptyID": id }),
     );
-    event.location = Some(EventLocation {
-        directory: state.directory().to_string_lossy().into_owned(),
-    });
+    event.location = Some(EventLocation { directory });
     state.publish(event);
     Ok(no_content())
 }

@@ -288,8 +288,15 @@ impl Runtime {
                     collect_event_roots(&events, &mut roots);
                 }
             }
-            if let Ok(events) = store.events_after(session_id, 0, 1000).await {
-                collect_event_roots(&events, &mut roots);
+            if let Ok(rows) = store
+                .list_verifications(None, None, Some(session_id), 200)
+                .await
+            {
+                for row in rows {
+                    if !row.repo_root.trim().is_empty() {
+                        roots.insert(row.repo_root);
+                    }
+                }
             }
             let directory = self.resolve_session_directory(session_id).await;
             if let Some(root) = super::repo::resolve_repo_root(
@@ -299,13 +306,6 @@ impl Runtime {
                 None,
             ) {
                 roots.insert(root.to_string_lossy().into_owned());
-            }
-        }
-        if let Ok(rows) = store.list_verifications(None, None, None, 500).await {
-            for row in rows {
-                if tree_ids.contains(&row.session_id) {
-                    roots.insert(row.repo_root);
-                }
             }
         }
         roots

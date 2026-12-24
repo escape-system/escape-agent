@@ -118,6 +118,8 @@ impl Inner {
                 cancel,
                 sequence,
                 coalesce,
+                suppressed_sessions: HashSet::new(),
+                schedule_anchor_ms: None,
             },
         );
         if needs_timer {
@@ -281,24 +283,42 @@ pub(super) fn validate_dependencies(
 ) -> Result<Vec<String>, JobError> {
     let mut unresolved = Vec::new();
     for dep in deps {
-        let Some(entry) = state.jobs.get(dep) else {
-            return Err(JobError::UnknownJob(dep.clone()));
-        };
-        match &entry.job.state {
-            JobState::Succeeded { .. } => {}
-            JobState::Failed { .. } | JobState::Cancelled => {
-                return Err(JobError::InvalidState {
-                    id: dep.clone(),
-                    action: "depend on".to_owned(),
-                    state: entry.job.state.label().to_owned(),
-                });
-            }
-            JobState::Merged { target_id } => {
-                if !unresolved.contains(target_id) {
-                    unresolved.push(target_id.clone());
+        let mut current = dep.clone();
+        let mut resolved = false;
+        for _ in 0..super::MAX_MERGE_HOPS {
+            let Some(entry) = state.jobs.get(&current) else {
+                return Err(JobError::UnknownJob(current));
+            };
+            match &entry.job.state {
+                JobState::Merged { target_id } => {
+                    current.clone_from(target_id);
+                }
+                JobState::Succeeded { .. } => {
+                    resolved = true;
+                    break;
+                }
+                JobState::Failed { .. } | JobState::Cancelled => {
+                    return Err(JobError::InvalidState {
+                        id: current,
+                        action: "depend on".to_owned(),
+                        state: entry.job.state.label().to_owned(),
+                    });
+                }
+                _ => {
+                    if !unresolved.contains(&current) {
+                        unresolved.push(current.clone());
+                    }
+                    resolved = true;
+                    break;
                 }
             }
-            _ => unresolved.push(dep.clone()),
+        }
+        if !resolved {
+            return Err(JobError::InvalidState {
+                id: dep.clone(),
+                action: "depend on".to_owned(),
+                state: "merged_cycle".to_owned(),
+            });
         }
     }
     Ok(unresolved)

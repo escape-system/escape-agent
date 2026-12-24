@@ -298,3 +298,128 @@ async fn repeated_post_init_crashes_trigger_backoff() {
     );
     supervisor.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn concurrent_failed_spawns_do_not_multiply_backoff() {
+    let fixture = Fixture::new("crash");
+    let supervisor = fixture.supervisor();
+
+    let (r1, r2, r3, r4, r5) = tokio::join!(
+        supervisor.client_for_file(&fixture.file),
+        supervisor.client_for_file(&fixture.file),
+        supervisor.client_for_file(&fixture.file),
+        supervisor.client_for_file(&fixture.file),
+        supervisor.client_for_file(&fixture.file),
+    );
+    for result in [r1, r2, r3, r4, r5] {
+        assert!(result.is_err());
+        assert!(
+            !matches!(result, Err(LspError::Backoff { .. })),
+            "concurrent waiters share the single spawn failure: {result:?}"
+        );
+    }
+
+    let next = supervisor.client_for_file(&fixture.file).await.unwrap_err();
+    assert!(
+        matches!(next, LspError::Backoff { failures: 1, .. }),
+        "expected failures=1 after one failed spawn with 5 waiters, got {next:?}"
+    );
+    supervisor.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn reload_during_in_flight_spawn_stops_stale_client() {
+    let fixture = Fixture::new("hang");
+    let mut options = Fixture::options();
+    options.init_timeout = Duration::from_secs(10);
+    let supervisor = LspSupervisor::with_options(fixture.config(), &fixture.root, options);
+
+    let sup_spawn = supervisor.clone();
+    let file_spawn = fixture.file.clone();
+    let spawn_task = tokio::spawn(async move { sup_spawn.client_for_file(&file_spawn).await });
+
+    fixture
+        .wait_trace("request initialize", Duration::from_secs(5))
+        .await;
+
+    let normal_config = LspConfig::from_config(&json!({
+        "lsp": {
+            "servers": {
+                "fake": {
+                    "command": [super::helpers::FAKE_LSP],
+                    "extensions": [".fake"],
+                    "env": {
+                        "FAKE_LSP_MODE": "normal",
+                        "FAKE_LSP_TRACE": fixture.trace.to_string_lossy(),
+                        "FAKE_LSP_EXIT_MARKER": fixture.marker.to_string_lossy()
+                    },
+                    "initialization": { "fake": { "enabled": true } }
+                }
+            }
+        },
+        "lsp_install": false
+    }));
+
+    let started = Instant::now();
+    supervisor.reload(normal_config).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "reload must cancel in-flight spawn promptly; elapsed={:?}",
+        started.elapsed()
+    );
+
+    let spawn_result = spawn_task.await.expect("spawn task joined");
+    assert!(
+        matches!(spawn_result, Err(LspError::Disabled)),
+        "pre-reload spawn must fail Disabled, got {spawn_result:?}"
+    );
+    assert!(supervisor.statuses().await.is_empty());
+
+    let client = supervisor
+        .client_for_file(&fixture.file)
+        .await
+        .expect("post-reload spawn succeeds with fresh config and released budget");
+    assert!(!client.is_exited());
+    supervisor.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn flood_of_server_requests_does_not_deadlock() {
+    let fixture = Fixture::new("flood-init");
+    let blob = "y".repeat(1024);
+    let config = LspConfig::from_config(&json!({
+        "lsp": {
+            "servers": {
+                "fake": {
+                    "command": [super::helpers::FAKE_LSP],
+                    "extensions": [".fake"],
+                    "env": {
+                        "FAKE_LSP_MODE": "flood-init",
+                        "FAKE_LSP_TRACE": fixture.trace.to_string_lossy(),
+                        "FAKE_LSP_EXIT_MARKER": fixture.marker.to_string_lossy()
+                    },
+                    "initialization": { "fake": { "blob": blob } }
+                }
+            }
+        },
+        "lsp_install": false
+    }));
+    let supervisor = LspSupervisor::with_options(config, &fixture.root, Fixture::options());
+
+    let hover = tokio::time::timeout(
+        Duration::from_secs(5),
+        supervisor.execute_tool(&tool_input("hover", &fixture.file)),
+    )
+    .await
+    .expect("must not deadlock when server floods requests")
+    .expect("hover succeeds");
+    assert_eq!(hover["contents"]["value"], "hover 0:0");
+
+    fixture
+        .wait_trace("flood-sent", Duration::from_secs(5))
+        .await;
+    fixture
+        .wait_trace("flood-complete", Duration::from_secs(5))
+        .await;
+    supervisor.shutdown_all().await;
+}

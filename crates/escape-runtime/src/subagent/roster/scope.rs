@@ -202,7 +202,7 @@ pub(super) async fn snapshot_busy_scope(
                 continue;
             }
             let owned_by_coordinator = watched.contains(&sibling.id)
-                || target_ids.is_some_and(|wanted| wanted.contains(&sibling.id))
+                || sibling.coordinator_id.as_deref() == Some(caller)
                 || store
                     .get_session(&sibling.id)
                     .await
