@@ -66,7 +66,7 @@ prompt → inbox row (durable) → wake actor → execution.started
    `keep_tokens` tails (`full` omits `keepID` for a clean-slate summary).
 2. **Context**: session, agent, merged permissions, tool snapshot, instruction
    sources. Emit `session.instructions.updated` deltas when sources changed.
-3. **Title**: generate if empty (hidden `title` agent, cheap model).
+3. **Title**: generate if empty (hidden `title` agent, cheap model). A reply that is a provider safety tag (`ds_safety`), a markup wrapper, a question, or a leaked instruction paragraph is discarded. The fallback title is the first eight words of the user prompt.
 4. **Estimate prompt**: anchor-based. Find the last assistant message with a
    measured prompt size of `input + cache.read + cache.write` (i.e.
    `Tokens::prompt_tokens()`; the wire `Tokens.input` is NON-cached) for the

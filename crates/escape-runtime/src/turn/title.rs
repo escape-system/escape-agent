@@ -129,9 +129,15 @@ impl Runtime {
             .stream_title_text(&model.provider.id, base_request, cancel)
             .await
         else {
+            self.apply_heuristic_title(session, directory).await;
             return;
         };
         let Some(title) = normalize_title(&raw_title) else {
+            tracing::debug!(
+                session = %session,
+                "auto-title reply was unusable; falling back to the first prompt"
+            );
+            self.apply_heuristic_title(session, directory).await;
             return;
         };
 
@@ -173,8 +179,7 @@ impl Runtime {
         }) else {
             return;
         };
-        let snippet = truncate_chars(first_text, 64);
-        let Some(title) = normalize_title(&snippet) else {
+        let Some(title) = text::heuristic_title(first_text) else {
             return;
         };
         let Ok(Some(latest_value)) = self.inner.config.store.get_session(session).await else {

@@ -25,9 +25,9 @@ These clips were recorded against Escape Agent 0.13.1 with Fireworks AI **DeepSe
 
 **Home and model picker** — composer, Fireworks model, DeepSeek search.
 
-[![Home and model picker](docs/demo/01-home-and-composer.png)](docs/demo/01-home-and-composer.mp4)
+[![Home and model picker](docs/demo/01-home-and-models.png)](docs/demo/01-home-and-models.mp4)
 
-<video controls muted playsinline poster="docs/demo/01-home-and-composer.png" src="docs/demo/01-home-and-composer.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/01-home-and-models.png" src="docs/demo/01-home-and-models.mp4" width="900"></video>
 
 **Live LLM turn** — a real provider request that returns `Escape Agent is ready.`
 
@@ -35,23 +35,35 @@ These clips were recorded against Escape Agent 0.13.1 with Fireworks AI **DeepSe
 
 <video controls muted playsinline poster="docs/demo/02-live-llm-turn.png" src="docs/demo/02-live-llm-turn.mp4" width="900"></video>
 
-**Explore subagent** — the parent spawns `explore`; the Subagents drawer shows the child listing `crates/`.
+**Agent and execution mode** — switch Engineer / Architect / Review, then Basic, Complex L2, and Complex L4.
 
-[![Explore subagent](docs/demo/03-subagent-explore.png)](docs/demo/03-subagent-explore.mp4)
+[![Agent and execution mode](docs/demo/03-agent-and-modes.png)](docs/demo/03-agent-and-modes.mp4)
 
-<video controls muted playsinline poster="docs/demo/03-subagent-explore.png" src="docs/demo/03-subagent-explore.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/03-agent-and-modes.png" src="docs/demo/03-agent-and-modes.mp4" width="900"></video>
 
-**Organizer at Complex L4** — session flags set to L4, then `organizer` is spawned and quoted.
+**Explore subagent** — the parent asks `explore` to list `crates/`; the Subagents drawer shows the child result.
 
-[![Organizer coordinator](docs/demo/04-organizer.png)](docs/demo/04-organizer.mp4)
+[![Explore subagent](docs/demo/04-explore-subagent.png)](docs/demo/04-explore-subagent.mp4)
 
-<video controls muted playsinline poster="docs/demo/04-organizer.png" src="docs/demo/04-organizer.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/04-explore-subagent.png" src="docs/demo/04-explore-subagent.mp4" width="900"></video>
+
+**Organizer at Complex L4** — organizer spawns an `explore` worker and reports the crate survey.
+
+[![Organizer coordinator](docs/demo/05-organizer.png)](docs/demo/05-organizer.mp4)
+
+<video controls muted playsinline poster="docs/demo/05-organizer.png" src="docs/demo/05-organizer.mp4" width="900"></video>
+
+**Foreman and the job belt** — Complex L1 enables foreman; it inspects the conveyor, then Automations shows Conveyor jobs.
+
+[![Foreman and conveyor](docs/demo/06-foreman.png)](docs/demo/06-foreman.mp4)
+
+<video controls muted playsinline poster="docs/demo/06-foreman.png" src="docs/demo/06-foreman.mp4" width="900"></video>
 
 **Settings** — Providers, Models (including Organizer model), Observer, and Subagents.
 
-[![Settings](docs/demo/05-settings.png)](docs/demo/05-settings.mp4)
+[![Settings](docs/demo/07-settings.png)](docs/demo/07-settings.mp4)
 
-<video controls muted playsinline poster="docs/demo/05-settings.png" src="docs/demo/05-settings.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/07-settings.png" src="docs/demo/07-settings.mp4" width="900"></video>
 
 How to re-record: [docs/demos.md](docs/demos.md).
 
@@ -169,9 +181,9 @@ Klipler Escape Agent 0.13.1 üzerinde Fireworks AI **DeepSeek Flash Latest** (`f
 
 **Ana sayfa ve model seçici** — besteci, Fireworks modeli, DeepSeek araması.
 
-[![Ana sayfa ve model seçici](docs/demo/01-home-and-composer.png)](docs/demo/01-home-and-composer.mp4)
+[![Ana sayfa ve model seçici](docs/demo/01-home-and-models.png)](docs/demo/01-home-and-models.mp4)
 
-<video controls muted playsinline poster="docs/demo/01-home-and-composer.png" src="docs/demo/01-home-and-composer.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/01-home-and-models.png" src="docs/demo/01-home-and-models.mp4" width="900"></video>
 
 **Canlı LLM turu** — gerçek sağlayıcı isteği; yanıt `Escape Agent is ready.`
 
@@ -179,23 +191,35 @@ Klipler Escape Agent 0.13.1 üzerinde Fireworks AI **DeepSeek Flash Latest** (`f
 
 <video controls muted playsinline poster="docs/demo/02-live-llm-turn.png" src="docs/demo/02-live-llm-turn.mp4" width="900"></video>
 
-**Explore alt ajanı** — üst oturum `explore` başlatır; Subagents çekmecesi `crates/` listesini gösterir.
+**Ajan ve çalışma modu** — Engineer / Architect / Review geçişi; ardından Basic, Complex L2 ve Complex L4.
 
-[![Explore alt ajanı](docs/demo/03-subagent-explore.png)](docs/demo/03-subagent-explore.mp4)
+[![Ajan ve çalışma modu](docs/demo/03-agent-and-modes.png)](docs/demo/03-agent-and-modes.mp4)
 
-<video controls muted playsinline poster="docs/demo/03-subagent-explore.png" src="docs/demo/03-subagent-explore.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/03-agent-and-modes.png" src="docs/demo/03-agent-and-modes.mp4" width="900"></video>
 
-**Complex L4’te organizer** — oturum bayrakları L4 yapılır, ardından `organizer` başlatılır ve yanıtı alıntılanır.
+**Explore alt ajanı** — üst oturum `explore` ile `crates/` listelenir; Subagents çekmecesi çocuk sonucu gösterir.
 
-[![Organizer koordinatörü](docs/demo/04-organizer.png)](docs/demo/04-organizer.mp4)
+[![Explore alt ajanı](docs/demo/04-explore-subagent.png)](docs/demo/04-explore-subagent.mp4)
 
-<video controls muted playsinline poster="docs/demo/04-organizer.png" src="docs/demo/04-organizer.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/04-explore-subagent.png" src="docs/demo/04-explore-subagent.mp4" width="900"></video>
+
+**Complex L4’te organizer** — organizer bir `explore` işçisi başlatır ve crate taramasını raporlar.
+
+[![Organizer koordinatörü](docs/demo/05-organizer.png)](docs/demo/05-organizer.mp4)
+
+<video controls muted playsinline poster="docs/demo/05-organizer.png" src="docs/demo/05-organizer.mp4" width="900"></video>
+
+**Foreman ve iş bandı** — Complex L1 foreman’ı açar; foreman konveyörü inceler, Automations ise Conveyor jobs görünümünü gösterir.
+
+[![Foreman ve konveyör](docs/demo/06-foreman.png)](docs/demo/06-foreman.mp4)
+
+<video controls muted playsinline poster="docs/demo/06-foreman.png" src="docs/demo/06-foreman.mp4" width="900"></video>
 
 **Ayarlar** — Providers, Models (Organizer model dahil), Observer ve Subagents.
 
-[![Ayarlar](docs/demo/05-settings.png)](docs/demo/05-settings.mp4)
+[![Ayarlar](docs/demo/07-settings.png)](docs/demo/07-settings.mp4)
 
-<video controls muted playsinline poster="docs/demo/05-settings.png" src="docs/demo/05-settings.mp4" width="900"></video>
+<video controls muted playsinline poster="docs/demo/07-settings.png" src="docs/demo/07-settings.mp4" width="900"></video>
 
 Yeniden kayıt: [docs/demos.md](docs/demos.md).
 

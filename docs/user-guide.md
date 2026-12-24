@@ -52,7 +52,7 @@ Typical flow:
 
 Organizer model resolution (no fallback hops): `agent.organizer.model` → `subagents.agents.organizer.model` → `models.chains.organizer[0]` → `subagents.default_model` → parent model.
 
-See the [organizer demo](../README.md#english) and [05-subagents.md](05-subagents.md).
+See the [organizer demo](demos.md) and [05-subagents.md](05-subagents.md).
 
 ## Foreman and jobs
 

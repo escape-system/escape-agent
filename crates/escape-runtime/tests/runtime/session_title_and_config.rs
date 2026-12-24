@@ -211,6 +211,69 @@ async fn untitled_root_session_auto_renames_and_persists_title() {
 }
 
 #[tokio::test]
+async fn safety_tag_title_falls_back_to_the_first_prompt() {
+    let base = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    let model = TitleAwareModel::new(
+        "<ds_safety>[用户未成年]否",
+        vec![text_script("Organizer is ready.")],
+    );
+    let runtime = Runtime::new_with_model_client(base.config.clone(), Arc::clone(&model) as _);
+
+    let sid = "ses_safety_title";
+    create_session_with_title(&base, sid, None, None, None).await;
+    enqueue_prompt(&base, sid, "Spawn the organizer coordinator").await;
+    runtime.notify(sid).await.expect("notify");
+    runtime.wait_idle(sid, IDLE_WAIT).await.expect("idle");
+
+    let stored = base
+        .store
+        .get_session(sid)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(
+        stored["title"].as_str(),
+        Some("Spawn the organizer coordinator"),
+        "safety-classifier output must not become the session title"
+    );
+    let events = base.store.events_after(sid, 0, 100).await.expect("events");
+    let renamed: Vec<&Value> = events
+        .iter()
+        .filter(|ev| ev.kind == "session.renamed")
+        .map(|ev| &ev.data)
+        .collect();
+    assert_eq!(renamed.len(), 1, "events: {events:?}");
+    assert_eq!(renamed[0]["title"], "Spawn the organizer coordinator");
+}
+
+#[tokio::test]
+async fn rambling_title_falls_back_to_the_first_prompt() {
+    let base = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    let model = TitleAwareModel::new(
+        "Snarky title for a conversation? No — the task: name conversations. But the user says: Do not use tools.",
+        vec![text_script("Escape Agent is ready.")],
+    );
+    let runtime = Runtime::new_with_model_client(base.config.clone(), Arc::clone(&model) as _);
+
+    let sid = "ses_rambling_title";
+    create_session_with_title(&base, sid, None, None, None).await;
+    enqueue_prompt(&base, sid, "Reply with exactly: Escape Agent is ready.").await;
+    runtime.notify(sid).await.expect("notify");
+    runtime.wait_idle(sid, IDLE_WAIT).await.expect("idle");
+
+    let stored = base
+        .store
+        .get_session(sid)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(
+        stored["title"].as_str(),
+        Some("Reply with exactly: Escape Agent is ready"),
+    );
+}
+
+#[tokio::test]
 async fn child_and_custom_titled_sessions_skip_auto_title() {
     let base = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
     let model = TitleAwareModel::new(
