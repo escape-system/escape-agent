@@ -24,7 +24,7 @@ and after terminal session execution events with a throttle).
 The workspace declares:
 
 ```toml
-yimalloc = "0.2.2"
+yimalloc = "0.3.1"
 ```
 
 The app-profile and safe buffer-pool APIs are published on crates.io, so the

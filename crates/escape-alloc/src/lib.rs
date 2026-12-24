@@ -18,7 +18,7 @@
 //!
 //! # yimalloc dependency
 //!
-//! The workspace declares `yimalloc = "0.2.2"`, resolved from crates.io. No
+//! The workspace declares `yimalloc = "0.3.1"`, resolved from crates.io. No
 //! sibling checkout is required; the published crate provides the
 //! profile/buffer APIs used here.
 //!
