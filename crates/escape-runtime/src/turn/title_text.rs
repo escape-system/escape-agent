@@ -125,9 +125,15 @@ fn is_unusable_title(title: &str) -> bool {
     if lower.contains("ds_safety")
         || lower.contains("name conversations")
         || lower.contains("the user says")
+        || lower.contains("i need to be careful")
         || lower.contains("think>")
         || title.contains('?')
         || title.contains("</")
+        || title.contains('\\')
+        || title.contains('{')
+        || title.contains('}')
+        || title.contains('<')
+        || title.contains('>')
     {
         return true;
     }
@@ -201,6 +207,11 @@ mod tests {
     fn normalize_title_rejects_provider_safety_tags() {
         assert_eq!(normalize_title("<ds_safety>[用户未成年]否"), None);
         assert_eq!(normalize_title("ds_safety>[用户未成年]"), None);
+        assert_eq!(
+            normalize_title(r"\section{I need to be careful here}"),
+            None
+        );
+        assert_eq!(normalize_title("I need to be careful here"), None);
         assert_eq!(normalize_title("<think>x</think>\n<ds_safety>ok"), None);
         assert_eq!(
             normalize_title("Fix auth token refresh"),

@@ -247,6 +247,34 @@ async fn safety_tag_title_falls_back_to_the_first_prompt() {
 }
 
 #[tokio::test]
+async fn latex_title_falls_back_to_the_first_prompt() {
+    let base = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    let model = TitleAwareModel::new(
+        r"\section{I need to be careful here}",
+        vec![text_script("Explore listed the crates.")],
+    );
+    let runtime = Runtime::new_with_model_client(base.config.clone(), Arc::clone(&model) as _);
+
+    let sid = "ses_latex_title";
+    create_session_with_title(&base, sid, None, None, None).await;
+    enqueue_prompt(&base, sid, "Ask explore to list crates").await;
+    runtime.notify(sid).await.expect("notify");
+    runtime.wait_idle(sid, IDLE_WAIT).await.expect("idle");
+
+    let stored = base
+        .store
+        .get_session(sid)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(
+        stored["title"].as_str(),
+        Some("Ask explore to list crates"),
+        "markup leaked by the title model must not become the session title"
+    );
+}
+
+#[tokio::test]
 async fn rambling_title_falls_back_to_the_first_prompt() {
     let base = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
     let model = TitleAwareModel::new(

@@ -35,7 +35,7 @@ These clips were recorded against Escape Agent 0.13.1 with Fireworks AI **DeepSe
 
 <video controls muted playsinline poster="docs/demo/02-live-llm-turn.png" src="docs/demo/02-live-llm-turn.mp4" width="900"></video>
 
-**Agent and execution mode** — switch Engineer / Architect / Review, then Basic, Complex L2, and Complex L4.
+**Agent and execution mode** — switch Engineer / Architect / Review, then Basic, Complex L1, L2, and L4.
 
 [![Agent and execution mode](docs/demo/03-agent-and-modes.png)](docs/demo/03-agent-and-modes.mp4)
 
@@ -191,7 +191,7 @@ Klipler Escape Agent 0.13.1 üzerinde Fireworks AI **DeepSeek Flash Latest** (`f
 
 <video controls muted playsinline poster="docs/demo/02-live-llm-turn.png" src="docs/demo/02-live-llm-turn.mp4" width="900"></video>
 
-**Ajan ve çalışma modu** — Engineer / Architect / Review geçişi; ardından Basic, Complex L2 ve Complex L4.
+**Ajan ve çalışma modu** — Engineer / Architect / Review geçişi; ardından Basic, Complex L1, L2 ve L4.
 
 [![Ajan ve çalışma modu](docs/demo/03-agent-and-modes.png)](docs/demo/03-agent-and-modes.mp4)
 
