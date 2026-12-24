@@ -18,6 +18,7 @@ pub(in crate::turn) struct UnverifiedState {
     pub(in crate::turn) failed_verifications: Vec<String>,
     pub(in crate::turn) degraded_verifications: Vec<String>,
     pub(in crate::turn) blocker_key: String,
+    pub(in crate::turn) edited_by_self: bool,
 }
 
 /// Records a durable `mutation.recorded` event for each repository group and
@@ -162,6 +163,30 @@ impl Runtime {
         &self,
         session_id: &str,
     ) -> Vec<UnverifiedState> {
+        self.derived_unverified_states_scoped(session_id, false)
+            .await
+    }
+
+    /// Returns derived unverified repository states relevant to turn-end
+    /// `verify_on_stop` nudges: root sessions check the session tree's
+    /// mutations, while child/subagent sessions only check code files they
+    /// edited themselves (so docs-only workers are never nudged for other
+    /// workers' code edits).
+    pub(in crate::turn) async fn derived_unverified_states_for_stop(
+        &self,
+        session_id: &str,
+    ) -> Vec<UnverifiedState> {
+        let root_id = self.session_root_id(session_id).await;
+        let scope_to_self = root_id != session_id;
+        self.derived_unverified_states_scoped(session_id, scope_to_self)
+            .await
+    }
+
+    async fn derived_unverified_states_scoped(
+        &self,
+        session_id: &str,
+        scope_to_self: bool,
+    ) -> Vec<UnverifiedState> {
         let root_id = self.session_root_id(session_id).await;
         let tree_ids: HashSet<String> = self
             .collect_tree_session_ids(&root_id)
@@ -169,14 +194,42 @@ impl Runtime {
             .into_iter()
             .collect();
         let store = &self.inner.config.store;
-        let repo_roots = self.tree_repo_roots(&tree_ids).await;
+        let repo_roots = if scope_to_self {
+            let self_set: HashSet<String> = std::iter::once(session_id.to_owned()).collect();
+            self.tree_repo_roots(&self_set).await
+        } else {
+            self.tree_repo_roots(&tree_ids).await
+        };
         let mut states = Vec::new();
         for repo_root in repo_roots {
             let rows = store
                 .list_mutations(&repo_root, 500)
                 .await
                 .unwrap_or_default();
-            let mut files: Vec<String> = rows
+            // Keep snapshot hashing over the repository's ledger files so the
+            // hash matches `record_mutation_groups`, `record_verification_observation`,
+            // and `verification_snapshot_hash`.
+            let all_repo_files: Vec<String> = rows
+                .iter()
+                .flat_map(|row| row.files.iter())
+                .filter(|file| !file.is_empty())
+                .cloned()
+                .collect();
+            let owned_rows: Vec<_> = rows
+                .into_iter()
+                .filter(|row| {
+                    if scope_to_self {
+                        row.session_id == session_id || row.actor_session_id == session_id
+                    } else {
+                        tree_ids.contains(&row.session_id)
+                            || tree_ids.contains(&row.actor_session_id)
+                    }
+                })
+                .collect();
+            let edited_by_self = owned_rows
+                .iter()
+                .any(|row| row.session_id == session_id || row.actor_session_id == session_id);
+            let mut files: Vec<String> = owned_rows
                 .into_iter()
                 .flat_map(|row| row.files)
                 .filter(|file| !file.is_empty())
@@ -186,7 +239,7 @@ impl Runtime {
             if files.is_empty() {
                 continue;
             }
-            let current_hash = snapshot_hash(Path::new(&repo_root), &files, &[]);
+            let current_hash = snapshot_hash(Path::new(&repo_root), &all_repo_files, &[]);
             let verifications = store
                 .list_verifications(Some(&repo_root), Some(&current_hash), None, 500)
                 .await
@@ -250,13 +303,7 @@ impl Runtime {
             if unverified_files.is_empty() && failed.is_empty() && degraded.is_empty() {
                 continue;
             }
-            let blocker_key = if !failed.is_empty() {
-                format!("failed:{}", failed.join("|"))
-            } else if !degraded.is_empty() {
-                format!("degraded:{}", degraded.join("|"))
-            } else {
-                format!("unverified:{}", unverified_files.join(","))
-            };
+            let blocker_key = build_blocker_key(&failed, &degraded, &unverified_files);
             states.push(UnverifiedState {
                 repo_root,
                 snapshot_hash: current_hash,
@@ -265,6 +312,7 @@ impl Runtime {
                 failed_verifications: failed,
                 degraded_verifications: degraded,
                 blocker_key,
+                edited_by_self,
             });
         }
         states.sort_by(|a, b| a.repo_root.cmp(&b.repo_root));
@@ -392,6 +440,35 @@ fn failure_signature_degraded(command: &str) -> String {
     format!("degraded:cmd={}", short_command(command))
 }
 
+const MAX_RAW_BLOCKER_KEY_LEN: usize = 256;
+
+fn build_blocker_key(
+    failed: &[String],
+    degraded: &[String],
+    unverified_files: &[String],
+) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let (prefix, joined) = if !failed.is_empty() {
+        ("failed", failed.join("|"))
+    } else if !degraded.is_empty() {
+        ("degraded", degraded.join("|"))
+    } else {
+        ("unverified", unverified_files.join(","))
+    };
+    let raw = format!("{prefix}:{joined}");
+    if raw.len() <= MAX_RAW_BLOCKER_KEY_LEN {
+        return raw;
+    }
+    let digest = Sha256::digest(raw.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("{prefix}:sha256:{hex}")
+}
+
 fn short_command(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -486,5 +563,20 @@ mod tests {
             failure_signature(VerifyStatus::Degraded, Some(0), "cargo check"),
             failure_signature(VerifyStatus::Failed, Some(0), "cargo check")
         );
+    }
+
+    #[test]
+    fn blocker_key_stays_verbatim_when_short_and_hashes_when_large() {
+        assert_eq!(
+            build_blocker_key(&[], &[], &["src/main.rs".to_owned()]),
+            "unverified:src/main.rs"
+        );
+        let many: Vec<String> = (0..40)
+            .map(|idx| format!("crates/pkg/src/module_{idx:02}.rs"))
+            .collect();
+        let hashed = build_blocker_key(&[], &[], &many);
+        assert!(hashed.starts_with("unverified:sha256:"), "{hashed}");
+        assert_eq!(hashed.len(), "unverified:sha256:".len() + 64);
+        assert_eq!(hashed, build_blocker_key(&[], &[], &many));
     }
 }

@@ -37,6 +37,8 @@ mod tests_ledger;
 pub use async_pipeline::QueuedVerification;
 pub use code_files::is_code_file;
 pub use config::verify_on_stop_enabled;
+pub use nudge::build_repo_verification_nudge_for_owner;
+#[allow(unused_imports)]
 pub use nudge::build_repo_verification_nudge_with_degraded;
 pub use shell_override::{VerificationOverride, verification_override};
 /// Returns whether `command` is verification, honoring an explicit tool/job

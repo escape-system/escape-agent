@@ -8,7 +8,7 @@ pub fn build_verification_nudge_with_radar(
     changed_paths: &[String],
     radar: Option<&escape_tools::code_map::EditRadarReport>,
 ) -> String {
-    render_nudge(changed_paths, radar, None, &[], &[])
+    render_nudge(changed_paths, radar, None, &[], &[], true)
 }
 
 /// Formats a verification nudge naming the repository root and any failed
@@ -27,11 +27,13 @@ pub fn build_repo_verification_nudge(
         Some(repo_root),
         failed_verifications,
         &[],
+        true,
     )
 }
 
 /// Formats a verification nudge naming the repository root, hard failures,
 /// and degraded verifications (never treated as passed).
+#[allow(dead_code)]
 #[must_use]
 pub fn build_repo_verification_nudge_with_degraded(
     repo_root: &str,
@@ -40,12 +42,34 @@ pub fn build_repo_verification_nudge_with_degraded(
     degraded_verifications: &[String],
     radar: Option<&escape_tools::code_map::EditRadarReport>,
 ) -> String {
+    build_repo_verification_nudge_for_owner(
+        repo_root,
+        changed_paths,
+        failed_verifications,
+        degraded_verifications,
+        radar,
+        true,
+    )
+}
+
+/// Formats a verification nudge whose ownership phrasing reflects whether the
+/// current session edited the unverified files or another session in its tree did.
+#[must_use]
+pub fn build_repo_verification_nudge_for_owner(
+    repo_root: &str,
+    changed_paths: &[String],
+    failed_verifications: &[String],
+    degraded_verifications: &[String],
+    radar: Option<&escape_tools::code_map::EditRadarReport>,
+    edited_by_self: bool,
+) -> String {
     render_nudge(
         changed_paths,
         radar,
         Some(repo_root),
         failed_verifications,
         degraded_verifications,
+        edited_by_self,
     )
 }
 
@@ -55,6 +79,7 @@ fn render_nudge(
     repo_root: Option<&str>,
     failed_verifications: &[String],
     degraded_verifications: &[String],
+    edited_by_self: bool,
 ) -> String {
     let mut files_list = String::new();
     for path in changed_paths.iter().take(5) {
@@ -113,8 +138,13 @@ fn render_nudge(
         }
     }
 
+    let lead = if edited_by_self {
+        "Code files edited by this session do not have fresh passing verification evidence yet."
+    } else {
+        "Code files edited by another session in this session tree do not have fresh passing verification evidence yet."
+    };
     format!(
-        "[System: You edited code in this turn, but the workspace does not have fresh passing verification evidence yet.\n\
+        "[System: {lead}\n\
          \n\
          Changed code files:\n\
          {files_list}{extra}\n\

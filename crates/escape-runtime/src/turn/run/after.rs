@@ -181,7 +181,7 @@ impl Runtime {
                 &state.policy,
             )
         {
-            let unverified = self.derived_unverified_states(session).await;
+            let unverified = self.derived_unverified_states_for_stop(session).await;
             for blocker in unverified {
                 if self
                     .has_pending_verification(&blocker.repo_root, &blocker.snapshot_hash)
@@ -240,14 +240,14 @@ impl Runtime {
                 else {
                     continue;
                 };
-                state.pending_verify_nudge =
-                    Some(verify::build_repo_verification_nudge_with_degraded(
-                        &blocker.repo_root,
-                        &verify_files,
-                        &blocker.failed_verifications,
-                        &blocker.degraded_verifications,
-                        Some(&radar),
-                    ));
+                state.pending_verify_nudge = Some(verify::build_repo_verification_nudge_for_owner(
+                    &blocker.repo_root,
+                    &verify_files,
+                    &blocker.failed_verifications,
+                    &blocker.degraded_verifications,
+                    Some(&radar),
+                    blocker.edited_by_self,
+                ));
                 state.step_number += 1;
                 state.context = self.load_context(session).await?;
                 return Ok(None);

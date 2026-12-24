@@ -374,3 +374,87 @@ async fn subtree_evidence_from_child_satisfies_root_without_root_shell() {
     assert_eq!(harness.model.calls(), 4);
     assert_eq!(harness.sink.count("session.execution.succeeded"), 2);
 }
+
+#[tokio::test]
+async fn docs_only_child_and_unrelated_tree_are_not_nudged_for_other_sessions_code() {
+    let harness = Harness::new_with_setup(
+        vec![
+            // Sibling A edits a code file and stops without verifying (nudged up to cap = 2).
+            named_tool_script(
+                "write",
+                "call_code_write",
+                json!({
+                    "path": "src/other.rs",
+                    "content": "pub fn other() -> i32 { 1 }\n",
+                    "expectation": expectation(),
+                }),
+            ),
+            text_script("code worker stopping 1"),
+            text_script("code worker stopping 2"),
+            text_script("code worker stopping 3"),
+            // Sibling B only writes documentation in the same repo.
+            named_tool_script(
+                "write",
+                "call_docs_write",
+                json!({
+                    "path": "TEST_RESULTS.md",
+                    "content": "# Gate E2\nAll docs.\n",
+                    "expectation": expectation(),
+                }),
+            ),
+            text_script("docs worker done"),
+            // Unrelated root session in the same repo only writes a summary.
+            text_script("unrelated root done"),
+        ],
+        Arc::new(AllowAll),
+        json!({"verify_on_stop": true}),
+        None,
+        |work| {
+            std::fs::create_dir_all(work.join("src")).unwrap();
+            std::fs::write(work.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        },
+    )
+    .await;
+
+    let code_child = create_child(&harness, &harness.session, "ses_code_sibling", "engineer").await;
+    prompt_session(&harness, &code_child, "edit code without testing").await;
+    assert_eq!(
+        harness.sink.count("verification.nudge"),
+        2,
+        "code-editing child is nudged for its own edit"
+    );
+
+    let docs_child = create_child(&harness, &harness.session, "ses_docs_sibling", "general").await;
+    prompt_session(&harness, &docs_child, "write gate e2 markdown only").await;
+    assert_eq!(
+        harness.sink.count("verification.nudge"),
+        2,
+        "docs-only child must not be nudged for another worker's code edits"
+    );
+
+    // Unrelated root session in the same repo must not inherit `harness.session` tree mutations.
+    let other_root = "ses_unrelated_root";
+    harness
+        .store
+        .create_session(escape_store::NewSession {
+            id: other_root.to_owned(),
+            parent_id: None,
+            project_id: "prj_test".to_owned(),
+            directory: work_root(&harness),
+            title: Some("unrelated".to_owned()),
+            agent: Some("engineer".to_owned()),
+            model: None,
+            metadata: None,
+            permissions: None,
+            time_created: escape_types::now_millis(),
+        })
+        .await
+        .expect("create unrelated root");
+    prompt_session(&harness, other_root, "read-only summary").await;
+    assert_eq!(
+        harness.sink.count("verification.nudge"),
+        2,
+        "unrelated session tree must not be nudged for another tree's code edits"
+    );
+    assert_eq!(harness.model.calls(), 7);
+}
