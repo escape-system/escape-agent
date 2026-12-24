@@ -14,8 +14,13 @@ default = []
 # Off by default: instrumentation has a measurable per-allocation cost.
 profile = ["yimalloc/profile"]
 
-[dependencies]
+[target.'cfg(not(windows))'.dependencies]
 yimalloc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Workaround for yimalloc 0.3.1 native Windows backend compile errors
+# (E0433/E0603 in src/os/windows/). Non-Windows targets keep native backing.
+yimalloc = { workspace = true, features = ["system-backing"] }
 
 [lints]
 workspace = true

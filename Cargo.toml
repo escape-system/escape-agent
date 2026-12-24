@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.13.3"
+version = "0.13.4"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -67,9 +67,9 @@ jiff = "1"
 jsonc-parser = { version = "0.34", features = ["serde", "serde_json"] }
 # Published crate supplies the app-profile (`EscapeAgent`) and safe buffer-pool
 # APIs; resolved from crates.io with no sibling checkout required.
-# Pinned to =0.3.0 because yimalloc 0.3.1 fails to compile on Windows targets
-# (E0433/E0603 in src/os/windows/large/huge.rs and src/os/windows/mod.rs).
-yimalloc = "=0.3.0"
+# `escape-alloc` enables `system-backing` on Windows while yimalloc 0.3.1's
+# native Windows backend fails to compile (E0433/E0603 in src/os/windows/).
+yimalloc = "0.3.1"
 memchr = "2"
 mime_guess = "2"
 parking_lot = "0.12"

@@ -18,8 +18,9 @@
 //!
 //! # yimalloc dependency
 //!
-//! The workspace pins `yimalloc = "=0.3.0"`, resolved from crates.io (0.3.1
-//! currently fails to compile on Windows targets). No
+//! The workspace declares `yimalloc = "0.3.1"`, resolved from crates.io
+//! (`system-backing` enabled on Windows while 0.3.1's native Windows backend
+//! has `E0433`/`E0603` compile errors). No
 //! sibling checkout is required; the published crate provides the
 //! profile/buffer APIs used here.
 //!
