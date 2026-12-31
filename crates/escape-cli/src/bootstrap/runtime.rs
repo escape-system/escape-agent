@@ -53,11 +53,6 @@ pub(crate) async fn attach_runtime(
         permissions: broker.clone(),
     });
     runtime = runtime
-        .with_harness_turn(Arc::new(
-            escape_server::data::antigravity_acp::AntigravityAcpTurnHook::new(Arc::clone(
-                &extensions.antigravity_acp,
-            )),
-        ))
         .with_jobs(Arc::clone(&extensions.jobs))
         .with_edit_diagnostics(Arc::new(
             escape_server::data::lsp_tools::LspEditDiagnosticsHook::new(Arc::clone(
@@ -67,6 +62,12 @@ pub(crate) async fn attach_runtime(
         .with_semantic_oracle(Arc::new(
             escape_server::data::lsp_tools::LspSemanticOracle::new(Arc::clone(&extensions.lsp)),
         ));
+    // Register every external runtime agent driver through the single unified hook layer.
+    for driver in services.external_agents.all() {
+        runtime.register_harness_turn_hook(Arc::new(
+            escape_server::data::external_agents::UnifiedHarnessTurnHook::new(driver),
+        ));
+    }
     if let Some(plugins) = state.plugins().cloned() {
         runtime = runtime.with_plugin_hooks(Arc::new(
             escape_server::data::plugin::PluginRegistryHookSink::new(plugins),
@@ -172,8 +173,10 @@ pub(crate) async fn attach_extensions(
         providers.push(provider);
     }
 
-    state = state.with_antigravity_acp(Arc::clone(&services.antigravity_acp));
-    let acp_bridge = escape_server::data::antigravity_acp::spawn_bus_bridge(&state);
+    state = state
+        .with_external_agents(Arc::clone(&services.external_agents))
+        .with_antigravity_acp(Arc::clone(&services.antigravity_acp));
+    let acp_bridge = escape_server::data::external_agents::spawn_bus_bridge(&state);
 
     state = state.with_plugins(Arc::new(escape_plugin::PluginRegistry::new()));
 

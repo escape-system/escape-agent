@@ -22,7 +22,7 @@ pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum cumulative extracted archive payload size (512 MiB).
 pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum entries permitted in one release archive.
-pub const MAX_ARCHIVE_ENTRIES: usize = 2_048;
+pub const MAX_ARCHIVE_ENTRIES: usize = 16_384;
 
 /// Error returned when archive validation, digest checking, or extraction fails.
 #[derive(Debug, thiserror::Error)]

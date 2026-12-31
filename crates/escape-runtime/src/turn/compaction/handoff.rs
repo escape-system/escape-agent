@@ -568,8 +568,7 @@ impl Runtime {
             cancel: &cancel,
             input_id: &input_id,
         };
-        let outcome = if let Some(hook) = self.harness_turn().filter(|h| h.handles(&turn.model_ref))
-        {
+        let outcome = if let Some(hook) = self.harness_turn_hook_for_ref(&turn.model_ref) {
             self.compaction_harness_attempt(&attempt, &turn.model_ref, hook)
                 .await
         } else {

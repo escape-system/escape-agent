@@ -123,6 +123,16 @@ fn find_option_group<'a>(config_options: &'a [Value], targets: &[&str]) -> Optio
 /// Extracts catalog [`ModelInfo`] rows from ACP `session/new` `configOptions`.
 #[must_use]
 pub fn parse_acp_config_models(config_options: &[Value]) -> Vec<ModelInfo> {
+    parse_acp_config_models_for(ACP_PROVIDER_ID, Some("google"), config_options)
+}
+
+/// Extracts catalog [`ModelInfo`] rows for any ACP v1 provider from `configOptions`.
+#[must_use]
+pub fn parse_acp_config_models_for(
+    provider_id: &str,
+    canonical_vendor: Option<&str>,
+    config_options: &[Value],
+) -> Vec<ModelInfo> {
     let Some(group) = find_option_group(config_options, &["model"]) else {
         return Vec::new();
     };
@@ -179,10 +189,10 @@ pub fn parse_acp_config_models(config_options: &[Value]) -> Vec<ModelInfo> {
                     .position(|&t| t == v.as_str())
                     .unwrap_or(TIER_ORDER.len())
             });
-            let mut info = ModelInfo::default_for(ACP_PROVIDER_ID, &id);
+            let mut info = ModelInfo::default_for(provider_id, &id);
             info.name = name;
-            info.canonical = Some(format!("google/{id}"));
-            info.package = Some(ACP_PROVIDER_ID.to_owned());
+            info.canonical = canonical_vendor.map(|vendor| format!("{vendor}/{id}"));
+            info.package = Some(provider_id.to_owned());
             info.family = infer_family(&id);
             info.cost = vec![Cost::default()];
             info.limit = Limit {
@@ -223,20 +233,30 @@ fn infer_family(model_id: &str) -> Option<String> {
     }
 }
 
-/// Strips optional `antigravity-acp/` and legacy `antigravity-` prefixes.
+/// Strips an optional `<provider_id>/` prefix and splits any `#variant` suffix.
 #[must_use]
-pub fn normalize_acp_model_id(raw: &str) -> (&str, Option<&str>) {
-    let stripped = raw
-        .trim()
-        .strip_prefix("antigravity-acp/")
-        .unwrap_or(raw.trim());
-    let (id_part, variant) = match stripped.split_once('#') {
+pub fn normalize_provider_model_id<'a>(
+    provider_id: &str,
+    raw: &'a str,
+) -> (&'a str, Option<&'a str>) {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix(provider_id)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(trimmed);
+    match stripped.split_once('#') {
         Some((id, var)) => (
             id.trim(),
             Some(var.trim()).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default")),
         ),
         None => (stripped, None),
-    };
+    }
+}
+
+/// Strips optional `antigravity-acp/` and legacy `antigravity-` prefixes.
+#[must_use]
+pub fn normalize_acp_model_id(raw: &str) -> (&str, Option<&str>) {
+    let (id_part, variant) = normalize_provider_model_id(ACP_PROVIDER_ID, raw);
     let clean = id_part.strip_prefix("antigravity-").unwrap_or(id_part);
     (clean, variant)
 }
@@ -248,30 +268,62 @@ pub fn resolve_acp_catalog_model(
     discovered: &[ModelInfo],
     reference: &str,
 ) -> Option<ResolvedModel> {
-    let trimmed = reference.trim();
-    let suffix = trimmed.strip_prefix("antigravity-acp/")?;
-    let (raw_clean_id, variant) = normalize_acp_model_id(suffix);
-    let clean_id = canonical_acp_model_alias(raw_clean_id);
-
-    let mut overlay = Catalog::from_snapshot("{}").ok()?;
     let provider = base_catalog
         .provider(ACP_PROVIDER_ID)
         .cloned()
         .unwrap_or_else(acp_provider_info);
+    resolve_provider_catalog_model(
+        base_catalog,
+        provider,
+        &acp_catalog_models(discovered),
+        reference,
+    )
+}
+
+/// Resolves `"<provider_id>/<model>[#variant]"` against `base_catalog` and a
+/// provider's discovered model list.
+#[must_use]
+pub fn resolve_provider_catalog_model(
+    base_catalog: &Catalog,
+    default_provider: escape_llm::ProviderInfo,
+    models: &[ModelInfo],
+    reference: &str,
+) -> Option<ResolvedModel> {
+    let provider_id = default_provider.id.clone();
+    let trimmed = reference.trim();
+    let suffix = trimmed
+        .strip_prefix(provider_id.as_str())
+        .and_then(|rest| rest.strip_prefix('/'))?;
+    let (raw_clean_id, variant) = if provider_id == ACP_PROVIDER_ID {
+        normalize_acp_model_id(suffix)
+    } else {
+        normalize_provider_model_id(&provider_id, suffix)
+    };
+    let clean_id = if provider_id == ACP_PROVIDER_ID {
+        canonical_acp_model_alias(raw_clean_id)
+    } else {
+        Cow::Borrowed(raw_clean_id)
+    };
+
+    let mut overlay = Catalog::from_snapshot("{}").ok()?;
+    let provider = base_catalog
+        .provider(&provider_id)
+        .cloned()
+        .unwrap_or(default_provider);
     overlay.upsert_provider(provider);
-    overlay.upsert_provider_models(acp_catalog_models(discovered));
+    overlay.upsert_provider_models(models.to_vec());
 
     let normalized_ref = match variant {
-        Some(v) => format!("{ACP_PROVIDER_ID}/{clean_id}#{v}"),
-        None => format!("{ACP_PROVIDER_ID}/{clean_id}"),
+        Some(v) => format!("{provider_id}/{clean_id}#{v}"),
+        None => format!("{provider_id}/{clean_id}"),
     };
     if let Ok(resolved) = overlay.resolve(&normalized_ref) {
         return Some(resolved);
     }
     let (base_id, tier) = split_acp_tier(&clean_id);
     let tiered_ref = match variant.or(tier) {
-        Some(v) => format!("{ACP_PROVIDER_ID}/{base_id}#{v}"),
-        None => format!("{ACP_PROVIDER_ID}/{base_id}"),
+        Some(v) => format!("{provider_id}/{base_id}#{v}"),
+        None => format!("{provider_id}/{base_id}"),
     };
     overlay.resolve(&tiered_ref).ok()
 }
@@ -284,7 +336,27 @@ pub fn select_acp_model_configs(
     requested_model: &str,
     requested_variant: Option<&str>,
 ) -> Vec<(String, String)> {
-    let (clean_id, inline_var) = normalize_acp_model_id(requested_model);
+    select_provider_model_configs(
+        ACP_PROVIDER_ID,
+        config_options,
+        requested_model,
+        requested_variant,
+    )
+}
+
+/// Provider-parameterized variant of [`select_acp_model_configs`] for any ACP v1 driver.
+#[must_use]
+pub fn select_provider_model_configs(
+    provider_id: &str,
+    config_options: &[Value],
+    requested_model: &str,
+    requested_variant: Option<&str>,
+) -> Vec<(String, String)> {
+    let (clean_id, inline_var) = if provider_id == ACP_PROVIDER_ID {
+        normalize_acp_model_id(requested_model)
+    } else {
+        normalize_provider_model_id(provider_id, requested_model)
+    };
     let variant = requested_variant
         .map(str::trim)
         .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
@@ -308,7 +380,11 @@ pub fn select_acp_model_configs(
             })
             .unwrap_or_default();
 
-        let canonical_id = canonical_acp_model_alias(clean_id);
+        let canonical_id = if provider_id == ACP_PROVIDER_ID {
+            canonical_acp_model_alias(clean_id)
+        } else {
+            Cow::Borrowed(clean_id)
+        };
         let mut candidates = Vec::new();
         let push_candidates = |out: &mut Vec<String>, id: &str| {
             if let Some(var) = variant {
@@ -383,9 +459,20 @@ pub fn select_acp_model_configs(
 /// when neither the static catalog nor builtins contain a dynamic id.
 #[must_use]
 pub fn fallback_resolved_model(model_id: &str, variant: Option<&str>) -> ResolvedModel {
-    let info = ModelInfo::default_for(ACP_PROVIDER_ID, model_id);
+    provider_fallback_resolved_model(acp_provider_info(), model_id, variant)
+}
+
+/// Provider-parameterized variant of [`fallback_resolved_model`].
+#[must_use]
+pub fn provider_fallback_resolved_model(
+    provider: escape_llm::ProviderInfo,
+    model_id: &str,
+    variant: Option<&str>,
+) -> ResolvedModel {
+    let provider_id = provider.id.clone();
+    let info = ModelInfo::default_for(&provider_id, model_id);
     ResolvedModel {
-        provider: acp_provider_info(),
+        provider,
         model: info,
         variant: variant.map(|id| Variant {
             id: id.to_owned(),
@@ -394,8 +481,8 @@ pub fn fallback_resolved_model(model_id: &str, variant: Option<&str>) -> Resolve
         protocol: Protocol::Unsupported,
         base_url: String::new(),
         reference: match variant {
-            Some(v) => format!("{ACP_PROVIDER_ID}/{model_id}#{v}"),
-            None => format!("{ACP_PROVIDER_ID}/{model_id}"),
+            Some(v) => format!("{provider_id}/{model_id}#{v}"),
+            None => format!("{provider_id}/{model_id}"),
         },
     }
 }

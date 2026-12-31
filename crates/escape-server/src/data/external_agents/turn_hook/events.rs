@@ -1,20 +1,21 @@
-//! Projection of `AcpManagerEvent` session updates onto [`HarnessStreamEvent`]
-//! chunks and tool-call lifecycle frames.
+//! Projection of unified [`AcpManagerEvent`] updates onto [`HarnessStreamEvent`]
+//! chunks with canonical `OpenCode` tool normalization.
 
 use std::sync::Arc;
 
-use escape_antigravity::acp::{AcpManagerEvent, AntigravityAcpManager};
+use escape_antigravity::acp::{AcpManagerEvent, ExternalAgentDriver};
 use escape_runtime::{HarnessStreamEvent, HarnessToolStatus, HarnessTurnRequest};
+use escape_types::{is_escape_mcp_server_name, normalize_vendor_tool_call};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use super::outcome::UsageAccumulator;
-use super::permissions::decide_acp_permission;
+use super::permissions::decide_driver_permission;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn handle_manager_event(
-    acp: &Arc<AntigravityAcpManager>,
+pub(super) fn handle_driver_event(
+    driver: &Arc<dyn ExternalAgentDriver>,
     request: &HarnessTurnRequest,
     active_sid: &str,
     event: AcpManagerEvent,
@@ -29,14 +30,25 @@ pub(super) fn handle_manager_event(
             project_session_update(&update, tx, emitted_output, usage);
         }
         AcpManagerEvent::PermissionRequested { request: perm } if perm.session_id == active_sid => {
-            let acp = Arc::clone(acp);
+            let driver = Arc::clone(driver);
             let req = request.clone();
+            let bridge_attached = driver.mcp_bridge_attached();
             permission_tasks.spawn(async move {
-                let chosen = decide_acp_permission(&req, &perm).await;
-                let _ = acp
+                let chosen = decide_driver_permission(&req, &perm, bridge_attached).await;
+                let _ = driver
                     .reply_permission(&perm.request_id, chosen.as_deref())
                     .await;
             });
+        }
+        AcpManagerEvent::QuestionRequested { request: question }
+            if question.session_id.as_deref() == Some(active_sid) =>
+        {
+            let _ = tx.send(HarnessStreamEvent::QuestionRequested {
+                request_id: question.request_id,
+            });
+        }
+        AcpManagerEvent::QuestionResolved { request_id } => {
+            let _ = tx.send(HarnessStreamEvent::QuestionResolved { request_id });
         }
         _ => {}
     }
@@ -83,14 +95,15 @@ fn project_session_update(
             *emitted_output = true;
             let raw_name = update.get("name").and_then(Value::as_str);
             let title = update.get("title").and_then(Value::as_str);
-            let (resolved_name, resolved_input) =
-                unwrap_proxied_mcp_call(raw_name, title, update.get("rawInput"));
-            let name = resolved_name.unwrap_or_else(|| "tool".to_owned());
-            let input = resolved_input.clone().unwrap_or_else(|| json!({}));
+            let acp_kind = update.get("kind").and_then(Value::as_str);
+            let resolved = resolve_tool_call(raw_name, acp_kind, title, update.get("rawInput"));
+            let name = resolved.name.unwrap_or_else(|| "tool".to_owned());
+            let input = resolved.input.clone().unwrap_or_else(|| json!({}));
             let _ = tx.send(HarnessStreamEvent::ToolCallStart {
                 id: id.to_owned(),
                 name: name.clone(),
                 input,
+                native: resolved.native.clone(),
             });
             if let Some(status) = parse_tool_status(update.get("status").and_then(Value::as_str))
                 && matches!(
@@ -105,10 +118,15 @@ fn project_session_update(
                     id: id.to_owned(),
                     status,
                     name: Some(name),
-                    input: resolved_input,
+                    input: resolved.input,
                     output,
                     error,
-                    metadata: update.get("title").map(|t| json!({ "title": t })),
+                    metadata: tool_metadata(
+                        title,
+                        resolved.proxied.as_ref(),
+                        update.get("rawOutput"),
+                    ),
+                    native: resolved.native,
                 });
             }
         }
@@ -121,21 +139,23 @@ fn project_session_update(
             let output = extract_tool_output(update);
             let raw_name = update.get("name").and_then(Value::as_str);
             let title = update.get("title").and_then(Value::as_str);
-            let (name, input) = unwrap_proxied_mcp_call(raw_name, title, update.get("rawInput"));
+            let acp_kind = update.get("kind").and_then(Value::as_str);
+            let resolved = resolve_tool_call(raw_name, acp_kind, title, update.get("rawInput"));
             let error = (status == HarnessToolStatus::Failed).then(|| {
                 output
                     .clone()
-                    .or_else(|| name.clone())
+                    .or_else(|| resolved.name.clone())
                     .unwrap_or_else(|| "tool failed".to_owned())
             });
             let _ = tx.send(HarnessStreamEvent::ToolCallUpdate {
                 id: id.to_owned(),
                 status,
-                name,
-                input,
+                name: resolved.name,
+                input: resolved.input,
                 output,
                 error,
-                metadata: update.get("title").map(|t| json!({ "title": t })),
+                metadata: tool_metadata(title, resolved.proxied.as_ref(), update.get("rawOutput")),
+                native: resolved.native,
             });
         }
         "usage_update" => update_usage_accumulator(update, usage),
@@ -143,16 +163,22 @@ fn project_session_update(
     }
 }
 
-fn unwrap_proxied_mcp_call(
+struct ResolvedToolCall {
+    name: Option<String>,
+    input: Option<Value>,
+    proxied: Option<Value>,
+    native: Option<Value>,
+}
+
+fn resolve_tool_call(
     raw_name: Option<&str>,
+    acp_kind: Option<&str>,
     title: Option<&str>,
     raw_input: Option<&Value>,
-) -> (Option<String>, Option<Value>) {
+) -> ResolvedToolCall {
     if let Some(obj) = raw_input.and_then(Value::as_object)
-        && obj
-            .get("ServerName")
-            .and_then(Value::as_str)
-            .is_some_and(|s| matches!(s, "escape-agent" | "escape-agent-orchestrator"))
+        && let Some(server) = obj.get("ServerName").and_then(Value::as_str)
+        && is_escape_mcp_server_name(server)
         && let Some(tool_name) = obj
             .get("ToolName")
             .and_then(Value::as_str)
@@ -164,10 +190,75 @@ fn unwrap_proxied_mcp_call(
             .or_else(|| obj.get("arguments"))
             .cloned()
             .unwrap_or_else(|| json!({}));
-        return (Some(tool_name.to_owned()), Some(args));
+        let normalized = normalize_vendor_tool_call(Some(tool_name), None, Some(&args), None);
+        return ResolvedToolCall {
+            name: Some(normalized.name),
+            input: normalized.input,
+            proxied: Some(json!({
+                "server": server,
+                "tool": tool_name,
+            })),
+            native: Some(json!({
+                "source": "mcp_bridge",
+                "server": server,
+                "tool": tool_name,
+            })),
+        };
     }
-    let name = raw_name.or(title).map(str::to_owned);
-    (name, raw_input.cloned())
+
+    if raw_name.is_none() && acp_kind.is_none() && title.is_none() {
+        return ResolvedToolCall {
+            name: None,
+            input: raw_input.cloned(),
+            proxied: None,
+            native: None,
+        };
+    }
+
+    let normalized = normalize_vendor_tool_call(raw_name, acp_kind, raw_input, title);
+    let raw_label = normalized
+        .raw_name
+        .clone()
+        .or_else(|| title.map(str::to_owned))
+        .unwrap_or_else(|| normalized.name.clone());
+    let mut native = json!({
+        "source": "acp",
+        "tool": raw_label,
+    });
+    if raw_label != normalized.name
+        && let Some(obj) = native.as_object_mut()
+    {
+        obj.insert("rawTool".to_owned(), json!(raw_label));
+    }
+    ResolvedToolCall {
+        name: Some(normalized.name),
+        input: normalized.input,
+        proxied: None,
+        native: Some(native),
+    }
+}
+
+fn tool_metadata(
+    title: Option<&str>,
+    proxied: Option<&Value>,
+    raw_output: Option<&Value>,
+) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(title) = title {
+        map.insert("title".to_owned(), json!(title));
+    }
+    if let Some(proxied) = proxied {
+        map.insert("proxiedMCP".to_owned(), proxied.clone());
+    }
+    if let Some(obj) = raw_output.and_then(Value::as_object) {
+        for key in ["exit", "exitCode", "exit_code", "returnCode", "return_code"] {
+            if let Some(code) = obj.get(key).and_then(Value::as_i64) {
+                map.insert("exit".to_owned(), json!(code));
+                break;
+            }
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
 }
 
 fn first_positive_i64(update: &Value, keys: &[&str]) -> Option<i64> {

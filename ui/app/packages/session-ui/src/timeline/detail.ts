@@ -1,5 +1,10 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@escape/client/promise"
 import { shellResultFailed } from "../message/current-tool-state"
+import {
+  classifyCanonicalTool,
+  isExecCanonicalTool,
+  isFileChangeCanonicalTool,
+} from "../tools/canonical-tool"
 
 export const timelineCategories = ["shell", "edit", "thinking", "subagents", "notices", "tools", "commentary"] as const
 
@@ -105,11 +110,11 @@ export function timelineCategory(
 
   if (content.type === "reasoning") return "thinking"
 
-  if (["shell", "execute", "bash"].includes(content.name)) return "shell"
+  if (isExecCanonicalTool(content.name)) return "shell"
 
-  if (["edit", "write", "patch", "apply_patch"].includes(content.name)) return "edit"
+  if (isFileChangeCanonicalTool(content.name)) return "edit"
 
-  if (["subagent", "task"].includes(content.name)) return "subagents"
+  if (classifyCanonicalTool(content.name) === "subagent") return "subagents"
 
   return "tools"
 }

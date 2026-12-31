@@ -66,6 +66,8 @@ type ServerSDKBase = {
   url: string
   /** The connection the API currently uses, which a managed server's reconnect may replace. */
   http: ServerConnection.HttpBase
+  /** Queued fetch bound to this server transport for extension HTTP routes. */
+  fetch: typeof globalThis.fetch
   api: ServerApi
   listMessagesCompact: ReturnType<typeof createCompactMessageLister>
   media: MediaCache
@@ -133,6 +135,9 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     get http() {
       return transport.http
     },
+    get fetch() {
+      return transport.fetch
+    },
     get api() {
       return transport.api
     },
@@ -175,6 +180,8 @@ export interface ServerTransport {
   readonly url: string
   /** The current endpoint. */
   readonly http: ServerConnection.HttpBase
+  /** Queued fetch for requests targeting this server. */
+  readonly fetch: typeof globalThis.fetch
   /** The current API client. */
   readonly api: ServerApi
   /** Fast compact transcript reader (`?view=compact`). */
@@ -213,6 +220,9 @@ export function createServerTransport(input: {
     },
     get http() {
       return state.current.http
+    },
+    get fetch() {
+      return queue.fetch
     },
     get api() {
       return state.current.api

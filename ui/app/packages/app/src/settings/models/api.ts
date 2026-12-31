@@ -403,6 +403,7 @@ export function parseRegistry(value: unknown): ModelRegistry | undefined {
   const fallback = isRecord(data.fallback) ? data.fallback : {}
   const usage = isRecord(data.usage) ? data.usage : {}
   const windowHours = number(usage.windowHours) ?? number(parseQuotaConfig(data.quota).windowHours) ?? 0
+  const fallbackDisabled = strings(data.fallbackDisabled)
   const registry: ModelRegistry = {
     models,
     chain: strings(data.chain),
@@ -411,6 +412,7 @@ export function parseRegistry(value: unknown): ModelRegistry | undefined {
       on: strings(fallback.on),
       maxHops: number(fallback.maxHops) ?? 0,
     },
+    ...(fallbackDisabled.length > 0 ? { fallbackDisabled } : {}),
     agentNotes: parseNoteMap(data.agentNotes),
     quota: parseQuotaConfig(data.quota),
     usage: {

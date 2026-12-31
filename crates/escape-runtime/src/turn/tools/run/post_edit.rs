@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::runtime::Runtime;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn maybe_attach_post_edit_intelligence(
+pub(in crate::turn) async fn maybe_attach_post_edit_intelligence(
     runtime: &Runtime,
     directory: &str,
     tool_name: &str,

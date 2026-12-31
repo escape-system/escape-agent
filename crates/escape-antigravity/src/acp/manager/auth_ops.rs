@@ -41,14 +41,32 @@ impl AntigravityAcpManager {
 
     /// Explicitly uninstalls managed CLI runtimes and closes any managed live child.
     pub async fn uninstall_runtime(&self) -> Result<InstallState> {
+        let _prompt_guard = self.prompt_lock.lock().await;
+        let _switch_guard = self.switch_lock.lock().await;
+        self.guard_no_active_turns("uninstall the Antigravity runtime")?;
         self.shutdown().await;
         self.installer.uninstall().await
     }
 
     /// Updates authentication settings (OAuth method or in-memory API key).
-    pub async fn configure_auth(&self, config: AntigravityAuthConfig) -> Result<()> {
+    pub async fn configure_auth(&self, mut config: AntigravityAuthConfig) -> Result<()> {
+        let _prompt_guard = self.prompt_lock.lock().await;
+        let _switch_guard = self.switch_lock.lock().await;
+        self.guard_no_active_turns("reconfigure Antigravity authentication")?;
         if let Some(msg) = config.config_issue() {
             return Err(AcpError::InvalidParams(msg));
+        }
+        config.gcp_project = config.gcp_project.trim().to_owned();
+        config.gcp_location = config.gcp_location.trim().to_owned();
+        if config.auth_method.uses_browser() {
+            config.api_key.clear();
+        }
+        if matches!(
+            config.auth_method,
+            AntigravityAuthMethod::OAuthPersonal | AntigravityAuthMethod::GeminiApiKey
+        ) {
+            config.gcp_project.clear();
+            config.gcp_location.clear();
         }
         let cred_ready = !config.auth_method.uses_browser() && config.config_issue().is_none();
         self.sync_active_profile_auth(&config, cred_ready);
@@ -89,10 +107,6 @@ impl AntigravityAcpManager {
 
         let runtime = self.resolve_runtime().await?;
         let profile = self.profile();
-        profile.prepare(&cfg, self.config.user_home.as_deref())?;
-        *self.auth_config.write().await = cfg.clone();
-        self.sync_active_profile_auth(&cfg, false);
-
         let proc = CodeLoginProcess::start_with_home(
             &runtime,
             &profile,
@@ -102,6 +116,9 @@ impl AntigravityAcpManager {
             CONNECT_TIMEOUT,
         )
         .await?;
+        // Persist auth method only after `--login` spawned and produced an auth URL.
+        *self.auth_config.write().await = cfg.clone();
+        self.sync_active_profile_auth(&cfg, false);
         let pending = proc.authorization.clone();
         let flow = AuthFlowSnapshot {
             status: AuthProgressStatus::Pending,
@@ -278,6 +295,9 @@ impl AntigravityAcpManager {
 
     /// Signs out of the isolated ACP profile and clears usage tokens.
     pub async fn logout(&self) -> Result<()> {
+        let _prompt_guard = self.prompt_lock.lock().await;
+        let _switch_guard = self.switch_lock.lock().await;
+        self.guard_no_active_turns("sign out of Antigravity")?;
         self.cancel_auth().await;
         let client_opt = self
             .live

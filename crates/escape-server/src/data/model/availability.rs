@@ -176,6 +176,16 @@ fn insert_enabled(catalog: &Catalog, set: &mut BTreeSet<String>, id: &str) {
 }
 
 fn insert_acp_if_signed_in(state: &AppState, catalog: &Catalog, set: &mut BTreeSet<String>) {
+    for driver in state.external_agents().all() {
+        let provider_id = driver.provider_id();
+        if driver.has_signed_in_profile()
+            && catalog
+                .provider(provider_id)
+                .is_none_or(|provider| provider.activation != Activation::Disabled)
+        {
+            set.insert(provider_id.to_owned());
+        }
+    }
     if let Some(acp) = state.antigravity_acp()
         && acp.has_signed_in_profile()
         && catalog

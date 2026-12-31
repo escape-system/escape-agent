@@ -9,10 +9,11 @@
 
 mod attachments;
 mod auth_ops;
-mod handler;
+pub(in crate::acp) mod handler;
 mod models;
 mod pool;
-mod session_ops;
+pub(in crate::acp) mod pump;
+pub(in crate::acp) mod session_ops;
 mod types;
 mod usage_ops;
 
@@ -24,33 +25,32 @@ pub use types::{
     PermissionChoiceSnapshot, PromptAttachment,
 };
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, RwLock, broadcast};
 
 use super::discovery::{AntigravityRuntime, RuntimeDiscovery, RuntimeVersion};
 use super::error::{AcpError, Result};
 use super::install::{AntigravityInstaller, InstallerConfig};
-use super::normalize::{ReadRepair, UpdateStepsPlanNormalizer, normalize_session_update_in_roots};
 use super::process::RuntimeProcess;
 use super::profile::{
     AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, CodeLoginProcess,
     ManagedPath, PendingOAuthAuthorization, antigravity_managed_path,
 };
-use super::session::{AcpClient, AcpClientOptions, SessionUpdateEvent};
+use super::session::{AcpClient, AcpClientOptions};
 use super::usage::AntigravityUsageReport;
-use handler::{ManagerClientHandler, SharedRouterState, serialize_session_update};
+use handler::{ManagerClientHandler, SharedRouterState};
+use pump::SessionUpdatePump;
 
-pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
-const EVENT_BUS_CAPACITY: usize = 4096;
+pub(in crate::acp) const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+pub(in crate::acp) const EVENT_BUS_CAPACITY: usize = 4096;
 
 pub(super) struct LiveRuntime {
     pub(super) client: Arc<AcpClient>,
     pub(super) _runtime: AntigravityRuntime,
+    pub(super) custom_agent_hash: String,
 }
 
 pub(super) struct ActiveAuthState {
@@ -75,8 +75,7 @@ pub struct AntigravityAcpManager {
     latest_usage: RwLock<Option<AntigravityUsageReport>>,
     discovered_models: std::sync::RwLock<Vec<escape_llm::ModelInfo>>,
     mcp_bridge: std::sync::RwLock<Option<AcpMcpBridgeTarget>>,
-    pump_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    pump_flush_tx: std::sync::Mutex<Option<mpsc::UnboundedSender<oneshot::Sender<()>>>>,
+    pump: SessionUpdatePump,
 }
 
 impl std::fmt::Debug for AntigravityAcpManager {
@@ -125,20 +124,7 @@ impl AntigravityAcpManager {
             install_cfg.extra_env.insert(k.clone(), v.clone());
         }
         let installer = AntigravityInstaller::new(install_cfg);
-        let (events_tx, _) = broadcast::channel(EVENT_BUS_CAPACITY);
-        let shared = Arc::new(SharedRouterState {
-            sessions: RwLock::new(HashMap::new()),
-            suppressed_sessions: std::sync::RwLock::new(HashMap::new()),
-            active_turn_sessions: std::sync::RwLock::new(HashMap::new()),
-            pending_permissions: Mutex::new(HashMap::new()),
-            pending_permission_snapshots: Mutex::new(HashMap::new()),
-            pending_questions: Mutex::new(HashMap::new()),
-            pending_question_snapshots: Mutex::new(HashMap::new()),
-            read_repair: Mutex::new(ReadRepair::new()),
-            plan_normalizer: Mutex::new(UpdateStepsPlanNormalizer::new()),
-            next_id: AtomicU64::new(0),
-            events_tx,
-        });
+        let shared = SharedRouterState::new(EVENT_BUS_CAPACITY);
         Self {
             config,
             profile: std::sync::RwLock::new(profile),
@@ -168,8 +154,7 @@ impl AntigravityAcpManager {
             latest_usage: RwLock::new(initial_usage),
             discovered_models: std::sync::RwLock::new(Vec::new()),
             mcp_bridge: std::sync::RwLock::new(None),
-            pump_task: Mutex::new(None),
-            pump_flush_tx: std::sync::Mutex::new(None),
+            pump: SessionUpdatePump::new(),
         }
     }
 
@@ -185,6 +170,14 @@ impl AntigravityAcpManager {
             .mcp_bridge
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target);
+    }
+
+    /// Clears any configured local server MCP bridge target.
+    pub fn clear_mcp_bridge(&self) {
+        *self
+            .mcp_bridge
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Current MCP bridge target, if configured by a host server.
@@ -268,13 +261,7 @@ impl AntigravityAcpManager {
     pub async fn shutdown(&self) {
         self.cancel_auth().await;
         self.shared.clear_all_pending().await;
-        if let Some(handle) = self.pump_task.lock().await.take() {
-            handle.abort();
-        }
-        *self
-            .pump_flush_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.pump.stop().await;
         let live = self.live.lock().await.take();
         if let Some(live) = live {
             match Arc::try_unwrap(live.client) {
@@ -296,7 +283,7 @@ impl AntigravityAcpManager {
             .collect()
     }
 
-    pub(super) async fn resolve_runtime(&self) -> Result<AntigravityRuntime> {
+    pub(in crate::acp) async fn resolve_runtime(&self) -> Result<AntigravityRuntime> {
         let discovery = RuntimeDiscovery {
             configured: self.config.configured_binary.clone(),
             managed: self.installer.resolve_active().map(|(p, _)| p),
@@ -314,20 +301,56 @@ impl AntigravityAcpManager {
 
     pub(super) async fn ensure_connected(&self, cwd: &Path) -> Result<Arc<AcpClient>> {
         let mut live_guard = self.live.lock().await;
-        if let Some(existing) = live_guard.as_ref()
-            && !existing.client.is_closed()
-        {
-            return Ok(Arc::clone(&existing.client));
+        let profile = self.profile();
+        let expected_agent_hash = profile.custom_agent_hash();
+        let existing_alive = live_guard
+            .as_ref()
+            .is_some_and(|existing| !existing.client.is_closed());
+        if existing_alive {
+            let hash_profile = profile.clone();
+            let file_hash =
+                tokio::task::spawn_blocking(move || hash_profile.custom_agent_file_hash())
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(existing) = live_guard.as_ref()
+                && !existing.client.is_closed()
+                && existing.custom_agent_hash == expected_agent_hash
+                && file_hash.as_deref() == Some(expected_agent_hash.as_str())
+            {
+                return Ok(Arc::clone(&existing.client));
+            }
         }
 
         let runtime = self.resolve_runtime().await?;
         let auth = self.auth_config.read().await.clone();
-        let profile = self.profile();
-        profile.prepare(&auth, self.config.user_home.as_deref())?;
+        let prep_profile = profile.clone();
+        let prep_auth = auth.clone();
+        let prep_home = self.config.user_home.clone();
+        tokio::task::spawn_blocking(move || prep_profile.prepare(&prep_auth, prep_home.as_deref()))
+            .await
+            .map_err(|error| {
+                AcpError::Transport(format!("profile prepare task failed: {error}"))
+            })??;
+        let agent_hash = expected_agent_hash;
+        let had_existing = live_guard.is_some();
+        if let Some(existing) = live_guard.take() {
+            let was_alive = !existing.client.is_closed();
+            match Arc::try_unwrap(existing.client) {
+                Ok(client) => client.shutdown().await,
+                Err(shared) => shared.close().await,
+            }
+            if was_alive {
+                tracing::info!(
+                    profile = %profile.gemini_home.display(),
+                    "restarting Antigravity ACP runtime after custom agent config change"
+                );
+            }
+        }
         let log_path = profile.acp_dir.join("acp.log");
         // Truncate prior run log so MCP settle detection never reads a stale port.
-        let _ = std::fs::remove_file(&log_path);
-        let args = profile.acp_args(Some(&log_path));
+        let _ = tokio::fs::remove_file(&log_path).await;
+        let args = profile.acp_args_for_version(Some(&log_path), runtime.version);
         let mut env = profile.child_env(&auth, true);
         env.extend(self.config.extra_env.iter().cloned());
 
@@ -342,7 +365,7 @@ impl AntigravityAcpManager {
             auth_terminal: false,
             auth_url_tx: None,
         };
-        let respawned_from_dead = live_guard.is_some();
+        let respawned_from_dead = had_existing;
         let client = Arc::new(
             AcpClient::connect_with_options(process, handler, CONNECT_TIMEOUT, options).await?,
         );
@@ -383,129 +406,17 @@ impl AntigravityAcpManager {
                 });
             }
         }
-        self.spawn_update_pump(&client).await;
+        self.pump.spawn(&client, &self.shared).await;
         let client_ret = Arc::clone(&client);
         *live_guard = Some(LiveRuntime {
             client,
             _runtime: runtime,
+            custom_agent_hash: agent_hash,
         });
         Ok(client_ret)
     }
 
     pub(super) async fn flush_update_pump(&self) {
-        let tx = self
-            .pump_flush_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(tx) = tx else {
-            return;
-        };
-        let (ack_tx, ack_rx) = oneshot::channel();
-        if tx.send(ack_tx).is_ok() {
-            let _ = tokio::time::timeout(CONNECT_TIMEOUT, ack_rx).await;
-        }
-    }
-
-    async fn spawn_update_pump(&self, client: &Arc<AcpClient>) {
-        if let Some(old) = self.pump_task.lock().await.take() {
-            old.abort();
-        }
-        let mut rx = client.subscribe();
-        let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
-        *self
-            .pump_flush_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(flush_tx);
-        let shared = Arc::clone(&self.shared);
-        let handle = tokio::spawn(async move {
-            let mut flush_closed = false;
-            loop {
-                tokio::select! {
-                    biased;
-                    res = rx.recv() => {
-                        match res {
-                            Ok(event) => process_session_update(&shared, event).await,
-                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                                tracing::warn!(
-                                    skipped,
-                                    "ACP session update pump lagged behind broadcast channel; re-emitting pending snapshots"
-                                );
-                                let _ = shared.reemit_pending_snapshots(None).await;
-                            }
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                    maybe_ack = flush_rx.recv(), if !flush_closed => {
-                        if let Some(ack) = maybe_ack {
-                            let mut lagged = false;
-                            loop {
-                                match rx.try_recv() {
-                                    Ok(event) => process_session_update(&shared, event).await,
-                                    Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
-                                        lagged = true;
-                                        tracing::warn!(
-                                            skipped,
-                                            "ACP session update pump lagged while flushing; continuing"
-                                        );
-                                    }
-                                    Err(
-                                        broadcast::error::TryRecvError::Empty
-                                        | broadcast::error::TryRecvError::Closed,
-                                    ) => break,
-                                }
-                            }
-                            if lagged {
-                                let _ = shared.reemit_pending_snapshots(None).await;
-                            }
-                            let _ = ack.send(());
-                        } else {
-                            flush_closed = true;
-                        }
-                    }
-                }
-            }
-        });
-        *self.pump_task.lock().await = Some(handle);
-    }
-}
-
-async fn process_session_update(shared: &Arc<SharedRouterState>, event: SessionUpdateEvent) {
-    let SessionUpdateEvent { session_id, update } = event;
-    if shared.is_suppressed(&session_id) {
-        return;
-    }
-    let step_out = shared
-        .plan_normalizer
-        .lock()
-        .await
-        .process(&session_id, update);
-    let Some(next) = step_out else {
-        return;
-    };
-    let repaired = shared.read_repair.lock().await.repair(&session_id, next);
-    let roots: Vec<PathBuf> = shared
-        .sessions
-        .read()
-        .await
-        .get(&session_id)
-        .map(|entry| vec![entry.cwd.clone()])
-        .unwrap_or_default();
-    let normalized = match tokio::task::spawn_blocking(move || {
-        normalize_session_update_in_roots(repaired, &roots)
-    })
-    .await
-    {
-        Ok(normalized) => normalized,
-        Err(error) => {
-            tracing::warn!(session_id, %error, "blocking ACP update normalization failed");
-            return;
-        }
-    };
-    if let Some(val) = serialize_session_update(&normalized) {
-        shared.emit(AcpManagerEvent::SessionUpdate {
-            session_id,
-            update: val,
-        });
+        self.pump.flush(CONNECT_TIMEOUT).await;
     }
 }

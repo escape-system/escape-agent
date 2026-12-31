@@ -1,7 +1,7 @@
 import { base64Encode } from "@escape/util/encode"
 import { createSimpleContext } from "@escape/ui/context"
 import { useParams, useSearchParams } from "@solidjs/router"
-import { createMemo, createResource, createRoot, getOwner, onCleanup } from "solid-js"
+import { createMemo, createRoot, getOwner, onCleanup } from "solid-js"
 import { requireServerKey } from "@/shell/routes/session"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useServerSDK } from "@/runtime/server/client"
@@ -125,30 +125,24 @@ export const { use: useComposerState, provider: ComposerPersistenceProvider } = 
 
     const ready = createComposerReady(session)
 
-    const withSuspense = <T,>(cb: () => T): (() => T) =>
-      createResource(
-        async () => {
-          const value = cb()
-          await session().ready.promise
-
-          return value
-        },
-        cb,
-        { initialValue: cb() },
-      )[0]
+    // Non-blocking reactive reads paint immediately and update in place as persistence hydrates.
+    const reactiveRead = <T,>(cb: () => T): (() => T) => () => {
+      session().ready()
+      return cb()
+    }
 
     return {
       ready,
       capture: (scope?: PromptScope, target?: { server?: ServerConnection.Key; scope: ServerScope }) =>
         pick(scope, target).capture(),
-      current: withSuspense(() => session().current()),
-      cursor: withSuspense(() => session().cursor()),
+      current: reactiveRead(() => session().current()),
+      cursor: reactiveRead(() => session().cursor()),
       model: {
-        current: withSuspense(() => session().model.current()),
+        current: reactiveRead(() => session().model.current()),
         set: (model: PromptModel | undefined) => session().model.set(model),
       },
       context: {
-        items: withSuspense(() => session().context.items()),
+        items: reactiveRead(() => session().context.items()),
         add: (item: ContextItem) => session().context.add(item),
         remove: (key: string) => session().context.remove(key),
         removeComment: (commentID: string) => session().context.removeComment(commentID),

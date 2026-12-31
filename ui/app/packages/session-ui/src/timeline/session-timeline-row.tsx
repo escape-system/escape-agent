@@ -48,6 +48,7 @@ import {
   writeClipboard,
 } from "../message/message-content"
 import { SubagentTaskCard, taskAgentName, ToolRegistry, type ContextGroupPart } from "../tools/tool-renderer"
+import { classifyCanonicalTool } from "../tools/canonical-tool"
 import { GenericTool } from "../components/basic-tool"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
@@ -398,7 +399,9 @@ export function createSessionTimelineRowRenderer(input: {
             reasoningOpen={(id) => input.disclosure.value(id)}
             onReasoningOpenChange={(id, open) => input.disclosure.set(id, open)}
             toolDefaultOpen={(tool) =>
-              input.timelineDetail || tool.name === "execute" ? contentDefaultOpen(tool) : false
+              input.timelineDetail || classifyCanonicalTool(tool.name) === "execute"
+                ? contentDefaultOpen(tool)
+                : false
             }
             toolOpen={(id) => input.disclosure.value(`${row().group.key}:tool:${id}`)}
             onToolOpenChange={(id, open) => {

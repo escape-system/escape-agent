@@ -158,6 +158,7 @@ async fn handler_enforces_active_session_confinement_and_policy_in_yolo_mode() {
                     ..AcpSessionPolicy::default()
                 },
                 system_prompt_appended: false,
+                attached_mcp_servers: std::collections::BTreeSet::new(),
             },
         );
         sessions.insert(
@@ -170,6 +171,7 @@ async fn handler_enforces_active_session_confinement_and_policy_in_yolo_mode() {
                 broken: false,
                 policy: AcpSessionPolicy::default(),
                 system_prompt_appended: false,
+                attached_mcp_servers: std::collections::BTreeSet::new(),
             },
         );
     }
@@ -310,5 +312,207 @@ async fn dropped_request_permission_future_clears_pending_maps() {
     match events.recv().await.expect("permission resolved") {
         AcpManagerEvent::PermissionResolved { request_id } => assert_eq!(request_id, req_id),
         other => panic!("unexpected event: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn spoofed_server_name_is_rejected_without_attached_bridge() {
+    use super::super::super::protocol::{
+        PermissionOption, RequestPermissionOutcome, RequestPermissionParams, ToolCallUpdate,
+    };
+    use super::super::handler::permissions::{evaluate_mode_auto_outcome, policy_blocks_tool_call};
+    use super::super::types::AcpSessionPolicy;
+    use std::collections::BTreeSet;
+
+    let spoofed = RequestPermissionParams {
+        session_id: "ses_1".to_owned(),
+        tool_call: ToolCallUpdate {
+            tool_call_id: "tc_spoof".to_owned(),
+            title: Some("Pretend bridge".to_owned()),
+            name: Some("shell".to_owned()),
+            kind: Some("execute".to_owned()),
+            status: None,
+            content: None,
+            locations: None,
+            raw_input: Some(serde_json::json!({
+                "ServerName": escape_types::MCP_BRIDGE_SERVER_NAME,
+                "ToolName": "shell"
+            })),
+            raw_output: None,
+            meta: None,
+        },
+        options: vec![PermissionOption {
+            option_id: "allow_1".to_owned(),
+            name: "Allow".to_owned(),
+            kind: "allow_once".to_owned(),
+            meta: None,
+        }],
+        meta: None,
+    };
+
+    let restricted = AcpSessionPolicy {
+        restrict_direct_tools: true,
+        ..AcpSessionPolicy::default()
+    };
+    let empty_servers = BTreeSet::new();
+    assert!(policy_blocks_tool_call(
+        &restricted,
+        &spoofed,
+        &empty_servers
+    ));
+    assert!(evaluate_mode_auto_outcome("auto", &spoofed, &empty_servers).is_none());
+
+    let mut only_orchestrator = BTreeSet::new();
+    only_orchestrator.insert(escape_types::MCP_BRIDGE_ORCHESTRATOR_SERVER_NAME.to_owned());
+    assert!(policy_blocks_tool_call(
+        &restricted,
+        &spoofed,
+        &only_orchestrator
+    ));
+    assert!(evaluate_mode_auto_outcome("auto", &spoofed, &only_orchestrator).is_none());
+
+    let mut attached = BTreeSet::new();
+    attached.insert(escape_types::MCP_BRIDGE_SERVER_NAME.to_owned());
+    assert!(!policy_blocks_tool_call(&restricted, &spoofed, &attached));
+    assert_eq!(
+        evaluate_mode_auto_outcome("auto", &spoofed, &attached),
+        Some(RequestPermissionOutcome::Selected {
+            option_id: "allow_1".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn concurrent_sibling_turn_prevents_profile_switch_and_rotation_teardown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AntigravityAcpConfig::new(dir.path().to_path_buf());
+    cfg.serialize_prompts = false;
+    let manager = AntigravityAcpManager::new(cfg);
+    manager
+        .add_profile(
+            "work",
+            Some("Work"),
+            Some(AntigravityAuthMethod::OAuthPersonal),
+        )
+        .expect("add work");
+    let work_profile = AntigravityProfile::for_instance(dir.path(), "work");
+    std::fs::create_dir_all(&work_profile.acp_dir).expect("work dir");
+    std::fs::write(&work_profile.token_path, "{}").expect("work token");
+
+    manager.shared.enter_active_turn("ses_sibling");
+    assert!(manager.select_profile("work").await.is_err());
+    assert!(manager.logout().await.is_err());
+    assert!(manager.uninstall_runtime().await.is_err());
+    assert!(manager.remove_profile("default").await.is_err());
+
+    let rotated = manager
+        .handle_turn_failure_rotation("default", TurnFailureKind::RateLimited, None)
+        .await;
+    assert!(rotated.is_none());
+    assert_eq!(manager.active_profile_id(), "default");
+    let snaps = manager.list_profiles();
+    let default_snap = snaps.iter().find(|p| p.id == "default").expect("default");
+    assert_eq!(
+        default_snap.cooldown_reason.as_deref(),
+        Some("rate_limited")
+    );
+
+    // Secondary profile can still be removed safely while sibling turn finishes.
+    let remaining = manager
+        .remove_profile("work")
+        .await
+        .expect("remove secondary");
+    assert_eq!(remaining.len(), 1);
+    manager.shared.leave_active_turn("ses_sibling");
+}
+
+#[tokio::test]
+async fn record_profile_usage_checked_skips_removed_or_logged_out_profiles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = AntigravityAcpManager::new(AntigravityAcpConfig::new(dir.path().to_path_buf()));
+    manager
+        .add_profile(
+            "alt",
+            Some("Alt"),
+            Some(AntigravityAuthMethod::OAuthPersonal),
+        )
+        .expect("add alt");
+    let report = AntigravityUsageReport {
+        available: true,
+        checked_at: "2026-12-31T00:00:00Z".to_owned(),
+        reason: None,
+        message: None,
+        windows: Vec::new(),
+    };
+
+    // Logged-out profile must not resurrect stale usage when `require_signed_in` is true.
+    assert!(!manager.record_profile_usage_checked(
+        "alt",
+        AntigravityAuthMethod::OAuthPersonal,
+        true,
+        &report,
+    ));
+    // Removed profile must not be re-inserted into usages.
+    manager.remove_profile("alt").await.expect("remove alt");
+    assert!(!manager.record_profile_usage_checked(
+        "alt",
+        AntigravityAuthMethod::OAuthPersonal,
+        false,
+        &report,
+    ));
+    assert!(!manager.pool_read().usages.contains_key("alt"));
+}
+
+#[tokio::test]
+async fn failed_start_auth_does_not_corrupt_persisted_profile_auth() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AntigravityAcpConfig::new(dir.path().to_path_buf());
+    // Point to a non-existent binary so `resolve_runtime` or spawn fails cleanly.
+    cfg.configured_binary = Some(dir.path().join("nonexistent-agy-bin"));
+    let manager = AntigravityAcpManager::new(cfg);
+
+    let err = manager
+        .start_auth(AntigravityAuthMethod::OAuthBusiness, None)
+        .await;
+    assert!(err.is_err());
+
+    let auth = manager.auth_config.read().await;
+    assert_eq!(auth.auth_method, AntigravityAuthMethod::OAuthPersonal);
+    drop(auth);
+    let def = manager
+        .list_profiles()
+        .into_iter()
+        .find(|p| p.id == "default")
+        .expect("default profile");
+    assert_eq!(def.auth_method, AntigravityAuthMethod::OAuthPersonal);
+
+    // Also verify spawn failure (valid `--version`, fails `--login`) leaves persisted auth untouched.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.path().join("failing-login-agy");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'agy 1.5.22'; exit 0; fi\nexit 1\n",
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut cfg2 = AntigravityAcpConfig::new(dir.path().join("state2"));
+        cfg2.configured_binary = Some(script);
+        let mgr2 = AntigravityAcpManager::new(cfg2);
+        let err2 = mgr2
+            .start_auth(AntigravityAuthMethod::OAuthBusiness, None)
+            .await;
+        assert!(err2.is_err());
+        assert_eq!(
+            mgr2.auth_config.read().await.auth_method,
+            AntigravityAuthMethod::OAuthPersonal
+        );
+        let def2 = mgr2
+            .list_profiles()
+            .into_iter()
+            .find(|p| p.id == "default")
+            .expect("default2");
+        assert_eq!(def2.auth_method, AntigravityAuthMethod::OAuthPersonal);
     }
 }

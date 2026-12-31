@@ -192,3 +192,43 @@ async fn failed_manual_compaction_records_reason_manual_and_compaction_error() {
     );
     assert_eq!(harness.model.calls(), 1, "the failure is not retried");
 }
+
+/// A failed manual compaction is not a turn execution: it must leave the
+/// session's durable `outcome` (the result of the last completed execution)
+/// untouched instead of flipping a succeeded session to failed.
+#[tokio::test]
+async fn failed_manual_compaction_preserves_the_last_execution_outcome() {
+    let harness = Harness::new(vec![Script::Fail]).await;
+    harness
+        .store
+        .mark_session_idle(&harness.session, escape_types::now_millis(), "succeeded")
+        .await
+        .expect("seed outcome");
+    harness.enqueue_compaction().await;
+    harness
+        .runtime
+        .notify(&harness.session)
+        .await
+        .expect("notify");
+
+    let rows = harness
+        .wait_compaction_settled(Duration::from_secs(10))
+        .await;
+    assert_eq!(rows[0]["status"], "failed");
+    harness
+        .runtime
+        .wait_idle(&harness.session, IDLE_WAIT)
+        .await
+        .expect("session idle after failed compaction");
+
+    let session = harness
+        .store
+        .get_session(&harness.session)
+        .await
+        .expect("session row")
+        .expect("session exists");
+    assert_eq!(
+        session["outcome"], "succeeded",
+        "a failed compaction must not replace the last execution outcome: {session}"
+    );
+}

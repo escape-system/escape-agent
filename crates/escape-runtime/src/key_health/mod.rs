@@ -58,8 +58,9 @@ impl KeyHealthSource for RuntimeKeyHealth {
         )
         .await
         .map_err(|error| format!("could not read the credential pool: {error}"))?;
-        if let Some(harness) = runtime.harness_turn() {
-            for extra in harness.pool_health(now_ms) {
+        let harness_providers = runtime.inner.harness_registry.pool_health(now_ms);
+        if !harness_providers.is_empty() {
+            for extra in harness_providers {
                 if let Some(requested) = provider
                     && !same_provider(&extra.provider_id, requested)
                 {
@@ -335,31 +336,29 @@ pub(crate) async fn key_health_block(runtime: &Runtime) -> Option<String> {
     let now_ms = escape_types::now_millis();
     let mut cooling = runtime.key_pool().entries(now_ms);
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    if let Some(harness) = runtime.harness_turn() {
-        for provider in harness.pool_health(now_ms) {
-            let pid = provider.provider_id.trim().to_ascii_lowercase();
-            let count = provider.keys.len();
-            totals.insert(pid.clone(), count);
-            for key in provider.keys {
-                if !key.limited {
-                    continue;
-                }
-                let kind = match key.kind.as_deref() {
-                    Some("quota") => escape_llm::FailureKind::Quota,
-                    Some("auth") => escape_llm::FailureKind::Auth,
-                    Some("transport") => escape_llm::FailureKind::Transport,
-                    Some("empty_response") => escape_llm::FailureKind::EmptyResponse,
-                    Some("model_unavailable") => escape_llm::FailureKind::ModelUnavailable,
-                    _ => escape_llm::FailureKind::RateLimit,
-                };
-                cooling.push(KeyHealthEntry {
-                    provider: pid.clone(),
-                    credential_id: key.credential_id,
-                    until_ms: key.cooldown_until_ms.unwrap_or(now_ms),
-                    kind,
-                    failures: key.failures.unwrap_or(1),
-                });
+    for provider in runtime.inner.harness_registry.pool_health(now_ms) {
+        let pid = provider.provider_id.trim().to_ascii_lowercase();
+        let count = provider.keys.len();
+        totals.insert(pid.clone(), count);
+        for key in provider.keys {
+            if !key.limited {
+                continue;
             }
+            let kind = match key.kind.as_deref() {
+                Some("quota") => escape_llm::FailureKind::Quota,
+                Some("auth") => escape_llm::FailureKind::Auth,
+                Some("transport") => escape_llm::FailureKind::Transport,
+                Some("empty_response") => escape_llm::FailureKind::EmptyResponse,
+                Some("model_unavailable") => escape_llm::FailureKind::ModelUnavailable,
+                _ => escape_llm::FailureKind::RateLimit,
+            };
+            cooling.push(KeyHealthEntry {
+                provider: pid.clone(),
+                credential_id: key.credential_id,
+                until_ms: key.cooldown_until_ms.unwrap_or(now_ms),
+                kind,
+                failures: key.failures.unwrap_or(1),
+            });
         }
     }
     if cooling.is_empty() {

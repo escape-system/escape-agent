@@ -45,7 +45,7 @@ impl Runtime {
                     continue;
                 }
                 if self.is_actor_running(&child.id)
-                    || self.is_waiting_permission(&child.id)
+                    || self.is_waiting_user_input(&child.id)
                     || self.has_pending_retry(&child.id).await
                 {
                     continue;

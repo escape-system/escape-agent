@@ -6,6 +6,13 @@ import { IconButton } from "@escape/ui/icon-button"
 import { TextInput } from "@escape/ui/text-input"
 import { useQuery } from "@tanstack/solid-query"
 import { useLanguage } from "@/runtime/i18n/language"
+import {
+  LEGACY_PERSISTENCE_KEYS,
+  PERSISTENCE_KEYS,
+  readWithLegacyFallback,
+  removePersistedKey,
+  writePersistedKey,
+} from "@/runtime/persistence/keys"
 import { useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { isConfigObject, serverMessage, useAgenticRequest } from "./config"
@@ -26,27 +33,26 @@ type BoxItem = {
 
 type DetailLevel = "compact" | "summary" | "detailed"
 
-const DETAIL_STORAGE_KEY = "oc.settings.boxes.detailLevel"
-const PROJECT_STORAGE_KEY = "oc.settings.boxes.projectID"
+const DETAIL_STORAGE_KEY = PERSISTENCE_KEYS.boxesDetailLevel
+const PROJECT_STORAGE_KEY = PERSISTENCE_KEYS.boxesProjectID
 
 function loadInitialDetailLevel(): DetailLevel {
-  try {
-    const raw = localStorage.getItem(DETAIL_STORAGE_KEY)
-    if (raw === "compact" || raw === "summary" || raw === "detailed") return raw
-  } catch {
-    // Ignore storage unavailability (SSR / tests).
-  }
+  const raw = readWithLegacyFallback(
+    typeof localStorage === "undefined" ? undefined : localStorage,
+    DETAIL_STORAGE_KEY,
+    LEGACY_PERSISTENCE_KEYS.boxesDetailLevel,
+  )
+  if (raw === "compact" || raw === "summary" || raw === "detailed") return raw
   return "summary"
 }
 
 function loadInitialProjectID(): string | undefined {
-  try {
-    const raw = localStorage.getItem(PROJECT_STORAGE_KEY)?.trim()
-    if (raw) return raw
-  } catch {
-    // Ignore storage unavailability.
-  }
-  return undefined
+  const raw = readWithLegacyFallback(
+    typeof localStorage === "undefined" ? undefined : localStorage,
+    PROJECT_STORAGE_KEY,
+    LEGACY_PERSISTENCE_KEYS.boxesProjectID,
+  )?.trim()
+  return raw || undefined
 }
 
 export const SettingsBoxes: Component = () => {
@@ -91,17 +97,22 @@ export const SettingsBoxes: Component = () => {
   const [composerOpen, setComposerOpen] = createSignal(false)
   const [copiedId, setCopiedId] = createSignal<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
-  onCleanup(() => clearTimeout(timer))
+  let copyTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    clearTimeout(timer)
+    clearTimeout(copyTimer)
+  })
 
   const selectProject = (nextID: string) => {
     const value = nextID || undefined
     setSelectedProjectID(value)
-    try {
-      if (value) localStorage.setItem(PROJECT_STORAGE_KEY, value)
-      else localStorage.removeItem(PROJECT_STORAGE_KEY)
-    } catch {
-      // Ignore storage failures.
-    }
+    const storage = typeof localStorage === "undefined" ? undefined : localStorage
+    if (value) writePersistedKey(storage, PROJECT_STORAGE_KEY, value)
+    else removePersistedKey(storage, PROJECT_STORAGE_KEY, LEGACY_PERSISTENCE_KEYS.boxesProjectID)
+    clearTimeout(timer)
+    timer = undefined
+    setSearch("")
+    setQuery("")
     setExpanded({})
     setComposerOpen(false)
     setKey("")
@@ -114,11 +125,11 @@ export const SettingsBoxes: Component = () => {
   const updateDetailLevel = (level: DetailLevel) => {
     setDetailLevel(level)
     setExpanded({})
-    try {
-      localStorage.setItem(DETAIL_STORAGE_KEY, level)
-    } catch {
-      // Ignore storage failures.
-    }
+    writePersistedKey(
+      typeof localStorage === "undefined" ? undefined : localStorage,
+      DETAIL_STORAGE_KEY,
+      level,
+    )
   }
 
   const isExpanded = (id: string) => {
@@ -170,7 +181,11 @@ export const SettingsBoxes: Component = () => {
     try {
       await navigator.clipboard.writeText(item.content)
       setCopiedId(item.id)
-      setTimeout(() => setCopiedId((prev) => (prev === item.id ? undefined : prev)), 1500)
+      clearTimeout(copyTimer)
+      copyTimer = setTimeout(() => {
+        copyTimer = undefined
+        setCopiedId((prev) => (prev === item.id ? undefined : prev))
+      }, 1500)
     } catch {
       // Ignore clipboard failures in restricted contexts.
     }

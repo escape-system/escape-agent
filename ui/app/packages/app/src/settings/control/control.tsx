@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal, type Component } from "solid-js"
 import { Switch as ToggleSwitch } from "@escape/ui/switch"
 import { TextInput } from "@escape/ui/text-input"
+import { useLanguage } from "@/runtime/i18n/language"
 import {
   getPath,
   setPathPatch,
@@ -21,6 +22,7 @@ function formatTime(ms: number | undefined): string {
 
 export const SettingsConfigCenter: Component = () => {
   const cfg = useLiveConfig()
+  const language = useLanguage()
   const [search, setSearch] = createSignal("")
   const [activeSection, setActiveSection] = createSignal<string>("all")
   const [showPaths, setShowPaths] = createSignal(false)
@@ -55,7 +57,7 @@ export const SettingsConfigCenter: Component = () => {
     return v === undefined ? field.default : v
   }
 
-  const sourceOf = (field: ConfigFieldSchema) => cfg.state()?.sources[field.path] ?? "default"
+  const sourceOf = (field: ConfigFieldSchema) => cfg.state()?.sources?.[field.path] ?? "default"
 
   const runMigrate = async () => {
     const report = await cfg.migrateLegacy(false)
@@ -66,10 +68,8 @@ export const SettingsConfigCenter: Component = () => {
     <div class="flex flex-col gap-4" data-testid="settings-config-center">
       <div class="settings-tab-header">
         <div class="settings-tab-heading">
-          <h2 class="settings-tab-title">Config Center</h2>
-          <p class="settings-tab-description">
-            Live schema-validated configuration — every edit applies atomically with zero restart.
-          </p>
+          <h2 class="settings-tab-title">{language.t("settings.control.title")}</h2>
+          <p class="settings-tab-description">{language.t("settings.control.description")}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button
@@ -78,7 +78,7 @@ export const SettingsConfigCenter: Component = () => {
             aria-pressed={showPaths()}
             onClick={() => setShowPaths((prev) => !prev)}
           >
-            {showPaths() ? "Hide keys" : "Show keys"}
+            {showPaths() ? language.t("settings.control.hideKeys") : language.t("settings.control.showKeys")}
           </button>
           <button
             type="button"
@@ -86,7 +86,7 @@ export const SettingsConfigCenter: Component = () => {
             disabled={cfg.saving()}
             onClick={() => void cfg.reload()}
           >
-            Reload
+            {language.t("settings.control.reload")}
           </button>
         </div>
       </div>
@@ -95,7 +95,7 @@ export const SettingsConfigCenter: Component = () => {
         <div class="flex flex-wrap items-center gap-2.5 text-12-regular">
           <span class="inline-flex items-center font-medium">
             <span class="escape-ctrl-live-dot" />
-            Live · rev #{cfg.state()?.revision ?? 0}
+            {language.t("settings.control.liveRevision", { revision: String(cfg.state()?.revision ?? 0) })}
           </span>
           <span class="opacity-65">
             {cfg.state()?.lastReloadSource ?? "startup"} ({formatTime(cfg.state()?.lastReloadAt)})
@@ -130,10 +130,8 @@ export const SettingsConfigCenter: Component = () => {
         <div class="escape-ctrl-card" data-testid="legacy-migrate-banner">
           <div class="escape-ctrl-card-head">
             <div class="min-w-0">
-              <div class="text-13-medium">Legacy `~/.config/opencode` detected</div>
-              <div class="text-12-regular opacity-70">
-                Import accounts, model cache, and config safely (originals remain untouched).
-              </div>
+              <div class="text-13-medium">{language.t("settings.control.legacy.title")}</div>
+              <div class="text-12-regular opacity-70">{language.t("settings.control.legacy.description")}</div>
             </div>
             <button
               type="button"
@@ -141,24 +139,29 @@ export const SettingsConfigCenter: Component = () => {
               disabled={cfg.saving()}
               onClick={() => void runMigrate()}
             >
-              Import
+              {language.t("settings.control.legacy.import")}
             </button>
           </div>
           <Show when={migrationReport()}>
             {(report) => (
               <div class="px-4 py-2.5 text-12-regular opacity-80">
-                Copied: {report().copiedFiles.join(", ") || "none"} · Config:{" "}
-                {report().migratedConfig ?? "skipped"} · Skipped: {report().skippedFiles.join(", ") || "none"}
+                {language.t("settings.control.legacy.summary", {
+                  copied: report().copiedFiles.join(", ") || language.t("common.none"),
+                  config: report().migratedConfig ?? language.t("settings.control.legacy.skipped"),
+                  skipped: report().skippedFiles.join(", ") || language.t("common.none"),
+                })}
               </div>
             )}
           </Show>
         </div>
       </Show>
 
-      <Show when={(cfg.state()?.diagnostics.length ?? 0) > 0}>
+      <Show when={(cfg.state()?.diagnostics?.length ?? 0) > 0}>
         <div class="escape-ctrl-card">
           <div class="escape-ctrl-card-head">
-            <span class="text-13-medium">Diagnostics ({cfg.state()?.diagnostics.length})</span>
+            <span class="text-13-medium">
+              {language.t("settings.control.diagnostics", { count: String(cfg.state()?.diagnostics?.length ?? 0) })}
+            </span>
           </div>
           <For each={cfg.state()?.diagnostics ?? []}>
             {(diag) => (
@@ -179,7 +182,7 @@ export const SettingsConfigCenter: Component = () => {
             data-active={activeSection() === "all"}
             onClick={() => setActiveSection("all")}
           >
-            All
+            {language.t("settings.control.all")}
           </button>
           <For each={(cfg.schema()?.sections ?? []).slice().sort((a, b) => a.order - b.order)}>
             {(sec) => (
@@ -197,7 +200,7 @@ export const SettingsConfigCenter: Component = () => {
         <TextInput
           type="search"
           class="w-full sm:w-64 shrink-0"
-          placeholder="Filter config fields…"
+          placeholder={language.t("settings.control.filterPlaceholder")}
           value={search()}
           onInput={(e) => setSearch(e.currentTarget.value)}
         />
@@ -205,7 +208,7 @@ export const SettingsConfigCenter: Component = () => {
 
       <Show
         when={!cfg.loading()}
-        fallback={<div class="py-6 text-13-regular opacity-70">Loading live configuration…</div>}
+        fallback={<div class="py-6 text-13-regular opacity-70">{language.t("settings.control.loading")}</div>}
       >
         <For each={filteredSections()}>
           {(group) => (
@@ -221,7 +224,7 @@ export const SettingsConfigCenter: Component = () => {
                   disabled={cfg.saving()}
                   onClick={() => void cfg.resetPaths([], group.section.id)}
                 >
-                  Reset section
+                  {language.t("settings.control.resetSection")}
                 </button>
               </div>
               <For each={group.fields}>
@@ -252,11 +255,11 @@ export const SettingsConfigCenter: Component = () => {
                         <button
                           type="button"
                           class="escape-ctrl-btn"
-                          title="Reset to default"
+                          title={language.t("settings.control.resetDefault")}
                           disabled={cfg.saving()}
                           onClick={() => void cfg.resetPaths([field.path])}
                         >
-                          Reset
+                          {language.t("common.reset")}
                         </button>
                       </Show>
                     </div>
@@ -277,6 +280,7 @@ const FieldControl: Component<{
   disabled: boolean
   onSave: (value: unknown) => void
 }> = (props) => {
+  const language = useLanguage()
   const [draft, setDraft] = createSignal<string | undefined>(undefined)
   const [jsonError, setJsonError] = createSignal<string | undefined>(undefined)
 
@@ -294,7 +298,7 @@ const FieldControl: Component<{
           type="text"
           class="w-full sm:w-60"
           value={draft() ?? currentText()}
-          placeholder={props.field.nullable ? "(default)" : ""}
+          placeholder={props.field.nullable ? language.t("settings.control.defaultPlaceholder") : ""}
           onInput={(e) => setDraft(e.currentTarget.value)}
           onBlur={() => {
             const raw = draft()
@@ -325,6 +329,34 @@ const FieldControl: Component<{
         >
           {props.field.label}
         </ToggleSwitch>
+      </Match>
+      <Match when={props.field.kind === "model"}>
+        <TextInput
+          type="text"
+          class="w-full sm:w-64 font-mono"
+          value={draft() ?? currentText()}
+          placeholder={language.t("settings.control.modelPlaceholder")}
+          aria-label={props.field.label}
+          onInput={(e) => setDraft(e.currentTarget.value)}
+          onBlur={() => {
+            const raw = draft()
+            setDraft(undefined)
+            if (raw === undefined) return
+            const text = raw.trim()
+            if (!text && props.field.nullable) {
+              props.onSave(null)
+              return
+            }
+            if (text !== currentText()) props.onSave(text)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur()
+            if (e.key === "Escape") {
+              setDraft(undefined)
+              e.currentTarget.blur()
+            }
+          }}
+        />
       </Match>
       <Match when={props.field.kind === "enum"}>
         <select
@@ -367,7 +399,7 @@ const FieldControl: Component<{
         <TextInput
           type="text"
           class="w-full sm:w-64"
-          placeholder="comma, separated, values"
+          placeholder={language.t("settings.control.arrayPlaceholder")}
           value={currentText()}
           onBlur={(e) => {
             const next = e.currentTarget.value
@@ -408,7 +440,7 @@ const FieldControl: Component<{
                   setJsonError(undefined)
                 }}
               >
-                Cancel
+                {language.t("common.cancel")}
               </button>
               <button
                 type="button"
@@ -421,11 +453,13 @@ const FieldControl: Component<{
                     setDraft(undefined)
                     props.onSave(parsed)
                   } catch (err) {
-                    setJsonError(err instanceof Error ? err.message : "Invalid JSON")
+                    setJsonError(
+                      err instanceof Error ? err.message : language.t("settings.control.invalidJson"),
+                    )
                   }
                 }}
               >
-                Apply JSON
+                {language.t("settings.control.applyJson")}
               </button>
             </div>
           </Show>

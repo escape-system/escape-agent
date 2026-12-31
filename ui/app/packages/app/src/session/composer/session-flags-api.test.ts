@@ -148,5 +148,12 @@ describe("session-flags-api", () => {
       foreman: { enabled: false },
     })
     expect(hasCustomDraftFlags("t_flush")).toBe(false)
+
+    patchDraftFlags("t_flush_err", { complex: { enabled: true, level: 2 } })
+    const failingReq = async () =>
+      Response.json({ message: "flags rejected" }, { status: 400 })
+    await expect(flushDraftFlagsToSession(failingReq, "t_flush_err", "ses_2")).rejects.toThrow("flags rejected")
+    expect(hasCustomDraftFlags("t_flush_err")).toBe(true)
+    clearDraftFlags("t_flush_err")
   })
 })

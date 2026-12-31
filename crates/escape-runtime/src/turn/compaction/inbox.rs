@@ -280,12 +280,7 @@ impl Runtime {
                 );
             }
         }
-        let end_reason = match &outcome {
-            Ok(()) => "succeeded",
-            Err(RuntimeError::Cancelled | RuntimeError::Shutdown) => "interrupted",
-            Err(_) => "failed",
-        };
-        self.end_compaction_activity(session, &directory, owns_status, end_reason)
+        self.end_compaction_activity(session, &directory, owns_status)
             .await;
         outcome
     }

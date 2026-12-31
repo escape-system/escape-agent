@@ -43,7 +43,14 @@ impl Runtime {
             }
         }
         if cancelled {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut handle).await;
+            if tokio::time::timeout(std::time::Duration::from_secs(3), &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_millis(250), &mut handle).await;
+            }
             return CompactionOutcome::Cancelled;
         }
         let outcome = match handle.await {
@@ -94,7 +101,7 @@ impl Runtime {
             .info
             .metadata
             .as_ref()
-            .and_then(|meta| meta.get("acpSessionID"))
+            .and_then(|meta| meta.get(escape_types::ACP_SESSION_ID_METADATA_KEY))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -117,7 +124,7 @@ impl Runtime {
             flags: escape_config::SessionFlags::default(),
             restricts_root_tools: false,
             root_tools_mode: escape_config::RootToolsMode::Full,
-            policy_signature: format!("agent={}", turn.agent_id),
+            policy_signature: escape_types::COMPACTION_POLICY_SEGMENT.to_owned(),
         }
     }
 }
@@ -143,7 +150,9 @@ fn apply_harness_compaction_event(
         | HarnessStreamEvent::ReasoningDelta(_)
         | HarnessStreamEvent::ReasoningEnd
         | HarnessStreamEvent::ToolCallStart { .. }
-        | HarnessStreamEvent::ToolCallUpdate { .. } => {}
+        | HarnessStreamEvent::ToolCallUpdate { .. }
+        | HarnessStreamEvent::QuestionRequested { .. }
+        | HarnessStreamEvent::QuestionResolved { .. } => {}
     }
 }
 

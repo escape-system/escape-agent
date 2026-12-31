@@ -39,11 +39,13 @@ pub(crate) fn attach_acp_mcp_bridge(
         tracing::warn!(%error, path = %bridge_path.display(), "write ACP MCP bridge file");
         return None;
     }
-    antigravity_acp.set_mcp_bridge(escape_antigravity::acp::AcpMcpBridgeTarget {
+    let target = escape_antigravity::acp::AcpMcpBridgeTarget {
         bridge_file: Some(bridge_path.clone()),
         server_url: Some(url),
         bearer_token: Some(token),
-    });
+    };
+    state.external_agents().set_mcp_bridge_all(Some(&target));
+    antigravity_acp.set_mcp_bridge(target);
     Some(bridge_path)
 }
 

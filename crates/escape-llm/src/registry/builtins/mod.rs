@@ -279,6 +279,7 @@ fn opendesign_starter_model(model_id: &str, display_name: &str) -> ModelInfo {
                 "low".to_owned(),
                 "medium".to_owned(),
                 "high".to_owned(),
+                "max".to_owned(),
             ]),
             budget: None,
         }

@@ -22,11 +22,12 @@ use super::permissions::{
 };
 use super::session::{
     is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,
-    is_orchestrator_blocked_tool,
+    is_orchestrator_blocked_tool, is_root_restricted_tool_for,
 };
 use super::tools::{
-    build_shell_run_config, record_tree_verification_for_tool, redact_metadata,
-    redact_structured_error, strip_expectation_with_schema, tool_content_with_limit,
+    build_shell_run_config, maybe_attach_post_edit_intelligence, record_tree_verification_for_tool,
+    redact_metadata, redact_structured_error, strip_expectation_with_schema,
+    tool_content_with_limit,
 };
 use super::types::{AuthFailure, PendingToolCall, ResolvedTurn, ToolOutcome};
 use crate::capability;
@@ -69,7 +70,15 @@ struct PreparedBridgeTool {
     heavy_primary: bool,
 }
 
-fn is_orchestration_bridge_tool(name: &str) -> bool {
+/// Whether `name` is one of Escape Agent's orchestration/coordination tools
+/// exposed on the runtime MCP bridge.
+///
+/// Direct workspace/execution tools (`read`, `glob`, `grep`, `code_intel`,
+/// `edit`, `patch`, `symbol_edit`, `write`, `shell`, `job`, `lane`, `lsp`) are
+/// deliberately excluded: they must go through the normal permission/PDP path
+/// rather than being auto-allowed as orchestration calls.
+#[must_use]
+pub fn is_orchestration_mcp_tool(name: &str) -> bool {
     matches!(
         name,
         "subagent"
@@ -100,6 +109,10 @@ fn is_orchestration_bridge_tool(name: &str) -> bool {
             | "automation_resume"
             | "automation_delete"
     )
+}
+
+fn is_orchestration_bridge_tool(name: &str) -> bool {
+    is_orchestration_mcp_tool(name)
 }
 
 fn is_bridge_exposed_tool(
@@ -149,11 +162,17 @@ impl Runtime {
 
     /// Lists the runtime tools exposed to an external harness session via MCP.
     ///
-    /// Built-in local file/search tools (`read`, `edit`, `write`, `glob`,
-    /// `grep`, `code_map`, `patch`, `symbol_edit`) live in the standalone MCP
-    /// process when direct tools are allowed; this bridge exposes orchestration,
-    /// context-box, goal, skill, credential-health, and (when direct tools are
-    /// allowed) build-lane tools backed by this live `Runtime`.
+    /// Note on naming vs. the standalone CLI flag:
+    /// - `include_direct_tools = true` is the **runtime bridge-authoritative** mode
+    ///   used when the stdio MCP process runs with `--no-direct-tools`. Passing
+    ///   `--no-direct-tools` disables the CLI's standalone local filesystem/shell
+    ///   implementations so the runtime HTTP bridge becomes the single source of
+    ///   truth for direct tools (enforcing permissions, PDP checks, and post-edit
+    ///   hooks). It mirrors `build_session_tools_with_profile` filtered by
+    ///   permission rules, capability-profile visibility, and the session's
+    ///   root-tool mode (`readonly`/`orchestrator`).
+    /// - `include_direct_tools = false` keeps only the orchestration-only bridge
+    ///   surface for standalone local direct-tool fallback.
     pub async fn mcp_bridge_tool_definitions(
         &self,
         session_id: &str,
@@ -172,13 +191,27 @@ impl Runtime {
             )
             .await?;
         let profile = capability::profile_for_session(self, session_id, Some(&turn.agent_id)).await;
-        let (registry, _, _) = self.build_session_tools_with_profile(
+        let (registry, tools, _) = self.build_session_tools_with_profile(
             &info,
             &turn.agent_id,
             &turn.session_rules,
             policy.flags,
             Some(&profile),
         );
+        if include_direct_tools {
+            return Ok(tools
+                .into_iter()
+                .filter(|def| {
+                    !(policy.root_restricted
+                        && is_root_restricted_tool_for(&def.name, policy.flags))
+                })
+                .map(|def| ToolDefinition {
+                    name: def.name,
+                    description: def.description,
+                    parameters: def.input_schema,
+                })
+                .collect());
+        }
         let allow_readonly_job = self.effect(&turn.agent_id, &turn.session_rules, "job", "*")
             == ConfigEffect::Deny
             && super::permissions::has_resource_scoped_allow(
@@ -336,12 +369,17 @@ impl Runtime {
                 "job",
             );
         let normalized_tool = tool_name.trim().to_ascii_lowercase();
-        if !is_bridge_exposed_tool(
-            tool_name,
-            include_direct_tools,
-            policy.root_tools_mode,
-            allow_readonly_job,
-        ) {
+        let structurally_exposed = if include_direct_tools {
+            !(policy.root_restricted && is_root_restricted_tool_for(&normalized_tool, policy.flags))
+        } else {
+            is_bridge_exposed_tool(
+                tool_name,
+                include_direct_tools,
+                policy.root_tools_mode,
+                allow_readonly_job,
+            )
+        };
+        if !structurally_exposed {
             if is_complex_root_restricted_tool(&normalized_tool) && policy.root_restricted {
                 let input_obj = input.as_object().cloned().unwrap_or_default();
                 let denial = denied_by_complex_side_effect(
@@ -515,12 +553,27 @@ impl Runtime {
     ) -> Result<ToolResult, ToolError> {
         match res {
             Ok(mut result) => {
-                let (parts, tool_metadata) = tool_content_with_limit(
+                let (mut parts, mut tool_metadata) = tool_content_with_limit(
                     &result,
                     &turn.directory,
                     call_id,
                     turn.tool_output.max_bytes,
                 );
+                // Parity with native tool execution: bridged edits/writes record
+                // session mutations, mission mutation ledger rows, and post-edit
+                // diagnostics/radar exactly once (the ACP projection never records
+                // mutations).
+                maybe_attach_post_edit_intelligence(
+                    self,
+                    &turn.directory,
+                    tool_name,
+                    input_map,
+                    &mut parts,
+                    &mut tool_metadata,
+                    session_id,
+                    Some(call_id),
+                )
+                .await;
                 let text = crate::turn::stats::tool_text(&parts);
                 if !text.is_empty() || result.output.is_some() {
                     result.output = Some(text);

@@ -90,7 +90,12 @@ function PreparingSession(props: { sessionID: string; pending: PendingSession })
               role="status"
               class="mt-3 flex min-h-6 items-center text-[13px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted"
             >
-              <TextShimmer text={language.t("session.new.worktree.creating")} active />
+              <TextShimmer
+                text={language.t(
+                  props.pending.worktree ? "session.new.worktree.creating" : "session.new.starting",
+                )}
+                active
+              />
             </div>
           </div>
         </div>
@@ -248,7 +253,7 @@ function SessionDocumentTitle(props: { sessionID: () => string }) {
   // Keyed: <Title> reads its text inside a meta effect, which would hit a stale Show accessor once the session is deleted.
   return (
     <Show when={title()} keyed>
-      {(value) => <Title>{`${value} · OpenCode`}</Title>}
+      {(value) => <Title>{`${value} · Escape Agent`}</Title>}
     </Show>
   )
 }

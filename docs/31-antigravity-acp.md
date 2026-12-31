@@ -138,6 +138,91 @@ Rules that follow from that:
   exercised by the blocking `windows-latest` CI leg (see
   [35](35-windows-compatibility.md)).
 
+## 2.2 Harness bridge parity (Wave 1 + Wave 2 shipped)
+
+Status: Wave 1 (bridge-only routing, authorization/audit/mutation parity,
+permissions, transcript metadata) and Wave 2 (custom agent profile) are
+implemented. Verification is offline fake-agent tests plus
+binary/strace/changelog probing only; a live `agy` ACP smoke test remains
+pending.
+
+- **Bridge-only tool routing (Wave 1).** When the escape-agent HTTP MCP bridge is
+  available (serve mode), the `escape-agent mcp` server attached to `agy` is
+  launched with `--no-direct-tools` so every tool call flows through the runtime
+  MCP bridge (`/api/experimental/mcp/*`) instead of `agy` native tools. CLI `run`
+  without a bridge keeps a safe fallback (no bridged tools, never a silent
+  upgrade to direct tools). Session tool definitions are derived from the
+  session's allowed tool registry (permission- and capability-profile-filtered)
+  rather than a static allowlist.
+- **Authorization, audit and mutation parity (Wave 1).** Every bridged tool call
+  goes through runtime `authorize_tool_call` (PDP/permissions, durable
+  `policy.denied` on denial), observer strips, post-edit intelligence and
+  mutation-ledger recording for `edit`/`write`/`patch`/`symbol_edit`,
+  verification observations for `shell`/`job`/`lane`, and transcript events that
+  distinguish native vs bridged tool calls via `native` metadata.
+- **Permissions (Wave 1).** Orchestration auto-allow applies only to true
+  orchestration MCP tools; `shell`, `read`, `edit`, `job` and `lane` are
+  evaluated by normal permission policy and bridge authorization. Fail closed,
+  no double prompts: one permission decision per call, no re-prompt for an
+  already-authorized call, and unknown permission kinds are never auto-approved.
+- **Custom agent profile (Wave 2).** `escape-antigravity` re-exports
+  `CUSTOM_AGENT_NAME = "escape-agent-harness"` and `CUSTOM_AGENT_MIN_VERSION =
+  1.2.1`. `AntigravityProfile::prepare()` writes
+  `<gemini_home>/config/agents/escape-agent-harness.md` with frontmatter
+  `mainAgent: true`, `subagent: false`, `excludeDefaultComponents: true`,
+  `inheritMcp: true`, H1-delimited body `# Escape Agent Harness`, and a hash
+  marker under `acp_dir/escape-agent-harness.hash`. `agy acp` spawn args include
+  `--agent escape-agent-harness` only when the detected `agy` version is
+  `>= 1.2.1` (`acp_args_for_version`); older runtimes fall back without
+  `--agent`. `LiveRuntime` reuses the child only when the tracked hash and
+  on-disk agent file match, otherwise it respawns;
+  `prepare_chat_session_with_policy` includes
+  `agent=escape-agent-harness:<hash>` in the policy key and resets the ACP
+  session when an existing agent hash/file differs. `turn/acp/policy.rs`
+  appends an `[Escape Agent Runtime Context]` block to
+  `_meta.antigravity.systemPrompt.append` with working directory, platform, UTC
+  date, available escape-agent tools, and a tool-usage note. This disables
+  `agy` built-in tools so prompt/policy stay under escape-agent control while
+  preserving the official `agy` loop and OAuth.
+- **Unchanged ToS/security constraints.** No token forwarding (never read, copy,
+  or forward OAuth tokens), honest client identity, never bypass `agy`'s loop,
+  fail closed on unknown permissions/paths, and serialized prompts
+  (`serialize_prompts = 1`); Windows behavior stays as in §2.1.
+
+## 2.3 Multi-agent external harness catalog & hardening
+
+- **Unified catalog & discovery (`escape_antigravity::acp::external_agents`, `GET /api/agents`)**:
+  `builtin_external_agents()` exposes declarative `ExternalAgentDescriptor` entries for
+  `antigravity-acp`, `claude-acp`, `codex-acp`, `gemini-cli`, `copilot-acp`, `kiro-acp`,
+  and `goose-acp` (plus `parse_acp_registry_descriptors` for ACP Registry JSON), using
+  official unmodified vendor CLIs/ACP adapters only (never reading or scraping consumer
+  OAuth tokens). `GET /api/agents` probes local `PATH` binaries concurrently off Tokio
+  workers and delegates `antigravity-acp` to the live `AntigravityAcpManager::status()`.
+- **Multi-hook runtime routing (`escape_runtime::HarnessRegistry`)**:
+  `Runtime` supports multiple registered `HarnessTurnHook` implementations routed by
+  `handles(&ModelRef)` with provider-neutral `policy.rs` prompts, hook-supplied
+  `runtime_label()` / `policy_prompt_notes()`, delta-only `SessionUsageUpdated` accounting,
+  and `QuestionRequested` / `QuestionResolved` wait tracking.
+- **Security & reliability hardening**:
+  compaction sessions never reattach (`COMPACTION_POLICY_SEGMENT` segment match),
+  deleted custom-agent files trigger re-prepare, `attached_mcp_servers` gates MCP
+  `ServerName` permission trust (no spoofed or no-bridge `auto` bypass), profile/auth/logout
+  mutations enforce `prompt_lock -> switch_lock`, `refresh_all_usage` never resurrects
+  removed or logged-out profiles, `ReadRepair` keys by `(session_id, tool_call_id)`,
+  root confinement fails closed on unverifiable roots, `NewlineDecoder::feed` scans slices,
+  and SSE bridge lag calls `reemit_pending(None)`.
+
+- **Unified driver & canonical tool layer (`ExternalAgentDriver` / `ExternalAgentHub` / `UnifiedHarnessTurnHook`)**:
+  All external runtime agents (`antigravity-acp`, `claude-acp`, `codex-acp`, `gemini-cli`,
+  `copilot-acp`, `kiro-acp`, `goose-acp`, and ACP Registry agents) now flow through one
+  shared trait (`ExternalAgentDriver`), hub (`ExternalAgentHub`), turn hook
+  (`UnifiedHarnessTurnHook`), and generic `/api/agents/{id}/*` control-plane surface
+  (`AntigravityDriver` wraps `AntigravityAcpManager` and `GenericAcpDriver` drives any
+  standard ACP v1 binary without token scraping). Tool calls from every runtime are
+  canonicalized through `escape_types::canonical_tool` (and mirrored in
+  `packages/session-ui/src/tools/canonical-tool.ts`) so the UI renders consistent
+  OpenCode-style localized cards (`Okudu`, `Yazdı`, `Düzenledi`, `Komut`, ...).
+
 ## 3. Verification discipline
 
 All automated unit, integration, and HTTP server tests drive `fake_acp_agent`

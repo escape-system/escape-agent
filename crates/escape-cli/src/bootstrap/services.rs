@@ -16,6 +16,7 @@ pub(crate) struct Services {
     pub(crate) catalog: std::sync::Arc<escape_llm::CatalogCell>,
     pub(crate) antigravity: Option<Arc<escape_antigravity::AntigravityService>>,
     pub(crate) antigravity_acp: Arc<escape_antigravity::acp::AntigravityAcpManager>,
+    pub(crate) external_agents: Arc<escape_antigravity::acp::ExternalAgentHub>,
 }
 
 /// Open the SQLite store with the legacy checksum-mismatch fallback.
@@ -59,6 +60,7 @@ pub(crate) async fn open_services(
         open_legacy_antigravity(&store, &mut catalog, config.as_ref(), directory).await;
     let antigravity_acp = Arc::new(crate::antigravity_cmd::acp::build_acp_manager(directory));
     antigravity_acp.overlay_catalog(&mut catalog);
+    let external_agents = Arc::new(build_external_agent_hub(Arc::clone(&antigravity_acp)));
 
     let catalog = std::sync::Arc::new(escape_llm::CatalogCell::new(catalog));
     Ok(Services {
@@ -67,7 +69,31 @@ pub(crate) async fn open_services(
         catalog,
         antigravity,
         antigravity_acp,
+        external_agents,
     })
+}
+
+fn build_external_agent_hub(
+    antigravity_acp: Arc<escape_antigravity::acp::AntigravityAcpManager>,
+) -> escape_antigravity::acp::ExternalAgentHub {
+    use escape_antigravity::acp::{
+        AntigravityDriver, ExternalAgentHub, GenericAcpConfig, GenericAcpDriver,
+        builtin_external_agents,
+    };
+    let hub = ExternalAgentHub::new();
+    hub.register(Arc::new(AntigravityDriver::new(antigravity_acp)));
+    let mcp_bridge_exe = std::env::current_exe().ok();
+    for descriptor in builtin_external_agents() {
+        if descriptor.id == escape_types::ANTIGRAVITY_ACP_PROVIDER_ID {
+            continue;
+        }
+        let cfg = GenericAcpConfig {
+            mcp_bridge_exe: mcp_bridge_exe.clone(),
+            ..GenericAcpConfig::default()
+        };
+        hub.register(Arc::new(GenericAcpDriver::new(descriptor, cfg)));
+    }
+    hub
 }
 
 async fn load_initial_catalog_isolated(

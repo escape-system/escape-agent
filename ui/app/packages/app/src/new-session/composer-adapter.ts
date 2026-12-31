@@ -1,7 +1,6 @@
-import { Predicate } from "effect"
 import { base64Encode } from "@escape/util/encode"
 import { Session } from "@escape/schema/session"
-import { startTransition } from "solid-js"
+import { getOwner, onCleanup, startTransition } from "solid-js"
 import type { NewSessionComposerAdapter } from "@/composer/adapter"
 import { useComposerState } from "@/composer/persistence"
 import { createComposerControls, createComposerModelSelection } from "@/composer/selection"
@@ -19,6 +18,12 @@ import { createSessionMessageHandoff } from "@/session/handoff"
 import type { DraftMcpControls } from "./mcp"
 import { flushDraftFlagsToSession } from "@/session/composer/session-flags-api"
 import { useAgenticRequest } from "@/settings/agentic/config"
+import {
+  copyablePromptText,
+  NEW_SESSION_TIMEOUTS,
+  newSessionErrorMessage,
+  withPhaseTimeout,
+} from "./machine"
 
 export function createNewSessionComposerAdapter(props: {
   draftID: string
@@ -39,6 +44,38 @@ export function createNewSessionComposerAdapter(props: {
   const agenticRequest = useAgenticRequest()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
   const controls = createComposerControls({ model })
+  const owner = getOwner()
+  const handoffs = new Set<ReturnType<typeof createSessionMessageHandoff>>()
+
+  if (owner) {
+    onCleanup(() => {
+      for (const handle of handoffs) handle.dispose()
+      handoffs.clear()
+    })
+  }
+
+  const notifyRollbackFailure = (title: string, description: string, submittedText: string, draftDirty: boolean) => {
+    const copyPayload = copyablePromptText(submittedText, description)
+    showToast({
+      variant: "error",
+      persistent: draftDirty,
+      title,
+      description: draftDirty
+        ? `${description} (${language.t("prompt.toast.draftPreserved")})`
+        : description,
+      actions: draftDirty
+        ? [
+            {
+              label: language.t("common.copy"),
+              onClick: () => {
+                void navigator.clipboard?.writeText(copyPayload).catch(() => undefined)
+              },
+            },
+            { label: language.t("common.dismiss"), onClick: "dismiss" },
+          ]
+        : undefined,
+    })
+  }
 
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",
@@ -50,49 +87,80 @@ export function createNewSessionComposerAdapter(props: {
     async start(selection, submission, message) {
       const draftID = props.draftID
       const currentDirectory = location().directory
-
       const projectDirectory =
         data.location.info({ directory: currentDirectory })?.project.canonical ?? currentDirectory
-
       const worktree = props.worktree()
       const branch = props.branch()
       const mcp = props.mcp.capture()
       const id = Session.ID.create()
+      const submittedText = message.text
 
-      const pending =
-        worktree === "create"
-          ? tabs.prepareSession(draftID, { server: server.key, sessionId: id }, { message, selection })
-          : undefined
+      // Show the pending session tab immediately for ALL worktree modes (main, existing, and create).
+      const pending = tabs.prepareSession(
+        draftID,
+        { server: server.key, sessionId: id },
+        { message, selection, worktree: worktree === "create" },
+      )
+      await pending.ready
 
-      await pending?.ready
+      let rolledBack = false
+      const rollback = async (nextWorktree?: string, errorTitle?: string, errorDescription?: string) => {
+        if (rolledBack) return
+        rolledBack = true
+        if (worktree === "create") {
+          data.project.invalidate()
+          await data.project.sync().catch(() => undefined)
+        }
+        const outcome = await pending.rollback(nextWorktree)
+        if (errorTitle && errorDescription) {
+          notifyRollbackFailure(errorTitle, errorDescription, submittedText, outcome.draftDirty)
+        }
+      }
 
+      const worktreeAbort = new AbortController()
       const sessionDirectory = await resolveSessionDirectory({
         projectDirectory,
         worktree,
         branch,
         data,
         serverSDK,
-        language,
+        signal: worktreeAbort.signal,
+      }).catch(async (error) => {
+        await rollback(
+          undefined,
+          language.t("prompt.toast.worktreeCreateFailed.title"),
+          newSessionErrorMessage(error, language.t("common.requestFailed")),
+        )
+        return undefined
       })
 
       if (!sessionDirectory) {
-        await pending?.rollback()
-
+        if (!rolledBack) {
+          await rollback(
+            undefined,
+            language.t("prompt.toast.worktreeCreateFailed.title"),
+            language.t("common.requestFailed"),
+          )
+        }
         return
       }
 
-      const rollback = async () => {
-        if (!pending) return
-        data.project.invalidate()
-        await data.project.sync().catch(() => undefined)
-        await pending.rollback(sessionDirectory)
-      }
+      const mcpReady = await withPhaseTimeout(
+        props.mcp.prepare(sessionDirectory, mcp),
+        NEW_SESSION_TIMEOUTS.mcpPrepareMs,
+        "preparing_mcp",
+      ).catch((error) => {
+        showToast({
+          variant: "error",
+          title: language.t("session.summary.mcp.prepareFailed"),
+          description: newSessionErrorMessage(error, language.t("common.requestFailed")),
+        })
+        return false
+      })
 
-      if (!(await props.mcp.prepare(sessionDirectory, mcp))) {
-        await rollback()
-
-        if (pending) props.mcp.remember(sessionDirectory, mcp)
-
+      if (!mcpReady) {
+        props.mcp.remember(sessionDirectory, mcp)
+        await rollback(sessionDirectory)
         return
       }
 
@@ -108,40 +176,57 @@ export function createNewSessionComposerAdapter(props: {
         location: { directory: sessionDirectory },
       })
 
-      const creation = created.request.then(
-        () => ({ ok: true as const }),
-        (error) => {
-          showToast({
-            title: language.t("prompt.toast.sessionCreateFailed.title"),
-            description: errorMessage(language, error),
-          })
-
-          return { ok: false as const, error }
-        },
-      )
-
-      if (pending && !(await creation).ok) {
-        await rollback()
-
-        return
-      }
-
-      const afterCreation = async <T>(run: () => Promise<T>) => {
-        const result = await creation
-
-        if (!result.ok) throw result.error
-        await flushDraftFlagsToSession(agenticRequest, "new-session", created.id).catch(() => undefined)
-
-        return run()
-      }
-
       const sessionKey = SessionStateKey.from(
         serverSDK.scope,
         SessionRouteKey.fromRoute(base64Encode(sessionDirectory), created.id),
       )
 
+      const handoff = createSessionMessageHandoff(sessionKey, created.id, serverSDK.event)
+      handoffs.add(handoff)
+
+      const creation = withPhaseTimeout(
+        created.request,
+        NEW_SESSION_TIMEOUTS.sessionCreateMs,
+        "creating_session",
+      ).then(
+        () => ({ ok: true as const }),
+        async (error) => {
+          handoff.dispose()
+          handoffs.delete(handoff)
+          await rollback(
+            sessionDirectory,
+            language.t("prompt.toast.sessionCreateFailed.title"),
+            newSessionErrorMessage(error, language.t("common.requestFailed")),
+          )
+          return { ok: false as const, error }
+        },
+      )
+
+      let flagsFlushed: Promise<void> | undefined
+      const flushFlagsOnce = () => {
+        flagsFlushed ??= flushDraftFlagsToSession(agenticRequest, draftID, created.id).catch((error) => {
+          showToast({
+            variant: "error",
+            title: language.t("prompt.toast.flagsSaveFailed.title"),
+            description: newSessionErrorMessage(error, language.t("common.requestFailed")),
+          })
+        })
+        return flagsFlushed
+      }
+
+      const afterCreation = async <T>(run: () => Promise<T>) => {
+        const result = await creation
+        if (!result.ok) throw result.error
+        await flushFlagsOnce()
+        return run()
+      }
+
+      // Kick off flag persistence once creation resolves without blocking the initial tab transition.
+      void creation.then((result) => {
+        if (result.ok) void flushFlagsOnce()
+      })
+
       const cleanupReady = startTransition(() => {
-        if (!pending) tabs.updateDraft(draftID, { worktree: undefined, branch: undefined })
         local.session.promote(sessionDirectory, created.id, {
           agent: selection.agent,
           model: selection.model,
@@ -149,23 +234,26 @@ export function createNewSessionComposerAdapter(props: {
           choices: model.remembered(),
         })
 
-        if (!pending) tabs.promoteDraft(draftID, { server: server.key, sessionId: created.id })
         submission.retarget(
           prompt.capture(
             { dir: base64Encode(sessionDirectory), id: created.id },
             { server: server.key, scope: serverSDK.scope },
           ),
-          { preserveDraft: !!pending },
+          { preserveDraft: true },
         )
       })
 
       return {
         cleanupReady,
-        complete: pending ? () => pending.complete(submission.target()) : undefined,
+        complete: async () => {
+          const result = await creation
+          if (!result.ok) return
+          await pending.complete(submission.target())
+        },
         session: {
           id: created.id,
           directory: sessionDirectory,
-          handoff: createSessionMessageHandoff(sessionKey, created.id, serverSDK.event),
+          handoff,
           api: {
             command: (input) => afterCreation(() => serverSDK.api.session.command(input)),
             shell: (input) => afterCreation(() => serverSDK.api.session.shell(input)),
@@ -208,36 +296,22 @@ async function resolveSessionDirectory(input: {
   branch?: string
   data: ReturnType<typeof useData>
   serverSDK: ReturnType<typeof useServerSDK>
-  language: ReturnType<typeof useLanguage>
+  signal: AbortSignal
 }) {
   if (input.worktree === "main") return input.projectDirectory
-
   if (input.worktree !== "create") return input.worktree
 
-  return createWorktree({
-    api: input.serverSDK.api,
-    data: input.data,
-    directory: input.projectDirectory,
-    project: input.data.location.info({ directory: input.projectDirectory })?.project,
-    branch: input.branch,
-  }).catch((error) => {
-    showToast({
-      title: input.language.t("prompt.toast.worktreeCreateFailed.title"),
-      description: errorMessage(input.language, error),
-    })
-  })
-}
-
-function errorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {
-  if (Predicate.hasProperty(cause, "message") && Predicate.isString(cause.message)) return cause.message
-
-  if (
-    Predicate.hasProperty(cause, "data") &&
-    Predicate.hasProperty(cause.data, "message") &&
-    Predicate.isString(cause.data.message) &&
-    cause.data.message
+  return withPhaseTimeout(
+    createWorktree({
+      api: input.serverSDK.api,
+      data: input.data,
+      directory: input.projectDirectory,
+      project: input.data.location.info({ directory: input.projectDirectory })?.project,
+      branch: input.branch,
+      signal: input.signal,
+    }),
+    NEW_SESSION_TIMEOUTS.worktreeCreateMs,
+    "resolving_directory",
+    () => input.signal.abort(),
   )
-    return cause.data.message
-
-  return language.t("common.requestFailed")
 }

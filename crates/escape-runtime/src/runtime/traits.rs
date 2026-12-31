@@ -201,6 +201,8 @@ pub enum HarnessStreamEvent {
         id: String,
         name: String,
         input: serde_json::Value,
+        /// Provider/harness-owned replay marker (`source: "acp" | "mcp_bridge"`, ...).
+        native: Option<serde_json::Value>,
     },
     ToolCallUpdate {
         id: String,
@@ -210,7 +212,15 @@ pub enum HarnessStreamEvent {
         output: Option<String>,
         error: Option<String>,
         metadata: Option<serde_json::Value>,
+        /// Provider/harness-owned replay marker (`source: "acp" | "mcp_bridge"`, ...).
+        native: Option<serde_json::Value>,
     },
+    /// Cumulative turn usage totals reported by the harness.
+    ///
+    /// The runtime tracks per-turn high-water marks (clamping negative or
+    /// non-finite values to `0` and ignoring downward rebounds), adds only
+    /// positive deltas to the session store, and emits `SessionUsageUpdated`
+    /// with those same deltas when any delta is positive.
     Usage {
         input: i64,
         output: i64,
@@ -218,6 +228,30 @@ pub enum HarnessStreamEvent {
         cache_read: i64,
         cost: f64,
     },
+    /// Harness paused waiting on an interactive user question reply.
+    QuestionRequested {
+        request_id: String,
+    },
+    /// Previously requested interactive user question was resolved or cancelled.
+    QuestionResolved {
+        request_id: String,
+    },
+}
+
+/// Context passed to [`HarnessTurnHook::policy_prompt_notes`] when assembling
+/// harness-specific system prompt addenda.
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct HarnessPolicyNoteContext<'a> {
+    pub agent_id: &'a str,
+    pub model: &'a escape_types::ModelRef,
+    pub directory: &'a str,
+    pub flags: escape_config::SessionFlags,
+    pub root_restricted: bool,
+    pub root_tools_mode: escape_config::RootToolsMode,
+    pub is_coordinator: bool,
+    pub can_spawn: bool,
+    pub foreman_enabled: bool,
 }
 
 /// Inputs passed to a [`HarnessTurnHook`] when a session model delegates full turns
@@ -298,6 +332,18 @@ pub trait HarnessTurnHook: Send + Sync {
     /// Returns built-in and dynamically discovered models served by this harness.
     fn dynamic_models(&self) -> Vec<escape_llm::ModelInfo> {
         Vec::new()
+    }
+
+    /// Human-readable label for this external harness runtime (used in generic
+    /// prompt headings and diagnostics instead of hardcoding one vendor).
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn runtime_label(&self) -> &str {
+        "external harness"
+    }
+
+    /// Optional harness-specific policy addendum appended to the system prompt.
+    fn policy_prompt_notes(&self, _context: &HarnessPolicyNoteContext<'_>) -> Option<String> {
+        None
     }
 
     /// Executes one full conversational turn and streams normalized updates.

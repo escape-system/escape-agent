@@ -17,6 +17,16 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let version = std::env::var("FAKE_VERSION").unwrap_or_else(|_| "1.5.22".to_owned());
+    if let Ok(log_path) = std::env::var("FAKE_ARGV_LOG") {
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+        {
+            let _ = writeln!(file, "{}", json!({"argv": args, "version": version}));
+        }
+    }
     if args.iter().any(|a| a == "--version") {
         println!("{version}");
         return;

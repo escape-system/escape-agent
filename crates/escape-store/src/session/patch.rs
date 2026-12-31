@@ -152,6 +152,59 @@ impl Store {
         .await
     }
 
+    /// Marks a session busy for a manual compaction without touching the last
+    /// execution's `idle_outcome`/`idle_reason`.
+    ///
+    /// A compaction is not a turn execution: it must clear the busy marker
+    /// afterwards ([`Self::mark_session_compaction_idle`]) without replacing the
+    /// outcome of the last completed execution. `mark_session_busy` clears both
+    /// columns for a real turn, so compaction uses this pair instead.
+    pub async fn mark_session_compacting(
+        &self,
+        id: &str,
+        time_busy: i64,
+    ) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        self.write(move |connection| {
+            let changed = connection.execute(
+                "UPDATE session_v2
+                 SET time_busy = max(?1, coalesce(time_idle + 1, ?1)),
+                     time_updated = max(time_updated, ?1)
+                 WHERE id = ?2",
+                params![time_busy, id],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NotFound(format!("session {id}")));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Clears the busy marker a manual compaction owned, preserving the
+    /// session's `idle_outcome`/`idle_reason` (compaction is not an execution).
+    pub async fn mark_session_compaction_idle(
+        &self,
+        id: &str,
+        time_idle: i64,
+    ) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        self.write(move |connection| {
+            let changed = connection.execute(
+                "UPDATE session_v2
+                 SET time_idle = max(?1, coalesce(time_busy, ?1)),
+                     time_updated = max(time_updated, ?1)
+                 WHERE id = ?2",
+                params![time_idle, id],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NotFound(format!("session {id}")));
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Accumulates step token and cost usage onto `session_v2`.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_session_usage(

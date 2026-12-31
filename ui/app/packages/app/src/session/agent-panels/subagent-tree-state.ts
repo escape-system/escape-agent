@@ -1,3 +1,9 @@
+import {
+  LEGACY_PERSISTENCE_KEYS,
+  PERSISTENCE_KEYS,
+  readWithLegacyFallback,
+  writePersistedKey,
+} from "@/runtime/persistence/keys"
 import type { ObserverBudget, ObserverRepair, SubagentNode, SubagentTree } from "./agent-wire"
 import type { ObserverEscalation } from "./agent-events"
 import type { Fetched } from "./agent-queries"
@@ -11,27 +17,33 @@ import type { Fetched } from "./agent-queries"
  */
 
 /** Where the user's explicit open/closed choice is stored. */
-export const SUBAGENT_TREE_STORAGE_KEY = "opencode.session.subagent-tree.v4.collapsed"
+export const SUBAGENT_TREE_STORAGE_KEY = PERSISTENCE_KEYS.subagentTreeCollapsed
 
 /**
  * Previous key from the inline-expanded header release. Ignored on read so the
  * unified Agent Control Bar starts cleanly CLOSED on initial load instead of
  * forcing a popover open over the transcript.
  */
-export const LEGACY_SUBAGENT_TREE_STORAGE_KEY = "opencode.session.subagent-tree.v3.collapsed"
+export const LEGACY_SUBAGENT_TREE_STORAGE_KEY = LEGACY_PERSISTENCE_KEYS.subagentTreeCollapsedV3
 
 /**
  * Whether the subagent tree popover starts closed.
  *
  * Defaults to CLOSED (`true`) unless the current storage key explicitly records
- * `"false"`. Legacy keys are ignored.
+ * `"false"`. Legacy v3 keys are ignored; v4 legacy keys are read as fallback.
  */
 export function readSubagentTreeCollapsed(
   storage: Pick<Storage, "getItem"> | undefined = typeof localStorage === "undefined" ? undefined : localStorage,
 ): boolean {
   if (!storage) return true
 
-  return storage.getItem(SUBAGENT_TREE_STORAGE_KEY) !== "false"
+  return (
+    readWithLegacyFallback(
+      storage,
+      SUBAGENT_TREE_STORAGE_KEY,
+      LEGACY_PERSISTENCE_KEYS.subagentTreeCollapsed,
+    ) !== "false"
+  )
 }
 
 /** Records an explicit choice so it survives the next mount. */
@@ -39,7 +51,7 @@ export function writeSubagentTreeCollapsed(
   collapsed: boolean,
   storage: Pick<Storage, "setItem"> | undefined = typeof localStorage === "undefined" ? undefined : localStorage,
 ) {
-  storage?.setItem(SUBAGENT_TREE_STORAGE_KEY, String(collapsed))
+  writePersistedKey(storage, SUBAGENT_TREE_STORAGE_KEY, String(collapsed))
 }
 
 /**

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { createRoot, createSignal } from "solid-js"
 import { ClientError } from "@escape/client/promise"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { SessionMessageHandoff } from "@/session/handoff"
@@ -801,7 +802,8 @@ describe("Composer submission", () => {
     ).submit(new Event("submit"))
 
     await admitted.promise
-    expect(draft.current()).toEqual(prompt)
+    // Clear immediately without stalling behind startTransition cleanupReady.
+    expect(draft.current()).toEqual([{ type: "text", content: "", start: 0, end: 0 }])
     cleanup.resolve()
     await submitted
     expect(draft.current()).toEqual([{ type: "text", content: "", start: 0, end: 0 }])
@@ -1231,6 +1233,80 @@ describe("Composer submission", () => {
 
     test("does not retry AbortError", () => {
       expect(isRetryablePromptError(new DOMException("Aborted", "AbortError"))).toBe(false)
+    })
+  })
+
+  describe("held send cancellation and stop click guard", () => {
+    test("notifies when a held send is cancelled by Stop", async () => {
+      const state = createMemoryComposerState({ prompt: "wait for model" }).capture()
+      const cancelled: string[] = []
+      const [loading] = createSignal(true)
+      const target = session({ calls: [] })
+
+      const base = active(state, target)
+      const submission = submitInput(
+        {
+          ...base,
+          controls: () => ({
+            ...base.controls(),
+            model: {
+              ...base.controls().model,
+              loading: loading(),
+              selection: {
+                ...base.controls().model.selection,
+                current: () => undefined,
+              },
+            },
+          }),
+        },
+        {
+          missingSelection() {},
+          unqueueable() {},
+          heldCancelled: (reason) => cancelled.push(reason),
+          failed() {},
+        },
+      )
+
+      const pending = submission.submit(new Event("submit"))
+      await Promise.resolve()
+      expect(submission.held()).toBe(true)
+      await submission.stop()
+      await pending
+
+      expect(submission.held()).toBe(false)
+      expect(cancelled).toEqual(["stopped"])
+      expect(state.current()).toEqual([{ type: "text", content: "wait for model", start: 0, end: 14 }])
+    })
+
+    test("blocks accidental submit clicks during the 500ms post-stop landed guard", async () => {
+      const state = createMemoryComposerState({ prompt: "do not resend" }).capture()
+      const calls: string[] = []
+      const [working, setWorking] = createSignal(true)
+      const target = session({ calls })
+
+      const base = active(state, target)
+      const submission = createRoot((dispose) => {
+        const created = submitInput({
+          ...base,
+          working,
+          interrupt: async () => {
+            setWorking(false)
+          },
+        })
+        return { created, dispose }
+      })
+
+      try {
+        await submission.created.stop()
+        expect(submission.created.stopPhase()).toBe("landed")
+        expect(calls).toEqual(["stop:session-1"])
+        calls.length = 0
+        await submission.created.submit(new Event("submit"))
+        expect(calls).toEqual([])
+        expect(state.current()).toEqual([{ type: "text", content: "do not resend", start: 0, end: 13 }])
+      } finally {
+        submission.dispose()
+      }
     })
   })
 })

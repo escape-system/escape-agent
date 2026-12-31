@@ -22,6 +22,7 @@ import { activeProviderAccount, providerAccounts, type ProviderAccount } from ".
 import { ProviderAccountMenu } from "./account-menu"
 import { useAntigravityAcp } from "./acp-api"
 import { DialogAntigravityAcp } from "./antigravity-acp-card"
+import { ExternalAgentsSection } from "./external-agents-section"
 import { PopularProvidersSection } from "./popular-list"
 import { useProviderAccountActions } from "./account-actions"
 import "@/settings/settings.css"
@@ -537,6 +538,8 @@ export const SettingsProviders: Component<{
             </Show>
           </SettingsList>
         </div>
+
+        <ExternalAgentsSection onManageAntigravityAcp={openAntigravityAcp} />
 
         <PopularProvidersSection
           items={popular()}

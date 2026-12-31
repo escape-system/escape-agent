@@ -18,6 +18,19 @@ import { formatServerError } from "@/runtime/server/errors"
 
 const submitting = new WeakSet<object>()
 
+// Serializes async submission preparation per composer state so attachment encoding never submits out of order.
+const turnChains = new WeakMap<object, Promise<void>>()
+
+// Module-wide registry of still-gated `whenLoaded` waits so Stop after remount/handoff cancels them cleanly.
+const waitingHolds = new Map<string, Set<() => void>>()
+
+const STOP_PENDING_MAX_MS = 10_000
+const STOP_LANDED_CLICK_GUARD_MS = 500
+
+export type StopPhase = "idle" | "pending" | "timedOut" | "landed"
+
+export type HeldCancelReason = "edited" | "stopped"
+
 // The model each session was last switched to from this client, by session ID.
 const switched = new Map<string, string>()
 
@@ -25,6 +38,29 @@ const switched = new Map<string, string>()
 // stop cannot start a turn the user cancelled; `inFlight` makes a repeated Stop click while the first request is
 // pending a no-op.
 type StopState = { generation: number; inFlight: boolean }
+
+function registerHold(key: string, cancel: () => void) {
+  let set = waitingHolds.get(key)
+  if (!set) {
+    set = new Set()
+    waitingHolds.set(key, set)
+  }
+  set.add(cancel)
+  return () => {
+    set?.delete(cancel)
+    if (set?.size === 0) waitingHolds.delete(key)
+  }
+}
+
+function cancelHoldsFor(key: string) {
+  const set = waitingHolds.get(key)
+  if (!set) return false
+  const callbacks = [...set]
+  set.clear()
+  waitingHolds.delete(key)
+  callbacks.forEach((cancel) => cancel())
+  return callbacks.length > 0
+}
 
 const stops = new Map<string, StopState>()
 
@@ -70,6 +106,8 @@ type ComposerSubmitInput = {
   notify: {
     missingSelection: () => void
     unqueueable: () => void
+    heldCancelled?: (reason: HeldCancelReason) => void
+    stopFailedPrefix?: () => string
     // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejected send is opaque; the notifier formats it
     failed: (kind: "shell" | "command" | "prompt", error: unknown) => void
   }
@@ -83,9 +121,81 @@ type ComposerSubmitInput = {
 export function createComposerSubmit(input: ComposerSubmitInput) {
   const owner = getOwner()
   const [held, setHeld] = createSignal(false)
+  const [stopPhase, setStopPhase] = createSignal<StopPhase>("idle")
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
+  let landedTimer: ReturnType<typeof setTimeout> | undefined
+  let stopTriggered = false
+  let activeHoldCancel: ((reason: HeldCancelReason) => void) | undefined
 
-  const submit = async (event: globalThis.Event, options?: { alternate?: boolean }): Promise<void> => {
-    event.preventDefault()
+  const clearStopTimers = () => {
+    if (stopTimer !== undefined) {
+      clearTimeout(stopTimer)
+      stopTimer = undefined
+    }
+    if (landedTimer !== undefined) {
+      clearTimeout(landedTimer)
+      landedTimer = undefined
+    }
+  }
+
+  const holdKey = () =>
+    input.adapter.kind === "active-session" ? input.adapter.session().id : "new-session"
+
+  const beginStopPending = () => {
+    clearStopTimers()
+    stopTriggered = true
+    setStopPhase("pending")
+    stopTimer = setTimeout(() => {
+      stopTimer = undefined
+      if (stopPhase() === "pending") setStopPhase("timedOut")
+    }, STOP_PENDING_MAX_MS)
+  }
+
+  const settleStopLanded = () => {
+    clearStopTimers()
+    if (!stopTriggered) {
+      setStopPhase("idle")
+      return
+    }
+    stopTriggered = false
+    setStopPhase("landed")
+    landedTimer = setTimeout(() => {
+      landedTimer = undefined
+      if (stopPhase() === "landed") setStopPhase("idle")
+    }, STOP_LANDED_CLICK_GUARD_MS)
+  }
+
+  if (owner) {
+    onCleanup(() => {
+      clearStopTimers()
+      activeHoldCancel?.("stopped")
+    })
+    createEffect(() => {
+      const working = input.adapter.working()
+      const phase = stopPhase()
+      if ((phase === "pending" || phase === "timedOut") && !working) {
+        settleStopLanded()
+      } else if (phase === "landed" && working) {
+        clearStopTimers()
+        setStopPhase("idle")
+      }
+    })
+  }
+
+  const runSerialized = (work: () => Promise<void>) => {
+    const previous = turnChains.get(input.adapter.state)
+    // Start synchronously when no prior send is in flight so held/optimistic state applies in the same frame.
+    const next = previous ? previous.catch(() => undefined).then(work) : work()
+    turnChains.set(input.adapter.state, next)
+    void next.finally(() => {
+      if (turnChains.get(input.adapter.state) === next) turnChains.delete(input.adapter.state)
+    })
+    return next
+  }
+
+  const submitInner = async (event: globalThis.Event, options?: { alternate?: boolean }): Promise<void> => {
+    // Prevent frantic double-clicks on Stop from immediately triggering Send when Stop swaps out.
+    if (stopPhase() === "landed") return
 
     if (held()) return
 
@@ -136,10 +246,18 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     // A cold Location lists its agents and models only after its plugins activate, so hold the send until then.
     if (read === "loading") {
       setHeld(true)
-      const loaded = await whenLoaded(input, owner, held)
+      const outcome = await whenLoaded(input, owner, held, holdKey(), (cancel) => {
+        activeHoldCancel = cancel
+      })
+      activeHoldCancel = undefined
       setHeld(false)
 
-      if (loaded) await submit(event, options)
+      if (outcome.loaded) {
+        await submitInner(event, options)
+        return
+      }
+
+      if (outcome.reason) input.notify.heldCancelled?.(outcome.reason)
 
       return
     }
@@ -150,7 +268,7 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
       return
     }
 
-    // Like the TUI, a shell command runs now or not at all; it cannot wait in the queue.
+    // Like the TUI, a shell command runs now or not all; it cannot wait in the queue.
     if (read.mode === "shell" && read.delivery === "queue") {
       input.notify.unqueueable()
 
@@ -187,6 +305,7 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
       input.addToHistory(value.prompt, value.mode)
       input.resetHistory()
       const restore = () => restoreSubmission(input, submission, value, comments)
+      const finishCleanup = () => started.cleanupReady.then(() => started.complete?.())
 
       if (value.mode === "normal" && !command) {
         // The timeline shows a steer, and any switches it makes, as the composer clears; a queued prompt shows in
@@ -221,13 +340,13 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
           (error) => ({ ok: false as const, error }),
         )
 
-        await started.cleanupReady
-        await started.complete?.()
+        // Clear immediately so sending never stalls behind a React/Solid transition boundary.
         input.adapter.submitted()
         // Like the TUI, sent context goes with the prompt rather than riding along on the next one.
         submission.context.forEach((item) => submission.target().context.remove(item.key))
         input.comments.clear()
         clearSubmission(input, submission)
+        await finishCleanup()
         void sending.then((result) => {
           if (!result.ok)
             failSubmission(input, session, "prompt", result.error, restore, value.id, () => {
@@ -238,12 +357,11 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
         return
       }
 
-      await started.cleanupReady
-      await started.complete?.()
       input.adapter.submitted()
 
       if (value.mode === "shell") {
         clearSubmission(input, submission)
+        await finishCleanup()
         void sendShell(session, value).catch((error) => failSubmission(input, session, "shell", error, restore))
 
         return
@@ -251,6 +369,7 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
 
       if (command) {
         clearSubmission(input, submission)
+        await finishCleanup()
         void sendCommand(session, value, command, input.adapter.controls().model.selection.trackSessionCommit).catch(
           (error) => failSubmission(input, session, "command", error, restore, value.id),
         )
@@ -262,20 +381,35 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     }
   }
 
+  const submit = (event: globalThis.Event, options?: { alternate?: boolean }): Promise<void> => {
+    event.preventDefault()
+    // Drop repeated clicks immediately while stopped-guard or held-wait is active
+    // so they never deadlock behind or duplicate the waiting send.
+    if (stopPhase() === "landed" || held()) return Promise.resolve()
+    return runSerialized(() => submitInner(event, options))
+  }
+
   return {
     submit,
     held,
+    stopPhase,
     stop: () => {
-      // Stopping a held send cancels it and leaves the prompt in the composer.
-      if (held()) return Promise.resolve(void setHeld(false))
+      const key = holdKey()
+      // Stopping a held send (including one started before a remount/handoff) cancels it and preserves the draft.
+      if (held() || waitingHolds.has(key)) {
+        activeHoldCancel?.("stopped")
+        cancelHoldsFor(key)
+        setHeld(false)
+        return Promise.resolve()
+      }
 
       if (input.adapter.kind !== "active-session") return Promise.resolve()
       const adapter = input.adapter
       const session = adapter.session()
       const state = stopState(session.id)
 
-      // A second click while the first request is pending must not send another interrupt.
-      if (state.inFlight) return Promise.resolve()
+      // Allow retrying Stop after the 10s timedOut guard; suppress duplicate clicks while still pending.
+      if (state.inFlight && stopPhase() !== "timedOut") return Promise.resolve()
       state.inFlight = true
       // Any admission retry that straddles this stop belongs to a turn the user cancelled.
       state.generation += 1
@@ -285,20 +419,28 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
       // running event cannot make the session look busy again. A rejected request releases it and puts the state back.
       const wasRunning = adapter.working()
 
-      if (wasRunning) session.data.session.requestStop([session.id])
+      if (wasRunning) {
+        beginStopPending()
+        session.data.session.requestStop([session.id])
+      }
 
       return Promise.resolve()
         .then(() => adapter.interrupt())
         .then(
           // A fulfilled request means the run is stopped, including when the server had nothing live to interrupt.
-          () => undefined,
+          () => {
+            if (wasRunning) settleStopLanded()
+          },
           (error) => {
+            clearStopTimers()
+            stopTriggered = false
+            setStopPhase("idle")
             if (wasRunning) {
               // The run is still live: drop the durable stop mark and put the projected state back.
               session.data.session.releaseStop(session.id)
               session.data.session.setStatus(session.id, "running")
             }
-            input.notify.failed("prompt", stopFailure(error))
+            input.notify.failed("prompt", stopFailure(error, input.notify.stopFailedPrefix?.()))
           },
         )
         .finally(() => {
@@ -313,11 +455,11 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
 function stopFailure(
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejected interrupt is opaque; formatServerError reads it
   error: unknown,
+  prefix = "Failed to stop the run",
 ) {
-  const message = "Failed to stop the run"
-  const detail = formatServerError(error, undefined, message)
+  const detail = formatServerError(error, undefined, prefix)
 
-  return new Error(detail === message ? message : `${message}: ${detail}`)
+  return new Error(detail === prefix ? prefix : `${prefix}: ${detail}`)
 }
 
 function clearClientCommand(input: ComposerSubmitInput, prompt: Prompt) {
@@ -432,20 +574,33 @@ function readSubmission(
 
 // Resolves false if the hold is stopped, the draft changes or the composer unmounts first, so the prompt stays in the
 // composer instead of sending.
-function whenLoaded(input: ComposerSubmitInput, owner: ReturnType<typeof getOwner>, held: Accessor<boolean>) {
+function whenLoaded(
+  input: ComposerSubmitInput,
+  owner: ReturnType<typeof getOwner>,
+  held: Accessor<boolean>,
+  holdKey: string,
+  onRegister: (cancel: (reason: HeldCancelReason) => void) => void,
+) {
   const draft = JSON.stringify(input.adapter.state.current())
 
-  return new Promise<boolean>((resolve) =>
+  return new Promise<{ loaded: boolean; reason?: HeldCancelReason }>((resolve) =>
     createRoot((dispose) => {
-      const settle = (loaded: boolean) => {
+      let settled = false
+      let unregister: VoidFunction | undefined
+      const settle = (loaded: boolean, reason?: HeldCancelReason) => {
+        if (settled) return
+        settled = true
+        unregister?.()
         dispose()
-        resolve(loaded)
+        resolve({ loaded, reason })
       }
 
+      unregister = registerHold(holdKey, () => settle(false, "stopped"))
+      onRegister((reason) => settle(false, reason))
       runWithOwner(owner, () => onCleanup(() => settle(false)))
       createEffect(() => {
-        if (!held() || JSON.stringify(input.adapter.state.current()) !== draft) return settle(false)
-
+        if (!held()) return settle(false, "stopped")
+        if (JSON.stringify(input.adapter.state.current()) !== draft) return settle(false, "edited")
         if (!input.adapter.controls().model.loading) settle(true)
       })
     }),

@@ -19,8 +19,11 @@ use super::super::profile::{
 use super::super::protocol::InitializeResponse;
 use super::super::session::{AcpClient, DEFAULT_REQUEST_TIMEOUT};
 use super::handler::{SessionEntry, SharedRouterState};
-use super::types::{AcpSessionPolicy, AcpSessionSummary};
+use super::types::{AcpMcpBridgeTarget, AcpSessionPolicy, AcpSessionSummary};
 use super::{AntigravityAcpManager, CONNECT_TIMEOUT};
+
+pub(in crate::acp) use prompt::{ActiveTurnGuard, classify_prompt_rpc_error};
+pub(in crate::acp) use replies::{reply_permission_shared, reply_question_shared};
 
 const MCP_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -55,6 +58,7 @@ impl AntigravityAcpManager {
         let client = self.ensure_connected(&abs_cwd).await?;
         let init = client.initialize_response().clone();
         let mcp_servers = self.build_session_mcp_servers(&abs_cwd, &policy).await;
+        let attached_mcp_servers = extract_mcp_server_names(&mcp_servers);
         let normalized_append = system_prompt_append
             .map(str::trim)
             .filter(|text| !text.is_empty())
@@ -79,6 +83,7 @@ impl AntigravityAcpManager {
             broken: false,
             policy,
             system_prompt_appended,
+            attached_mcp_servers,
         };
         let summary = entry.summary(&resp.session_id);
         self.shared
@@ -97,7 +102,7 @@ impl AntigravityAcpManager {
         normalized_append: Option<&str>,
         policy: &AcpSessionPolicy,
     ) -> Option<AcpSessionSummary> {
-        if policy.policy_key.as_deref() == Some("agent=compaction") {
+        if is_compaction_policy_key(policy.policy_key.as_deref()) {
             return None;
         }
         if !has_safe_acp_session_storage(&self.profile().gemini_home, session_id) {
@@ -115,6 +120,7 @@ impl AntigravityAcpManager {
         }
 
         let mcp_servers = self.build_session_mcp_servers(abs_cwd, policy).await;
+        let attached_mcp_servers = extract_mcp_server_names(&mcp_servers);
         let meta = AntigravityProfile::session_meta(
             normalized_append,
             client.capabilities().can_append_system_prompt(),
@@ -183,6 +189,7 @@ impl AntigravityAcpManager {
             broken: false,
             policy: policy.clone(),
             system_prompt_appended,
+            attached_mcp_servers,
         };
         let summary = entry.summary(session_id);
         self.shared
@@ -212,47 +219,72 @@ impl AntigravityAcpManager {
         let profile = self.profile();
         let log_file = profile.acp_dir.join("acp.log");
         wait_for_profile_mcp_servers(&profile.gemini_home, &log_file, MCP_SETTLE_TIMEOUT).await;
-        let profile_names: BTreeSet<String> = read_profile_mcp_names(&profile.gemini_home);
+        let mut profile_names: BTreeSet<String> = read_profile_mcp_names(&profile.gemini_home);
 
-        let mut args = vec!["mcp".to_owned(), "-C".to_owned(), cwd.display().to_string()];
-        if policy.restrict_direct_tools {
-            args.push("--no-direct-tools".to_owned());
-        } else if policy.read_only_direct_tools {
-            args.push("--read-only".to_owned());
-        }
-        if let Some(escape_sid) = &policy.escape_session_id {
-            args.push("--session".to_owned());
-            args.push(escape_sid.clone());
-        }
-        let mut env: Vec<Value> = Vec::new();
-        if let Some(bridge) = self.mcp_bridge() {
-            if let Some(path) = bridge.bridge_file {
-                args.push("--bridge-file".to_owned());
-                args.push(path.display().to_string());
-            } else if let Some(url) = bridge.server_url {
-                args.push("--server-url".to_owned());
-                args.push(url);
-                if let Some(token) = bridge.bearer_token {
-                    env.push(json!({
-                        "name": "ESCAPE_MCP_BRIDGE_TOKEN",
-                        "value": token,
-                    }));
-                }
-            }
-        }
-        let server_name = if policy.restrict_direct_tools {
-            "escape-agent-orchestrator"
-        } else {
-            "escape-agent"
-        };
-        let raw_servers = vec![json!({
-            "name": server_name,
-            "command": exe.display().to_string(),
-            "args": args,
-            "env": env,
-        })];
+        let bridge = self.mcp_bridge();
+        let (server_name, server_entry) = build_bridge_mcp_server(exe, cwd, policy, bridge);
+        let raw_servers = vec![server_entry];
+        // Our bridge server must never be dropped just because the user profile
+        // config already declares a server with the same name; drop only foreign
+        // duplicates from the profile set before filtering.
+        profile_names.remove(&server_name);
         filter_duplicate_mcp_servers(raw_servers, &profile_names)
     }
+}
+
+/// Builds the stdio MCP bridge descriptor injected into any ACP v1 session.
+pub(in crate::acp) fn build_bridge_mcp_server(
+    exe: &Path,
+    cwd: &Path,
+    policy: &AcpSessionPolicy,
+    bridge: Option<AcpMcpBridgeTarget>,
+) -> (String, Value) {
+    let bridge_attached = bridge
+        .as_ref()
+        .is_some_and(|target| target.bridge_file.is_some() || target.server_url.is_some());
+    let mut args = vec!["mcp".to_owned(), "-C".to_owned(), cwd.display().to_string()];
+    // When the runtime HTTP bridge is attached (serve mode), run bridge-only
+    // (`--no-direct-tools`) so the local stdio tool registry stays empty and
+    // every tool call routes through the HTTP bridge (single PDP, mutation
+    // ledger, and audit). CLI `run` without a bridge keeps the legacy local
+    // direct-tool fallback below.
+    if bridge_attached || policy.restrict_direct_tools {
+        args.push("--no-direct-tools".to_owned());
+    } else if policy.read_only_direct_tools {
+        args.push("--read-only".to_owned());
+    }
+    if let Some(escape_sid) = &policy.escape_session_id {
+        args.push("--session".to_owned());
+        args.push(escape_sid.clone());
+    }
+    let mut env: Vec<Value> = Vec::new();
+    if let Some(bridge) = bridge {
+        if let Some(path) = bridge.bridge_file {
+            args.push("--bridge-file".to_owned());
+            args.push(path.display().to_string());
+        } else if let Some(url) = bridge.server_url {
+            args.push("--server-url".to_owned());
+            args.push(url);
+            if let Some(token) = bridge.bearer_token {
+                env.push(json!({
+                    "name": "ESCAPE_MCP_BRIDGE_TOKEN",
+                    "value": token,
+                }));
+            }
+        }
+    }
+    let server_name = if policy.restrict_direct_tools {
+        escape_types::MCP_BRIDGE_ORCHESTRATOR_SERVER_NAME
+    } else {
+        escape_types::MCP_BRIDGE_SERVER_NAME
+    };
+    let entry = json!({
+        "name": server_name,
+        "command": exe.display().to_string(),
+        "args": args,
+        "env": env,
+    });
+    (server_name.to_owned(), entry)
 }
 
 struct SuppressSessionGuard {
@@ -276,9 +308,51 @@ impl Drop for SuppressSessionGuard {
     }
 }
 
-fn extract_config_options(config_options: Option<&Value>) -> Vec<Value> {
+pub(in crate::acp) fn extract_config_options(config_options: Option<&Value>) -> Vec<Value> {
     config_options
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+fn is_compaction_policy_key(policy_key: Option<&str>) -> bool {
+    policy_key.is_some_and(|key| {
+        key.split('|')
+            .any(|seg| seg == escape_types::COMPACTION_POLICY_SEGMENT)
+    })
+}
+
+pub(in crate::acp) fn extract_mcp_server_names(mcp_servers: &[Value]) -> BTreeSet<String> {
+    mcp_servers
+        .iter()
+        .filter_map(|server| {
+            server
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compaction_policy_segment_matches_composite_keys() {
+        assert!(is_compaction_policy_key(Some("agent=compaction")));
+        assert!(is_compaction_policy_key(Some(
+            "agent=compaction|agent=escape-agent-harness:abc123"
+        )));
+        assert!(is_compaction_policy_key(Some(
+            "complex:l2|agent=compaction|agent=escape-agent-harness:abc123"
+        )));
+        assert!(!is_compaction_policy_key(Some(
+            "agent=compaction_other|agent=escape-agent-harness:abc123"
+        )));
+        assert!(!is_compaction_policy_key(Some("complex:l2")));
+        assert!(!is_compaction_policy_key(None));
+    }
 }

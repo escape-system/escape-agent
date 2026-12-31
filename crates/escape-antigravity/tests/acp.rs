@@ -10,6 +10,8 @@
 mod client;
 #[path = "acp/common.rs"]
 mod common;
+#[path = "acp/external_agents.rs"]
+mod external_agents;
 #[path = "acp/manager.rs"]
 mod manager;
 #[path = "acp/recovery.rs"]

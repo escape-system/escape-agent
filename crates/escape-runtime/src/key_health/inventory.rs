@@ -82,9 +82,7 @@ fn has_direct_google_access(runtime: &Runtime, credentials: &[serde_json::Value]
 
 fn merged_catalog_models(runtime: &Runtime, credentials: &[serde_json::Value]) -> Vec<ModelInfo> {
     let mut dynamic = runtime.inner.config.client.dynamic_models();
-    if let Some(harness) = runtime.harness_turn() {
-        dynamic.extend(harness.dynamic_models());
-    }
+    dynamic.extend(runtime.inner.harness_registry.dynamic_models());
     let direct_google = has_direct_google_access(runtime, credentials);
     let mut all = runtime.inner.config.catalog.current().models();
     if !direct_google {
@@ -154,15 +152,13 @@ fn collect_agent_models(
 fn is_selectable_model(
     model: &ModelInfo,
     catalog: &escape_llm::Catalog,
-    harness: Option<&dyn crate::runtime::HarnessTurnHook>,
+    harness: &crate::runtime::HarnessRegistry,
 ) -> bool {
     let is_chat = model.kind.as_deref().is_none_or(|kind| kind == "chat");
-    let harness_served = harness.is_some_and(|hook| {
-        hook.handles(&escape_types::ModelRef::new(
-            model.provider_id.clone(),
-            model.id.clone(),
-        ))
-    });
+    let harness_served = harness.handles(&escape_types::ModelRef::new(
+        model.provider_id.clone(),
+        model.id.clone(),
+    ));
     is_chat
         && model.enabled
         && (model.protocol != Protocol::Unsupported || harness_served)
@@ -268,9 +264,9 @@ pub(super) async fn collect_model_inventory(
 
     let mut by_provider: BTreeMap<String, Vec<KeyHealthModel>> = BTreeMap::new();
     let mut selectable_refs: HashSet<String> = HashSet::new();
-    let harness = runtime.harness_turn();
+    let harness = &runtime.inner.harness_registry;
     for model in merged_catalog_models(runtime, &credentials) {
-        if !is_selectable_model(&model, &catalog, harness.as_deref()) {
+        if !is_selectable_model(&model, &catalog, harness) {
             continue;
         }
         let reference = format!("{}/{}", model.provider_id, model.id);

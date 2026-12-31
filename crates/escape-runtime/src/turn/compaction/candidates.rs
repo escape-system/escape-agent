@@ -54,11 +54,71 @@ impl Runtime {
             return Some(model);
         }
         let parsed_ref = crate::prompt::model_ref(&Value::String(reference.to_owned()))?;
-        let hook = self.harness_turn()?;
-        if hook.handles(&parsed_ref) {
-            return hook.resolve_model(&catalog, reference);
+        let hook = self.harness_turn_hook_for_ref(&parsed_ref)?;
+        hook.resolve_model(&catalog, reference)
+    }
+
+    /// Whether a resolved compaction candidate can actually serve the request.
+    ///
+    /// A model the attached harness/transport hook owns is usable, and the
+    /// session's own provider is always attempted. Any other candidate whose
+    /// catalog provider declares credential env names (`provider.env`) is only
+    /// usable when a stored or environment credential exists: a provider the
+    /// operator never connected (for example a stale `models.chain` entry) is
+    /// skipped without spending the single attempt, so compaction falls through
+    /// to the session's own model instead of failing with a 401.
+    pub(super) async fn compaction_candidate_connected(
+        &self,
+        model: &escape_llm::ResolvedModel,
+        turn: &ResolvedTurn,
+    ) -> bool {
+        if turn.model_ref.provider_id == model.provider.id {
+            return true;
         }
-        None
+        let model_ref = ModelRef {
+            id: model.model.id.clone(),
+            provider_id: model.model.provider_id.clone(),
+            variant: model.variant.as_ref().map(|variant| variant.id.clone()),
+            credential_id: None,
+        };
+        if self.model_uses_harness(&model_ref) {
+            return true;
+        }
+        let probe = escape_llm::LlmRequest {
+            model: model.clone(),
+            system: Vec::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            options: escape_llm::LlmOptions::default(),
+        };
+        if self
+            .inner
+            .config
+            .client
+            .hook()
+            .is_some_and(|hook| hook.handles(&probe))
+        {
+            return true;
+        }
+        let catalog = self.inner.config.catalog.current();
+        let declares_env = catalog
+            .provider(&model.provider.id)
+            .is_some_and(|provider| !provider.env.is_empty());
+        if !declares_env {
+            return true;
+        }
+        let preferred_key = (turn.model_ref.provider_id == model.provider.id)
+            .then_some(turn.model_ref.credential_id.as_deref())
+            .flatten();
+        !matches!(
+            self.credential_pool_status_for(
+                &model.provider.id,
+                preferred_key,
+                escape_types::now_millis(),
+            )
+            .await,
+            super::super::session::CredentialPoolStatus::Empty
+        )
     }
 
     pub(super) async fn compaction_attempt(
@@ -75,7 +135,7 @@ impl Runtime {
                 .map(|variant| variant.id.clone()),
             credential_id: None,
         };
-        if let Some(hook) = self.harness_turn().filter(|h| h.handles(&model_ref)) {
+        if let Some(hook) = self.harness_turn_hook_for_ref(&model_ref) {
             return self
                 .compaction_harness_attempt(attempt, &model_ref, hook)
                 .await;

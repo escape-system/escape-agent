@@ -199,10 +199,12 @@ export function createSessionQueue(input: {
 
   // `session.created` completes `session.pending:<id>` (data.ts) so the racy initial read is skipped,
   // and completion is permanent. A session created in this tab therefore never reads its durable inbox
-  // through a plain `pending.sync`: the strip stayed empty while `GET /session/:id/inbox` already
-  // returned the queued user/synthetic rows. Hydrate explicitly on mount; it coalesces with any
-  // in-flight sync, so a reconnect or a second controller never duplicates the read.
-  void data.session.pending.hydrate(input.sessionID).catch(() => undefined)
+  // through a plain `pending.sync`: hydrate explicitly on mount once creation has settled so we never
+  // issue a 404 while `session.create` is still in flight.
+  const creating = (data.session as { creating?: (sessionID: string) => boolean }).creating
+  if (!creating?.(input.sessionID)) {
+    void data.session.pending.hydrate(input.sessionID).catch(() => undefined)
+  }
 
   // A synthetic peer post has no edit or undo surface, so the strip labels it by origin and keeps it
   // read-only; the rows themselves still show so a queued post never disappears from the queue.

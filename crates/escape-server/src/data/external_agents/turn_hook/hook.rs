@@ -1,101 +1,75 @@
-//! [`HarnessTurnHook`] adapter bridging `"antigravity-acp"` chat turns to
-//! [`AntigravityAcpManager`].
+//! [`HarnessTurnHook`] adapter bridging ANY [`ExternalAgentDriver`] to
+//! `escape_runtime` chat turns.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use escape_antigravity::acp::{
-    ACP_PROVIDER_ID, AcpSessionPolicy, AntigravityAcpManager, PromptAttachment,
-    fallback_resolved_model, normalize_acp_model_id,
+    AcpSessionPolicy, ExternalAgentDriver, PrepareExternalSessionRequest, PromptAttachment,
+    SessionDisposition,
 };
 use escape_llm::{Catalog, ResolvedModel};
 use escape_runtime::{
-    HarnessCancelToken, HarnessStreamEvent, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest,
+    HarnessCancelToken, HarnessPolicyNoteContext, HarnessStreamEvent, HarnessTurnHook,
+    HarnessTurnOutcome, HarnessTurnRequest,
 };
 use escape_types::ModelRef;
 use escape_types::message::FinishReason;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use super::events::{cleanup_permission_tasks, handle_manager_event};
+use super::events::{cleanup_permission_tasks, handle_driver_event};
 use super::outcome::{
-    UsageAccumulator, build_acp_structured_error, build_prompt_for_attempt, error_outcome,
+    UsageAccumulator, build_prompt_for_attempt, build_structured_error, error_outcome,
     map_stop_reason,
 };
 
-/// Adapts [`AntigravityAcpManager`] to [`HarnessTurnHook`] for normal Chat sessions.
+/// Adapts any [`ExternalAgentDriver`] to [`HarnessTurnHook`] for normal Chat sessions.
 #[derive(Debug, Clone)]
-pub struct AntigravityAcpTurnHook {
-    acp: Arc<AntigravityAcpManager>,
+pub struct UnifiedHarnessTurnHook {
+    driver: Arc<dyn ExternalAgentDriver>,
 }
 
-impl AntigravityAcpTurnHook {
-    /// Creates a new chat turn bridge backed by `acp`.
+impl UnifiedHarnessTurnHook {
+    /// Creates a new chat turn bridge backed by `driver`.
     #[must_use]
-    pub fn new(acp: Arc<AntigravityAcpManager>) -> Self {
-        Self { acp }
+    pub fn new(driver: Arc<dyn ExternalAgentDriver>) -> Self {
+        Self { driver }
+    }
+
+    /// Underlying driver handle.
+    #[must_use]
+    pub fn driver(&self) -> &Arc<dyn ExternalAgentDriver> {
+        &self.driver
     }
 }
 
 #[async_trait::async_trait]
-impl HarnessTurnHook for AntigravityAcpTurnHook {
+impl HarnessTurnHook for UnifiedHarnessTurnHook {
     fn handles(&self, model: &ModelRef) -> bool {
-        model.provider_id == ACP_PROVIDER_ID
+        model.provider_id == self.driver.provider_id()
+    }
+
+    fn runtime_label(&self) -> &str {
+        self.driver.runtime_label()
+    }
+
+    fn policy_prompt_notes(&self, _context: &HarnessPolicyNoteContext<'_>) -> Option<String> {
+        self.driver.policy_prompt_notes()
     }
 
     fn resolve_model(&self, catalog: &Catalog, reference: &str) -> Option<ResolvedModel> {
-        if let Some(resolved) = self.acp.resolve_catalog_model(catalog, reference) {
-            return Some(resolved);
-        }
-        let suffix = reference.trim().strip_prefix("antigravity-acp/")?;
-        let (clean_id, variant) = normalize_acp_model_id(suffix);
-        if clean_id.is_empty() {
-            return None;
-        }
-        Some(fallback_resolved_model(clean_id, variant))
+        self.driver
+            .resolve_catalog_model(catalog, reference)
+            .or_else(|| self.driver.fallback_resolved_model(reference))
     }
 
     fn dynamic_models(&self) -> Vec<escape_llm::ModelInfo> {
-        self.acp.acp_model_infos()
+        self.driver.models()
     }
 
     fn pool_health(&self, now_ms: i64) -> Vec<escape_tools::key_health::KeyHealthProvider> {
-        let keys: Vec<escape_tools::key_health::KeyHealthKey> = self
-            .acp
-            .list_profiles()
-            .into_iter()
-            .filter(|snap| snap.signed_in || snap.active || snap.cooldown_until_ms.is_some())
-            .map(|snap| {
-                let cooling = snap.cooldown_until_ms.is_some_and(|until| until > now_ms);
-                escape_tools::key_health::KeyHealthKey {
-                    credential_id: Some(snap.id),
-                    label: snap.label,
-                    active: snap.active,
-                    limited: cooling,
-                    cooldown_until_ms: cooling.then_some(snap.cooldown_until_ms).flatten(),
-                    kind: cooling.then_some(snap.cooldown_reason).flatten(),
-                    failures: cooling.then_some(snap.failures).filter(|&n| n > 0),
-                    source: Some(
-                        match snap.auth_method {
-                            escape_antigravity::acp::AntigravityAuthMethod::AgentPlatform => {
-                                "agent-platform"
-                            }
-                            other if other.uses_browser() => "oauth",
-                            _ => "key",
-                        }
-                        .to_owned(),
-                    ),
-                }
-            })
-            .collect();
-        if keys.is_empty() {
-            Vec::new()
-        } else {
-            vec![escape_tools::key_health::KeyHealthProvider {
-                provider_id: ACP_PROVIDER_ID.to_owned(),
-                keys,
-            }]
-        }
+        self.driver.pool_health(now_ms).into_iter().collect()
     }
 
     #[allow(clippy::too_many_lines)]
@@ -120,14 +94,9 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
 
         let mut existing_session_id = request.acp_session_id.clone();
         let mut latest_usage = UsageAccumulator::default();
-        let max_attempts = self.acp.list_profiles().len().clamp(2, 8);
+        let max_attempts = self.driver.max_turn_attempts().clamp(2, 8);
 
         let canonical_agent = escape_config::normalize_agent_id(&request.agent_id);
-        // P0-5: Complex L>=2 only restricts side-effecting mutation tools
-        // (`write`/`edit`/`patch`/`symbol_edit` + native write/edit tools),
-        // enforced by `decide_acp_permission` and the runtime MCP bridge.
-        // Core direct read/search/shell/verify/coordinate tools stay available,
-        // so direct-tool session policy is not blanket-disabled at Complex root.
         let policy = AcpSessionPolicy {
             escape_session_id: Some(request.session_id.clone()),
             restrict_direct_tools: request.root_tools_mode
@@ -137,24 +106,22 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
         };
 
         for attempt in 0..max_attempts {
-            let (summary, created_fresh) = match self
-                .acp
-                .prepare_chat_session_with_policy(
-                    &cwd,
-                    existing_session_id.as_deref(),
-                    Some("default"),
-                    &request.model.id,
-                    request.model.variant.as_deref(),
-                    request.system_append.as_deref(),
-                    policy.clone(),
-                )
-                .await
-            {
-                Ok(prepared) => prepared,
-                Err(err) => {
-                    return error_outcome(existing_session_id, err.to_string(), latest_usage);
-                }
+            let prepare_req = PrepareExternalSessionRequest {
+                cwd: cwd.clone(),
+                existing_session_id: existing_session_id.clone(),
+                session_mode: Some("default".to_owned()),
+                model_id: request.model.id.clone(),
+                variant: request.model.variant.clone(),
+                system_append: request.system_append.clone(),
+                policy: policy.clone(),
             };
+            let (summary, created_fresh) =
+                match self.driver.prepare_chat_session(&prepare_req).await {
+                    Ok(prepared) => prepared,
+                    Err(err) => {
+                        return error_outcome(existing_session_id, err.to_string(), latest_usage);
+                    }
+                };
 
             let prompt_for_attempt = build_prompt_for_attempt(
                 &request,
@@ -164,10 +131,10 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
             );
 
             let active_sid = summary.session_id.clone();
-            let mut rx = self.acp.subscribe();
-            let prompt_fut = self
-                .acp
-                .send_prompt(&active_sid, &prompt_for_attempt, &attachments);
+            let mut rx = self.driver.subscribe();
+            let prompt_fut =
+                self.driver
+                    .send_prompt(&active_sid, &prompt_for_attempt, &attachments);
             tokio::pin!(prompt_fut);
 
             let mut emitted_output = false;
@@ -177,7 +144,7 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     biased;
                     () = cancel.cancelled() => {
                         cleanup_permission_tasks(&mut permission_tasks).await;
-                        let _ = self.acp.cancel_prompt(&active_sid).await;
+                        let _ = self.driver.cancel_prompt(&active_sid).await;
                         return HarnessTurnOutcome {
                             acp_session_id: Some(active_sid.clone()),
                             interrupted: true,
@@ -195,8 +162,8 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     ev = rx.recv() => {
                         match ev {
                             Ok(mgr_ev) => {
-                                handle_manager_event(
-                                    &self.acp,
+                                handle_driver_event(
+                                    &self.driver,
                                     &request,
                                     &active_sid,
                                     mgr_ev,
@@ -208,16 +175,18 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::error!(
+                                    runtime = %self.driver.runtime_label(),
                                     session_id = %active_sid,
                                     skipped,
-                                    "ACP turn hook lagged behind session event stream; failing turn to avoid dropped permission request"
+                                    "external agent turn hook lagged behind session event stream; failing turn to avoid dropped permission request"
                                 );
                                 cleanup_permission_tasks(&mut permission_tasks).await;
-                                let _ = self.acp.cancel_prompt(&active_sid).await;
+                                let _ = self.driver.cancel_prompt(&active_sid).await;
                                 return error_outcome(
                                     Some(active_sid.clone()),
                                     format!(
-                                        "Antigravity ACP event stream lagged by {skipped} events; turn cancelled to avoid missing a permission request"
+                                        "{} event stream lagged by {skipped} events; turn cancelled to avoid missing a permission request",
+                                        self.driver.runtime_label()
                                     ),
                                     latest_usage,
                                 );
@@ -229,8 +198,8 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
             };
 
             while let Ok(mgr_ev) = rx.try_recv() {
-                handle_manager_event(
-                    &self.acp,
+                handle_driver_event(
+                    &self.driver,
                     &request,
                     &active_sid,
                     mgr_ev,
@@ -257,17 +226,16 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
                     existing_session_id = None;
                     continue;
                 }
-                let broken =
-                    fail.disposition == escape_antigravity::acp::SessionDisposition::Broken;
+                let broken = fail.disposition == SessionDisposition::Broken;
                 if broken {
-                    let _ = self.acp.close_session(&prompt_outcome.session_id).await;
+                    let _ = self.driver.close_session(&prompt_outcome.session_id).await;
                 }
                 return HarnessTurnOutcome {
                     acp_session_id: (!broken).then_some(prompt_outcome.session_id),
                     interrupted: false,
                     finish: FinishReason::Error,
                     raw_finish: Some(prompt_outcome.stop_reason),
-                    error: Some(build_acp_structured_error(&fail)),
+                    error: Some(build_structured_error(&fail)),
                     input_tokens: latest_usage.input,
                     output_tokens: latest_usage.output,
                     reasoning_tokens: latest_usage.reasoning,
@@ -303,7 +271,10 @@ impl HarnessTurnHook for AntigravityAcpTurnHook {
 
         error_outcome(
             existing_session_id,
-            "Antigravity ACP turn failed after profile rotation".to_owned(),
+            format!(
+                "{} turn failed after profile rotation",
+                self.driver.runtime_label()
+            ),
             latest_usage,
         )
     }

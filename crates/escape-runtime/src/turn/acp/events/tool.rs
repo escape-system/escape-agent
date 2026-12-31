@@ -1,8 +1,11 @@
-use escape_types::Native;
 use escape_types::message::{AssistantPart, StructuredError, ToolContent, ToolState};
 use escape_types::payload::{
     SessionToolCalled, SessionToolFailed, SessionToolInputEnded, SessionToolInputStarted,
     SessionToolProgress, SessionToolSuccess,
+};
+use escape_types::{
+    CanonicalToolKind, Native, normalize_tool_input, normalize_tool_metadata,
+    normalize_vendor_tool_call,
 };
 use serde_json::{Map, Value};
 
@@ -10,6 +13,13 @@ use crate::runtime::{HarnessToolStatus, Runtime, RuntimeError};
 
 use super::super::super::assistant::AssistantState;
 use super::super::super::types::ResolvedTurn;
+
+struct NormalizedUpdate {
+    kind: CanonicalToolKind,
+    resolved_name: Option<String>,
+    raw_name: Option<String>,
+    input: Option<Value>,
+}
 
 impl Runtime {
     #[allow(clippy::too_many_arguments)]
@@ -25,17 +35,54 @@ impl Runtime {
         output: Option<String>,
         error: Option<String>,
         metadata: Option<Value>,
+        native: Option<Value>,
     ) -> Result<(), RuntimeError> {
         self.note_progress_from(session, Some(call_id), "acp");
-        let created_tool = state.tool_index(call_id).is_none();
-        let tool_name = name.clone().unwrap_or_else(|| "tool".to_owned());
+        let existing_idx = state.tool_index(call_id);
+        let created_tool = existing_idx.is_none();
+        let (existing_name, existing_native) = existing_idx
+            .and_then(|idx| match state.content.get(idx) {
+                Some(AssistantPart::Tool(tool)) => Some((tool.name.clone(), tool.native.clone())),
+                _ => None,
+            })
+            .map_or((None, None), |(n, nat)| (Some(n), nat));
+        let title = extract_title(metadata.as_ref());
+        let norm = normalize_update(name.as_deref(), existing_name.as_deref(), input, title);
+        let tool_name = norm
+            .resolved_name
+            .clone()
+            .or(existing_name)
+            .unwrap_or_else(|| "tool".to_owned());
         let index = state.ensure_tool(call_id, &tool_name);
-        let meta_native = metadata.map(value_to_map);
-        let mut new_input = input.map(value_to_map);
+        let parsed_output = parse_output_json(output.as_deref());
+        let meta_native = normalize_tool_metadata(
+            norm.kind,
+            metadata.map(value_to_map),
+            parsed_output.as_ref(),
+        );
+        let existing_raw_tool = existing_native
+            .as_ref()
+            .and_then(|m| m.get("rawTool"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let effective_raw = norm.raw_name.as_deref().or(existing_raw_tool.as_deref());
+        let native_map = preserve_raw_tool(
+            native_to_map(native).or(existing_native),
+            effective_raw,
+            &tool_name,
+        );
+        let mut new_input = norm.input.map(value_to_map);
         if created_tool {
             let init_input = new_input.take().unwrap_or_default();
             self.initialize_harness_tool_call(
-                session, turn, state, index, call_id, tool_name, init_input,
+                session,
+                turn,
+                state,
+                index,
+                call_id,
+                tool_name,
+                init_input,
+                native_map.clone(),
             )
             .await?;
         }
@@ -47,9 +94,11 @@ impl Runtime {
                     state,
                     index,
                     call_id,
-                    name,
+                    norm.kind,
+                    norm.resolved_name,
                     new_input,
                     meta_native,
+                    native_map,
                 )
                 .await
             }
@@ -60,9 +109,12 @@ impl Runtime {
                     state,
                     index,
                     call_id,
+                    norm.kind,
+                    norm.resolved_name,
                     new_input,
                     output,
                     meta_native,
+                    native_map,
                 )
                 .await
             }
@@ -73,10 +125,13 @@ impl Runtime {
                     state,
                     index,
                     call_id,
+                    norm.kind,
+                    norm.resolved_name,
                     new_input,
                     output,
                     error,
                     meta_native,
+                    native_map,
                 )
                 .await
             }
@@ -93,6 +148,7 @@ impl Runtime {
         call_id: &str,
         tool_name: String,
         init_input: Map<String, Value>,
+        native_map: Option<Native>,
     ) -> Result<(), RuntimeError> {
         self.close_reasoning(session, turn, state).await?;
         self.close_text(session, turn, state).await?;
@@ -123,6 +179,9 @@ impl Runtime {
         .await?;
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
             tool.name = tool_name;
+            if native_map.is_some() {
+                tool.native.clone_from(&native_map);
+            }
             tool.state = ToolState::Running {
                 input: init_input.clone(),
                 metadata: None,
@@ -139,7 +198,7 @@ impl Runtime {
                 id: call_id.to_owned(),
                 input: init_input,
                 executed: false,
-                native: None,
+                native: native_map,
             },
         )
         .await
@@ -153,14 +212,17 @@ impl Runtime {
         state: &mut AssistantState,
         index: usize,
         call_id: &str,
-        name: Option<String>,
+        kind: CanonicalToolKind,
+        resolved_name: Option<String>,
         new_input: Option<Map<String, Value>>,
         mut meta_native: Option<Native>,
+        native_map: Option<Native>,
     ) -> Result<(), RuntimeError> {
         crate::turn::tools::redact_metadata(meta_native.as_mut());
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
-            if let Some(n) = name {
-                tool.name = n;
+            let renamed = apply_resolved_name(&mut tool.name, resolved_name);
+            if native_map.is_some() {
+                tool.native.clone_from(&native_map);
             }
             if let ToolState::Running {
                 input: cur_in,
@@ -169,6 +231,8 @@ impl Runtime {
             {
                 if let Some(upd) = new_input {
                     *cur_in = upd;
+                } else if renamed {
+                    *cur_in = normalize_existing_input(kind, std::mem::take(cur_in));
                 }
                 if let Some(ref m) = meta_native {
                     *cur_meta = Some(m.clone());
@@ -201,9 +265,12 @@ impl Runtime {
         state: &mut AssistantState,
         index: usize,
         call_id: &str,
+        kind: CanonicalToolKind,
+        resolved_name: Option<String>,
         new_input: Option<Map<String, Value>>,
         output: Option<String>,
         mut meta_native: Option<Native>,
+        native_map: Option<Native>,
     ) -> Result<(), RuntimeError> {
         let now = escape_types::now_millis();
         let id = state.id.clone();
@@ -214,9 +281,20 @@ impl Runtime {
         );
         let content = vec![ToolContent::Text { text }];
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
+            let renamed = apply_resolved_name(&mut tool.name, resolved_name);
             let existing_input = current_tool_input(&tool.state);
+            let input = new_input.unwrap_or_else(|| {
+                if renamed {
+                    normalize_existing_input(kind, existing_input)
+                } else {
+                    existing_input
+                }
+            });
+            if native_map.is_some() {
+                tool.native.clone_from(&native_map);
+            }
             tool.state = ToolState::Completed {
-                input: new_input.unwrap_or(existing_input),
+                input,
                 content: content.clone(),
                 metadata: meta_native.clone(),
             };
@@ -235,7 +313,7 @@ impl Runtime {
                 content,
                 metadata: meta_native,
                 executed: true,
-                native: None,
+                native: native_map,
             },
         )
         .await
@@ -249,10 +327,13 @@ impl Runtime {
         state: &mut AssistantState,
         index: usize,
         call_id: &str,
+        kind: CanonicalToolKind,
+        resolved_name: Option<String>,
         new_input: Option<Map<String, Value>>,
         output: Option<String>,
         error: Option<String>,
         mut meta_native: Option<Native>,
+        native_map: Option<Native>,
     ) -> Result<(), RuntimeError> {
         let now = escape_types::now_millis();
         crate::turn::tools::redact_metadata(meta_native.as_mut());
@@ -264,9 +345,20 @@ impl Runtime {
             vec![ToolContent::Text { text }]
         });
         if let Some(AssistantPart::Tool(tool)) = state.content.get_mut(index) {
+            let renamed = apply_resolved_name(&mut tool.name, resolved_name);
             let existing_input = current_tool_input(&tool.state);
+            let input = new_input.unwrap_or_else(|| {
+                if renamed {
+                    normalize_existing_input(kind, existing_input)
+                } else {
+                    existing_input
+                }
+            });
+            if native_map.is_some() {
+                tool.native.clone_from(&native_map);
+            }
             tool.state = ToolState::Error {
-                input: new_input.unwrap_or(existing_input),
+                input,
                 error: structured.clone(),
                 content: content.clone(),
                 metadata: meta_native.clone(),
@@ -288,10 +380,123 @@ impl Runtime {
                 content,
                 metadata: meta_native,
                 executed: true,
-                native: None,
+                native: native_map,
             },
         )
         .await
+    }
+}
+
+fn normalize_update(
+    incoming_name: Option<&str>,
+    existing_name: Option<&str>,
+    input: Option<Value>,
+    title: Option<&str>,
+) -> NormalizedUpdate {
+    if let Some(raw) = incoming_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = normalize_vendor_tool_call(Some(raw), None, input.as_ref(), title);
+        return NormalizedUpdate {
+            kind: normalized.kind,
+            resolved_name: Some(normalized.name),
+            raw_name: normalized.raw_name,
+            input: normalized.input.or(input),
+        };
+    }
+    if let Some(prev) = existing_name.filter(|s| !s.is_empty() && *s != "tool") {
+        let kind = CanonicalToolKind::classify(Some(prev), None);
+        let normalized_input = normalize_tool_input(kind, input.as_ref());
+        return NormalizedUpdate {
+            kind,
+            resolved_name: None,
+            raw_name: None,
+            input: normalized_input.or(input),
+        };
+    }
+    let normalized = normalize_vendor_tool_call(None, None, input.as_ref(), title);
+    NormalizedUpdate {
+        kind: normalized.kind,
+        resolved_name: Some(normalized.name),
+        raw_name: normalized.raw_name,
+        input: normalized.input.or(input),
+    }
+}
+
+fn apply_resolved_name(target: &mut String, resolved_name: Option<String>) -> bool {
+    if let Some(name) = resolved_name
+        && *target != name
+    {
+        *target = name;
+        return true;
+    }
+    false
+}
+
+fn normalize_existing_input(
+    kind: CanonicalToolKind,
+    existing: Map<String, Value>,
+) -> Map<String, Value> {
+    if existing.is_empty() {
+        return existing;
+    }
+    let val = Value::Object(existing);
+    match normalize_tool_input(kind, Some(&val)) {
+        Some(Value::Object(map)) => map,
+        _ => match val {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        },
+    }
+}
+
+fn extract_title(metadata: Option<&Value>) -> Option<&str> {
+    metadata
+        .and_then(|m| m.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_output_json(output: Option<&str>) -> Option<Value> {
+    let trimmed = output?.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<Value>(trimmed).ok()
+}
+
+pub(super) fn preserve_raw_tool(
+    mut native_map: Option<Native>,
+    raw_name: Option<&str>,
+    canonical_name: &str,
+) -> Option<Native> {
+    let Some(raw) = raw_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return native_map;
+    };
+    let renamed = raw != canonical_name;
+    let needs_tool = native_map
+        .as_ref()
+        .is_some_and(|map| !map.contains_key("tool"));
+    if renamed || needs_tool {
+        let map = native_map.get_or_insert_with(Map::new);
+        if !map.contains_key("tool") {
+            map.insert("tool".to_owned(), Value::String(raw.to_owned()));
+        }
+        if renamed && !map.contains_key("rawTool") {
+            map.insert("rawTool".to_owned(), Value::String(raw.to_owned()));
+        }
+    }
+    native_map
+}
+
+pub(super) fn native_to_map(value: Option<Value>) -> Option<Native> {
+    match value {
+        Some(Value::Object(map)) if !map.is_empty() => Some(map),
+        Some(Value::Null) | None => None,
+        Some(other) => {
+            let mut map = Map::new();
+            map.insert("value".to_owned(), other);
+            Some(map)
+        }
     }
 }
 

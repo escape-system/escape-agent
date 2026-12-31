@@ -85,8 +85,7 @@ impl Runtime {
         {
             Ok(resolved) => resolved,
             Err(err) => {
-                if let Some(hook) = self.harness_turn()
-                    && hook.handles(&model_ref)
+                if let Some(hook) = self.harness_turn_hook_for_ref(&model_ref)
                     && let Some(resolved) =
                         hook.resolve_model(&config.catalog.current(), &model_ref.to_reference())
                 {

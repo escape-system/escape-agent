@@ -1,6 +1,7 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@escape/client/promise"
 import { Option, Schema } from "effect"
 import { currentToolError, currentToolInput, currentToolOutput } from "../message/current-tool-state"
+import { classifyCanonicalTool } from "../tools/canonical-tool"
 
 const decodeQuery = Schema.decodeUnknownOption(Schema.Struct({ query: Schema.String }))
 
@@ -64,9 +65,11 @@ export function turnMessages(messages: readonly SessionMessageInfo[], from: stri
 function step(content: SessionMessageAssistant["content"][number]): SourceStep[] {
   if (content.type !== "tool" || content.state.status === "streaming") return []
 
-  if (content.name === "websearch") return [search(content)]
+  const kind = classifyCanonicalTool(content.name)
 
-  if (content.name !== "webfetch") return []
+  if (kind === "websearch") return [search(content)]
+
+  if (kind !== "webfetch") return []
 
   const page = Option.getOrUndefined(
     decodeURL(currentToolInput(content)).pipe(Option.flatMapNullishOr((input) => source(input.url))),

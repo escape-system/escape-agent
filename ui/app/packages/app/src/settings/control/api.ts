@@ -1,6 +1,6 @@
-import { createSignal } from "solid-js"
+import { createSignal, onCleanup } from "solid-js"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
-import { authTokenFromCredentials } from "@/runtime/server/api"
+import { extractServerError, useApiFetch } from "@/runtime/server/api-fetch"
 import { useServerSDK } from "@/runtime/server/client"
 
 export type JsonValue = unknown
@@ -122,53 +122,44 @@ export function setPathPatch(path: string, value: unknown): Record<string, unkno
   return current
 }
 
-async function parseError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as Record<string, unknown>
-    if (Array.isArray(body.issues) && body.issues.length > 0) {
-      const msgs = body.issues
-        .map((item) => {
-          const rec = item as Record<string, unknown>
-          return `${String(rec.path ?? "")}: ${String(rec.message ?? "")}`
-        })
-        .join("; ")
-      if (msgs) return msgs
-    }
-    if (typeof body.message === "string" && body.message) return body.message
-  } catch {
-    // ignore
-  }
-  return `${response.status} ${response.statusText}`.trim()
-}
+const parseError = extractServerError
 
 export function useConfigApi() {
   const sdk = useServerSDK()
-  const request = async (path: string, init?: RequestInit) => {
-    const base = sdk.http.url.endsWith("/") ? sdk.http.url : `${sdk.http.url}/`
-    const headers = new Headers(init?.headers)
-    if (sdk.http.password) {
-      headers.set("Authorization", `Basic ${authTokenFromCredentials({ password: sdk.http.password })}`)
-    }
-    if (init?.body !== undefined && !headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json")
-    }
-    return fetch(new URL(path.replace(/^\//, ""), base), { ...init, headers })
-  }
+  const request = useApiFetch()
   return { scope: sdk.scope, request }
 }
 
 export function useLiveConfig() {
+  const sdk = useServerSDK()
   const api = useConfigApi()
   const client = useQueryClient()
   const [saving, setSaving] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const [toast, setToast] = createSignal<string>()
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
 
   const flash = (msg: string) => {
     setToast(msg)
-    window.setTimeout(() => {
+    if (toastTimer !== undefined) clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined
       if (toast() === msg) setToast(undefined)
     }, 2800)
+  }
+
+  onCleanup(() => {
+    if (toastTimer !== undefined) clearTimeout(toastTimer)
+  })
+
+  if (typeof sdk.event?.listen === "function") {
+    const stop = sdk.event.listen((event) => {
+      if ((event as { type?: string }).type === "config.updated") {
+        void client.invalidateQueries({ queryKey: [api.scope, "escape-config-state"] })
+        void client.invalidateQueries({ queryKey: [api.scope, "settings-agentic-config"] })
+      }
+    })
+    onCleanup(stop)
   }
 
   const stateQuery = useQuery(() => ({
@@ -179,7 +170,6 @@ export function useLiveConfig() {
       return (await res.json()) as ConfigStatePayload
     },
     staleTime: 2_000,
-    refetchInterval: 10_000,
   }))
 
   const schemaQuery = useQuery(() => ({

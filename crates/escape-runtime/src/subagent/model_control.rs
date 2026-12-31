@@ -289,13 +289,11 @@ impl Tool for SubagentModelTool {
             return Err(ToolError::new(format!("ModelsConfigError: {error}")));
         }
         let catalog = runtime.inner.config.catalog.current();
-        let harness = runtime.harness_turn();
-
         let mut mv = match model_value(
             &target_model_ref,
             &catalog,
             &runtime.inner.config.client,
-            harness.as_deref(),
+            &runtime.inner.harness_registry,
         ) {
             Ok(val) => val,
             Err(err) => {
@@ -536,9 +534,7 @@ fn fuzzy_model_suggestions(runtime: &Runtime, query: &str) -> Vec<String> {
     let catalog = runtime.inner.config.catalog.current();
     let mut models = catalog.models();
     models.extend(runtime.inner.config.client.dynamic_models());
-    if let Some(harness) = runtime.harness_turn() {
-        models.extend(harness.dynamic_models());
-    }
+    models.extend(runtime.inner.harness_registry.dynamic_models());
     let mut scored: Vec<(usize, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for m in models {

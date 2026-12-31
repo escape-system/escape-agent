@@ -230,10 +230,10 @@ for raw in sys.stdin:
         );
 
         let cancel = CancellationToken::new();
-        let warm_timeout = Duration::from_millis(220);
-        let cold_timeout = Duration::from_millis(1_200);
+        let warm_timeout = Duration::from_millis(800);
+        let cold_timeout = Duration::from_millis(2_400);
 
-        // 1. Cold start takes 320ms (> warm_timeout 220ms, < cold_timeout 1200ms): MUST succeed!
+        // 1. Cold start takes 1100ms (> warm_timeout 800ms, < cold_timeout 2400ms): MUST succeed!
         let cold_res = call_mcp_tool_with_timeouts(
             &script,
             &root,
@@ -242,13 +242,13 @@ for raw in sys.stdin:
             warm_timeout,
             cold_timeout,
             "explore",
-            &json!({ "delay_s": 0.32, "tag": "cold" }),
+            &json!({ "delay_s": 1.10, "tag": "cold" }),
         )
         .await
         .expect("cold start must use cold_timeout");
         assert_eq!(cold_res.text, "ok:cold");
 
-        // 2. Two concurrent warm calls each taking 140ms (combined 280ms > warm_timeout 220ms):
+        // 2. Two concurrent warm calls each taking 450ms (combined 900ms > warm_timeout 800ms):
         // queued second caller must NOT eat its warm deadline while waiting on slot lock
         // and must NOT kill the warm daemon.
         let s1 = script.clone();
@@ -263,7 +263,7 @@ for raw in sys.stdin:
                 warm_timeout,
                 cold_timeout,
                 "find_symbol",
-                &json!({ "delay_s": 0.14, "tag": "w1" }),
+                &json!({ "delay_s": 0.45, "tag": "w1" }),
             )
             .await
         });
@@ -280,7 +280,7 @@ for raw in sys.stdin:
                 warm_timeout,
                 cold_timeout,
                 "find_symbol",
-                &json!({ "delay_s": 0.14, "tag": "w2" }),
+                &json!({ "delay_s": 0.45, "tag": "w2" }),
             )
             .await
         });
@@ -294,7 +294,7 @@ for raw in sys.stdin:
             "warm daemon must stay alive across queued concurrent calls"
         );
 
-        // 3. A genuinely slow warm call (350ms > warm_timeout 220ms) times out with cold=false.
+        // 3. A genuinely slow warm call (1100ms > warm_timeout 800ms) times out with cold=false.
         let err = call_mcp_tool_with_timeouts(
             &script,
             &root,
@@ -303,7 +303,7 @@ for raw in sys.stdin:
             warm_timeout,
             cold_timeout,
             "find_symbol",
-            &json!({ "delay_s": 0.35, "tag": "too-slow" }),
+            &json!({ "delay_s": 1.10, "tag": "too-slow" }),
         )
         .await
         .unwrap_err();

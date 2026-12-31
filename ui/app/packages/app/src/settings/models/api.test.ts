@@ -148,6 +148,17 @@ describe("parseRegistry", () => {
 
     expect(registry?.agentNotes).toEqual({ explore: { "a/1": "read-only" } })
   })
+
+  test("preserves fallbackDisabled list when reported by the server", () => {
+    const registry = parseRegistry({
+      data: {
+        models: [baseModel],
+        chain: [],
+        fallbackDisabled: ["google/gemini-3-pro", 42],
+      },
+    })
+    expect(registry?.fallbackDisabled).toEqual(["google/gemini-3-pro"])
+  })
 })
 
 describe("parseAgents", () => {

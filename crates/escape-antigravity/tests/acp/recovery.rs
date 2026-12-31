@@ -100,6 +100,166 @@ async fn prepare_chat_session_with_policy_reattaches_and_suppresses_replay() {
 }
 
 #[tokio::test]
+async fn custom_agent_is_spawned_once_and_config_change_resets_session() {
+    use escape_antigravity::acp::{
+        AcpSessionPolicy, AntigravityAcpConfig, AntigravityAcpManager, CUSTOM_AGENT_NAME,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cwd = std::env::current_dir().expect("cwd");
+    let argv_log = tmp.path().join("argv.jsonl");
+    let mut cfg = AntigravityAcpConfig::new(tmp.path().to_path_buf());
+    cfg.configured_binary = Some(std::path::PathBuf::from(env!(
+        "CARGO_BIN_EXE_fake_acp_agent"
+    )));
+    cfg.extra_env = vec![("FAKE_ARGV_LOG".to_owned(), argv_log.display().to_string())];
+    let mgr = AntigravityAcpManager::new(cfg);
+
+    let (first, fresh1) = mgr
+        .prepare_chat_session_with_policy(
+            &cwd,
+            None,
+            Some("yolo"),
+            "gemini-2.5-pro",
+            None,
+            Some("Be helpful."),
+            AcpSessionPolicy::default(),
+        )
+        .await
+        .expect("prepare first");
+    assert!(fresh1);
+    assert_eq!(first.session_id, "sess_fake_1");
+
+    let profile = mgr.profile();
+    let agent_path = profile.custom_agent_path();
+    let agent_content = std::fs::read_to_string(&agent_path).expect("agent markdown");
+    assert!(agent_content.contains("excludeDefaultComponents: true"));
+    assert!(agent_content.contains("inheritMcp: true"));
+    assert!(agent_content.contains("\n# Escape Agent Harness\n"));
+
+    let acp_launches = |log: &std::path::Path| -> Vec<Vec<String>> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|value| value.get("argv").and_then(|v| v.as_array()).cloned())
+            .map(|argv| {
+                argv.into_iter()
+                    .filter_map(|arg| arg.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|argv| argv.iter().any(|arg| arg == "acp"))
+            .collect()
+    };
+    let launched = acp_launches(&argv_log);
+    assert_eq!(launched.len(), 1, "expected one acp launch: {launched:?}");
+    let agent_pos = launched[0]
+        .iter()
+        .position(|arg| arg == "--agent")
+        .expect("--agent in spawned argv");
+    assert_eq!(
+        launched[0].get(agent_pos + 1).map(String::as_str),
+        Some(CUSTOM_AGENT_NAME)
+    );
+
+    // Unchanged agent config reuses the same child and ACP session.
+    let (reused, fresh2) = mgr
+        .prepare_chat_session_with_policy(
+            &cwd,
+            Some(&first.session_id),
+            Some("yolo"),
+            "gemini-2.5-pro",
+            None,
+            Some("Be helpful."),
+            AcpSessionPolicy::default(),
+        )
+        .await
+        .expect("prepare reuse");
+    assert!(!fresh2);
+    assert_eq!(reused.session_id, first.session_id);
+    assert_eq!(acp_launches(&argv_log).len(), 1);
+
+    // Editing the generated agent file is detected: the child respawns and the ACP
+    // session resets to a fresh session id.
+    std::fs::write(&agent_path, b"---\ndescription: stale\n---\n# Stale\n").expect("edit agent");
+    let (reset, fresh3) = mgr
+        .prepare_chat_session_with_policy(
+            &cwd,
+            Some(&reused.session_id),
+            Some("yolo"),
+            "gemini-2.5-pro",
+            None,
+            Some("Be helpful."),
+            AcpSessionPolicy::default(),
+        )
+        .await
+        .expect("prepare after agent edit");
+    assert!(fresh3, "agent config change must reset the ACP session");
+    // A respawned fake agent starts its session counter over at `sess_fake_1`.
+    assert_eq!(reset.session_id, "sess_fake_1");
+    assert_eq!(
+        acp_launches(&argv_log).len(),
+        2,
+        "agent change must respawn child"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&agent_path).expect("rewritten agent"),
+        profile.custom_agent_markdown()
+    );
+
+    // Stale recorded hash marker (e.g. upgrade across restart) also forces a fresh session.
+    std::fs::write(
+        profile.acp_dir.join("escape-agent-harness.hash"),
+        b"stale-hash",
+    )
+    .expect("write stale marker");
+    let (marker_reset, fresh4) = mgr
+        .prepare_chat_session_with_policy(
+            &cwd,
+            Some(&reset.session_id),
+            Some("yolo"),
+            "gemini-2.5-pro",
+            None,
+            Some("Be helpful."),
+            AcpSessionPolicy::default(),
+        )
+        .await
+        .expect("prepare after marker change");
+    assert!(fresh4, "stale agent hash marker must reset the ACP session");
+    assert_ne!(marker_reset.session_id, reset.session_id);
+
+    // Deleting the generated custom agent file while leaving the hash marker intact
+    // must also be treated as changed, forcing a respawn and fresh session.
+    std::fs::remove_file(&agent_path).expect("delete agent file");
+    let launches_before_delete = acp_launches(&argv_log).len();
+    let (deleted_reset, fresh5) = mgr
+        .prepare_chat_session_with_policy(
+            &cwd,
+            Some(&marker_reset.session_id),
+            Some("yolo"),
+            "gemini-2.5-pro",
+            None,
+            Some("Be helpful."),
+            AcpSessionPolicy::default(),
+        )
+        .await
+        .expect("prepare after agent delete");
+    assert!(fresh5, "deleted agent file must reset the ACP session");
+    assert_eq!(
+        acp_launches(&argv_log).len(),
+        launches_before_delete + 1,
+        "deleted agent file must respawn child"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&agent_path).expect("recreated agent"),
+        profile.custom_agent_markdown()
+    );
+    let _ = deleted_reset;
+
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
 async fn prepare_chat_session_with_policy_falls_back_when_load_fails_or_path_unsafe() {
     use escape_antigravity::acp::{
         AcpManagerEvent, AcpSessionPolicy, AntigravityAcpConfig, AntigravityAcpManager,

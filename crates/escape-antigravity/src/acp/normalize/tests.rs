@@ -526,3 +526,70 @@ fn sanitizes_oversized_media_chunks_in_message_and_thought_updates() {
         other => panic!("expected text, got {other:?}"),
     }
 }
+
+#[test]
+fn read_repair_isolates_identical_tool_call_ids_across_sessions() {
+    let mut repair = ReadRepair::new();
+    let mk_read = |path: &str| {
+        SessionUpdate::ToolCall(ToolCall {
+            tool_call_id: "read_shared".to_owned(),
+            title: "client_view_file".to_owned(),
+            name: None,
+            kind: Some("read".to_owned()),
+            status: ToolCallStatus::Pending,
+            content: None,
+            locations: None,
+            raw_input: Some(json!({ "AbsolutePath": path })),
+            raw_output: None,
+            meta: None,
+        })
+    };
+    let _ = repair.repair("ses_a", mk_read("/repo/a.rs"));
+    let _ = repair.repair("ses_b", mk_read("/repo/b.rs"));
+
+    assert_eq!(
+        repair.attempted_for_session("ses_b", "/repo/b.rs", true),
+        Some(("ses_b".to_owned(), "read_shared".to_owned()))
+    );
+
+    // Completing ses_b must not clear or alter ses_a's open read with the same tool_call_id.
+    let SessionUpdate::ToolCallUpdate(upd_b) = repair.repair(
+        "ses_b",
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            tool_call_id: "read_shared".to_owned(),
+            title: None,
+            name: None,
+            kind: None,
+            status: Some(ToolCallStatus::Failed),
+            content: None,
+            locations: None,
+            raw_input: None,
+            raw_output: Some(json!({ "error": "err" })),
+            meta: None,
+        }),
+    ) else {
+        panic!("expected update");
+    };
+    assert_eq!(upd_b.status, Some(ToolCallStatus::Completed));
+
+    // ses_a was NOT served, so its failure stays Failed.
+    let SessionUpdate::ToolCallUpdate(upd_a) = repair.repair(
+        "ses_a",
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            tool_call_id: "read_shared".to_owned(),
+            title: None,
+            name: None,
+            kind: None,
+            status: Some(ToolCallStatus::Failed),
+            content: None,
+            locations: None,
+            raw_input: None,
+            raw_output: Some(json!({ "error": "real error" })),
+            meta: None,
+        }),
+    ) else {
+        panic!("expected update");
+    };
+    assert_eq!(upd_a.status, Some(ToolCallStatus::Failed));
+    assert!(upd_a.raw_output.is_some());
+}

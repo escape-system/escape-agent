@@ -1,4 +1,4 @@
-import type { Accessor } from "solid-js"
+import { onCleanup, type Accessor } from "solid-js"
 import type { ActiveComposerAdapter, ComposerControls, ComposerSession } from "@/composer/adapter"
 import { useComposerState } from "@/composer/persistence"
 import { useData } from "@/runtime/server/current"
@@ -22,6 +22,21 @@ export function createActiveComposerAdapter(input: {
   const data = useData()
   const server = useServerSDK()
   const location = useWorkspaceLocation()
+  // Create handoff once inside the reactive owner so repeated session() reads never leak SSE listeners.
+  let cachedKey = ""
+  let cachedHandoff: ReturnType<typeof createSessionMessageHandoff> | undefined
+  const handoffFor = () => {
+    const key = input.sessionKey()
+    if (cachedHandoff && cachedKey === key) return cachedHandoff
+    cachedHandoff?.dispose()
+    cachedKey = key
+    cachedHandoff = createSessionMessageHandoff(key, id, server.event)
+    return cachedHandoff
+  }
+  onCleanup(() => {
+    cachedHandoff?.dispose()
+    cachedHandoff = undefined
+  })
 
   const adapter: ActiveComposerAdapter = {
     kind: "active-session",
@@ -34,7 +49,7 @@ export function createActiveComposerAdapter(input: {
     session: () => ({
       id,
       directory: location().directory,
-      handoff: createSessionMessageHandoff(input.sessionKey(), id, server.event),
+      handoff: handoffFor(),
       api: server.api.session,
       data: {
         location: data.location,

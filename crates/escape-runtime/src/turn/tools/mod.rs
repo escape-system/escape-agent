@@ -25,7 +25,9 @@ pub(in crate::turn) use outcome::{
 };
 use outcome::{settle_flight_strip, settle_open};
 use run::run_tool;
-pub(in crate::turn) use run::{build_shell_run_config, record_tree_verification_for_tool};
+pub(in crate::turn) use run::{
+    build_shell_run_config, maybe_attach_post_edit_intelligence, record_tree_verification_for_tool,
+};
 
 #[cfg(test)]
 use escape_types::message::ToolContent;

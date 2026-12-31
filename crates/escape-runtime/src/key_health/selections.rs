@@ -119,11 +119,12 @@ async fn resolve_credential(
     if !provider.is_empty() && env_key_present(runtime, provider) {
         return (None, None, Some("env".to_owned()));
     }
-    if let Some(harness) = runtime.harness_turn()
-        && let Some(entry) = harness
-            .pool_health(now_ms)
-            .into_iter()
-            .find(|p| super::same_provider(&p.provider_id, provider))
+    if let Some(entry) = runtime
+        .inner
+        .harness_registry
+        .pool_health(now_ms)
+        .into_iter()
+        .find(|p| super::same_provider(&p.provider_id, provider))
         && let Some(key) = entry
             .keys
             .iter()

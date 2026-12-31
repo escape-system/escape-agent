@@ -49,6 +49,44 @@ impl AntigravityAcpManager {
         self.pool_read().snapshots(&self.config.state_dir)
     }
 
+    /// Key-health summary of isolated ACP profiles (no secrets ever included).
+    #[must_use]
+    pub(in crate::acp) fn pool_health_provider(
+        &self,
+        now_ms: i64,
+    ) -> escape_tools::key_health::KeyHealthProvider {
+        let mut profiles = self.list_profiles();
+        profiles.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.id.cmp(&b.id)));
+        let keys = profiles
+            .into_iter()
+            .map(|snap| {
+                let cooling_down = snap.cooldown_until_ms.is_some_and(|until| until > now_ms);
+                let limited = cooling_down || !snap.signed_in;
+                let kind = if cooling_down {
+                    snap.cooldown_reason
+                } else if !snap.signed_in {
+                    Some("auth_required".to_owned())
+                } else {
+                    None
+                };
+                escape_tools::key_health::KeyHealthKey {
+                    credential_id: Some(snap.id.clone()),
+                    label: snap.label.or(Some(snap.id)),
+                    active: snap.active,
+                    limited,
+                    cooldown_until_ms: cooling_down.then_some(snap.cooldown_until_ms).flatten(),
+                    kind,
+                    failures: (cooling_down && snap.failures > 0).then_some(snap.failures),
+                    source: Some("acp-profile".to_owned()),
+                }
+            })
+            .collect();
+        escape_tools::key_health::KeyHealthProvider {
+            provider_id: escape_types::ANTIGRAVITY_ACP_PROVIDER_ID.to_owned(),
+            keys,
+        }
+    }
+
     pub(super) fn sync_active_profile_auth(
         &self,
         cfg: &AntigravityAuthConfig,
@@ -104,6 +142,15 @@ impl AntigravityAcpManager {
         Ok(self.list_profiles())
     }
 
+    pub(super) fn guard_no_active_turns(&self, action: &str) -> Result<()> {
+        if self.shared.has_active_turns() {
+            return Err(AcpError::InvalidParams(format!(
+                "cannot {action} while another ACP turn is active"
+            )));
+        }
+        Ok(())
+    }
+
     /// Switches the active ACP profile, cleanly restarting any running `agy` subprocess.
     pub async fn select_profile(&self, id: &str) -> Result<Vec<AcpProfileSnapshot>> {
         self.switch_profile_with_reason(id, "selected").await?;
@@ -111,7 +158,14 @@ impl AntigravityAcpManager {
     }
 
     async fn switch_profile_with_reason(&self, id: &str, reason: &str) -> Result<String> {
+        let _prompt_guard = self.prompt_lock.lock().await;
         let _switch_guard = self.switch_lock.lock().await;
+        self.guard_no_active_turns("switch ACP profile")?;
+        self.switch_profile_locked(id, reason).await
+    }
+
+    /// Switches profiles while the caller holds `switch_lock` (and `prompt_lock` when serialized).
+    pub(super) async fn switch_profile_locked(&self, id: &str, reason: &str) -> Result<String> {
         let clean_id = sanitize_profile_id(id)?;
         let (auth_method, gcp_project, gcp_location) = {
             let pool = self.pool_read();
@@ -164,8 +218,10 @@ impl AntigravityAcpManager {
 
     /// Removes a secondary ACP profile from the pool registry.
     pub async fn remove_profile(&self, id: &str) -> Result<Vec<AcpProfileSnapshot>> {
+        let _prompt_guard = self.prompt_lock.lock().await;
+        let _switch_guard = self.switch_lock.lock().await;
         let clean_id = sanitize_profile_id(id)?;
-        let was_active = {
+        let (was_active, fallback) = {
             let pool = self.pool_read();
             if pool.records.len() <= 1 {
                 return Err(AcpError::InvalidParams(
@@ -177,17 +233,18 @@ impl AntigravityAcpManager {
                     "unknown ACP profile '{clean_id}'"
                 )));
             }
-            pool.active_profile_id == clean_id
-        };
-        if was_active {
-            let fallback = self
-                .pool_read()
+            let was_active = pool.active_profile_id == clean_id;
+            let fallback = pool
                 .records
                 .iter()
                 .find(|r| r.id != clean_id)
                 .map_or_else(|| "default".to_owned(), |r| r.id.clone());
+            (was_active, fallback)
+        };
+        if was_active {
+            self.guard_no_active_turns("remove the active ACP profile")?;
             let _ = self
-                .switch_profile_with_reason(&fallback, "profile_removed")
+                .switch_profile_locked(&fallback, "profile_removed")
                 .await?;
         }
         let remaining_usages = {
@@ -205,6 +262,12 @@ impl AntigravityAcpManager {
 
     /// Marks `turn_profile_id` cooling down on quota/rate-limit/validation failure
     /// and switches away if `turn_profile_id` is still active and a healthier profile exists.
+    ///
+    /// Lock order: when `serialize_prompts` is enabled, callers (`send_prompt`)
+    /// already hold `prompt_lock`, so this method acquires only `switch_lock`.
+    /// When concurrent prompts are enabled (`!serialize_prompts`) and sibling
+    /// turns are still active, cooldown is recorded without tearing down the live
+    /// runtime underneath those sibling prompts.
     pub(super) async fn handle_turn_failure_rotation(
         &self,
         turn_profile_id: &str,
@@ -244,11 +307,27 @@ impl AntigravityAcpManager {
         if !still_active {
             return None;
         }
-        self.rotate_profile(reason).await.ok().flatten()
+        let _switch_guard = self.switch_lock.lock().await;
+        if self.shared.has_active_turns() {
+            tracing::info!(
+                profile = %turn_profile_id,
+                reason,
+                "recorded ACP profile cooldown while sibling turns are active; deferring runtime switch"
+            );
+            return None;
+        }
+        self.rotate_profile_locked(reason).await.ok().flatten()
     }
 
     /// Rotates to the next healthy, signed-in profile in the ACP pool.
     pub async fn rotate_profile(&self, reason: &str) -> Result<Option<String>> {
+        let _prompt_guard = self.prompt_lock.lock().await;
+        let _switch_guard = self.switch_lock.lock().await;
+        self.guard_no_active_turns("rotate ACP profile")?;
+        self.rotate_profile_locked(reason).await
+    }
+
+    async fn rotate_profile_locked(&self, reason: &str) -> Result<Option<String>> {
         let candidate = {
             let pool = self.pool_read();
             let now = now_epoch_ms();
@@ -273,7 +352,7 @@ impl AntigravityAcpManager {
         let Some(next_id) = candidate else {
             return Ok(None);
         };
-        let switched = self.switch_profile_with_reason(&next_id, reason).await?;
+        let switched = self.switch_profile_locked(&next_id, reason).await?;
         Ok(Some(switched))
     }
 }

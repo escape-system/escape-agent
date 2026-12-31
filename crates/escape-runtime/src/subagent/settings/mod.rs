@@ -254,12 +254,10 @@ pub(super) fn candidate_available_models(
     candidates: &[String],
     catalog: &Catalog,
     client: &SharedLlmClient,
-    harness: Option<&dyn crate::runtime::HarnessTurnHook>,
+    harness: &crate::runtime::HarnessRegistry,
 ) -> Vec<String> {
     let mut dynamic = client.dynamic_models();
-    if let Some(hook) = harness {
-        dynamic.extend(hook.dynamic_models());
-    }
+    dynamic.extend(harness.dynamic_models());
     let mut available = Vec::with_capacity(candidates.len());
     for raw in candidates {
         let trimmed = raw.trim();
@@ -298,9 +296,7 @@ pub(super) fn candidate_available_models(
             push_matched_model(&mut available, model, parsed.variant.as_deref());
             continue;
         }
-        if let Some(hook) = harness
-            && let Some(resolved) = hook.resolve_model(catalog, trimmed)
-        {
+        if let Some(resolved) = harness.resolve_model(catalog, trimmed) {
             if catalog
                 .provider(&resolved.model.provider_id)
                 .is_some_and(|p| p.activation == Activation::Disabled)
@@ -419,14 +415,12 @@ pub(super) fn model_value(
     reference: &str,
     catalog: &Catalog,
     client: &SharedLlmClient,
-    harness: Option<&dyn crate::runtime::HarnessTurnHook>,
+    harness: &crate::runtime::HarnessRegistry,
 ) -> Result<Value, ToolError> {
     let resolved = match client.resolve_model(catalog, reference) {
         Ok(resolved) => resolved,
         Err(error) => {
-            if let Some(hook) = harness
-                && let Some(resolved) = hook.resolve_model(catalog, reference)
-            {
+            if let Some(resolved) = harness.resolve_model(catalog, reference) {
                 resolved
             } else {
                 return Err(json_error(&error));

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::super::super::protocol::SessionUpdate;
 
-pub(in super::super) fn serialize_session_update(update: &SessionUpdate) -> Option<Value> {
+pub(in crate::acp) fn serialize_session_update(update: &SessionUpdate) -> Option<Value> {
     let mut val = match update {
         SessionUpdate::UserMessageChunk(c) => json!({
             "sessionUpdate": "user_message_chunk",

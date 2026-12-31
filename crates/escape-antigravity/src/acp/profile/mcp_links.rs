@@ -503,7 +503,12 @@ pub async fn wait_for_profile_mcp_servers(profile_dir: &Path, log_file: &Path, t
     };
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if let Some(port) = parse_language_server_port(log_file) {
+        let log_path = log_file.to_path_buf();
+        let port = tokio::task::spawn_blocking(move || parse_language_server_port(&log_path))
+            .await
+            .ok()
+            .flatten();
+        if let Some(port) = port {
             let url = format!(
                 "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates"
             );
@@ -548,10 +553,21 @@ pub async fn wait_for_profile_mcp_servers(profile_dir: &Path, log_file: &Path, t
     }
 }
 
-/// Parses `Language server listening on random port at <N> for HTTP` from the runtime log file.
+const LOG_TAIL_MAX_BYTES: u64 = 64 * 1024;
+
+/// Parses `Language server listening on random port at <N> for HTTP` from the
+/// trailing 64 KiB of the runtime log file.
 #[must_use]
 pub fn parse_language_server_port(log_file: &Path) -> Option<u16> {
-    let content = std::fs::read_to_string(log_file).ok()?;
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(log_file).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(LOG_TAIL_MAX_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity(usize::try_from(len - start).unwrap_or(0));
+    file.read_to_end(&mut buf).ok()?;
+    let content = String::from_utf8_lossy(&buf);
     for line in content.lines().rev() {
         if let Some(rest) = line
             .split("Language server listening on random port at ")

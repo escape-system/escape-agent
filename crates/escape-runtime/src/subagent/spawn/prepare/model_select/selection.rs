@@ -40,7 +40,7 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
         return Err(ToolError::new(format!("ModelsConfigError: {error}")));
     }
     let catalog = runtime.inner.config.catalog.current();
-    let harness = runtime.harness_turn();
+    let harness = &runtime.inner.harness_registry;
     let call_model = optional_str(input, "model")
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
@@ -182,7 +182,7 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
         &ordered_refs,
         &catalog,
         &runtime.inner.config.client,
-        harness.as_deref(),
+        harness,
     );
     let (denied, quota_denials) =
         collect_quota_denials(&candidates, models, warm.quota_usage.as_deref(), agent);
@@ -248,7 +248,7 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
         &choice.reference,
         &catalog,
         &runtime.inner.config.client,
-        harness.as_deref(),
+        harness,
     )?;
     let requested_key = optional_str(input, "key")
         .or_else(|| optional_str(input, "credentialID"))
@@ -303,26 +303,24 @@ pub(in crate::subagent::spawn::prepare) async fn select_child_model(
                     value
                 })
                 .collect();
-            if let Some(harness) = harness.as_deref() {
-                for hp in harness.pool_health(now_ms) {
-                    if hp.provider_id.trim().eq_ignore_ascii_case(&provider) {
-                        for k in hp.keys {
-                            if k.limited || k.cooldown_until_ms.is_some() {
-                                let mut value = json!({
-                                    "limited": k.limited,
-                                    "failures": k.failures.unwrap_or(1),
-                                });
-                                if let Some(until) = k.cooldown_until_ms {
-                                    value["untilMs"] = json!(until);
-                                }
-                                if let Some(kind) = k.kind {
-                                    value["kind"] = json!(kind);
-                                }
-                                if let Some(credential_id) = k.credential_id {
-                                    value["credentialID"] = json!(credential_id);
-                                }
-                                entries.push(value);
+            for hp in harness.pool_health(now_ms) {
+                if hp.provider_id.trim().eq_ignore_ascii_case(&provider) {
+                    for k in hp.keys {
+                        if k.limited || k.cooldown_until_ms.is_some() {
+                            let mut value = json!({
+                                "limited": k.limited,
+                                "failures": k.failures.unwrap_or(1),
+                            });
+                            if let Some(until) = k.cooldown_until_ms {
+                                value["untilMs"] = json!(until);
                             }
+                            if let Some(kind) = k.kind {
+                                value["kind"] = json!(kind);
+                            }
+                            if let Some(credential_id) = k.credential_id {
+                                value["credentialID"] = json!(credential_id);
+                            }
+                            entries.push(value);
                         }
                     }
                 }

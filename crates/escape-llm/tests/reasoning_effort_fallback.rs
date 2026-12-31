@@ -86,7 +86,7 @@ fn opendesign_max_model(base_url: &str) -> escape_llm::ResolvedModel {
 }
 
 #[test]
-fn opendesign_builtin_exposes_low_medium_high_without_claiming_max() {
+fn opendesign_builtin_exposes_low_medium_high_and_max() {
     let catalog = CatalogPipeline::new(builtin_registry())
         .with_base(Catalog::default())
         .with_builtins(true)
@@ -96,7 +96,7 @@ fn opendesign_builtin_exposes_low_medium_high_without_claiming_max() {
         .model("opendesign", "deepseek-v4.1-flash-1214")
         .expect("opendesign starter model");
     let ids: Vec<&str> = model.variants.iter().map(|v| v.id.as_str()).collect();
-    assert_eq!(ids, vec!["low", "medium", "high"]);
+    assert_eq!(ids, vec!["low", "medium", "high", "max"]);
 }
 
 #[tokio::test]

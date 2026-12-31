@@ -62,6 +62,7 @@ type BrickBreakerHandles = {
 }
 
 export function NewSessionView(props: {
+  draftID: string
   composer: ComposerModel
   project: PromptProjectController
   workspace: NewSessionWorkspaceController
@@ -108,7 +109,7 @@ export function NewSessionView(props: {
             <div class="mt-8 flex flex-col gap-3">
               <div data-slot="new-session-composer" class="flex flex-col gap-1.5">
                 <div class="flex flex-wrap items-center justify-end gap-2">
-                  <SessionFlagsControl draftID="new-session" />
+                  <SessionFlagsControl draftID={props.draftID} />
                 </div>
                 <div class="relative z-10">
                   <Composer model={props.composer} />

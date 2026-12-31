@@ -138,44 +138,7 @@ impl AntigravityAcpManager {
 
     /// Resolves a pending permission prompt (`allow-once`, `allow-always`, `reject-once`, `cancelled`).
     pub async fn reply_permission(&self, request_id: &str, option_id: Option<&str>) -> Result<()> {
-        let entry = self
-            .shared
-            .pending_permissions
-            .lock()
-            .await
-            .remove(request_id)
-            .ok_or_else(|| {
-                AcpError::InvalidParams(format!("unknown pending permission '{request_id}'"))
-            })?;
-        self.shared
-            .pending_permission_snapshots
-            .lock()
-            .await
-            .remove(request_id);
-
-        let PendingPermissionKind::Approval { params, tx } = entry;
-        let outcome = match option_id {
-            Some(id) if params.options.iter().any(|o| o.option_id == id) => {
-                RequestPermissionOutcome::Selected {
-                    option_id: id.to_owned(),
-                }
-            }
-            Some(_) => {
-                let _ = tx.send(RequestPermissionOutcome::Cancelled);
-                self.shared.emit(AcpManagerEvent::PermissionResolved {
-                    request_id: request_id.to_owned(),
-                });
-                return Err(AcpError::InvalidParams(format!(
-                    "permission option not offered for '{request_id}'"
-                )));
-            }
-            None => RequestPermissionOutcome::Cancelled,
-        };
-        let _ = tx.send(outcome);
-        self.shared.emit(AcpManagerEvent::PermissionResolved {
-            request_id: request_id.to_owned(),
-        });
-        Ok(())
+        reply_permission_shared(&self.shared, request_id, option_id).await
     }
 
     /// Resolves a pending interactive question (`interaction_*` choice or `ask_question` form).
@@ -184,47 +147,100 @@ impl AntigravityAcpManager {
         request_id: &str,
         answers: Option<BTreeMap<String, Vec<String>>>,
     ) -> Result<()> {
-        let entry = self
-            .shared
-            .pending_questions
-            .lock()
-            .await
-            .remove(request_id)
-            .ok_or_else(|| {
-                AcpError::InvalidParams(format!("unknown pending question '{request_id}'"))
-            })?;
-        self.shared
-            .pending_question_snapshots
-            .lock()
-            .await
-            .remove(request_id);
+        reply_question_shared(&self.shared, request_id, answers).await
+    }
+}
 
-        match entry {
-            PendingQuestionKind::Interaction { params, tx } => {
-                let first = answers
-                    .as_ref()
-                    .and_then(|map| map.get(&params.tool_call.tool_call_id))
-                    .and_then(|vals| vals.first())
-                    .map(String::as_str);
-                let outcome = first
-                    .and_then(|ans| resolve_user_input_answer(&params, ans))
-                    .unwrap_or(RequestPermissionOutcome::Cancelled);
-                let _ = tx.send(outcome);
-            }
-            PendingQuestionKind::Elicitation { form, tx, .. } => {
-                let reply = match answers {
-                    Some(map) => {
-                        let res = resolve_elicitation_answers(&form, &map);
-                        serde_json::to_value(res).unwrap_or_else(|_| json!({ "action": "cancel" }))
-                    }
-                    None => json!({ "action": "cancel" }),
-                };
-                let _ = tx.send(reply);
+/// Resolves a pending permission prompt stored on `shared`.
+pub(in crate::acp) async fn reply_permission_shared(
+    shared: &super::super::handler::SharedRouterState,
+    request_id: &str,
+    option_id: Option<&str>,
+) -> Result<()> {
+    let entry = shared
+        .pending_permissions
+        .lock()
+        .await
+        .remove(request_id)
+        .ok_or_else(|| {
+            AcpError::InvalidParams(format!("unknown pending permission '{request_id}'"))
+        })?;
+    shared
+        .pending_permission_snapshots
+        .lock()
+        .await
+        .remove(request_id);
+
+    let PendingPermissionKind::Approval { params, tx } = entry;
+    let outcome = match option_id {
+        Some(id) if params.options.iter().any(|o| o.option_id == id) => {
+            RequestPermissionOutcome::Selected {
+                option_id: id.to_owned(),
             }
         }
-        self.shared.emit(AcpManagerEvent::QuestionResolved {
-            request_id: request_id.to_owned(),
-        });
-        Ok(())
+        Some(_) => {
+            let _ = tx.send(RequestPermissionOutcome::Cancelled);
+            shared.emit(AcpManagerEvent::PermissionResolved {
+                request_id: request_id.to_owned(),
+            });
+            return Err(AcpError::InvalidParams(format!(
+                "permission option not offered for '{request_id}'"
+            )));
+        }
+        None => RequestPermissionOutcome::Cancelled,
+    };
+    let _ = tx.send(outcome);
+    shared.emit(AcpManagerEvent::PermissionResolved {
+        request_id: request_id.to_owned(),
+    });
+    Ok(())
+}
+
+/// Resolves a pending interactive question stored on `shared`.
+pub(in crate::acp) async fn reply_question_shared(
+    shared: &super::super::handler::SharedRouterState,
+    request_id: &str,
+    answers: Option<BTreeMap<String, Vec<String>>>,
+) -> Result<()> {
+    let entry = shared
+        .pending_questions
+        .lock()
+        .await
+        .remove(request_id)
+        .ok_or_else(|| {
+            AcpError::InvalidParams(format!("unknown pending question '{request_id}'"))
+        })?;
+    shared
+        .pending_question_snapshots
+        .lock()
+        .await
+        .remove(request_id);
+
+    match entry {
+        PendingQuestionKind::Interaction { params, tx } => {
+            let first = answers
+                .as_ref()
+                .and_then(|map| map.get(&params.tool_call.tool_call_id))
+                .and_then(|vals| vals.first())
+                .map(String::as_str);
+            let outcome = first
+                .and_then(|ans| resolve_user_input_answer(&params, ans))
+                .unwrap_or(RequestPermissionOutcome::Cancelled);
+            let _ = tx.send(outcome);
+        }
+        PendingQuestionKind::Elicitation { form, tx, .. } => {
+            let reply = match answers {
+                Some(map) => {
+                    let res = resolve_elicitation_answers(&form, &map);
+                    serde_json::to_value(res).unwrap_or_else(|_| json!({ "action": "cancel" }))
+                }
+                None => json!({ "action": "cancel" }),
+            };
+            let _ = tx.send(reply);
+        }
     }
+    shared.emit(AcpManagerEvent::QuestionResolved {
+        request_id: request_id.to_owned(),
+    });
+    Ok(())
 }

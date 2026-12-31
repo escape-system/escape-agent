@@ -323,6 +323,12 @@ Rules:
   switching models (`session.model.fallback` is not emitted automatically).
   The completed compaction row and the `session.compaction.ended` payload name the
   model that produced the summary, and `session.model` is not rewritten.
+  A configured chain candidate whose provider declares credential env names but
+  has no stored/environment credential (and is not hook-owned, and is not the
+  session's own provider) is skipped without spending the single attempt, so the
+  session's own model compacts instead of failing with a 401. A manual compaction
+  never rewrites the session's `outcome`: it preserves the last completed
+  execution's `idle_outcome`/`idle_reason` while it marks the session busy.
 - `models.notes[ref]` is the **only** editable note: one inline editor on the chain
    row plus the catalog note indicator, both writing `models.notes`
    ([13](13-ui.md)). `agent_notes` stays readable for compatibility and renders a

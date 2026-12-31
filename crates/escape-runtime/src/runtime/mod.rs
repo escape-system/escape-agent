@@ -13,6 +13,7 @@ mod checkpoint;
 mod construct;
 mod events;
 mod guards;
+mod harness;
 mod interrupt;
 mod lifecycle;
 pub(crate) mod liveness;
@@ -24,13 +25,15 @@ pub(crate) mod waits;
 
 pub(crate) use actor::{ActorHandle, CancelToken, TerminalState};
 pub use checkpoint::CheckpointInfo;
+pub use harness::HarnessRegistry;
 pub use reliability::{PendingRetryView, TreeRuntimeSnapshot};
 pub use traits::{
-    EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken, HarnessStreamEvent,
-    HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
-    MAX_STOP_HOOK_BLOCKS, ModelClient, PermissionAsk, PermissionDecision, PermissionHandler,
-    PluginHookSink, PostEditDiagnostics, RuntimeConfig, RuntimeError, ScribeError, ScribeFuture,
-    ScribeModel, StopHookDecision, ToolHookDecision, ToolHookEvent, ToolHookOutcome, ToolProvider,
+    EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken,
+    HarnessPolicyNoteContext, HarnessStreamEvent, HarnessToolStatus, HarnessTurnHook,
+    HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter, MAX_STOP_HOOK_BLOCKS, ModelClient,
+    PermissionAsk, PermissionDecision, PermissionHandler, PluginHookSink, PostEditDiagnostics,
+    RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, StopHookDecision,
+    ToolHookDecision, ToolHookEvent, ToolHookOutcome, ToolProvider,
 };
 pub(crate) use waits::WaitHandle;
 
@@ -104,8 +107,9 @@ pub(crate) struct Inner {
     pub(crate) edit_diagnostics: Mutex<Option<Arc<dyn EditDiagnosticsHook>>>,
     pub(crate) plugin_hooks: Mutex<Option<Arc<dyn PluginHookSink>>>,
     pub(crate) semantic_oracle: Mutex<Option<Arc<dyn SemanticPrecisionOracle>>>,
-    pub(crate) harness_turn: Mutex<Option<Arc<dyn HarnessTurnHook>>>,
+    pub(crate) harness_registry: HarnessRegistry,
     pub(crate) active_harness_sessions: Mutex<std::collections::HashSet<String>>,
+    pub(crate) pending_questions: Mutex<HashMap<String, std::collections::HashSet<String>>>,
     pub(crate) jobs: Mutex<Option<Arc<escape_jobs::JobService>>>,
     pub(crate) automations: Mutex<Option<Arc<crate::automation::AutomationService>>>,
     pub(crate) subagents: Mutex<crate::subagent::SubagentState>,

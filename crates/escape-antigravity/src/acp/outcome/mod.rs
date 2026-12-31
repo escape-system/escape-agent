@@ -38,6 +38,8 @@ pub enum TurnFailureKind {
     RateLimited,
     /// Google Cloud Code requires interactive verification (`403 VALIDATION_REQUIRED`).
     ValidationRequired,
+    /// Vendor CLI / ACP runtime requires interactive sign-in (JSON-RPC `-32000`).
+    AuthRequired,
     /// Saved Claude thinking block signature invalidated; session is broken and must restart.
     InvalidThinkingSignature,
     /// Post-model 404 edge glitch retryable via `"continue"`.

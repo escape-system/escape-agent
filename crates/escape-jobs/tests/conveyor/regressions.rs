@@ -12,7 +12,7 @@ use escape_jobs::{
     JobService, JobState, MergeRequest, NewJob, RunnerResult, SplitRequest,
 };
 use serde_json::json;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 
 use crate::support::{
     MemorySource, RecordingEvents, RecordingRunner, TestClock, legacy_ticket_record, new_cmd,
@@ -81,6 +81,7 @@ impl JobRunner for BarrierRunner {
 struct QueueCheckEvents {
     service: StdMutex<Option<JobService>>,
     seen_before_prune: StdMutex<Vec<(String, bool)>>,
+    notify_changed: Notify,
 }
 
 impl Default for QueueCheckEvents {
@@ -88,6 +89,7 @@ impl Default for QueueCheckEvents {
         Self {
             service: StdMutex::new(None),
             seen_before_prune: StdMutex::new(Vec::new()),
+            notify_changed: Notify::new(),
         }
     }
 }
@@ -107,6 +109,7 @@ impl JobEvents for QueueCheckEvents {
                 .lock()
                 .expect("seen")
                 .push((job.id.clone(), exists));
+            self.notify_changed.notify_one();
         }
     }
 }
@@ -455,6 +458,15 @@ async fn finish_emits_changed_before_pruning_terminal_excess() {
         svc.job(&last_id).await.is_some(),
         "just-finished job must survive prune"
     );
+    // `svc.wait()` wakes on `watch::send_replace` just before `events.changed()`
+    // runs outside the state lock, so wait for the final callback to record.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while events.seen_before_prune.lock().expect("seen").len() < 205 {
+            events.notify_changed.notified().await;
+        }
+    })
+    .await
+    .expect("all terminal changed events must arrive");
     let seen = events.seen_before_prune.lock().expect("seen");
     assert_eq!(seen.len(), 205);
     assert!(

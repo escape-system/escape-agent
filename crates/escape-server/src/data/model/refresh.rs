@@ -57,6 +57,9 @@ async fn prepare_refreshed_catalog(
     if state.antigravity_acp().is_some() {
         skip.insert(ACP_PROVIDER_ID.to_owned());
     }
+    for driver in state.external_agents().all() {
+        skip.insert(driver.provider_id().to_owned());
+    }
     let _ = apply_discovery_targets_skipping(
         &mut catalog,
         &credentials,
@@ -95,6 +98,13 @@ pub(crate) fn apply_catalog_overlays(
     }
     if let Some(antigravity_acp) = state.antigravity_acp() {
         antigravity_acp.overlay_catalog(catalog);
+    }
+    for driver in state.external_agents().all() {
+        let models = driver.models();
+        if !models.is_empty() {
+            catalog.upsert_provider(driver.provider_info());
+            catalog.upsert_provider_models(models);
+        }
     }
     Ok(())
 }

@@ -813,7 +813,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                 class="flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] px-3 text-[14px] leading-5 text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 focus-visible:outline-none focus-visible:bg-v2-background-bg-layer-02"
                                 onClick={() => {
                                   setMobileTabs("open", false)
-                                  platform.openExternal("https://opencode.ai/desktop-feedback")
+                                  platform.openExternal("https://github.com/escape-system/escape-agent/issues")
                                 }}
                               >
                                 <Icon name="help" size="small" />

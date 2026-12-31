@@ -92,7 +92,9 @@ fn provider_rows(state: &AppState) -> Vec<IntegrationRow> {
             if provider.activation == Activation::Disabled {
                 continue;
             }
-            if provider.id == "antigravity-acp" && state.antigravity_acp().is_some() {
+            if provider.id == escape_types::ANTIGRAVITY_ACP_PROVIDER_ID
+                && state.antigravity_acp().is_some()
+            {
                 continue;
             }
             let env: Vec<&str> = provider.env.iter().map(String::as_str).collect();
@@ -145,26 +147,37 @@ fn provider_rows(state: &AppState) -> Vec<IntegrationRow> {
             ),
         });
     }
-    if state.antigravity_acp().is_some() && rows.iter().all(|row| row.id != "antigravity-acp") {
+    if state.antigravity_acp().is_some()
+        && rows
+            .iter()
+            .all(|row| row.id != escape_types::ANTIGRAVITY_ACP_PROVIDER_ID)
+    {
+        let methods = escape_antigravity::acp::antigravity_auth_methods()
+            .into_iter()
+            .map(|method| {
+                let kind = match method.kind {
+                    escape_types::ExternalAgentAuthKind::OAuthBrowser
+                    | escape_types::ExternalAgentAuthKind::DeviceCode
+                    | escape_types::ExternalAgentAuthKind::CliLogin => "oauth",
+                    escape_types::ExternalAgentAuthKind::ApiKey
+                    | escape_types::ExternalAgentAuthKind::AgentPlatform => "key",
+                    escape_types::ExternalAgentAuthKind::EnvKey => "env",
+                };
+                json!({
+                    "id": method.id,
+                    "type": kind,
+                    "label": method.label,
+                })
+            })
+            .collect();
         rows.push(IntegrationRow {
-            id: "antigravity-acp".to_owned(),
+            id: escape_types::ANTIGRAVITY_ACP_PROVIDER_ID.to_owned(),
             name: "Google Antigravity (ACP)".to_owned(),
             metadata: Some(json!({
                 "tosSafe": true,
                 "controlPlaneRoute": "/api/antigravity/acp"
             })),
-            methods: vec![
-                json!({
-                    "id": "oauth-personal",
-                    "type": "oauth",
-                    "label": "Google account (Antigravity ACP)"
-                }),
-                json!({
-                    "id": "gemini-api-key",
-                    "type": "key",
-                    "label": "Gemini API key"
-                }),
-            ],
+            methods,
         });
     }
     rows

@@ -501,6 +501,49 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         2,
         "flag change from Basic to Complex L4 must reset ACP session cleanly: {events:?}"
     );
+
+    // Wave 2: persistent `agy acp` child is launched with the generated custom agent,
+    // and the isolated profile contains the expected agent markdown.
+    let acp_argvs: Vec<Vec<&str>> = events
+        .iter()
+        .filter(|e| e["event"] == "argv")
+        .filter_map(|e| e["argv"].as_array())
+        .map(|argv| argv.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .filter(|argv| argv.contains(&"acp"))
+        .collect();
+    assert_eq!(
+        acp_argvs.len(),
+        1,
+        "one persistent agy acp child expected: {acp_argvs:?}"
+    );
+    assert!(
+        acp_argvs[0]
+            .windows(2)
+            .any(|pair| pair == ["--agent", "escape-agent-harness"]),
+        "expected --agent escape-agent-harness in argv: {:?}",
+        acp_argvs[0]
+    );
+    let profile = acp.profile();
+    let agent_path = profile.custom_agent_path();
+    assert_eq!(
+        agent_path,
+        profile
+            .gemini_home
+            .join("config")
+            .join("agents")
+            .join("escape-agent-harness.md")
+    );
+    let agent_md = std::fs::read_to_string(&agent_path).expect("generated custom agent markdown");
+    assert!(
+        agent_md.contains("excludeDefaultComponents: true"),
+        "{agent_md}"
+    );
+    assert!(agent_md.contains("inheritMcp: true"), "{agent_md}");
+    assert!(agent_md.contains("mainAgent: true"), "{agent_md}");
+    assert!(
+        agent_md.contains("\n# Escape Agent Harness\n"),
+        "{agent_md}"
+    );
     let sess1 = new_sessions[0];
     let sess2 = new_sessions[1];
     assert_eq!(sess1["params"]["mcpServers"][0]["name"], "escape-agent");
@@ -515,8 +558,8 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
         .filter_map(Value::as_str)
         .collect();
     assert!(
-        !sess2_args.contains(&"--no-direct-tools"),
-        "Complex L4 must not blanket-disable direct core tools: {sess2_args:?}"
+        sess2_args.contains(&"--no-direct-tools"),
+        "Wave 1 bridge-only mode must always pass --no-direct-tools when a bridge is attached: {sess2_args:?}"
     );
     assert!(sess2_args.contains(&"--session"), "{sess2_args:?}");
     assert!(sess2_args.contains(&sid.as_str()), "{sess2_args:?}");
@@ -528,6 +571,12 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
     assert!(sys2.contains("organizer"), "{sys2}");
     assert!(sys2.contains("escape-agent"), "{sys2}");
     assert!(sys2.contains("complex_side_effect_denied"), "{sys2}");
+    assert!(sys2.contains("[Escape Agent Runtime Context]"), "{sys2}");
+    assert!(sys2.contains("working directory:"), "{sys2}");
+    assert!(sys2.contains("platform:"), "{sys2}");
+    assert!(sys2.contains("date (UTC):"), "{sys2}");
+    assert!(sys2.contains("available escape-agent tools:"), "{sys2}");
+    assert!(sys2.contains("tool usage:"), "{sys2}");
 
     let prompt2 = events
         .iter()
@@ -603,6 +652,23 @@ async fn complex_l4_acp_enforces_orchestration_only_resets_on_flag_change_and_br
     assert_eq!(
         subagent_part["state"]["input"]["agent"], "organizer",
         "{subagent_part:?}"
+    );
+    assert_eq!(
+        subagent_part["native"]["source"], "mcp_bridge",
+        "proxied MCP tool calls must be marked as bridged: {subagent_part:?}"
+    );
+    assert_eq!(
+        subagent_part["native"]["server"],
+        "escape-agent-orchestrator"
+    );
+    assert_eq!(subagent_part["native"]["tool"], "subagent");
+    assert_eq!(
+        subagent_part["state"]["metadata"]["proxiedMCP"]["server"], "escape-agent-orchestrator",
+        "proxied MCP metadata must be preserved: {subagent_part:?}"
+    );
+    assert_eq!(
+        subagent_part["state"]["metadata"]["proxiedMCP"]["tool"],
+        "subagent"
     );
 
     acp.shutdown().await;

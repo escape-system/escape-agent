@@ -174,3 +174,34 @@ async fn compaction_without_a_chain_uses_the_turn_model() {
     );
     assert_eq!(ended[0]["model"]["id"], "alpha");
 }
+
+/// A configured chain entry whose provider declares credential env names but
+/// has no stored or environment credential is skipped without spending the
+/// single attempt, so a stale `models.chain` preference cannot wedge compaction
+/// on an unconnected provider while the session's own model works.
+#[tokio::test]
+async fn compaction_skips_an_unconnected_provider_and_uses_the_turn_model() {
+    let harness = Harness::new(
+        vec![text_script("## Objective\nsummarized on the turn model")],
+        Arc::new(AllowAll),
+        json!({"models": {"chains": {"compaction": ["other/gamma", "test/alpha"]}}}),
+        None,
+    )
+    .await;
+    enqueue_compaction(&harness).await;
+    let rows = wait_compaction(&harness).await;
+
+    assert_eq!(rows.len(), 1, "exactly one compaction row: {rows:?}");
+    assert_eq!(rows[0]["status"], "completed");
+    assert_eq!(
+        rows[0]["model"]["id"], "alpha",
+        "the unconnected provider was skipped and the turn model summarized: {rows:?}"
+    );
+    assert_eq!(harness.model.calls(), 1);
+    let requests = harness.model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].model.model.model_id, "alpha",
+        "the request went to the turn model, not the unconnected provider"
+    );
+}

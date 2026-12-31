@@ -2284,6 +2284,7 @@ deterministically. No new dependencies or global store; i18n strings added to
 `audit_jobs_p95_nearest_rank_over_twenty_waits`),
 `audit_verify_usage.rs`
 (`audit_verify_nudges_recent_unverified_and_failed_verifications`,
+`audit_verify_matches_the_repo_wide_ledger_snapshot_hash`,
 `audit_usage_aggregates_steps_tokens_extensions_limits_and_compactions`,
 `audit_verify_recent_rows_are_bounded_to_twenty`);
 `escape-runtime/tests/runtime/audit_warnings.rs`
@@ -2637,6 +2638,11 @@ Store repository surface:
   `PolicyPatternCount`): `audit_policy`, `audit_verify`, `audit_background`,
   `audit_observer`, `audit_jobs`, `audit_usage`; bounded queries consumed by
   `escape-runtime/src/audit/**`.
+  `audit_verify` hashes the repository's whole mutation ledger (the same
+  `list_mutations(repo_root, 500)` basis `record_verification_observation` and
+  `verification_snapshot_hash` use) while the reported unverified file set stays
+  scoped to the tree's sessions, so a passing verification recorded for a tree
+  matches even when other sessions mutated the same repository.
 
 ### 7.4 `0021_deploy_audit` (P2 — shipped, `ea74265`)
 

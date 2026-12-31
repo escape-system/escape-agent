@@ -261,6 +261,8 @@ function ComposerKeyControl(props: {
 }) {
   const language = useLanguage()
   const mobile = createMediaQuery("(max-width: 767px)")
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  const [now, setNow] = createSignal(Date.now())
 
   const activeKey = createMemo(() => props.keys.find((key) => key.active))
   const label = createMemo(
@@ -272,16 +274,38 @@ function ComposerKeyControl(props: {
       }) ?? language.t("composer.key.auto"),
   )
 
+  const hasActiveCooldown = createMemo(() =>
+    props.keys.some((item) => item.cooldownUntilMs !== undefined && item.cooldownUntilMs > now()),
+  )
+
+  createEffect(() => {
+    if (!menuOpen() || !hasActiveCooldown()) return
+    setNow(Date.now())
+    const interval = setInterval(() => {
+      setNow(Date.now())
+    }, 1_000)
+    return () => clearInterval(interval)
+  })
+
   const cooldownSeconds = (untilMs?: number) => {
     if (!untilMs) return 0
-    const remaining = Math.ceil((untilMs - Date.now()) / 1000)
+    const remaining = Math.ceil((untilMs - now()) / 1000)
 
     return remaining > 0 ? remaining : 0
   }
 
   return (
     <Tooltip inactive={mobile()} placement="top" value={language.t("composer.key.choose")}>
-      <Menu gutter={6} modal={false} placement="top-start">
+      <Menu
+        gutter={6}
+        modal={false}
+        placement="top-start"
+        open={menuOpen()}
+        onOpenChange={(open) => {
+          if (open) setNow(Date.now())
+          setMenuOpen(open)
+        }}
+      >
         <Menu.Trigger
           as={Button}
           data-action="composer-key"

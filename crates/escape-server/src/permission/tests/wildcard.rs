@@ -18,4 +18,8 @@ fn covered_uses_wildcard_rules() {
         durable: true,
     }];
     assert!(covered(&star, "shell", &["rm x".to_owned()]));
+    // Fail closed: no resources means nothing can be considered covered.
+    assert!(!covered(&rules, "read", &[]));
+    assert!(!covered(&star, "shell", &[]));
+    assert!(!covered(&[], "read", &[]));
 }

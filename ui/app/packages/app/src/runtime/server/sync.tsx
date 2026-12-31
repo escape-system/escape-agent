@@ -1,4 +1,5 @@
-import type { Config, Path, Project, ProviderAuthResponse } from "@/runtime/server/types"
+import type { Config, LspStatus, Path, Project, ProviderAuthResponse } from "@/runtime/server/types"
+import { apiFetch, extractServerError, isJsonRecord } from "@/runtime/server/api-fetch"
 import { showToast } from "@/shell/notifications/toast"
 import { getFilename } from "@escape/util/path"
 import { getOwner, onCleanup, untrack } from "solid-js"
@@ -37,18 +38,39 @@ type GlobalStore = {
   reload: undefined | "pending" | "complete"
 }
 
-const loadLspQuery = (scope: ServerScope, directory: string) =>
+const loadLspQuery = (
+  scope: ServerScope,
+  directory: string,
+  request?: (path: string, init?: RequestInit) => Promise<Response>,
+) =>
   queryOptions({
     queryKey: [scope, directory, "lsp"] as const,
-    // TODO: Restore LSP status when the V2 client exposes an LSP API.
-    queryFn: async () => [],
+    queryFn: async (): Promise<LspStatus[]> => {
+      if (!request) return []
+      const params = new URLSearchParams({ "location[directory]": directory })
+      const response = await request(`/api/lsp?${params.toString()}`)
+      if (response.status === 503 || response.status === 404) return []
+      if (!response.ok) throw new Error(await extractServerError(response))
+      const body: unknown = await response.json()
+      const rows = isJsonRecord(body) && Array.isArray(body.data) ? body.data : []
+      return rows.flatMap((row): LspStatus[] => {
+        if (!isJsonRecord(row) || typeof row.id !== "string" || typeof row.name !== "string") return []
+        const root = typeof row.root === "string" ? row.root : directory
+        const status: LspStatus["status"] = row.status === "error" ? "error" : "connected"
+        return [{ id: row.id, name: row.name, root, status }]
+      })
+    },
   })
 
-function makeQueryOptionsApi(scope: ServerScope, serverAPI: () => ServerApi) {
+function makeQueryOptionsApi(
+  scope: ServerScope,
+  serverAPI: () => ServerApi,
+  request: (path: string, init?: RequestInit) => Promise<Response>,
+) {
   return {
-    globalConfig: () => loadGlobalConfigQuery(scope),
+    globalConfig: () => loadGlobalConfigQuery(scope, () => request("/api/config/state")),
     path: () => loadPathQuery(scope, null, serverAPI().location),
-    lsp: (directory: PathKey) => loadLspQuery(scope, directory),
+    lsp: (directory: PathKey) => loadLspQuery(scope, directory, request),
   }
 }
 
@@ -62,7 +84,9 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
   if (!owner) throw new Error("ServerSync must be created within owner")
 
   const booting = new Map<string, Promise<void>>()
-  const queryOptionsApi = makeQueryOptionsApi(serverSDK.scope, () => serverSDK.api)
+  const request = (path: string, init?: RequestInit) =>
+    apiFetch(serverSDK.http, path, init, serverSDK.fetch ?? globalThis.fetch)
+  const queryOptionsApi = makeQueryOptionsApi(serverSDK.scope, () => serverSDK.api, request)
   const connected = () => serverSDK.connection.status() === "connected"
 
   const [configQuery, pathQuery] = useQueries(() => ({
@@ -122,6 +146,7 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
         scope: serverSDK.scope,
         setGlobalStore,
         queryClient,
+        fetchConfig: () => request("/api/config/state"),
       })
 
       return Date.now()
@@ -321,11 +346,16 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
 
   const updateConfigMutation = useMutation(() => ({
     mutationFn: async (config: Config) => {
-      // TODO: Restore config updates when the V2 client exposes a config API.
-      // await serverSDK.api.experimental.config.update({ config })
-      throw new Error(`Config updates are unavailable: ${Object.keys(config).length} fields were not saved`)
+      const response = await request("/api/config", {
+        method: "PATCH",
+        body: JSON.stringify(config),
+      })
+      if (!response.ok) throw new Error(await extractServerError(response))
+      return response.json().catch(() => undefined)
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [serverSDK.scope, "escape-config-state"] })
+      void queryClient.invalidateQueries({ queryKey: [serverSDK.scope, "settings-agentic-config"] })
       bootstrap.refetch()
       data.location.provider.invalidate()
       data.location.model.invalidate()

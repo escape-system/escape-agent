@@ -185,10 +185,11 @@ export async function flushDraftFlagsToSession(
 ) {
   if (!hasCustomDraftFlags(draftId)) return
   const draft = getDraftFlags(draftId)
-  await request(`/api/session/${encodeURIComponent(sessionID)}/flags`, {
+  const res = await request(`/api/session/${encodeURIComponent(sessionID)}/flags`, {
     method: "PUT",
     body: JSON.stringify(draft),
   })
+  if (!res.ok) throw new Error(await serverMessage(res))
   clearDraftFlags(draftId)
 }
 
@@ -266,7 +267,7 @@ export function useSessionFlags(
   const request = useAgenticRequest()
   const client = useQueryClient()
 
-  const queryKey = () => [sdk.scope, "session-flags", sessionID() ?? "draft"] as const
+  const queryKey = () => [sdk.scope, "session-flags", sessionID() ?? `draft:${draftId}`] as const
 
   const query = useQuery<SessionFlagsEnvelope>(() => ({
     queryKey: queryKey(),

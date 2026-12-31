@@ -14,6 +14,7 @@ pub mod client;
 pub mod discovery;
 pub mod edit_location;
 pub mod error;
+pub mod external_agents;
 pub mod install;
 pub mod manager;
 pub mod normalize;
@@ -22,13 +23,16 @@ pub mod process;
 pub mod profile;
 pub mod protocol;
 pub mod session;
+pub mod tool_names;
 pub mod usage;
 
 pub use archive::{ArchiveFormat, ExpectedDigest, extract_archive, sha256_hex, sha512_hex};
 pub use catalog::{
     ACP_PROVIDER_ID, ACP_PROVIDER_NAME, acp_catalog_models, acp_provider_info,
-    fallback_resolved_model, normalize_acp_model_id, overlay_acp_catalog, parse_acp_config_models,
-    resolve_acp_catalog_model, select_acp_model_configs,
+    fallback_resolved_model, normalize_acp_model_id, normalize_provider_model_id,
+    overlay_acp_catalog, parse_acp_config_models, parse_acp_config_models_for,
+    provider_fallback_resolved_model, resolve_acp_catalog_model, resolve_provider_catalog_model,
+    select_acp_model_configs, select_provider_model_configs,
 };
 pub use client::{AcpClientHandler, AutoApproveClient, DenyAllClient, confine_path, slice_lines};
 pub use discovery::{
@@ -37,6 +41,11 @@ pub use discovery::{
 };
 pub use edit_location::{EditDiffPreview, antigravity_edit_patch, read_pre_edit_file};
 pub use error::{AcpError, Result};
+pub use external_agents::{
+    AntigravityDriver, ExternalAgentDriver, ExternalAgentHub, GenericAcpConfig, GenericAcpDriver,
+    PrepareExternalSessionRequest, antigravity_auth_methods, builtin_external_agents,
+    discover_external_agents, parse_acp_registry_descriptors, probe_external_agent,
+};
 pub use install::{
     ANTIGRAVITY_CLI_MANIFEST_BASE, AntigravityInstaller, InstallPhase, InstallState,
     InstallerConfig, OFFICIAL_AGENT_NAME, ReleaseAsset,
@@ -59,10 +68,10 @@ pub use outcome::{
 };
 pub use process::RuntimeProcess;
 pub use profile::{
-    AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, CodeLoginProcess,
-    LoginRedirectKind, ManagedPath, PendingOAuthAuthorization, antigravity_managed_path,
-    filter_duplicate_mcp_servers, friendly_auth_error, is_sign_in_required_rpc,
-    read_profile_mcp_names, wait_for_profile_mcp_servers,
+    AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, CUSTOM_AGENT_MIN_VERSION,
+    CUSTOM_AGENT_NAME, CodeLoginProcess, LoginRedirectKind, ManagedPath, PendingOAuthAuthorization,
+    antigravity_managed_path, filter_duplicate_mcp_servers, friendly_auth_error,
+    is_sign_in_required_rpc, read_profile_mcp_names, wait_for_profile_mcp_servers,
 };
 pub use protocol::{
     AgentCapabilities, AuthMethod, CLIENT_NAME, CLIENT_TITLE, CLIENT_VERSION, ContentBlock,

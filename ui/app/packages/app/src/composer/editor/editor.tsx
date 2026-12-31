@@ -46,6 +46,7 @@ import type {
 } from "../types"
 import type { ComposerEditorModel, ComposerSelectControl } from "./interaction"
 import { isAttachment } from "../prompt-parts"
+import { getCursorPosition, setCursorPosition } from "./dom"
 import { QuoteCommentEditor } from "./quote-comment"
 import "../attachments/attachments.css"
 import "./editor.css"
@@ -352,7 +353,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   return
                 }
 
-                if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
                   event.preventDefault()
 
                   if (event.repeat) return
@@ -513,7 +514,10 @@ export function ComposerEditor(props: ComposerEditorProps) {
             <ComposerEditorSubmitButton
               mode={state.mode}
               stopping={view.submit.stopping()}
+              stopPhase={view.submit.stopPhase?.()}
               held={view.submit.held?.() ?? false}
+              heldLabel={view.submit.heldLabel?.()}
+              stopTimedOutLabel={view.submit.stopTimedOutLabel?.()}
               disabled={!props.controller.canSubmit()}
               sendLabel={i18n.t("ui.promptInput.send")}
               stopLabel={i18n.t("ui.promptInput.stop")}
@@ -576,43 +580,17 @@ function renderComposerEditor(editor: HTMLDivElement, prompt: ComposerPrompt) {
   )
 
   if (!active) return
-  const selection = window.getSelection()
-  const range = document.createRange()
-
-  if (preserved !== undefined && restoreComposerCursor(range, editor, preserved)) {
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-
+  if (preserved !== undefined) {
+    setCursorPosition(editor, preserved)
     return
   }
 
+  const selection = window.getSelection()
+  const range = document.createRange()
   range.selectNodeContents(editor)
   range.collapse(false)
   selection?.removeAllRanges()
   selection?.addRange(range)
-}
-
-/** Put the caret back at an absolute text offset after a full editor re-render. */
-function restoreComposerCursor(range: Range, editor: HTMLDivElement, offset: number) {
-  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
-  let remaining = offset
-  let node = walker.nextNode()
-
-  while (node) {
-    const length = node.textContent?.length ?? 0
-
-    if (remaining <= length) {
-      range.setStart(node, remaining)
-      range.collapse(true)
-
-      return true
-    }
-
-    remaining -= length
-    node = walker.nextNode()
-  }
-
-  return false
 }
 
 function mentionKey(part: Exclude<ComposerPrompt[number], ComposerAttachment | { type: "text" }>) {
@@ -767,14 +745,7 @@ function parseComposerEditor(editor: HTMLDivElement) {
 }
 
 function composerCursor(editor: HTMLDivElement) {
-  const selection = window.getSelection()
-
-  if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return editor.textContent?.length ?? 0
-  const range = selection.getRangeAt(0).cloneRange()
-  range.selectNodeContents(editor)
-  range.setEnd(selection.anchorNode!, selection.anchorOffset)
-
-  return range.toString().length
+  return getCursorPosition(editor)
 }
 
 function ComposerAttachments(props: {
@@ -1682,23 +1653,36 @@ function ComposerEditorAlternateDelivery(props: {
 function ComposerEditorSubmitButton(props: {
   mode: ComposerMode
   stopping: boolean
+  stopPhase?: "idle" | "pending" | "timedOut" | "landed"
   held?: boolean
+  heldLabel?: string
+  stopTimedOutLabel?: string
   disabled: boolean
   sendLabel: string
   stopLabel: string
   onSubmit: () => void
   onStop: () => void
 }) {
+  const tooltip = () => {
+    if (props.stopping) {
+      return props.stopPhase === "timedOut" && props.stopTimedOutLabel
+        ? props.stopTimedOutLabel
+        : props.stopLabel
+    }
+    if (props.held && props.heldLabel) return props.heldLabel
+    return props.sendLabel
+  }
+
   return (
     <Tooltip
       placement="top"
-      inactive={!props.stopping && props.disabled}
-      value={props.stopping ? props.stopLabel : props.sendLabel}
+      inactive={!props.stopping && !props.held && props.disabled}
+      value={tooltip()}
     >
       <IconButton
         data-action="composer-submit"
         type="button"
-        disabled={!props.stopping && props.disabled}
+        disabled={(!props.stopping && !props.held && props.disabled) || (props.stopping && props.stopPhase === "pending")}
         tabIndex={props.mode === "normal" ? undefined : -1}
         icon={
           props.held && !props.stopping ? (
@@ -1707,15 +1691,15 @@ function ComposerEditorSubmitButton(props: {
             <Icon name={props.stopping ? "stop" : props.mode === "shell" ? "arrow-undo-down" : "arrow-up"} />
           )
         }
-        aria-busy={props.held && !props.stopping}
+        aria-busy={props.held && !props.stopping ? true : props.stopping && props.stopPhase === "pending" ? true : undefined}
         variant="submit"
         class="size-7 rounded-md p-[6px]"
-        aria-label={props.stopping ? props.stopLabel : props.sendLabel}
+        aria-label={tooltip()}
         onClick={(event) => {
           event.preventDefault()
           event.stopPropagation()
 
-          if (props.stopping) {
+          if (props.stopping || props.held) {
             props.onStop()
 
             return

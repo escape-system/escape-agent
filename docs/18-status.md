@@ -704,6 +704,16 @@ Verified workspace suite in that release wave (snapshot 2026-11-13, same commit 
   `compaction` message is appended `status:"running"` and updated to `completed`
   in place rather than appended twice (`:124-150,349-361`). As before, no path
   spawns the ids `compaction`, `title` or `summary`.
+  An unconnected chain candidate (catalog provider declares credential env names,
+  no stored/environment credential, not hook-owned, not the session's own
+  provider) is skipped the same way without spending the attempt, so the
+  session's own model compacts instead of failing with a 401
+  (`compaction_candidate_connected`, `turn/compaction/candidates.rs`; test
+  `compaction_skips_an_unconnected_provider_and_uses_the_turn_model`). A manual
+  inbox compaction marks the idle session busy via `mark_session_compacting` /
+  `mark_session_compaction_idle` (`escape-store/src/session/patch.rs`), so its
+  success or failure never replaces the session's durable `outcome` (test
+  `failed_manual_compaction_preserves_the_last_execution_outcome`).
 - Fallback: automatic model fallback is disabled — `FallbackPolicy::allows`
   always returns `false`. `models.fallback.on` / `max_hops` remain accepted in
   config and wire payloads for compatibility; `disabled_by_config()` reports

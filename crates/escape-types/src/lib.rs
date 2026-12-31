@@ -12,11 +12,13 @@
 pub mod agent;
 pub mod audit;
 pub mod automation;
+pub mod canonical_tool;
 pub mod capability;
 pub mod config;
 pub mod deploy;
 pub mod error;
 pub mod event;
+pub mod external_agent;
 pub mod file;
 pub mod hex;
 pub mod id;
@@ -50,11 +52,24 @@ pub use automation::{
     AutomationTrigger, SessionTarget, SubagentTarget, automation_run_session_id,
     bound_automation_output, is_automation_run_session,
 };
+pub use canonical_tool::{
+    CanonicalToolKind, NormalizedToolCall, normalize_tool_input, normalize_tool_metadata,
+    normalize_vendor_tool_call,
+};
 pub use capability::{CapabilityAction, CapabilityGrant, CapabilityProfile};
 pub use config::{ConfigDirectory, ConfigDocument, ConfigEntry, ConfigPatch};
 pub use deploy::DeployPhase;
 pub use error::ApiError;
 pub use event::{Durable, EventEnvelope};
+pub use external_agent::{
+    ACP_POLICY_SIGNATURE_METADATA_KEY, ACP_SESSION_ID_METADATA_KEY, ANTIGRAVITY_ACP_PROVIDER_ID,
+    CLAUDE_ACP_PROVIDER_ID, CODEX_ACP_PROVIDER_ID, COMPACTION_POLICY_SEGMENT,
+    COPILOT_ACP_PROVIDER_ID, EXTERNAL_SESSION_METADATA_KEY, ExternalAgentAuthDescriptor,
+    ExternalAgentAuthKind, ExternalAgentAvailability, ExternalAgentDescriptor, ExternalAgentKind,
+    ExternalAgentProtocol, ExternalAgentStatus, ExternalSessionBinding, GEMINI_CLI_ACP_PROVIDER_ID,
+    GOOSE_ACP_PROVIDER_ID, KIRO_ACP_PROVIDER_ID, MCP_BRIDGE_ORCHESTRATOR_SERVER_NAME,
+    MCP_BRIDGE_SERVER_NAME, acp_events, civil_from_days, is_escape_mcp_server_name, utc_date_ymd,
+};
 pub use file::{FileDiff, FileEntry, FileKind, FileStatus};
 pub use id::{
     AutomationId, CheckpointId, ContextBoxId, EventId, GoalId, LaneId, MemoryId, MessageId,

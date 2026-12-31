@@ -22,7 +22,7 @@ export function createComposerControls(input: { model?: ModelSelection } = {}) {
   const data = useData()
   const providers = useProviders(() => sdk().directory)
   const integrations = useIntegrations(() => sdk().directory)
-  const registry = useModelsRegistry()
+  const registry = useModelsRegistry({ usage: () => false })
   const models = useGlobal().models
 
   const modelLabels = createMemo(() =>

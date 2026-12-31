@@ -134,8 +134,30 @@ impl Store {
                 if files.is_empty() {
                     continue;
                 }
+                // Verification recording hashes the repository's whole mutation
+                // ledger (`Store::list_mutations(repo_root, 500)`): both
+                // `record_verification_observation` and
+                // `verification_snapshot_hash` feed every ledger file into
+                // `snapshot_hash`. Hash the same basis here so a passing
+                // verification recorded for this tree matches even when other
+                // sessions mutated the same repository; `files` stays scoped for
+                // the reported unverified set.
+                let ledger_sql =
+                    "SELECT files_json FROM mutation_record WHERE repo_root = ? ORDER BY created DESC, rowid DESC LIMIT 500";
+                let mut ledger_stmt = conn.prepare(ledger_sql)?;
+                let mut ledger_rows =
+                    ledger_stmt.query(params_from_iter([SqlValue::Text(repo_root.clone())]))?;
+                let mut ledger_files = BTreeSet::new();
+                while let Some(row) = ledger_rows.next()? {
+                    let raw: String = row.get(0)?;
+                    let parsed: Vec<String> = serde_json::from_str(&raw).map_err(|error| {
+                        StoreError::Corrupt(format!("mutation files json is invalid: {error}"))
+                    })?;
+                    ledger_files.extend(parsed.into_iter().filter(|file| !file.is_empty()));
+                }
+                let ledger_files: Vec<String> = ledger_files.into_iter().collect();
                 let files: Vec<String> = files.into_iter().collect();
-                let current_hash = snapshot_hash(Path::new(&repo_root), &files);
+                let current_hash = snapshot_hash(Path::new(&repo_root), &ledger_files);
                 let mut args = base.clone();
                 args.push(SqlValue::Text(repo_root.clone()));
                 args.push(SqlValue::Text(current_hash.clone()));

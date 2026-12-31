@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use super::discovery::{AntigravityRuntime, REMOVED_ENVIRONMENT_KEYS, managed_child_env};
+use super::discovery::{AntigravityRuntime, managed_child_env, strip_removed_env};
 use super::error::{AcpError, Result};
 
 /// Grace period between stdin EOF and the first signal.
@@ -49,6 +49,18 @@ impl RuntimeProcess {
         args: &[String],
         extra_env: &[(String, String)],
     ) -> Result<Self> {
+        Self::spawn_with_args_and_strip(runtime, cwd, args, extra_env, &[])
+    }
+
+    /// Spawns the runtime with explicit `args`, managed environment, and extra
+    /// uppercase environment keys removed before applying `extra_env`.
+    pub fn spawn_with_args_and_strip(
+        runtime: &AntigravityRuntime,
+        cwd: &std::path::Path,
+        args: &[String],
+        extra_env: &[(String, String)],
+        extra_strip_keys: &[&str],
+    ) -> Result<Self> {
         let mut command = Command::new(&runtime.program);
         command
             .args(args)
@@ -58,13 +70,7 @@ impl RuntimeProcess {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         // Strip ambient API/cloud keys (case-insensitive check across current env).
-        for (existing_key, _) in std::env::vars_os() {
-            if let Some(upper) = existing_key.to_str().map(str::to_ascii_uppercase)
-                && REMOVED_ENVIRONMENT_KEYS.contains(&upper.as_str())
-            {
-                command.env_remove(&existing_key);
-            }
-        }
+        strip_removed_env(&mut command, extra_strip_keys);
         let existing_no_proxy = std::env::var("NO_PROXY").ok();
         for (name, value) in managed_child_env(existing_no_proxy.as_deref()) {
             command.env(name, value);

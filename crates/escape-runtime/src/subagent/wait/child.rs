@@ -372,7 +372,7 @@ async fn poll_child_state(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .restarting
         .contains(child);
-    let waiting_permission = runtime.is_waiting_permission(child);
+    let waiting_permission = runtime.is_waiting_user_input(child);
     let settled_idle = idle && !retrying && !restarting && !waiting_permission;
     Ok(Some((
         durable,

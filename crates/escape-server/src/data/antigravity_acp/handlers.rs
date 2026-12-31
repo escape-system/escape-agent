@@ -129,11 +129,25 @@ pub(super) async fn auth_start(
 ) -> Result<Json<DataEnvelope<Value>>, ErrorResponse> {
     let Json(body) = body.map_err(|err| ErrorResponse::from(schema_error(err)))?;
     let acp = require_acp(&state)?;
-    if body.gcp_project.is_some() || body.gcp_location.is_some() {
+    let needs_gcp = matches!(
+        body.method,
+        AntigravityAuthMethod::OAuthBusiness | AntigravityAuthMethod::AgentPlatform
+    );
+    let clear_stale_gcp = !needs_gcp
+        && (body.method == AntigravityAuthMethod::OAuthPersonal || body.api_key.is_some());
+    if body.gcp_project.is_some() || body.gcp_location.is_some() || clear_stale_gcp {
         let cfg = AntigravityAuthConfig {
             auth_method: body.method,
-            gcp_project: body.gcp_project.unwrap_or_default(),
-            gcp_location: body.gcp_location.unwrap_or_default(),
+            gcp_project: if needs_gcp {
+                body.gcp_project.unwrap_or_default()
+            } else {
+                String::new()
+            },
+            gcp_location: if needs_gcp {
+                body.gcp_location.unwrap_or_default()
+            } else {
+                String::new()
+            },
             ..AntigravityAuthConfig::default()
         }
         .with_api_key(body.api_key.clone().unwrap_or_default());

@@ -99,7 +99,11 @@ pub fn confine_path_with_cwd(roots: &[PathBuf], cwd: Option<&Path>, path: &str) 
     let real = canonicalize_deepest_existing(&lexically_clean, path)?;
     for root in roots {
         let normalized_root = normalize(root);
-        let canonical_root = std::fs::canonicalize(&normalized_root).unwrap_or(normalized_root);
+        let root_str = normalized_root.display().to_string();
+        let Ok(canonical_root) = canonicalize_deepest_existing(&normalized_root, &root_str) else {
+            tracing::debug!(root = %root_str, "skipping unverifiable ACP confinement root");
+            continue;
+        };
         if real == canonical_root || real.starts_with(&canonical_root) {
             return Ok(real);
         }
@@ -380,5 +384,33 @@ mod tests {
         let roots = vec![root_dir.path().to_path_buf()];
         assert!(confine_path(&roots, link.join("secret.txt").to_str().unwrap()).is_err());
         assert!(confine_path(&roots, dangling.to_str().unwrap()).is_err());
+
+        // Dangling root itself must fail closed instead of falling back to lexical comparison.
+        let dangling_roots = vec![dangling];
+        assert!(
+            confine_path(
+                &dangling_roots,
+                root_dir
+                    .path()
+                    .join("dangling")
+                    .join("child.txt")
+                    .to_str()
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn confines_paths_under_not_yet_created_root() {
+        let parent = tempfile::tempdir().expect("tempdir");
+        let missing_root = parent.path().join("future-ws");
+        let canonical_parent = std::fs::canonicalize(parent.path()).expect("canonical parent");
+        let inside = missing_root.join("src/lib.rs");
+        let roots = vec![missing_root];
+        assert_eq!(
+            confine_path(&roots, inside.to_str().expect("utf8")).expect("inside future root"),
+            canonical_parent.join("future-ws/src/lib.rs")
+        );
     }
 }

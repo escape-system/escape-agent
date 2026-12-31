@@ -53,7 +53,7 @@ impl CodeLoginProcess {
         timeout: Duration,
     ) -> Result<Self> {
         profile.prepare(auth, user_home)?;
-        let mut args = profile.acp_args(None);
+        let mut args = profile.acp_args_for_version(None, runtime.version);
         args.push("--login".to_owned());
 
         let mut command = Command::new(&runtime.program);

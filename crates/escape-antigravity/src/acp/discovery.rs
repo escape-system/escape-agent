@@ -203,18 +203,69 @@ impl RuntimeDiscovery {
     }
 }
 
+/// Strips ambient keys listed in [`REMOVED_ENVIRONMENT_KEYS`] (case-insensitive)
+/// plus any caller-specified `extra_keys` (matched uppercase) from `command`.
+pub(super) fn strip_removed_env(command: &mut tokio::process::Command, extra_keys: &[&str]) {
+    for (existing_key, _) in std::env::vars_os() {
+        if let Some(upper) = existing_key.to_str().map(str::to_ascii_uppercase)
+            && (REMOVED_ENVIRONMENT_KEYS.contains(&upper.as_str())
+                || extra_keys.contains(&upper.as_str()))
+        {
+            command.env_remove(&existing_key);
+        }
+    }
+}
+
+/// Runs `<program> --version` with clean environment hygiene and returns trimmed stdout.
+pub(super) async fn probe_version_string(program: &Path, timeout: Duration) -> Option<String> {
+    probe_version_string_with_env(program, timeout, &[], &[]).await
+}
+
+/// Runs `<program> --version` with clean environment hygiene, extra stripped
+/// uppercase keys, and caller-provided `extra_env`, returning the first non-blank line.
+pub(super) async fn probe_version_string_with_env(
+    program: &Path,
+    timeout: Duration,
+    extra_strip_keys: &[&str],
+    extra_env: &[(String, String)],
+) -> Option<String> {
+    let raw = probe_version_stdout_with_env(program, timeout, extra_strip_keys, extra_env)
+        .await
+        .ok()?;
+    let first_line = raw.lines().find(|line| !line.trim().is_empty())?;
+    Some(first_line.trim().to_owned())
+}
+
 async fn probe_version(program: &Path) -> Result<RuntimeVersion> {
+    let text = probe_version_stdout_with_env(program, PROBE_TIMEOUT, &[], &[]).await?;
+    RuntimeVersion::parse(&text).ok_or_else(|| AcpError::VersionProbe {
+        program: program.display().to_string(),
+        message: format!("could not parse a version from {text:?}"),
+    })
+}
+
+async fn probe_version_stdout_with_env(
+    program: &Path,
+    timeout: Duration,
+    extra_strip_keys: &[&str],
+    extra_env: &[(String, String)],
+) -> Result<String> {
     let mut command = tokio::process::Command::new(program);
     command
         .arg("--version")
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    strip_removed_env(&mut command, extra_strip_keys);
+    for (name, value) in extra_env {
+        command.env(name, value);
+    }
     #[cfg(windows)]
     {
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
+    let output = tokio::time::timeout(timeout, command.output())
         .await
         .map_err(|_| AcpError::VersionProbe {
             program: program.display().to_string(),
@@ -230,11 +281,7 @@ async fn probe_version(program: &Path) -> Result<RuntimeVersion> {
             message: format!("`--version` exited with {}", output.status),
         });
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    RuntimeVersion::parse(&text).ok_or_else(|| AcpError::VersionProbe {
-        program: program.display().to_string(),
-        message: format!("could not parse a version from {text:?}"),
-    })
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Finds an executable on `PATH` (plus `PATHEXT` on Windows).
@@ -435,5 +482,42 @@ mod tests {
             ]
         );
         assert_eq!(executable_extensions(Some(";;"), true), vec![String::new()]);
+    }
+
+    #[test]
+    fn strip_removed_env_matches_keys_case_insensitively() {
+        let mut cmd = tokio::process::Command::new("env");
+        strip_removed_env(&mut cmd, &["DISPLAY", "WAYLAND_DISPLAY"]);
+        let removed: Vec<&std::ffi::OsStr> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| v.is_none().then_some(k))
+            .collect();
+        for (existing_key, _) in std::env::vars_os() {
+            if let Some(upper) = existing_key.to_str().map(str::to_ascii_uppercase)
+                && (REMOVED_ENVIRONMENT_KEYS.contains(&upper.as_str())
+                    || matches!(upper.as_str(), "DISPLAY" | "WAYLAND_DISPLAY"))
+            {
+                assert!(removed.contains(&existing_key.as_os_str()));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_version_strips_removed_environment_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        // Verify via a helper script that `GEMINI_API_KEY` is never leaked even if present in parent env.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake-agy");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ -n \"${GEMINI_API_KEY:-}\" ]; then exit 99; fi\necho 'agy 1.5.22'\n",
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+        let ver = probe_version(&script).await.expect("probe version");
+        assert_eq!(ver, RuntimeVersion::new(1, 5, 22));
     }
 }

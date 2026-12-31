@@ -1,3 +1,4 @@
+import { onCleanup } from "solid-js"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { useServerSDK } from "@/runtime/server/client"
 import { isConfigObject, serverMessage, useAgenticRequest } from "@/settings/agentic/config"
@@ -493,6 +494,11 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
   const sdk = useServerSDK()
   const request = useAgenticRequest()
 
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+  })
+
   const query = useQuery<QuotasSnapshot>(() => ({
     queryKey: [sdk.scope, ...QUOTAS_QUERY_KEY],
     queryFn: async (): Promise<QuotasSnapshot> => {
@@ -507,7 +513,9 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
 
       if (!data) throw new Error("Missing quotas response data")
       if (data.refreshing && options.refetchInterval) {
-        setTimeout(() => {
+        if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+        refreshTimer = setTimeout(() => {
+          refreshTimer = undefined
           void client.invalidateQueries({ queryKey: [sdk.scope, ...QUOTAS_QUERY_KEY] })
         }, 1_500)
       }
@@ -582,9 +590,8 @@ export function useQuotasData(options: UseQuotasDataOptions = {}) {
   const activateKey = async (providerID: string, credentialID: string) => {
     const response =
       providerID === "antigravity-acp"
-        ? await request("/api/antigravity/acp/profiles/select", {
+        ? await request(`/api/antigravity/acp/profiles/${encodeURIComponent(credentialID)}/select`, {
             method: "POST",
-            body: JSON.stringify({ id: credentialID }),
           })
         : await request(`/api/credential/${encodeURIComponent(credentialID)}/activate`, {
             method: "POST",

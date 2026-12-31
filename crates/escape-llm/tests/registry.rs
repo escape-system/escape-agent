@@ -372,7 +372,7 @@ fn opendesign_builtin_descriptor_and_starter_overlay() {
             .iter()
             .map(|v| v.id.as_str())
             .collect();
-        assert_eq!(variant_ids, vec!["low", "medium", "high"]);
+        assert_eq!(variant_ids, vec!["low", "medium", "high", "max"]);
         assert_eq!(
             resolved.settings().get("reasoningEffort"),
             Some(&Value::String("high".to_owned()))

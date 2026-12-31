@@ -70,6 +70,9 @@ impl AntigravityAcpManager {
         // Drain all buffered session/update notifications (including spawn_blocking
         // diff normalization) before emitting TurnCompleted/TurnFailed or returning.
         self.flush_update_pump().await;
+        // Release active-turn tracking before failure rotation so `!serialize_prompts`
+        // can accurately detect whether sibling concurrent prompts are still running.
+        drop(active_turn_guard);
         let resp: PromptResponse = match prompt_result {
             Ok(resp) => resp,
             Err(err) => {
@@ -105,7 +108,6 @@ impl AntigravityAcpManager {
                 stop_reason: resp.stop_reason.clone(),
             });
         }
-        drop(active_turn_guard);
         Ok(AcpPromptOutcome {
             session_id: effective_id,
             stop_reason: resp.stop_reason,
@@ -288,10 +290,23 @@ impl AntigravityAcpManager {
     }
 }
 
-struct ActiveTurnGuard<'a> {
+pub(in crate::acp) struct ActiveTurnGuard<'a> {
     shared: &'a Arc<super::super::handler::SharedRouterState>,
     session_id: String,
     clear_pending_on_drop: bool,
+}
+
+impl<'a> ActiveTurnGuard<'a> {
+    pub(in crate::acp) fn new(
+        shared: &'a Arc<super::super::handler::SharedRouterState>,
+        session_id: String,
+    ) -> Self {
+        Self {
+            shared,
+            session_id,
+            clear_pending_on_drop: true,
+        }
+    }
 }
 
 impl Drop for ActiveTurnGuard<'_> {
@@ -334,7 +349,9 @@ fn stale_prompt_failure(err: &AcpError) -> TurnOutcomeClassification {
     }
 }
 
-fn classify_prompt_rpc_error(err: &AcpError) -> Option<TurnOutcomeClassification> {
+pub(in crate::acp) fn classify_prompt_rpc_error(
+    err: &AcpError,
+) -> Option<TurnOutcomeClassification> {
     let raw = err.to_string();
     let lower = raw.to_ascii_lowercase();
     let (kind, code, retryable) = if lower.contains("quota_exhausted")
@@ -542,6 +559,7 @@ mod tests {
                     broken: false,
                     policy: AcpSessionPolicy::default(),
                     system_prompt_appended: false,
+                    attached_mcp_servers: std::collections::BTreeSet::new(),
                 },
             );
             sessions.insert(
@@ -554,6 +572,7 @@ mod tests {
                     broken: false,
                     policy: AcpSessionPolicy::default(),
                     system_prompt_appended: false,
+                    attached_mcp_servers: std::collections::BTreeSet::new(),
                 },
             );
         }

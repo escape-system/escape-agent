@@ -26,6 +26,11 @@ import {
 } from "./detail"
 import { compactionInFlight, emptyCompaction, foldCompaction, type CompactionState } from "./compaction-state"
 import type { SessionSummary } from "../context"
+import {
+  classifyCanonicalTool,
+  isExecCanonicalTool,
+  isFileChangeCanonicalTool,
+} from "../tools/canonical-tool"
 
 export { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap }
 export { selectAttachedSubagents } from "../tools/subagent-workers"
@@ -1154,9 +1159,11 @@ function renderable(content: Content, showReasoning: boolean, detail?: TimelineD
 
   if (detail && currentToolFailed(content)) return true
 
-  if (content.name === "todowrite") return false
+  const kind = classifyCanonicalTool(content.name)
 
-  if (content.name === "question") return content.state.status !== "streaming" && content.state.status !== "running"
+  if (kind === "todowrite") return false
+
+  if (kind === "question") return content.state.status !== "streaming" && content.state.status !== "running"
 
   if (detail && detail[timelineCategory(content)!].placement === "hidden") return false
 
@@ -1252,8 +1259,10 @@ function toolGroupType(
   hasContextGroup: boolean,
   detail?: TimelineDetail,
 ) {
+  const kind = classifyCanonicalTool(content.name)
+
   if (detail) {
-    if (content.name === "question" && !currentToolFailed(content)) return undefined
+    if (kind === "question" && !currentToolFailed(content)) return undefined
     const category = timelineCategory(content)!
 
     if (detail[category].placement === "grouped") return "context"
@@ -1262,18 +1271,17 @@ function toolGroupType(
 
     if (currentToolFailed(content)) return undefined
 
-    if (content.name === "patch" || content.name === "edit" || content.name === "write") return "file"
+    if (isFileChangeCanonicalTool(content.name)) return "file"
 
     return undefined
   }
 
-  if (content.name === "question" || currentToolHasLoadedFiles(content)) return undefined
+  if (kind === "question" || currentToolHasLoadedFiles(content)) return undefined
 
   if (content.state.status === "error") {
-    if ((content.name === "shell" || content.name === "execute") && shellExpanded) return undefined
+    if (isExecCanonicalTool(content.name) && shellExpanded) return undefined
 
-    if ((content.name === "edit" || content.name === "write" || content.name === "patch") && editExpanded)
-      return undefined
+    if (isFileChangeCanonicalTool(content.name) && editExpanded) return undefined
 
     return "context"
   }
@@ -1282,13 +1290,13 @@ function toolGroupType(
     !hasContextGroup &&
     (content.state.status !== "completed" ||
       ("metadata" in content.state && content.state.metadata?.status === "running")) &&
-    (content.name === "shell" || content.name === "execute" || content.name === "subagent")
+    (isExecCanonicalTool(content.name) || kind === "subagent")
   )
     return undefined
 
   if (currentContentDefaultOpen(content, shellExpanded, editExpanded) !== true) return "context"
 
-  if (content.name === "patch" || content.name === "edit" || content.name === "write") return "file"
+  if (isFileChangeCanonicalTool(content.name)) return "file"
 
   return undefined
 }

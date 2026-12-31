@@ -146,6 +146,84 @@ fn usage_env_passthrough_covers_windows_system_variables() {
 }
 
 #[test]
+fn custom_agent_file_is_generated_with_harness_frontmatter_and_h1_body() {
+    let state = tempfile::tempdir().expect("state");
+    let profile = AntigravityProfile::for_instance(state.path(), "agent-test");
+    let auth = AntigravityAuthConfig::default();
+    assert!(profile.recorded_custom_agent_hash().is_none());
+    profile.prepare(&auth, None).expect("prepare");
+
+    let path = profile.custom_agent_path();
+    assert_eq!(
+        path,
+        profile
+            .gemini_home
+            .join("config")
+            .join("agents")
+            .join(format!("{CUSTOM_AGENT_NAME}.md"))
+    );
+    let content = std::fs::read_to_string(&path).expect("agent markdown");
+    assert_eq!(content, profile.custom_agent_markdown());
+    assert!(content.starts_with("---\n"), "{content}");
+    assert!(
+        content.contains("excludeDefaultComponents: true"),
+        "{content}"
+    );
+    assert!(content.contains("inheritMcp: true"), "{content}");
+    assert!(content.contains("mainAgent: true"), "{content}");
+    assert!(content.contains("subagent: false"), "{content}");
+    assert!(content.contains("\n# Escape Agent Harness\n"), "{content}");
+
+    let hash = profile.custom_agent_hash();
+    assert_eq!(
+        profile.custom_agent_file_hash().as_deref(),
+        Some(hash.as_str())
+    );
+    assert_eq!(
+        profile.recorded_custom_agent_hash().as_deref(),
+        Some(hash.as_str())
+    );
+    assert_eq!(
+        profile.custom_agent_signature(),
+        format!("{CUSTOM_AGENT_NAME}:{hash}")
+    );
+    // Re-preparing with unchanged content keeps the file and marker byte-identical.
+    profile.prepare(&auth, None).expect("prepare again");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), content);
+    assert_eq!(
+        profile.recorded_custom_agent_hash().as_deref(),
+        Some(hash.as_str())
+    );
+}
+
+#[test]
+fn acp_args_include_custom_agent_only_for_supported_runtime_versions() {
+    use crate::acp::discovery::RuntimeVersion;
+
+    let state = tempfile::tempdir().expect("state");
+    let profile = AntigravityProfile::for_instance(state.path(), "args-test");
+    let log = state.path().join("acp.log");
+    let args = profile.acp_args(Some(&log));
+    let agent_pos = args
+        .iter()
+        .position(|arg| arg == "--agent")
+        .expect("--agent flag");
+    assert_eq!(
+        args.get(agent_pos + 1).map(String::as_str),
+        Some(CUSTOM_AGENT_NAME)
+    );
+    assert!(args.iter().any(|arg| arg == "--gemini-dir"));
+
+    let supported = profile.acp_args_for_version(Some(&log), RuntimeVersion::new(1, 2, 1));
+    assert!(supported.iter().any(|arg| arg == "--agent"));
+
+    let legacy = profile.acp_args_for_version(Some(&log), RuntimeVersion::new(1, 1, 0));
+    assert!(!legacy.iter().any(|arg| arg == "--agent"));
+    assert!(legacy.iter().any(|arg| arg == "--gemini-dir"));
+    assert!(legacy.iter().any(|arg| arg == "--log-file"));
+}
+
+#[test]
 fn child_env_suppresses_browser_without_posix_path_leak() {
     use tempfile::tempdir;
     let state = tempdir().expect("state");

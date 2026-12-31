@@ -7,14 +7,20 @@ export async function createWorktree(input: {
   directory: string
   project?: LocationGetOutput["project"]
   branch?: string
+  signal?: AbortSignal
 }) {
-  const project = input.project ?? (await input.api.location.get({ location: { directory: input.directory } })).project
+  const project =
+    input.project ??
+    (await input.api.location.get({ location: { directory: input.directory } }, { signal: input.signal })).project
 
-  const created = await input.api.worktree.create({
-    projectID: project.id,
-    from: project.canonical,
-    branch: input.branch,
-  })
+  const created = await input.api.worktree.create(
+    {
+      projectID: project.id,
+      from: project.canonical,
+      branch: input.branch,
+    },
+    { signal: input.signal },
+  )
 
   // Populate the client cache before the destination session mounts.
   await input.data.location.syncInfo({ directory: created.directory })

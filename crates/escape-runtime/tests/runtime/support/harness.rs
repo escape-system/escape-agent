@@ -77,6 +77,29 @@ pub(crate) const CATALOG: &str = r#"{
         }
       }
     }
+  },
+  "other": {
+    "id": "other",
+    "name": "Other Provider",
+    "env": ["OTHER_API_KEY"],
+    "models": {
+      "gamma": {
+        "id": "gamma",
+        "type": "chat",
+        "name": "Gamma",
+        "release_date": "2025-01-04",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}, "temperature": true},
+        "limit": {"context": 100000, "output": 10000},
+        "cost": {"text": {"input": {"price": 1}, "output": {"price": 2}}},
+        "api": {
+          "chat-completions": {
+            "base_url": "http://unused.invalid",
+            "sdk": {"aisdk": "@ai-sdk/openai-compatible"}
+          }
+        }
+      }
+    }
   }
 }"#;
 

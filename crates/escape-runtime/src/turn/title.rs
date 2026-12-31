@@ -82,18 +82,18 @@ impl Runtime {
         if cancel.is_cancelled() {
             return;
         }
-        let harness_turn = self.harness_turn().filter(|hook| hook.handles(turn_ref));
+        let harness_turn = self.harness_turn_hook_for_ref(turn_ref);
         let title_plan = self.resolve_title_model(turn_ref, turn_model);
         let use_heuristic = match (&harness_turn, &title_plan) {
             (Some(_), None) => true,
-            (Some(hook), Some((_, model, _))) => {
+            (Some(_), Some((_, model, _))) => {
                 let resolved_title_ref = ModelRef {
                     id: model.model.id.clone(),
                     provider_id: model.provider.id.clone(),
                     variant: model.variant.as_ref().map(|v| v.id.clone()),
                     credential_id: None,
                 };
-                hook.handles(&resolved_title_ref)
+                self.model_uses_harness(&resolved_title_ref)
             }
             (None, _) => false,
         };

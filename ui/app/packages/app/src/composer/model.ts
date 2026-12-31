@@ -312,6 +312,13 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
           description: language.t("prompt.toast.modelAgentRequired.description"),
         }),
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
+      heldCancelled: (reason) =>
+        showToast({
+          title: language.t(
+            reason === "edited" ? "composer.submit.heldCancelledEdited" : "composer.submit.heldCancelledStopped",
+          ),
+        }),
+      stopFailedPrefix: () => language.t("composer.submit.stopFailed"),
       failed: (kind, error) =>
         showToast({
           title: language.t(sendFailedTitle[kind]),
@@ -517,7 +524,11 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       submit: {
         available,
         stopping,
+        stopPhase: submission.stopPhase,
         held: submission.held,
+        heldLabel: () => (submission.held() ? language.t("composer.submit.waitingForModels") : undefined),
+        stopTimedOutLabel: () =>
+          submission.stopPhase() === "timedOut" ? language.t("composer.submit.stopTimedOut") : undefined,
         working: adapter.working,
         queue: options?.queue,
         onSubmit: (submitOptions) => {

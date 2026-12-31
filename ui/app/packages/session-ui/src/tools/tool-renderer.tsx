@@ -67,6 +67,16 @@ import {
 } from "../message/current-tool-state"
 import { AssistantReasoningContent, writeClipboard } from "../message/message-content"
 import { stripAnsi } from "./ansi"
+import {
+  CANONICAL_TOOL_TITLE_KEYS,
+  canonicalToolIcon,
+  canonicalToolName,
+  classifyCanonicalTool,
+  isFileChangeCanonicalTool,
+  isSearchCanonicalTool,
+  normalizeCanonicalToolInput,
+  normalizeCanonicalToolMetadata,
+} from "./canonical-tool"
 import { followShellOutput } from "./shell-output"
 import { LinkedText } from "../components/linked-text"
 
@@ -139,6 +149,14 @@ const toolInput = Schema.decodeUnknownSync(
     sessionID: optional(Schema.String),
     session_id: optional(Schema.String),
     name: optional(Schema.String),
+    action: optional(Schema.String),
+    operation: optional(Schema.String),
+    method: optional(Schema.String),
+    mode: optional(Schema.String),
+    symbol: optional(Schema.String),
+    file: optional(Schema.String),
+    todos: optional(Schema.Array(Schema.Unknown)),
+    items: optional(Schema.Array(Schema.Unknown)),
     questions: optional(Schema.Array(Schema.Unknown)),
   }).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))),
 )
@@ -281,40 +299,13 @@ function currentSkillName(tool: SessionMessageAssistantTool) {
 
 // Context group labels name each tool once; detailed subtitles belong to the tool rows.
 function toolTitle(tool: SessionMessageAssistantTool, i18n: UiI18n) {
-  switch (tool.name) {
-    case "read":
-      return i18n.t("ui.tool.read")
-    case "list":
-      return i18n.t("ui.tool.list")
-    case "glob":
-      return i18n.t("ui.tool.glob")
-    case "grep":
-      return i18n.t("ui.tool.grep")
-    case "browser":
-      return i18n.t("ui.tool.browser")
-    case "webfetch":
-      return i18n.t("ui.tool.webfetch")
-    case "websearch":
-      return webSearchProviderLabel(toolMetadata(currentToolMetadata(tool)).provider, i18n)
-    case "subagent":
-      return i18n.t("ui.tool.agent.default")
-    case "shell":
-      return i18n.t("ui.tool.shell")
-    case "execute":
-      return i18n.t("ui.tool.execute")
-    case "edit":
-      return i18n.t("ui.messagePart.title.edit")
-    case "write":
-      return i18n.t("ui.messagePart.title.write")
-    case "patch":
-      return i18n.t("ui.tool.patch")
-    case "question":
-      return i18n.t("ui.tool.questions")
-    case "skill":
-      return i18n.t("ui.tool.skill")
-    default:
-      return tool.name
-  }
+  const kind = classifyCanonicalTool(tool.name)
+
+  if (kind === "websearch") return webSearchProviderLabel(toolMetadata(currentToolMetadata(tool)).provider, i18n)
+
+  if (kind === "other") return tool.name
+
+  return i18n.t(CANONICAL_TOOL_TITLE_KEYS[kind])
 }
 
 function urls(text: string | undefined) {
@@ -529,11 +520,11 @@ export function CurrentContextToolGroup(props: {
       }
 
       if (
-        tool.name === "skill" &&
+        classifyCanonicalTool(tool.name) === "skill" &&
         tool.state.status !== "error" &&
         currentSkillName(tool) &&
         Array.isArray(previous) &&
-        previous?.[0]?.name === "skill" &&
+        classifyCanonicalTool(previous?.[0]?.name) === "skill" &&
         previous[0].state.status !== "error" &&
         currentSkillName(previous[0])
       ) {
@@ -715,11 +706,13 @@ export function CurrentContextToolGroup(props: {
                           }
                         >
                           <Show
-                            when={tool().state.status !== "error" && ["glob", "grep", "list"].includes(tool().name)}
+                            when={tool().state.status !== "error" && isSearchCanonicalTool(tool().name)}
                             fallback={
                               <Show
                                 when={
-                                  tool().name === "skill" && group().length > 1 && skills().length === group().length
+                                  classifyCanonicalTool(tool().name) === "skill" &&
+                                  group().length > 1 &&
+                                  skills().length === group().length
                                 }
                                 fallback={
                                   <Show
@@ -956,7 +949,9 @@ export function CurrentFileToolGroup(props: {
 
       if (input.path === undefined) return []
 
-      if (tool.name === "edit" && input.oldString !== undefined && input.newString !== undefined) {
+      const kind = classifyCanonicalTool(tool.name)
+
+      if (kind === "edit" && input.oldString !== undefined && input.newString !== undefined) {
         const changes = diffLines(input.oldString, input.newString)
 
         const additions = changes
@@ -984,7 +979,7 @@ export function CurrentFileToolGroup(props: {
         ]
       }
 
-      if (tool.name !== "write" || !input.content) return []
+      if (kind !== "write" || !input.content) return []
 
       return [
         {
@@ -1033,9 +1028,9 @@ export function CurrentFileToolGroup(props: {
   const render = ToolRegistry.render("patch") ?? GenericTool
 
   const tool = createMemo(() => {
-    const name = props.tools[0]?.name
+    const kind = classifyCanonicalTool(props.tools[0]?.name)
 
-    return name === "edit" || name === "write" ? name : "patch"
+    return kind === "edit" || kind === "write" ? kind : "patch"
   })
 
   return (
@@ -1071,7 +1066,7 @@ function scrollParent(element: HTMLElement): HTMLElement | undefined {
 }
 
 function isFileChangeTool(tool: SessionMessageAssistantTool) {
-  return tool.state.status !== "error" && (tool.name === "edit" || tool.name === "write" || tool.name === "patch")
+  return tool.state.status !== "error" && isFileChangeCanonicalTool(tool.name)
 }
 
 function samePatchFile(a: FileDiffInfo, b: FileDiffInfo) {
@@ -1086,6 +1081,7 @@ function samePatchFile(a: FileDiffInfo, b: FileDiffInfo) {
 }
 
 function currentContextToolTrigger(tool: SessionMessageAssistantTool, i18n: ReturnType<typeof useI18n>) {
+  const kind = classifyCanonicalTool(tool.name)
   const input = toolInput(currentToolInput(tool))
   const metadata = toolMetadata(currentToolMetadata(tool))
   const subtitle = displayDirectory(input.path ?? "/")
@@ -1093,9 +1089,9 @@ function currentContextToolTrigger(tool: SessionMessageAssistantTool, i18n: Retu
   const matches = (count: number | undefined) =>
     count ? i18n.plural("ui.messagePart.context.match", count) : undefined
 
-  if (tool.name === "list") return { title: i18n.t("ui.tool.list"), subtitle, args: [], matches: undefined }
+  if (kind === "list") return { title: i18n.t("ui.tool.list"), subtitle, args: [], matches: undefined }
 
-  if (tool.name === "glob")
+  if (kind === "glob")
     return {
       title: i18n.t("ui.tool.glob"),
       subtitle,
@@ -1158,7 +1154,7 @@ function registerTool(input: { name: string; render?: ToolComponent }) {
 }
 
 function getTool(name: string) {
-  return state[name]?.render
+  return state[canonicalToolName(name)]?.render ?? state[name]?.render
 }
 
 export const ToolRegistry = {
@@ -1413,16 +1409,21 @@ export function ToolDisplay(
   const data = useData()
   const i18n = useI18n()
 
-  if (props.tool === "todowrite") return null
-  const hideQuestion = () => props.tool === "question" && (props.status === "streaming" || props.status === "running")
+  const kind = () => classifyCanonicalTool(props.tool)
+  const canonicalName = () => canonicalToolName(props.tool)
+  const normalizedInput = createMemo(() => normalizeCanonicalToolInput(props.tool, props.input))
+  const normalizedMetadata = createMemo(() => normalizeCanonicalToolMetadata(props.tool, props.metadata))
+
+  if (kind() === "todowrite") return null
+  const hideQuestion = () => kind() === "question" && (props.status === "streaming" || props.status === "running")
 
   const error = createMemo(() => toolDisplayError(props))
 
   const taskId = createMemo(() => {
-    if (props.tool !== "subagent") return undefined
+    if (kind() !== "subagent") return undefined
 
-    const input = toolInput(props.input)
-    const explicit = toolMetadata(props.metadata).sessionID || input.sessionID || input.session_id
+    const input = toolInput(normalizedInput())
+    const explicit = toolMetadata(normalizedMetadata()).sessionID || input.sessionID || input.session_id
     if (explicit) return explicit
     if (error()) return undefined
 
@@ -1444,12 +1445,17 @@ export function ToolDisplay(
   }
 
   const taskSubtitle = createMemo(() => {
-    if (props.tool !== "subagent") return undefined
+    if (kind() !== "subagent") return undefined
 
-    return toolInput(props.input).description || taskId()
+    return toolInput(normalizedInput()).description || taskId()
   })
 
-  const errorSubtitle = createMemo(() => toolErrorSubtitle(props, i18n))
+  const errorSubtitle = createMemo(() =>
+    toolErrorSubtitle(
+      { ...props, tool: canonicalName(), input: normalizedInput(), metadata: normalizedMetadata() },
+      i18n,
+    ),
+  )
   const render = createMemo(() => ToolRegistry.render(props.tool) ?? GenericTool)
 
   return (
@@ -1460,7 +1466,7 @@ export function ToolDisplay(
             {(error) => {
               const cleaned = error().replace("Error: ", "")
 
-              if (props.tool === "question" && cleaned.includes("dismissed this question")) {
+              if (kind() === "question" && cleaned.includes("dismissed this question")) {
                 return (
                   <div style="width: 100%; display: flex; justify-content: flex-end;">
                     <span class="text-13-regular text-v2-text-text-faint cursor-default">
@@ -1472,13 +1478,13 @@ export function ToolDisplay(
 
               return (
                 <ToolErrorCard
-                  tool={props.tool}
+                  tool={canonicalName()}
                   error={error()}
                   title={
-                    props.tool === "websearch"
-                      ? webSearchProviderLabel(toolMetadata(props.metadata).provider, i18n)
-                      : props.tool === "subagent"
-                        ? taskAgentName(toolInput(props.input).agent, data.store.agent)
+                    kind() === "websearch"
+                      ? webSearchProviderLabel(toolMetadata(normalizedMetadata()).provider, i18n)
+                      : kind() === "subagent"
+                        ? taskAgentName(toolInput(normalizedInput()).agent, data.store.agent)
                         : undefined
                   }
                   defaultOpen={props.defaultOpen}
@@ -1492,7 +1498,13 @@ export function ToolDisplay(
             }}
           </Match>
           <Match when={true}>
-            <Dynamic component={render()} {...props} />
+            <Dynamic
+              component={render()}
+              {...props}
+              tool={canonicalName()}
+              input={normalizedInput()}
+              metadata={normalizedMetadata()}
+            />
           </Match>
         </Switch>
       </div>
@@ -1503,23 +1515,31 @@ export function ToolDisplay(
 // Each branch must stay in sync with its tool trigger's subtitle expression so
 // failed rows read like their non-error counterparts ("Shell sleep 30").
 function toolErrorSubtitle(props: ToolProps, i18n: UiI18n) {
+  const kind = classifyCanonicalTool(props.tool)
   const input = toolInput(props.input)
   const metadata = toolMetadata(props.metadata)
 
-  if (props.tool === "shell") return input.command || metadata.command || undefined
+  if (kind === "shell") return input.command || metadata.command || undefined
 
-  if (props.tool === "read" || props.tool === "edit" || props.tool === "write") return getFilename(input.path ?? "")
+  if (kind === "read" || kind === "edit" || kind === "write") return getFilename(input.path ?? "")
 
-  if (props.tool === "list" || props.tool === "glob" || props.tool === "grep")
-    return displayDirectory(input.path || "/")
+  if (kind === "list" || kind === "glob" || kind === "grep") return displayDirectory(input.path || "/")
 
-  if (props.tool === "webfetch") return input.url || undefined
+  if (kind === "webfetch") return input.url || undefined
 
-  if (props.tool === "websearch") return input.query || undefined
+  if (kind === "websearch") return input.query || undefined
 
-  if (props.tool === "skill") return skillToolName(input, metadata)
+  if (kind === "skill") return skillToolName(input, metadata)
 
-  if (props.tool === "patch") {
+  if (kind === "code_intel" || kind === "lsp") {
+    return input.symbol || (input.path || input.file ? getFilename(input.path ?? input.file ?? "") : input.query)
+  }
+
+  if (kind === "symbol_edit") {
+    return input.symbol || input.name || (input.path ? getFilename(input.path) : undefined)
+  }
+
+  if (kind === "patch") {
     const count = new Set((metadata.files ?? []).flatMap((file) => (changedFileDiff(file) ? [file.file] : []))).size
 
     if (count === 0) return undefined
@@ -1527,7 +1547,7 @@ function toolErrorSubtitle(props: ToolProps, i18n: UiI18n) {
     return `${count} ${i18n.plural("ui.common.file", count)}`
   }
 
-  if (props.tool === "question") {
+  if (kind === "question") {
     const count = questions(input).length
 
     if (count === 0) return undefined
@@ -1540,7 +1560,7 @@ function toolErrorSubtitle(props: ToolProps, i18n: UiI18n) {
 
 function toolDisplayError(props: ToolProps & { error?: string }) {
   // Code Mode failures render inline in the execution's call list.
-  if (props.tool === "execute") return undefined
+  if (classifyCanonicalTool(props.tool) === "execute") return undefined
 
   if (props.status === "error") return props.error
 
@@ -2682,11 +2702,13 @@ ToolRegistry.register({
     const [expanded, setExpanded] = createSignal<string[]>([])
 
     const title = createMemo(() => {
-      if (props.tool === "edit") return i18n.t("ui.messagePart.title.edit")
+      const kind = classifyCanonicalTool(props.tool)
 
-      if (props.tool === "write") return i18n.t("ui.messagePart.title.write")
+      if (kind === "edit") return i18n.t(CANONICAL_TOOL_TITLE_KEYS.edit)
 
-      return i18n.t("ui.tool.patch")
+      if (kind === "write") return i18n.t(CANONICAL_TOOL_TITLE_KEYS.write)
+
+      return i18n.t(CANONICAL_TOOL_TITLE_KEYS.patch)
     })
 
     const open = createMemo(() => {
@@ -2882,6 +2904,165 @@ ToolRegistry.register({
           </div>
         )}
       </Show>
+    )
+  },
+})
+
+function MarkdownToolOutput(props: { output?: string }) {
+  const i18n = useI18n()
+
+  return (
+    <Show when={props.output}>
+      <div
+        data-component="tool-output"
+        data-scrollable
+        tabIndex={0}
+        role="region"
+        aria-label={i18n.t("ui.scrollView.ariaLabel")}
+      >
+        <Markdown text={props.output!} />
+      </div>
+    </Show>
+  )
+}
+
+ToolRegistry.register({
+  name: "code_intel",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+    const subtitle = createMemo(() => {
+      const value = input()
+
+      return value.symbol || (value.path ? getFilename(value.path) : value.query)
+    })
+
+    const args = createMemo(() => {
+      const value = input()
+
+      return [
+        ...(value.action ? [value.action] : []),
+        ...(value.mode ? [`mode=${value.mode}`] : []),
+        ...(value.pattern ? [`pattern=${value.pattern}`] : []),
+      ]
+    })
+
+    return (
+      <BasicTool
+        {...props}
+        icon={canonicalToolIcon("code_intel")}
+        hasContent={!!props.output}
+        defer
+        trigger={{
+          title: i18n.t(CANONICAL_TOOL_TITLE_KEYS.code_intel),
+          subtitle: subtitle(),
+          args: args(),
+        }}
+      >
+        <MarkdownToolOutput output={props.output} />
+      </BasicTool>
+    )
+  },
+})
+
+ToolRegistry.register({
+  name: "symbol_edit",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+    const path = createMemo(() => input().path ?? "")
+    const diagnostics = createMemo(() => getDiagnostics(toolMetadata(props.metadata).diagnostics, path()))
+    const subtitle = createMemo(() => {
+      const value = input()
+
+      return value.symbol || value.name || (value.path ? getFilename(value.path) : undefined)
+    })
+
+    const args = createMemo(() => {
+      const value = input()
+
+      return [...(value.action ? [value.action] : []), ...(value.operation ? [value.operation] : [])]
+    })
+
+    return (
+      <BasicTool
+        {...props}
+        icon={canonicalToolIcon("symbol_edit")}
+        hasContent={!!props.output || diagnostics().length > 0}
+        defer
+        trigger={{
+          title: i18n.t(CANONICAL_TOOL_TITLE_KEYS.symbol_edit),
+          subtitle: subtitle(),
+          args: args(),
+        }}
+      >
+        <MarkdownToolOutput output={props.output} />
+        <DiagnosticsDisplay diagnostics={diagnostics()} />
+      </BasicTool>
+    )
+  },
+})
+
+ToolRegistry.register({
+  name: "todowrite",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+    const count = createMemo(() => (input().todos ?? input().items ?? []).length)
+
+    return (
+      <BasicTool
+        {...props}
+        icon={canonicalToolIcon("todowrite")}
+        hasContent={!!props.output}
+        defer
+        trigger={{
+          title: i18n.t(CANONICAL_TOOL_TITLE_KEYS.todowrite),
+          subtitle: count() > 0 ? String(count()) : undefined,
+        }}
+      >
+        <MarkdownToolOutput output={props.output} />
+      </BasicTool>
+    )
+  },
+})
+
+ToolRegistry.register({
+  name: "lsp",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+    const subtitle = createMemo(() => {
+      const value = input()
+      const file = value.path ?? value.file
+
+      return value.symbol || (file ? getFilename(file) : undefined)
+    })
+
+    const args = createMemo(() => {
+      const value = input()
+
+      return [
+        ...(value.operation ? [value.operation] : []),
+        ...(value.action ? [value.action] : []),
+        ...(value.method ? [value.method] : []),
+      ]
+    })
+
+    return (
+      <BasicTool
+        {...props}
+        icon={canonicalToolIcon("lsp")}
+        hasContent={!!props.output}
+        defer
+        trigger={{
+          title: i18n.t(CANONICAL_TOOL_TITLE_KEYS.lsp),
+          subtitle: subtitle(),
+          args: args(),
+        }}
+      >
+        <MarkdownToolOutput output={props.output} />
+      </BasicTool>
     )
   },
 })

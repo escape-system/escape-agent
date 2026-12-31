@@ -419,11 +419,12 @@ fn quota_budget_and_candidate_lookup_normalize_dots_variants_and_disabled_provid
         .expect("apply config");
 
     let client = escape_llm::SharedLlmClient::new(escape_llm::LlmClient::new().expect("client"));
+    let empty_registry = crate::runtime::HarnessRegistry::new();
     let avail = super::candidate_available_models(
         &["acme/alpha-4.5#default".to_owned(), "off/beta".to_owned()],
         &catalog,
         &client,
-        None,
+        &empty_registry,
     );
     assert_eq!(avail, vec!["acme/alpha-4-5"]);
 }

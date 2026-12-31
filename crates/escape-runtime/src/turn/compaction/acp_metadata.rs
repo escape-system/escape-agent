@@ -22,8 +22,12 @@ impl Runtime {
         };
         let mut meta = value.get("metadata").and_then(Value::as_object).cloned()?;
         let previous_metadata = Value::Object(meta.clone());
-        let removed_session = meta.remove("acpSessionID").is_some();
-        let removed_signature = meta.remove("acpPolicySignature").is_some();
+        let removed_session = meta
+            .remove(escape_types::ACP_SESSION_ID_METADATA_KEY)
+            .is_some();
+        let removed_signature = meta
+            .remove(escape_types::ACP_POLICY_SIGNATURE_METADATA_KEY)
+            .is_some();
         if !removed_session && !removed_signature {
             return None;
         }

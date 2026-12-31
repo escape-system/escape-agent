@@ -167,16 +167,48 @@ impl Runtime {
             .clone()
     }
 
-    /// Attach a host external-harness turn runner (e.g. ToS-safe Antigravity ACP).
+    /// Attach a host external-harness turn runner (e.g. ToS-safe Antigravity ACP),
+    /// replacing any previously registered hooks for single-hook compatibility.
     #[must_use]
     pub fn with_harness_turn(self, hook: Arc<dyn HarnessTurnHook>) -> Self {
-        *self.inner.harness_turn.lock().expect("harness turn slot") = Some(hook);
+        self.set_harness_turn_hook(hook);
         self
     }
 
-    /// Set or replace the external-harness turn runner after construction.
+    /// Set or replace the external-harness turn runner after construction
+    /// (single-hook compatibility).
     pub fn set_harness_turn_hook(&self, hook: Arc<dyn HarnessTurnHook>) {
-        *self.inner.harness_turn.lock().expect("harness turn slot") = Some(hook);
+        self.inner.harness_registry.set(hook);
+    }
+
+    /// Register an external-harness turn hook alongside any existing hooks so
+    /// multiple external agent runtimes can coexist simultaneously.
+    pub fn register_harness_turn_hook(&self, hook: Arc<dyn HarnessTurnHook>) {
+        self.inner.harness_registry.register(hook);
+    }
+
+    /// Returns the registered [`HarnessTurnHook`] that handles `model`, if any.
+    #[must_use]
+    pub fn harness_turn_hook_for(
+        &self,
+        model: &escape_llm::ResolvedModel,
+    ) -> Option<Arc<dyn HarnessTurnHook>> {
+        self.inner.harness_registry.hook_for(model)
+    }
+
+    /// Returns the registered [`HarnessTurnHook`] that handles `model`, if any.
+    #[must_use]
+    pub fn harness_turn_hook_for_ref(
+        &self,
+        model: &escape_types::ModelRef,
+    ) -> Option<Arc<dyn HarnessTurnHook>> {
+        self.inner.harness_registry.hook_for_ref(model)
+    }
+
+    /// Returns a snapshot of all registered external-harness turn hooks.
+    #[must_use]
+    pub fn harness_turn_hooks(&self) -> Vec<Arc<dyn HarnessTurnHook>> {
+        self.inner.harness_registry.all()
     }
 
     /// Returns `true` when `session_id` is currently executing inside an active harness turn.
@@ -188,19 +220,15 @@ impl Runtime {
             .contains(session_id)
     }
 
-    /// Returns `true` when `model` is delegated through the attached [`HarnessTurnHook`].
+    /// Returns `true` when `model` is delegated through any registered [`HarnessTurnHook`].
     pub(crate) fn model_uses_harness(&self, model: &escape_types::ModelRef) -> bool {
-        self.harness_turn().is_some_and(|hook| hook.handles(model))
+        self.inner.harness_registry.handles(model)
     }
 
-    /// The attached external-harness turn runner, if any.
+    /// The first registered external-harness turn runner, if any (single-hook compatibility).
     #[must_use]
     pub fn harness_turn(&self) -> Option<Arc<dyn HarnessTurnHook>> {
-        self.inner
-            .harness_turn
-            .lock()
-            .expect("harness turn slot")
-            .clone()
+        self.inner.harness_registry.first()
     }
 
     /// The attached job conveyor service, when the host configured one.

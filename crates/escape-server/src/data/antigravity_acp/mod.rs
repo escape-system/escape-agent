@@ -18,9 +18,10 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{delete, get, post};
-use escape_antigravity::acp::{AcpError, AcpManagerEvent, AntigravityAcpManager};
-use escape_types::{ApiError, EventEnvelope, EventLocation};
-use serde_json::json;
+use escape_antigravity::acp::{
+    AcpError, AcpManagerEvent, AntigravityAcpManager, AntigravityDriver,
+};
+use escape_types::{ANTIGRAVITY_ACP_PROVIDER_ID, ApiError, EventEnvelope};
 use tokio::sync::broadcast;
 
 use crate::AppState;
@@ -122,25 +123,22 @@ pub fn routes() -> Router<AppState> {
 /// [`AppState::bus`] as standard SSE [`EventEnvelope`] notifications.
 pub fn spawn_bus_bridge(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
     let acp = state.antigravity_acp()?.clone();
-    let bus = state.bus().clone();
-    let directory = state.directory().to_string_lossy().into_owned();
-    Some(tokio::spawn(async move {
-        let mut rx = acp.subscribe();
-        loop {
-            match rx.recv().await {
-                Ok(event) => publish_acp_event_with_location(&bus, &event, &directory),
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, "Antigravity ACP bus bridge lagged");
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    }))
+    let driver: Arc<dyn escape_antigravity::acp::ExternalAgentDriver> =
+        Arc::new(AntigravityDriver::new(acp));
+    Some(crate::data::external_agents::spawn_driver_bus_bridge(
+        driver,
+        state.bus().clone(),
+        state.directory().to_string_lossy().into_owned(),
+    ))
 }
 
 /// Projects one [`AcpManagerEvent`] onto the server SSE event bus.
 pub fn publish_acp_event(bus: &broadcast::Sender<Arc<EventEnvelope>>, event: &AcpManagerEvent) {
-    let (kind, payload) = acp_event_parts(event);
+    let (kind, payload) = crate::data::external_agents::driver_event_parts(
+        ANTIGRAVITY_ACP_PROVIDER_ID,
+        ANTIGRAVITY_ACP_PROVIDER_ID,
+        event,
+    );
     let _ = bus.send(Arc::new(EventEnvelope::now(kind, payload)));
 }
 
@@ -151,59 +149,13 @@ pub fn publish_acp_event_with_location(
     event: &AcpManagerEvent,
     directory: &str,
 ) {
-    let (kind, payload) = acp_event_parts(event);
-    let mut envelope = EventEnvelope::now(kind, payload);
-    envelope.location = Some(EventLocation {
-        directory: directory.to_owned(),
-    });
-    let _ = bus.send(Arc::new(envelope));
-}
-
-fn acp_event_parts(event: &AcpManagerEvent) -> (&'static str, serde_json::Value) {
-    match event {
-        AcpManagerEvent::SessionUpdate { session_id, update } => (
-            "antigravity.acp.session_update",
-            json!({ "sessionID": session_id, "update": update }),
-        ),
-        AcpManagerEvent::PermissionRequested { request } => (
-            "antigravity.acp.permission_requested",
-            json!({ "request": request }),
-        ),
-        AcpManagerEvent::PermissionResolved { request_id } => (
-            "antigravity.acp.permission_resolved",
-            json!({ "requestID": request_id }),
-        ),
-        AcpManagerEvent::QuestionRequested { request } => (
-            "antigravity.acp.question_requested",
-            json!({ "request": request }),
-        ),
-        AcpManagerEvent::QuestionResolved { request_id } => (
-            "antigravity.acp.question_resolved",
-            json!({ "requestID": request_id }),
-        ),
-        AcpManagerEvent::TurnCompleted {
-            session_id,
-            stop_reason,
-        } => (
-            "antigravity.acp.turn_completed",
-            json!({ "sessionID": session_id, "stopReason": stop_reason }),
-        ),
-        AcpManagerEvent::TurnFailed {
-            session_id,
-            failure,
-        } => (
-            "antigravity.acp.turn_failed",
-            json!({ "sessionID": session_id, "failure": failure }),
-        ),
-        AcpManagerEvent::ProfileSwitched { profile_id, reason } => (
-            "antigravity.acp.profile_switched",
-            json!({ "profileID": profile_id, "reason": reason }),
-        ),
-        AcpManagerEvent::UsageUpdated { profile_id, report } => (
-            "antigravity.acp.usage_updated",
-            json!({ "profileID": profile_id, "report": report }),
-        ),
-    }
+    crate::data::external_agents::publish_driver_event_with_location(
+        bus,
+        ANTIGRAVITY_ACP_PROVIDER_ID,
+        ANTIGRAVITY_ACP_PROVIDER_ID,
+        event,
+        directory,
+    );
 }
 
 pub(super) fn require_acp(state: &AppState) -> Result<&Arc<AntigravityAcpManager>, ErrorResponse> {
@@ -215,39 +167,5 @@ pub(super) fn require_acp(state: &AppState) -> Result<&Arc<AntigravityAcpManager
 }
 
 pub(super) fn map_acp_error(err: &AcpError) -> ErrorResponse {
-    match err {
-        AcpError::InvalidParams(_) | AcpError::Json(_) => {
-            ApiError::new(400, "InvalidRequestError", err.to_string())
-                .with("detail", json!(msg_or_default(err, "invalid_params")))
-                .into()
-        }
-        AcpError::Unsupported(cap) => ApiError::new(
-            400,
-            "InvalidRequestError",
-            format!("ACP runtime does not support {cap}"),
-        )
-        .into(),
-        AcpError::RuntimeNotFound(msg) => ApiError::new(409, "InvalidRequestError", msg.clone())
-            .with("kind", json!("runtime_not_found"))
-            .into(),
-        AcpError::RuntimeTooOld { found, minimum } => ApiError::new(
-            409,
-            "InvalidRequestError",
-            format!("Antigravity CLI {found} is older than required {minimum}"),
-        )
-        .with("kind", json!("runtime_too_old"))
-        .into(),
-        AcpError::AuthRequired { message } => {
-            ApiError::new(401, "UnauthorizedError", message.clone()).into()
-        }
-        AcpError::Timeout(_) => ApiError::new(504, "ProviderError", err.to_string()).into(),
-        _ => ApiError::new(502, "ProviderError", err.to_string()).into(),
-    }
-}
-
-fn msg_or_default<'a>(err: &AcpError, fallback: &'a str) -> &'a str {
-    match err {
-        AcpError::InvalidParams(_) => "invalid_params",
-        _ => fallback,
-    }
+    crate::data::external_agents::map_driver_error(err)
 }

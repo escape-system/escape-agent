@@ -470,6 +470,13 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
   over-5-MiB (`CONTENT_CAP`) files as `skipped`, and logs/ignores any store
   failure — a tool call never fails because a snapshot failed. Snapshot ids are
   `snap_…`.
+- `escape_runtime::is_orchestration_mcp_tool(&str) -> bool` (re-exported from
+  `turn/mod.rs` and `lib.rs`) is the single allowlist for true orchestration MCP
+  tools (`subagent`, `subagent_model`, `talk`, `roster`, `session_write`,
+  `digest`, `key_health`, `goal_*`, `box_*`, `compact_context`, `skill*`,
+  `automation_*`); direct workspace/execution tools (`read`, `glob`, `grep`,
+  `code_intel`, `edit`, `patch`, `symbol_edit`, `write`, `shell`, `job`, `lane`)
+  are never orchestration-auto-allowed.
 - Mission runtime P1 (shipped): `oc_runtime::mission` (`default_capability_profile`,
   `default_budget`, `MissionRepoState`; mission lifecycle/plan/wait/checkpoint/
   mutation APIs), `oc_runtime::capability` (`EffectiveCapabilityProfile`,
@@ -586,6 +593,19 @@ public surface; `cargo doc -p <crate> --no-deps` is the reference.
     than wall-clock, stale-running-prompt `-32603` recovery via `session/cancel`
     and `STALE_RUNNING_PROMPT` `Broken` fallback, frame-safe attachment caps
     aligned to `MAX_FRAME_BYTES`, `escape-agent mcp` bridge).
+  - Custom agent profile (Wave 2): `acp` re-exports `CUSTOM_AGENT_NAME =
+    "escape-agent-harness"` and `CUSTOM_AGENT_MIN_VERSION = 1.2.1`
+    (`acp/mod.rs`, `acp/profile/mod.rs`). `AntigravityProfile::prepare()` writes
+    `<gemini_home>/config/agents/escape-agent-harness.md` with frontmatter
+    `mainAgent: true`, `subagent: false`, `excludeDefaultComponents: true`,
+    `inheritMcp: true` and H1-delimited body `# Escape Agent Harness`, plus a
+    hash marker under `acp_dir/escape-agent-harness.hash`. `acp_args_for_version`
+    adds `--agent escape-agent-harness` only when the detected `agy` version is
+    `>= 1.2.1`; older runtimes fall back without `--agent`. `LiveRuntime` tracks
+    the custom-agent hash and reuses the child only when the hash and on-disk
+    agent file match, otherwise respawning; `prepare_chat_session_with_policy`
+    folds `agent=escape-agent-harness:<hash>` into the policy key and resets the
+    ACP session when an existing agent hash/file differs.
   - Installer public API additions (Windows compatibility): `InstallerConfig.registry_url`
     (default `ACP_REGISTRY_URL`), re-exported `registry_target`, and exported
     `ANTIGRAVITY_CLI_MANIFEST_BASE_ENV` / `ANTIGRAVITY_CLI_STORAGE_BASE_ENV`
@@ -1781,6 +1801,52 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
   `two_peer_organizers_share_tree_context_boxes_for_phase_handoff`),
   `escape-tools/src/key_health/tests.rs`.
 
+### Harness bridge parity (Wave 1 + Wave 2 shipped)
+
+- **Bridge-only routing:** when the escape-agent HTTP MCP bridge is attached
+  (serve mode), `escape-agent mcp` is launched with `--no-direct-tools` so the
+  local direct-tool registry stays empty and every tool call flows through the
+  runtime bridge (`/api/experimental/mcp/*`); CLI `run` without a bridge keeps
+  the legacy local direct-tool fallback. On the bridge endpoints,
+  `directTools=true` requests the session's full allowed native tool set
+  (permission/capability/root-tool filtered from
+  `build_session_tools_with_profile`), while `--read-only` keeps the legacy
+  orchestration-only bridge surface (`directTools=false`).
+- **Authorization, audit and mutation parity:** bridged calls go through runtime
+  `authorize_tool_call` (PDP/permissions, durable `policy.denied`), observer
+  strips, `maybe_attach_post_edit_intelligence` mutation-ledger recording for
+  `edit`/`write`/`patch`/`symbol_edit`, and `record_tree_verification_for_tool`
+  for `shell`/`job`/`lane`.
+- **Transcript `native` metadata:** `HarnessStreamEvent::ToolCallStart` and
+  `ToolCallUpdate` carry `native: Option<Value>`; ACP projection propagates it
+  into `ToolPart.native` and durable `SessionToolCalled`/`SessionToolSuccess`/
+  `SessionToolFailed` events. Bridged MCP calls are marked
+  `native.source = "mcp_bridge"` with `proxiedMCP: {server, tool}` metadata;
+  native ACP calls are marked `native.source = "acp"`.
+- **ACP permission hook:** when the bridge is attached, our MCP server
+  permission requests are deferred to the bridge PDP to avoid double prompts;
+  native ACP tools still use hook Ask/deny. `is_orchestration_mcp_permission`
+  matches only true orchestration tools via
+  `escape_runtime::is_orchestration_mcp_tool` (never `read`/`glob`/`grep`/
+  `code_intel`/`edit`/`patch`/`symbol_edit`/`write`/`shell`/`job`/`lane`).
+- **Permission coverage:** permission state `covered` now fails closed for empty
+  resource lists (never auto-allowed by vacuous coverage, even with zero saved
+  rules).
+- **Custom agent profile (Wave 2):** the isolated ACP profile writes
+  `<gemini_home>/config/agents/escape-agent-harness.md` (frontmatter
+  `mainAgent: true`, `subagent: false`, `excludeDefaultComponents: true`,
+  `inheritMcp: true`; body `# Escape Agent Harness`) and hash marker
+  `acp_dir/escape-agent-harness.hash`, launching
+  `agy acp --agent escape-agent-harness` only on `agy >= 1.2.1`
+  (`CUSTOM_AGENT_MIN_VERSION`).
+  `LiveRuntime` respawns when the hash/on-disk agent file changes;
+  `prepare_chat_session_with_policy` includes `agent=escape-agent-harness:<hash>`
+  in the policy key. `turn/acp/policy.rs` appends an `[Escape Agent Runtime
+  Context]` block to `_meta.antigravity.systemPrompt.append` with working
+  directory, platform, UTC date, available escape-agent tools, and a tool-usage
+  note. Verification is offline fake-agent tests plus binary/strace/changelog
+  probing; a live `agy` ACP smoke test remains pending.
+
 ### Preserved existing contracts
 
 - `POST /api/session/{sid}/background` keeps its exact contract: no body, `404`
@@ -2534,7 +2600,7 @@ Landed surfaces for direct Fireworks AI / Nexus Auto and compatible LLM gateways
   - Seeds one completed `compaction` message (`trigger: "manual"`, `reason: "manual"`, mapped `level`: `low`→`deep`, `mid`→`standard`, `max`→`light`, `metadata.handoff`) containing the concise core handover plus a `box_read(key="...", scope="tree")` manifest; renders visible in the UI (`ui/app/packages/session-ui/src/timeline/detail.ts`).
   - Publishes durable `SessionCreated` and returns `{ data: { session, handoff: { fromSessionID, level, model, messageID, copyExistingBoxes, boxes, skippedBoxes? } } }`.
 - **UI**: `/handoff [low|mid|max]` registered in `use-session-commands.tsx` opening `DialogHandoff` (`handoff-dialog.tsx`), styled alongside `Çalışma Bayrakları`. `SubagentTreePanel` also splits `interrupted` into its own status badge and filter pill.
-- **Reasoning-effort downgrade (`escape-llm`)**: `LlmClient::send_with_effort_fallback` retries once on the exact same model and credential with `thinking_cap: Some("high")` when a provider rejects `"max"` or `"xhigh"` with HTTP `400`/`422` (or `InvalidRequest`) naming an unsupported reasoning/effort parameter. Unrelated `400` errors never trigger a retry. Built-in `opendesign` starter models (`deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash`) stay honestly scoped to `["low", "medium", "high"]`.
+- **Reasoning-effort downgrade (`escape-llm`)**: `LlmClient::send_with_effort_fallback` retries once on the exact same model and credential with `thinking_cap: Some("high")` when a provider rejects `"max"` or `"xhigh"` with HTTP `400`/`422` (or `InvalidRequest`) naming an unsupported reasoning/effort parameter. Unrelated `400` errors never trigger a retry. Built-in `opendesign` starter models (`deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash`) expose `["low", "medium", "high", "max"]`; when the upstream rejects `max`, the client falls back once to `high` on the same model and credential.
 
 ## Self-Update, Auto-Update & Verbatim Exact Resume (`docs/36-self-update.md`)
 
@@ -2639,6 +2705,44 @@ Landed surfaces for direct Fireworks AI / Nexus Auto and compatible LLM gateways
 - **Web UI (`ui/app`)**:
   - Deep **Eş Mesajlar** (`SessionPeerDrawer`) rework: `Eş` / `İşler` / `Sistem` / `Tümü` filter tabs (default excludes `<job-completed>` noise), reusable `StructuredEventCard` for both new `synthetic` and legacy `user` `<job-completed>`/`<job-restart-complete>`/`<subagent>`/`observer`/`runtime:*` rows, rich `peer` badges/status pills (`queued`/`steering`/`delivered`/`cancelled`/`failed`), optimistic `local:` dedup without false `unread`.
   - Client/SSE/composer fixes: `mcp.status.changed` before `!event.location`, `stopRequests` cleared on retry/status, reconnect resync for `retry`/`permission`/`form`/jobs, `pending.sync` `consumedInbox` safety, `removeSession` cleanup, `compaction.ended/.failed` `removePending`/`inputID`, index-based `session.revert.committed`, `antigravity.acp.turn_failed` reading `data.failure.message`, `job.deploy.phase` scoping, cancelled peer excluded as turn opener, no queued user prompt duplication on queued synthetic, `queue.ts` error reporting & optimistic `steer()`, reconnect backoff/jitter.
+
+## External Subscription Agents, ACP Hardening & UI Instant-Send (landed)
+
+- **`escape-types`**:
+  - New `external_agent` module exporting `ANTIGRAVITY_ACP_PROVIDER_ID`, `CLAUDE_ACP_PROVIDER_ID`, `CODEX_ACP_PROVIDER_ID`, `GEMINI_CLI_ACP_PROVIDER_ID`, `COPILOT_ACP_PROVIDER_ID`, `KIRO_ACP_PROVIDER_ID`, `GOOSE_ACP_PROVIDER_ID`, `MCP_BRIDGE_SERVER_NAME`, `MCP_BRIDGE_ORCHESTRATOR_SERVER_NAME`, `COMPACTION_POLICY_SEGMENT`, `ACP_SESSION_ID_METADATA_KEY`, `ACP_POLICY_SIGNATURE_METADATA_KEY`, `EXTERNAL_SESSION_METADATA_KEY`, `is_escape_mcp_server_name`, `civil_from_days`, `utc_date_ymd`, `acp_events::*`, and typed wire structs (`ExternalAgentKind`, `ExternalAgentProtocol`, `ExternalAgentAuthKind`, `ExternalAgentAuthDescriptor`, `ExternalAgentDescriptor`, `ExternalAgentAvailability`, `ExternalAgentStatus`, `ExternalSessionBinding`).
+- **`escape-antigravity::acp`**:
+  - New `external_agents` module: `antigravity_auth_methods()`, `builtin_external_agents()` (7 ToS-safe subscription runtimes: `antigravity-acp`, `claude-acp`, `codex-acp`, `gemini-cli`, `copilot-acp`, `kiro-acp`, `goose-acp`), `parse_acp_registry_descriptors(&Value)`, `probe_external_agent(...)`, and concurrent `discover_external_agents(...)`.
+  - New `tool_names` module unifying read-only/mutating/exec tool classification.
+  - Fixes: segment-matched `COMPACTION_POLICY_SEGMENT` guard in `try_reattach_session`, deleted custom-agent file detection, `attached_mcp_servers`-gated MCP permission trust (no spoofable `ServerName` / no-bridge `auto` bypass), strict `prompt_lock -> switch_lock` ordering and atomic `remove_profile`, checked `record_profile_usage_checked`, post-spawn auth persistence, `(session_id, tool_call_id)` `ReadRepair` keying, `REMOVED_ENVIRONMENT_KEYS` hygiene on `probe_version`, canonicalized-ancestor root confinement, slice-scanning `NewlineDecoder::feed`, throttled download state updates, cached `host_is_musl`, bounded tail `acp.log` reads, and `spawn_blocking` offloads for `profile.prepare` / custom-agent hashing.
+- **`escape-runtime`**:
+  - New `HarnessRegistry` (`src/runtime/harness.rs`) supporting multiple concurrent `HarnessTurnHook` providers; preserves `with_harness_turn`/`set_harness_turn_hook`/`harness_turn` compat helpers and adds `register_harness_turn_hook`, `harness_turn_hook_for(&ResolvedModel)`, `harness_turn_hook_for_ref(&ModelRef)`, and `harness_turn_hooks`.
+  - `HarnessTurnHook` gains default `runtime_label()` and `policy_prompt_notes(&HarnessPolicyNoteContext<'_>)`; `HarnessStreamEvent` gains additive `QuestionRequested { request_id }` and `QuestionResolved { request_id }` tracked in `Inner::pending_questions` (`is_waiting_user_input`).
+  - Fixes: delta-only `SessionUsageUpdated` emission with monotonic high-water marks (eliminating ACP double-counting), `handle.abort()` on timed-out compaction harness cancellation, `COMPACTION_POLICY_SEGMENT` on compaction `policy_signature`, and provider-neutral `turn/acp/policy.rs` wording.
+- **`escape-server` & `escape-cli`**:
+  - New `GET /api/agents` and `GET /api/agents/{id}` routes (`data/external_agents.rs`) returning `{ data: ExternalAgentStatus[] | ExternalAgentStatus }` (offline local `PATH` + live `AntigravityAcpManager` status; never scrapes vendor tokens).
+  - `data/antigravity_acp`: uses `acp_events::*`, calls `reemit_pending(None)` on SSE bridge lag, clears stale `gcp_project`/`gcp_location` safely in `auth_start`, implements `runtime_label` + `policy_prompt_notes`, forwards `QuestionRequested`/`QuestionResolved`, reuses `is_escape_mcp_server_name`, and populates non-command fallback permission `resources`.
+  - `data/integration/registry.rs`: exposes all 4 `antigravity-acp` auth methods from `antigravity_auth_methods()`.
+  - `data/session_ext/common.rs`: strips `ACP_POLICY_SIGNATURE_METADATA_KEY` and `EXTERNAL_SESSION_METADATA_KEY` alongside `ACP_SESSION_ID_METADATA_KEY`.
+  - `escape-cli/src/mcp_server/bridge.rs`: updated `bridge_tool_annotations` for workspace read/write/mutation tools and documented `direct_tools: !opts.read_only` vs `--no-direct-tools`.
+  - `escape-store/src/audit/verify.rs`: removed unused CTE from mutation ledger query.
+- **Web UI (`ui/app`)**:
+  - Instant new-session send (`new-session/machine.ts`, `composer-adapter.ts`, `tabs.tsx`) using `prepareSession` for all worktree modes with per-phase timeouts, rollback-if-empty / persistent copy toast, draft-scoped session flags (no silent swallow), Suspense-free draft/composer mount, and connection-miss fallbacks.
+  - Composer fixes (`submit.ts`, `editor/*`, `composer.tsx`): serialized send chain, cross-remount waiting hold cancel map, non-blocking `clearSubmission`, explicit held-send status, 500ms Stop anti-double-click guard + 10s timed-out state, IME `keyCode === 229` guard, mention-pill-safe cursor restoration & `<br>` counting, owner-bound `createSessionMessageHandoff`, reactive cooldown tick, and `request-queue` abort-listener cleanup.
+  - Settings/perf/stubs: fixed `antigravity-acp` profile select URL (`POST /api/antigravity/acp/profiles/{id}/select`), shared `request-queue`-backed `api-fetch.ts`, sparse composer `useModelsRegistry`, `pending.hydrate` create-guard, `createPeerFeed` `createMemo`, visibility-gated observer polling, wired global config/LSP/config-patch/archive stubs, External Subscription Agents section (`GET /api/agents`), stale branding cleanup, centralized persistence keys (`runtime/persistence/keys.ts`), and full Turkish parity (`tr.ts` + `tr-parity.test.ts`).
+
+## Unified External Runtime Layer & Canonical Tool Taxonomy (landed)
+
+- **`escape-types::canonical_tool`**: `CanonicalToolKind`, `NormalizedToolCall`, `normalize_vendor_tool_call`, `normalize_tool_input`, and `normalize_tool_metadata` — single source of truth mapping vendor/ACP tool names (`run_command`/`Bash`/`terminal` → `shell`, `view_file`/`client_view_file`/`Read` → `read`, `write_to_file`/`Write` → `write`, `replace_file_content`/`multi_replace_file_content`/`Edit`/`MultiEdit` → `edit`, `apply_patch` → `patch`, `list_dir`/`LS` → `list`, `find_by_name`/`Glob` → `glob`, `grep_search`/`Grep` → `grep`, `read_url_content`/`WebFetch` → `webfetch`, `search_web`/`WebSearch` → `websearch`, `ask_question`/`AskUserQuestion` → `question`, `invoke_subagent`/`Task` → `subagent`, `load_skill` → `skill`, `TodoWrite` → `todowrite`, `code_map` → `code_intel`, `symbol_edit`, `lsp`) and vendor input/exit-code keys onto OpenCode contracts while keeping original raw names in `native.tool`/`native.rawTool`.
+- **`escape-antigravity::acp::external_agents`**: refactored into `{mod,registry,driver,antigravity_driver,generic_acp}.rs` exporting `ExternalAgentDriver`, `ExternalAgentHub`, `PrepareExternalSessionRequest`, `AntigravityDriver`, `GenericAcpDriver`, and `GenericAcpConfig` (sharing `SessionUpdatePump`, `SharedRouterState`, `build_bridge_mcp_server`, `classify_prompt_rpc_error`, and `reply_*_shared`). `acp/tool_names.rs` delegates to `CanonicalToolKind`.
+- **`escape-runtime`**: `turn/acp/events/{stream,tool}.rs` normalize all external harness tool calls, inputs, and `exitCode`/`exit_code` metadata through `escape_types::canonical_tool`.
+- **`escape-server` & `escape-cli`**:
+  - `AppState::external_agents()` (`with_external_agents`, auto-populated by `with_antigravity_acp`).
+  - `data/external_agents/{mod,routes,turn_hook/*}.rs`: unified `UnifiedHarnessTurnHook` serving EVERY `ExternalAgentDriver` (`AntigravityAcpTurnHook` delegates to it), unified `spawn_bus_bridge` (`antigravity.acp.*` preserved for `antigravity-acp`, `external_agent.*` with `agentID`/`providerID` for others), and generic `/api/agents/{id}/{sessions,sessions/{sid}/{prompt,cancel,config,mode,close},permissions/{rid}/reply,questions/{rid}/reply}` routes.
+  - `escape-cli/src/bootstrap/{services,runtime,bridge}.rs`: constructs `ExternalAgentHub` with `AntigravityDriver` + `GenericAcpDriver` for every built-in external agent, registers every driver in `HarnessRegistry`, attaches the MCP bridge to all drivers, and runs the unified bus bridge.
+  - `data/model/{availability,refresh,mod}.rs`: iterate `state.external_agents().all()` alongside legacy `antigravity_acp()`.
+- **Web UI (`ui/app/packages/{session-ui,ui}`)**:
+  - `packages/session-ui/src/tools/canonical-tool.ts` mirrors `escape_types::canonical_tool` 1:1 (including `VENDOR_TOOL_ALIASES`, `INPUT_ALIAS_RULES`, `CANONICAL_TOOL_TITLE_KEYS`, `CANONICAL_TOOL_ICONS`, and `normalizeCanonicalToolMetadata`). Wired into `ToolRegistry.render`, `toolTitle`, `ToolDisplay`, `current-tool-state`, `tool-error-card`, `timeline/detail`, `timeline/projection`, `session-timeline-row`, and `sources`, plus OpenCode-style renderers for `code_intel`, `symbol_edit`, `todowrite`, and `lsp`.
+  - Turkish tool titles updated in `packages/ui/src/i18n/tr.ts` (`Okudu`, `Yazdı`, `Düzenledi`, `Komut`, `Listeledi`, `Dosya aradı`, `Aradı`, `Yama uyguladı`, `Web okudu`, `Web'de aradı`, `Alt ajan`, `Soru sordu`, `Yetenek`, `Kod analizi`, `Sembol düzenledi`, `Görev listesi`, `LSP`).
 
 ## Handoff format (every agent)
 

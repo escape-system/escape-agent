@@ -64,6 +64,12 @@ fallback). `compaction` resolves its configured `models.chains.compaction`
 (`COMPACTION_MAX_ATTEMPTS = 1`) and no automatic model fallback; the model it
 reports on the completed compaction row and in `session.compaction.ended` is
 the one that produced the summary (`crates/escape-runtime/src/turn/compaction.rs`).
+A chain candidate whose catalog provider declares credential env names
+(`provider.env`) but has no stored or environment credential — and is not owned
+by an attached harness/transport hook — is skipped without spending the attempt
+(the session's own provider is always attempted), so an unconnected
+`models.chain` entry cannot wedge compaction on a 401 while the session's own
+model works (`crates/escape-runtime/src/turn/compaction/candidates.rs`).
 
 For omitted `model`, candidates are checked in hierarchy order with
 `CandidateFilter.deny` removing quota-denied models variant-insensitively (quota

@@ -352,11 +352,11 @@ impl Runtime {
                 step_cap: self.current_step_cap(&sid),
                 waiting_permission: self.is_waiting_permission(&sid),
                 acp_session_id: meta
-                    .and_then(|m| m.get("acpSessionID"))
+                    .and_then(|m| m.get(escape_types::ACP_SESSION_ID_METADATA_KEY))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 acp_policy_signature: meta
-                    .and_then(|m| m.get("acpPolicySignature"))
+                    .and_then(|m| m.get(escape_types::ACP_POLICY_SIGNATURE_METADATA_KEY))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 last_assistant_id,

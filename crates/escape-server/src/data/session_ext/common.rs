@@ -19,8 +19,14 @@ const I64_F64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
 /// Ephemeral/tree-placement metadata keys that must NOT be copied onto a fresh
 /// top-level handoff or imported session (so a new ACP session starts cleanly
 /// and the chat is not mistakenly linked as a child or coordinator peer).
-pub(super) const STRIPPED_METADATA_KEYS: [&str; 4] =
-    ["acpSessionID", "subagent", "coordinatorID", "peerID"];
+pub(super) const STRIPPED_METADATA_KEYS: [&str; 6] = [
+    escape_types::ACP_SESSION_ID_METADATA_KEY,
+    escape_types::ACP_POLICY_SIGNATURE_METADATA_KEY,
+    escape_types::EXTERNAL_SESSION_METADATA_KEY,
+    "subagent",
+    "coordinatorID",
+    "peerID",
+];
 
 /// Loads a session or answers `SessionNotFoundError`.
 pub(super) async fn require_session(

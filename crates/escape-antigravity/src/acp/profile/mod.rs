@@ -20,9 +20,16 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::discovery::{managed_child_env, resolve_ca_bundle};
+use super::discovery::{RuntimeVersion, managed_child_env, resolve_ca_bundle};
 use super::error::Result;
 use mcp_links::link_user_gemini_config;
+
+/// Custom agent name generated inside the isolated profile and selected with `--agent`.
+pub const CUSTOM_AGENT_NAME: &str = "escape-agent-harness";
+/// Minimum `agy` version supporting markdown custom agents with `excludeDefaultComponents`
+/// and the `--agent` selection flag.
+pub const CUSTOM_AGENT_MIN_VERSION: RuntimeVersion = RuntimeVersion::new(1, 2, 1);
+const CUSTOM_AGENT_HASH_FILE: &str = "escape-agent-harness.hash";
 
 pub use auth::{
     AntigravityAuthConfig, AntigravityAuthMethod, ManagedPath, antigravity_managed_path,
@@ -119,6 +126,7 @@ impl AntigravityProfile {
         }
         let settings_path = self.acp_dir.join("settings.json");
         crate::storage::write_private_atomic(&settings_path, auth.settings_json().as_bytes())?;
+        self.write_custom_agent()?;
 
         let home = user_home.map(PathBuf::from).or_else(default_user_home);
         if let Some(home) = home {
@@ -127,9 +135,122 @@ impl AntigravityProfile {
         Ok(())
     }
 
+    /// Path of the generated custom agent markdown inside this isolated profile.
+    ///
+    /// Discovery was verified against `agy` 1.6.4: global custom agents live under
+    /// `<gemini-dir>/config/agents/<name>.md` (or `<name>/agent.md`).
+    #[must_use]
+    pub fn custom_agent_path(&self) -> PathBuf {
+        self.gemini_home
+            .join("config")
+            .join("agents")
+            .join(format!("{CUSTOM_AGENT_NAME}.md"))
+    }
+
+    /// Deterministic custom agent markdown (frontmatter + H1-delimited system prompt).
+    ///
+    /// `excludeDefaultComponents: true` opts out of `agy` default prompt sections and
+    /// built-in tools; `inheritMcp: true` keeps `session/new` MCP servers (including
+    /// the `escape-agent` bridge) attached. The full harness prompt is still appended
+    /// dynamically per session through `_meta.antigravity.systemPrompt.append`.
+    #[must_use]
+    pub fn custom_agent_markdown(&self) -> String {
+        "---\n\
+         description: Escape Agent ACP harness agent\n\
+         mainAgent: true\n\
+         subagent: false\n\
+         excludeDefaultComponents: true\n\
+         inheritMcp: true\n\
+         ---\n\
+         \n\
+         # Escape Agent Harness\n\
+         \n\
+         You are running inside the Escape Agent ACP control plane. Follow the \
+         Escape Agent runtime policy and system prompt appended to this session; \
+         use the Escape Agent MCP bridge tools for actions instead of built-in \
+         `agy` tools.\n"
+            .to_owned()
+    }
+
+    /// SHA-256 hex digest of [`Self::custom_agent_markdown`].
+    #[must_use]
+    pub fn custom_agent_hash(&self) -> String {
+        let digest = Sha256::digest(self.custom_agent_markdown().as_bytes());
+        escape_types::hex::encode(digest)
+    }
+
+    /// Hash of the generated agent signature (`name:hash`) for policy/session keys.
+    #[must_use]
+    pub fn custom_agent_signature(&self) -> String {
+        format!("{CUSTOM_AGENT_NAME}:{}", self.custom_agent_hash())
+    }
+
+    /// Hash of the custom agent file currently on disk, if readable.
+    #[must_use]
+    pub fn custom_agent_file_hash(&self) -> Option<String> {
+        let bytes = std::fs::read(self.custom_agent_path()).ok()?;
+        let digest = Sha256::digest(&bytes);
+        Some(escape_types::hex::encode(digest))
+    }
+
+    /// Hash recorded by the previous profile preparation, if any.
+    #[must_use]
+    pub fn recorded_custom_agent_hash(&self) -> Option<String> {
+        std::fs::read_to_string(self.acp_dir.join(CUSTOM_AGENT_HASH_FILE))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Writes the generated custom agent file and hash marker when they changed.
+    pub fn write_custom_agent(&self) -> Result<()> {
+        let path = self.custom_agent_path();
+        let content = self.custom_agent_markdown();
+        if std::fs::read(&path).ok().as_deref() != Some(content.as_bytes()) {
+            let agents_dir = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("invalid custom agent path"))?;
+            std::fs::create_dir_all(agents_dir)?;
+            set_private_dir_perms(agents_dir)?;
+            if let Some(config_dir) = agents_dir.parent() {
+                set_private_dir_perms(config_dir)?;
+            }
+            crate::storage::write_private_atomic(&path, content.as_bytes())?;
+        }
+        let hash = self.custom_agent_hash();
+        let marker_path = self.acp_dir.join(CUSTOM_AGENT_HASH_FILE);
+        if std::fs::read_to_string(&marker_path).ok().as_deref() != Some(hash.as_str()) {
+            crate::storage::write_private_atomic(&marker_path, hash.as_bytes())?;
+        }
+        Ok(())
+    }
+
     /// Arguments passed to `agy` to run ACP against this isolated profile.
+    ///
+    /// Includes `--agent <CUSTOM_AGENT_NAME>`; use [`Self::acp_args_for_version`]
+    /// when the resolved runtime version may predate custom agent support.
     #[must_use]
     pub fn acp_args(&self, log_file: Option<&Path>) -> Vec<String> {
+        self.acp_args_with_agent(log_file, true)
+    }
+
+    /// Arguments gated by runtime version support for markdown custom agents.
+    #[must_use]
+    pub fn acp_args_for_version(
+        &self,
+        log_file: Option<&Path>,
+        version: RuntimeVersion,
+    ) -> Vec<String> {
+        self.acp_args_with_agent(log_file, version.at_least(CUSTOM_AGENT_MIN_VERSION))
+    }
+
+    /// ACP arguments with optional custom `--agent` selection.
+    #[must_use]
+    pub fn acp_args_with_agent(
+        &self,
+        log_file: Option<&Path>,
+        use_custom_agent: bool,
+    ) -> Vec<String> {
         let mut args = vec![
             "acp".to_owned(),
             "--gemini-dir".to_owned(),
@@ -137,6 +258,10 @@ impl AntigravityProfile {
             "--app-data-dir".to_owned(),
             "antigravity-acp".to_owned(),
         ];
+        if use_custom_agent {
+            args.push("--agent".to_owned());
+            args.push(CUSTOM_AGENT_NAME.to_owned());
+        }
         if let Some(log) = log_file {
             args.push("--log-file".to_owned());
             args.push(log.display().to_string());

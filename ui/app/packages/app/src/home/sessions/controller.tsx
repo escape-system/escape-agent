@@ -27,6 +27,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
 import { archiveHomeSession } from "./archive"
+import { apiFetch, extractServerError } from "@/runtime/server/api-fetch"
 import { homeSessionsQuery } from "./queries"
 import type { HomeController } from "../model"
 import { buildHomeSessionRecords, homeProjectForSession, homeSessionLocation, type HomeSessionRecord } from "./records"
@@ -405,9 +406,21 @@ export function createHomeSessionsController(home: HomeController) {
         await archiveHomeSession({
           server: ServerConnection.key(conn),
           session,
-          // TODO: Restore archiving when the V2 client exposes a session archive API.
-          archive: async (_sessionID) => Promise.reject(new Error("Session archiving is unavailable")),
-          remove() {},
+          archive: async (sessionID) => {
+            const response = await apiFetch(
+              ctx.sdk.http,
+              `/api/session/${encodeURIComponent(sessionID)}`,
+              {
+                method: "PATCH",
+                body: JSON.stringify({ archived: true }),
+              },
+              ctx.sdk.fetch ?? globalThis.fetch,
+            )
+            if (!response.ok) throw new Error(await extractServerError(response))
+          },
+          remove() {
+            void queryClient.invalidateQueries({ queryKey: [ctx.sdk.scope] })
+          },
           onError: (cause) =>
             showToast({
               title: language.t("common.requestFailed"),

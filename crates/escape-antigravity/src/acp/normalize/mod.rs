@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use super::protocol::{SessionUpdate, ToolCall, ToolCallLocation, ToolCallStatus, ToolCallUpdate};
+use super::tool_names::READ_PATH_KEYS;
 
 pub use interaction::{
     ElicitationAction, ElicitationResponse, NormalizedElicitationForm, NormalizedQuestion,
@@ -33,14 +34,6 @@ pub use payload::{
     TOOL_TEXT_LIMIT, bound_head_command, bound_tail_text, extract_command,
     normalize_session_update, normalize_session_update_in_roots, strip_inline_data_uris,
 };
-
-const READ_PATH_KEYS: [&str; 5] = [
-    "AbsolutePath",
-    "absolute_path",
-    "Path",
-    "File",
-    "DirectoryPath",
-];
 
 // ---------------------------------------------------------------------------
 // Session mode translation
@@ -78,7 +71,6 @@ enum ReadOutcome {
 
 #[derive(Debug)]
 struct OpenRead {
-    session_id: String,
     path: String,
     outcome: Option<ReadOutcome>,
 }
@@ -88,8 +80,8 @@ struct OpenRead {
 /// closes them with an unrelated error later in the turn.
 #[derive(Debug, Default)]
 pub struct ReadRepair {
-    open_reads: HashMap<String, OpenRead>,
-    open_order: Vec<String>,
+    open_reads: HashMap<(String, String), OpenRead>,
+    open_order: Vec<(String, String)>,
     early_outcomes: Vec<(Option<String>, String, ReadOutcome)>,
 }
 
@@ -109,10 +101,9 @@ impl ReadRepair {
 
     /// Clears pending state only for `session_id`, isolating concurrent prompts.
     pub fn reset_session(&mut self, session_id: &str) {
-        self.open_reads
-            .retain(|_, entry| entry.session_id != session_id);
+        self.open_reads.retain(|(sid, _), _| sid != session_id);
         let remaining = &self.open_reads;
-        self.open_order.retain(|id| remaining.contains_key(id));
+        self.open_order.retain(|key| remaining.contains_key(key));
         self.early_outcomes
             .retain(|(sid, _, _)| sid.as_deref() != Some(session_id));
     }
@@ -143,14 +134,16 @@ impl ReadRepair {
         } else {
             ReadOutcome::Refused
         };
-        for id in &self.open_order {
-            if let Some(entry) = self.open_reads.get_mut(id)
-                && session_id.is_none_or(|sid| entry.session_id == sid)
+        for key in &self.open_order {
+            if session_id.is_some_and(|sid| key.0 != sid) {
+                continue;
+            }
+            if let Some(entry) = self.open_reads.get_mut(key)
                 && entry.path == path
                 && entry.outcome.is_none()
             {
                 entry.outcome = Some(outcome);
-                return served.then(|| (entry.session_id.clone(), id.clone()));
+                return served.then(|| (key.0.clone(), key.1.clone()));
             }
         }
         self.early_outcomes
@@ -174,11 +167,11 @@ impl ReadRepair {
                     call.status,
                     ToolCallStatus::Completed | ToolCallStatus::Failed
                 );
-                if let Some(outcome) = self.outcome_for(&call.tool_call_id) {
+                if let Some(outcome) = self.outcome_for(session_id, &call.tool_call_id) {
                     apply_read_repair_to_call(&mut call, outcome);
                 }
                 if agent_finished {
-                    self.remove_open(&call.tool_call_id);
+                    self.remove_open(session_id, &call.tool_call_id);
                 }
                 SessionUpdate::ToolCall(call)
             }
@@ -194,11 +187,11 @@ impl ReadRepair {
                     upd.status,
                     Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
                 );
-                if let Some(outcome) = self.outcome_for(&upd.tool_call_id) {
+                if let Some(outcome) = self.outcome_for(session_id, &upd.tool_call_id) {
                     apply_read_repair_to_update(&mut upd, outcome);
                 }
                 if agent_finished {
-                    self.remove_open(&upd.tool_call_id);
+                    self.remove_open(session_id, &upd.tool_call_id);
                 }
                 SessionUpdate::ToolCallUpdate(upd)
             }
@@ -207,7 +200,8 @@ impl ReadRepair {
     }
 
     fn register_open(&mut self, session_id: &str, tool_call_id: &str, path: String) {
-        if self.open_reads.contains_key(tool_call_id) {
+        let key = (session_id.to_owned(), tool_call_id.to_owned());
+        if self.open_reads.contains_key(&key) {
             return;
         }
         let early_pos = self
@@ -215,26 +209,21 @@ impl ReadRepair {
             .iter()
             .position(|(sid, p, _)| p == &path && sid.as_deref().is_none_or(|s| s == session_id));
         let outcome = early_pos.map(|idx| self.early_outcomes.remove(idx).2);
-        self.open_reads.insert(
-            tool_call_id.to_owned(),
-            OpenRead {
-                session_id: session_id.to_owned(),
-                path,
-                outcome,
-            },
-        );
-        self.open_order.push(tool_call_id.to_owned());
+        self.open_reads
+            .insert(key.clone(), OpenRead { path, outcome });
+        self.open_order.push(key);
     }
 
-    fn outcome_for(&self, tool_call_id: &str) -> Option<ReadOutcome> {
+    fn outcome_for(&self, session_id: &str, tool_call_id: &str) -> Option<ReadOutcome> {
         self.open_reads
-            .get(tool_call_id)
+            .get(&(session_id.to_owned(), tool_call_id.to_owned()))
             .and_then(|entry| entry.outcome)
     }
 
-    fn remove_open(&mut self, tool_call_id: &str) {
-        self.open_reads.remove(tool_call_id);
-        self.open_order.retain(|id| id != tool_call_id);
+    fn remove_open(&mut self, session_id: &str, tool_call_id: &str) {
+        let key = (session_id.to_owned(), tool_call_id.to_owned());
+        self.open_reads.remove(&key);
+        self.open_order.retain(|existing| existing != &key);
     }
 }
 
@@ -246,7 +235,7 @@ fn extract_client_read_path(
     if kind != Some("read") {
         return None;
     }
-    first_non_blank_str(raw_input, &READ_PATH_KEYS)
+    first_non_blank_str(raw_input, READ_PATH_KEYS)
         .map(str::to_owned)
         .or_else(|| locations.first().map(|l| l.path.clone()))
 }

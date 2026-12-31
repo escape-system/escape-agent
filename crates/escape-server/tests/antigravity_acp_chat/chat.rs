@@ -22,9 +22,14 @@ async fn antigravity_acp_models_visibility_selection_and_chat_turn() {
     std::fs::create_dir_all(&repo).expect("repo");
     let bin = write_fake_chat_agy(tmp.path());
 
+    let argv_log = tmp.path().join("acp-argv.jsonl");
     let mut cfg = AntigravityAcpConfig::new(tmp.path().join("state"));
     cfg.configured_binary = Some(bin);
     cfg.user_home = Some(tmp.path().to_path_buf());
+    cfg.extra_env = vec![(
+        "FAKE_ACP_ARGV_LOG".to_owned(),
+        argv_log.display().to_string(),
+    )];
     let acp = Arc::new(AntigravityAcpManager::new(cfg));
 
     let store = Arc::new(
@@ -91,7 +96,53 @@ async fn antigravity_acp_models_visibility_selection_and_chat_turn() {
     verify_visibility_and_registry(&app, &acp).await;
     verify_chat_turn_delegation(&app).await;
     verify_integration_and_quotas(&app).await;
+    verify_custom_agent_launch(&argv_log, &acp);
     acp.shutdown().await;
+}
+
+fn verify_custom_agent_launch(argv_log: &std::path::Path, acp: &AntigravityAcpManager) {
+    let text = std::fs::read_to_string(argv_log).expect("read fake agy argv log");
+    let argvs: Vec<Vec<String>> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value.get("event").and_then(|v| v.as_str()) == Some("argv"))
+        .filter_map(|value| value.get("argv").and_then(|v| v.as_array()).cloned())
+        .map(|argv| {
+            argv.into_iter()
+                .filter_map(|arg| arg.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .filter(|argv| argv.iter().any(|arg| arg == "acp"))
+        .collect();
+    assert_eq!(
+        argvs.len(),
+        1,
+        "expected one persistent agy acp launch: {argvs:?}"
+    );
+    assert!(
+        argvs[0]
+            .windows(2)
+            .any(|pair| pair == ["--agent", "escape-agent-harness"]),
+        "expected --agent escape-agent-harness in argv: {:?}",
+        argvs[0]
+    );
+    let profile = acp.profile();
+    let agent_path = profile.custom_agent_path();
+    assert!(
+        agent_path.ends_with("config/agents/escape-agent-harness.md"),
+        "{}",
+        agent_path.display()
+    );
+    let agent_md = std::fs::read_to_string(&agent_path).expect("generated custom agent markdown");
+    assert!(
+        agent_md.contains("excludeDefaultComponents: true"),
+        "{agent_md}"
+    );
+    assert!(agent_md.contains("inheritMcp: true"), "{agent_md}");
+    assert!(
+        agent_md.contains("\n# Escape Agent Harness\n"),
+        "{agent_md}"
+    );
 }
 
 async fn verify_visibility_and_registry(app: &Router, acp: &AntigravityAcpManager) {
@@ -226,11 +277,13 @@ async fn verify_chat_turn_delegation(app: &Router) {
             .any(|p| p["type"] == "reasoning" && p["text"] == "Thinking deeply... "),
         "missing reasoning part: {content:?}"
     );
-    assert!(
-        content
-            .iter()
-            .any(|p| p["type"] == "tool" && p["id"] == "tc_read_1"),
-        "missing tool part: {content:?}"
+    let read_tool = content
+        .iter()
+        .find(|p| p["type"] == "tool" && p["id"] == "tc_read_1")
+        .unwrap_or_else(|| panic!("missing tool part: {content:?}"));
+    assert_eq!(
+        read_tool["native"]["source"], "acp",
+        "native ACP tool calls must be marked as acp: {read_tool:?}"
     );
     assert!(
         content

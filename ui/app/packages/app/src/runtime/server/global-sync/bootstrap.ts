@@ -8,6 +8,7 @@ import type { State } from "./types"
 import { normalizeProjectInfo } from "./utils"
 import { formatServerError } from "@/runtime/server/errors"
 import { QueryClient, queryOptions } from "@tanstack/solid-query"
+import { isJsonRecord } from "@/runtime/server/api-fetch"
 import type { ServerScope } from "@/runtime/server/scope"
 import { withWorktreeInventory, worktreeInventoryKey } from "@/workspaces/inventory"
 
@@ -27,11 +28,17 @@ function runAll(list: Array<() => Promise<unknown>>) {
   return Promise.allSettled(list.map((item) => item()))
 }
 
-export const loadGlobalConfigQuery = (scope: ServerScope) =>
+export const loadGlobalConfigQuery = (scope: ServerScope, fetchConfig?: () => Promise<Response>) =>
   queryOptions({
     queryKey: [scope, "config"],
-    // TODO: Restore config loading when the V2 client exposes a config API.
-    queryFn: async (): Promise<Config> => ({}),
+    queryFn: async (): Promise<Config> => {
+      if (!fetchConfig) return {}
+      const response = await fetchConfig()
+      if (!response.ok) return {}
+      const body: unknown = await response.json().catch(() => undefined)
+      if (isJsonRecord(body) && isJsonRecord(body.effective)) return body.effective as Config
+      return {}
+    },
   })
 
 type ProjectApi = {
@@ -77,9 +84,13 @@ export async function bootstrapGlobal(input: {
   scope: ServerScope
   setGlobalStore: SetStoreFunction<GlobalStore>
   queryClient: QueryClient
+  fetchConfig?: () => Promise<Response>
 }) {
   const slow = [
-    () => input.queryClient.fetchQuery(loadGlobalConfigQuery(input.scope)),
+    () =>
+      input.queryClient
+        .fetchQuery(loadGlobalConfigQuery(input.scope, input.fetchConfig))
+        .then((data) => input.setGlobalStore("config", reconcile(data, { merge: false }))),
     () =>
       input.queryClient
         .fetchQuery(loadPathQuery(input.scope, null, input.serverAPI.location))

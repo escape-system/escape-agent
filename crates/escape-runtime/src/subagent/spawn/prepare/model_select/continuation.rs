@@ -56,13 +56,13 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
             &tree_overrides,
         )?;
         let catalog = runtime.inner.config.catalog.current();
-        let harness = runtime.harness_turn();
+        let harness = &runtime.inner.harness_registry;
         let candidates = vec![requested.to_owned()];
         let available = candidate_available_models(
             &candidates,
             &catalog,
             &runtime.inner.config.client,
-            harness.as_deref(),
+            harness,
         );
         let (denied, quota_denials) = collect_quota_denials(
             &candidates,
@@ -84,7 +84,7 @@ pub(in crate::subagent::spawn) async fn resolve_continuation_model(
             &choice.reference,
             &catalog,
             &runtime.inner.config.client,
-            harness.as_deref(),
+            harness,
         )?;
         let chosen_provider = mv
             .get("providerID")

@@ -7,7 +7,10 @@ use super::super::edit_location::{
     EditDiffPreview, antigravity_edit_patch, read_pre_edit_file_confined,
 };
 use super::super::protocol::{ContentBlock, SessionUpdate, ToolCallLocation, ToolCallStatus};
-use super::{READ_PATH_KEYS, first_non_blank_str};
+use super::super::tool_names::{
+    COMMAND_INPUT_KEYS, COMMAND_OUTPUT_KEYS, EDIT_PATH_KEYS, READ_PATH_KEYS,
+};
+use super::first_non_blank_str;
 
 /// Maximum characters preserved in normalized tool titles, outputs, and completed commands.
 pub const TOOL_TEXT_LIMIT: usize = 8_000;
@@ -17,16 +20,6 @@ const TOOL_JSON_MAX_DEPTH: usize = 10;
 const INLINE_DATA_URI_MIN_LEN: usize = 2_048;
 const TOOL_TEXT_TRUNCATED: &str = "[Earlier output truncated]\n\n";
 pub(super) const COMMAND_LINE_TRUNCATED: &str = "\n\n[Command truncated]";
-
-const COMMAND_INPUT_KEYS: [&str; 4] = ["CommandLine", "command_line", "commandLine", "command"];
-const COMMAND_OUTPUT_KEYS: [&str; 2] = ["commandLine", "command_line"];
-const EDIT_PATH_KEYS: [&str; 5] = [
-    "TargetFile",
-    "target_file",
-    "AbsolutePath",
-    "absolute_path",
-    "Path",
-];
 
 /// Normalizes Antigravity tool call updates without granting host disk read access.
 #[must_use]
@@ -424,10 +417,10 @@ fn strip_proxied_tool_summary(val: Value) -> Value {
     let Value::Object(mut obj) = val else {
         return val;
     };
-    let is_our_mcp = matches!(
-        obj.get("ServerName").and_then(Value::as_str),
-        Some("escape-agent" | "escape-agent-orchestrator")
-    );
+    let is_our_mcp = obj
+        .get("ServerName")
+        .and_then(Value::as_str)
+        .is_some_and(escape_types::is_escape_mcp_server_name);
     if !is_our_mcp {
         return Value::Object(obj);
     }
@@ -451,8 +444,8 @@ fn coerce_failed_command_status(
         return;
     }
     let is_exec = kind == Some("execute")
-        || first_non_blank_str(raw_input, &COMMAND_INPUT_KEYS).is_some()
-        || first_non_blank_str(raw_output, &COMMAND_OUTPUT_KEYS).is_some();
+        || first_non_blank_str(raw_input, COMMAND_INPUT_KEYS).is_some()
+        || first_non_blank_str(raw_output, COMMAND_OUTPUT_KEYS).is_some();
     if !is_exec {
         return;
     }
@@ -474,8 +467,8 @@ fn exit_code_of(val: Option<&Value>) -> Option<i64> {
 /// Extracts the verbatim command line from Antigravity's native tool payload.
 #[must_use]
 pub fn extract_command(raw_input: Option<&Value>, raw_output: Option<&Value>) -> Option<String> {
-    first_non_blank_str(raw_input, &COMMAND_INPUT_KEYS)
-        .or_else(|| first_non_blank_str(raw_output, &COMMAND_OUTPUT_KEYS))
+    first_non_blank_str(raw_input, COMMAND_INPUT_KEYS)
+        .or_else(|| first_non_blank_str(raw_output, COMMAND_OUTPUT_KEYS))
         .map(str::to_owned)
 }
 

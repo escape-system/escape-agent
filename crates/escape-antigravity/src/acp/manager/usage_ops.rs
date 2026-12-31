@@ -47,6 +47,47 @@ impl AntigravityAcpManager {
         save_usage_cache(&self.config.state_dir, &snapshot);
     }
 
+    pub(super) fn record_profile_usage_checked(
+        &self,
+        profile_id: &str,
+        expected_method: super::super::profile::AntigravityAuthMethod,
+        require_signed_in: bool,
+        report: &AntigravityUsageReport,
+    ) -> bool {
+        let prof = AntigravityProfile::for_instance(&self.config.state_dir, profile_id);
+        let token_present = expected_method.uses_browser() && prof.token_path.is_file();
+        let snapshot = {
+            let mut pool = self
+                .pool
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(rec) = pool.records.iter().find(|r| r.id == profile_id) else {
+                return false;
+            };
+            if rec.auth_method != expected_method {
+                return false;
+            }
+            if require_signed_in {
+                let still_signed_in = if expected_method.uses_browser() {
+                    token_present
+                } else {
+                    pool.api_key_ready.get(profile_id).copied().unwrap_or(false)
+                        || (expected_method
+                            == super::super::profile::AntigravityAuthMethod::AgentPlatform
+                            && !rec.gcp_project.trim().is_empty()
+                            && !rec.gcp_location.trim().is_empty())
+                };
+                if !still_signed_in {
+                    return false;
+                }
+            }
+            pool.usages.insert(profile_id.to_owned(), report.clone());
+            pool.usages.clone()
+        };
+        save_usage_cache(&self.config.state_dir, &snapshot);
+        true
+    }
+
     pub(super) fn clear_active_profile_usage(&self) {
         let snapshot = {
             let mut pool = self
@@ -66,7 +107,7 @@ impl AntigravityAcpManager {
         let runtime = self.resolve_runtime().await?;
         let active_auth = self.auth_config.read().await.clone();
         let active_id = self.active_profile_id();
-        let targets: Vec<(String, super::super::profile::AntigravityAuthMethod)> = {
+        let targets: Vec<(String, super::super::profile::AntigravityAuthMethod, bool)> = {
             let pool = self
                 .pool
                 .read()
@@ -78,10 +119,10 @@ impl AntigravityAcpManager {
                     let signed_in = if rec.auth_method.uses_browser() {
                         prof.token_path.is_file()
                     } else {
-                        rec.id == active_id && !active_auth.api_key.trim().is_empty()
+                        rec.id == active_id && active_auth.config_issue().is_none()
                     };
                     if rec.id == active_id || signed_in {
-                        Some((rec.id.clone(), rec.auth_method))
+                        Some((rec.id.clone(), rec.auth_method, signed_in))
                     } else {
                         None
                     }
@@ -90,15 +131,17 @@ impl AntigravityAcpManager {
         };
 
         let mut active_report = None;
-        for (id, method) in targets {
+        for (id, method, was_signed_in) in targets {
             let prof = AntigravityProfile::for_instance(&self.config.state_dir, &id);
             let report = probe_usage(&runtime, &prof, method, &self.config.extra_env).await;
-            self.record_profile_usage(&id, &report);
+            if !self.record_profile_usage_checked(&id, method, was_signed_in, &report) {
+                continue;
+            }
             self.shared.emit(AcpManagerEvent::UsageUpdated {
                 profile_id: id.clone(),
                 report: report.clone(),
             });
-            if id == active_id {
+            if id == active_id && self.active_profile_id() == id {
                 active_report = Some(report);
             }
         }

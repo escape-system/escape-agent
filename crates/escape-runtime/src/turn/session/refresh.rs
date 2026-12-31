@@ -53,9 +53,7 @@ impl Runtime {
                     {
                         Ok(resolved) => Some(resolved),
                         Err(err) => {
-                            if let Some(hook) = self.harness_turn()
-                                && hook.handles(&next_model)
-                            {
+                            if let Some(hook) = self.harness_turn_hook_for_ref(&next_model) {
                                 hook.resolve_model(&catalog, &next_model.to_reference())
                             } else {
                                 tracing::warn!(
@@ -295,9 +293,7 @@ impl Runtime {
         } else {
             turn.system.push(session_identity_block);
         }
-        let is_harness = self
-            .harness_turn()
-            .is_some_and(|hook| hook.handles(&turn.model_ref));
+        let is_harness = self.model_uses_harness(&turn.model_ref);
         for mode_block in
             crate::subagent::flags::mode_instructions(crate::subagent::flags::ModePromptContext {
                 flags,

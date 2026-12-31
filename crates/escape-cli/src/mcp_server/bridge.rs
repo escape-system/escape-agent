@@ -75,7 +75,12 @@ impl RuntimeBridgeClient {
             base_url,
             token,
             session_id,
-            direct_tools: !opts.no_direct_tools && !opts.read_only,
+            // Bridge-only mode (`--no-direct-tools`) empties the local stdio
+            // registry so the runtime HTTP bridge serves the session's allowed
+            // tools directly (`directTools = true` on the wire). `--read-only`
+            // keeps the legacy orchestration-only bridge surface while local
+            // read-only tools stay in this stdio process.
+            direct_tools: !opts.read_only,
         }))
     }
 
@@ -187,7 +192,12 @@ impl RuntimeBridgeClient {
 fn bridge_tool_annotations(name: &str) -> ToolAnnotations {
     let is_read_only = matches!(
         name,
-        "roster"
+        "read"
+            | "glob"
+            | "grep"
+            | "code_intel"
+            | "lsp"
+            | "roster"
             | "digest"
             | "key_health"
             | "goal_status"
@@ -197,7 +207,10 @@ fn bridge_tool_annotations(name: &str) -> ToolAnnotations {
             | "skill"
             | "skill_lint"
     );
-    let destructive = matches!(name, "box_delete" | "shell");
+    let destructive = matches!(
+        name,
+        "box_delete" | "shell" | "write" | "edit" | "patch" | "symbol_edit"
+    );
     ToolAnnotations::new()
         .read_only(is_read_only)
         .destructive(destructive)

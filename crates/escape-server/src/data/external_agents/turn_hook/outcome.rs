@@ -1,4 +1,5 @@
-//! Turn prompt assembly, usage accounting, and terminal outcome helpers.
+//! Turn prompt assembly, usage accounting, and terminal outcome helpers for all
+//! external runtime agents.
 
 use escape_antigravity::acp::outcome::{TurnOutcomeClassification, parse_rfc3339_utc_ms};
 use escape_runtime::{HarnessTurnOutcome, HarnessTurnRequest};
@@ -57,7 +58,7 @@ impl UsageAccumulator {
     }
 }
 
-pub(super) fn build_acp_structured_error(fail: &TurnOutcomeClassification) -> StructuredError {
+pub(super) fn build_structured_error(fail: &TurnOutcomeClassification) -> StructuredError {
     let mut parts = vec![fail.message.clone()];
     if let Some(code) = &fail.code
         && !code.is_empty()
@@ -76,11 +77,7 @@ pub(super) fn build_acp_structured_error(fail: &TurnOutcomeClassification) -> St
     }
     let mut err = StructuredError::new("ProviderError", parts.join(" | "));
     if let Some(reset_ms) = fail.reset_at.as_deref().and_then(parse_rfc3339_utc_ms) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok())
-            .unwrap_or(0);
+        let now_ms = escape_types::now_millis();
         if reset_ms > now_ms {
             err.retry_after_ms = Some(reset_ms - now_ms);
         }

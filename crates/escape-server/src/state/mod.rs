@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use escape_antigravity::AntigravityService;
-use escape_antigravity::acp::AntigravityAcpManager;
+use escape_antigravity::acp::{AntigravityAcpManager, ExternalAgentHub};
 use escape_config::ConfigService;
 use escape_jobs::JobService;
 use escape_llm::{Catalog, CatalogCell, SharedLlmClient};
@@ -59,6 +59,7 @@ pub struct AppState {
     automations: Arc<std::sync::RwLock<Option<Arc<AutomationService>>>>,
     antigravity: Option<Arc<AntigravityService>>,
     antigravity_acp: Option<Arc<AntigravityAcpManager>>,
+    external_agents: Arc<ExternalAgentHub>,
     llm: Option<Arc<SharedLlmClient>>,
     update_controller: Option<Arc<data::update::UpdateControllerBox>>,
     quota_cache: Arc<RwLock<data::quotas::QuotaCache>>,
@@ -136,6 +137,7 @@ impl AppState {
             automations: Arc::new(std::sync::RwLock::new(None)),
             antigravity: None,
             antigravity_acp: None,
+            external_agents: Arc::new(ExternalAgentHub::new()),
             llm: None,
             update_controller: None,
             quota_cache: data::quotas::new_quota_cache(),

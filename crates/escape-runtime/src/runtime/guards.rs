@@ -102,4 +102,49 @@ impl Runtime {
                 .permissions
                 .is_waiting_permission(session_id)
     }
+
+    pub(crate) fn enter_question_wait(&self, session_id: &str, request_id: &str) {
+        self.inner
+            .pending_questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(request_id.to_owned());
+    }
+
+    pub(crate) fn leave_question_wait(&self, session_id: &str, request_id: &str) {
+        let mut map = self
+            .inner
+            .pending_questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(set) = map.get_mut(session_id) {
+            set.remove(request_id);
+            if set.is_empty() {
+                map.remove(session_id);
+            }
+        }
+    }
+
+    pub(crate) fn clear_question_waits(&self, session_id: &str) {
+        self.inner
+            .pending_questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id);
+    }
+
+    pub(crate) fn is_waiting_question(&self, session_id: &str) -> bool {
+        self.inner
+            .pending_questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .is_some_and(|set| !set.is_empty())
+    }
+
+    pub(crate) fn is_waiting_user_input(&self, session_id: &str) -> bool {
+        self.is_waiting_permission(session_id) || self.is_waiting_question(session_id)
+    }
 }

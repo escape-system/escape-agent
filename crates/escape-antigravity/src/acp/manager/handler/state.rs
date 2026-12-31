@@ -1,6 +1,6 @@
 //! Shared ACP session entries, pending request kinds, and router state.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,18 +18,19 @@ use super::super::types::{
 };
 
 #[derive(Debug, Clone)]
-pub(in super::super) struct SessionEntry {
-    pub(in super::super) cwd: PathBuf,
-    pub(in super::super) mode_id: String,
-    pub(in super::super) system_prompt_append: Option<String>,
-    pub(in super::super) config_options: Vec<Value>,
-    pub(in super::super) broken: bool,
-    pub(in super::super) policy: AcpSessionPolicy,
-    pub(in super::super) system_prompt_appended: bool,
+pub(in crate::acp) struct SessionEntry {
+    pub(in crate::acp) cwd: PathBuf,
+    pub(in crate::acp) mode_id: String,
+    pub(in crate::acp) system_prompt_append: Option<String>,
+    pub(in crate::acp) config_options: Vec<Value>,
+    pub(in crate::acp) broken: bool,
+    pub(in crate::acp) policy: AcpSessionPolicy,
+    pub(in crate::acp) system_prompt_appended: bool,
+    pub(in crate::acp) attached_mcp_servers: BTreeSet<String>,
 }
 
 impl SessionEntry {
-    pub(in super::super) fn summary(&self, session_id: &str) -> AcpSessionSummary {
+    pub(in crate::acp) fn summary(&self, session_id: &str) -> AcpSessionSummary {
         AcpSessionSummary {
             session_id: session_id.to_owned(),
             cwd: self.cwd.clone(),
@@ -41,14 +42,14 @@ impl SessionEntry {
     }
 }
 
-pub(in super::super) enum PendingPermissionKind {
+pub(in crate::acp) enum PendingPermissionKind {
     Approval {
         params: RequestPermissionParams,
         tx: oneshot::Sender<RequestPermissionOutcome>,
     },
 }
 
-pub(in super::super) enum PendingQuestionKind {
+pub(in crate::acp) enum PendingQuestionKind {
     Interaction {
         params: Box<RequestPermissionParams>,
         tx: oneshot::Sender<RequestPermissionOutcome>,
@@ -67,20 +68,19 @@ pub(in super::super) enum ActiveTurnLookup {
     Ambiguous,
 }
 
-pub(in super::super) struct SharedRouterState {
-    pub(in super::super) sessions: RwLock<HashMap<String, SessionEntry>>,
-    pub(in super::super) suppressed_sessions: std::sync::RwLock<HashMap<String, usize>>,
-    pub(in super::super) active_turn_sessions: std::sync::RwLock<HashMap<String, usize>>,
-    pub(in super::super) pending_permissions: Mutex<HashMap<String, PendingPermissionKind>>,
-    pub(in super::super) pending_permission_snapshots:
+pub(in crate::acp) struct SharedRouterState {
+    pub(in crate::acp) sessions: RwLock<HashMap<String, SessionEntry>>,
+    pub(in crate::acp) suppressed_sessions: std::sync::RwLock<HashMap<String, usize>>,
+    pub(in crate::acp) active_turn_sessions: std::sync::RwLock<HashMap<String, usize>>,
+    pub(in crate::acp) pending_permissions: Mutex<HashMap<String, PendingPermissionKind>>,
+    pub(in crate::acp) pending_permission_snapshots:
         Mutex<HashMap<String, PendingPermissionSnapshot>>,
-    pub(in super::super) pending_questions: Mutex<HashMap<String, PendingQuestionKind>>,
-    pub(in super::super) pending_question_snapshots:
-        Mutex<HashMap<String, PendingQuestionSnapshot>>,
-    pub(in super::super) read_repair: Mutex<ReadRepair>,
-    pub(in super::super) plan_normalizer: Mutex<UpdateStepsPlanNormalizer>,
-    pub(in super::super) next_id: AtomicU64,
-    pub(in super::super) events_tx: broadcast::Sender<AcpManagerEvent>,
+    pub(in crate::acp) pending_questions: Mutex<HashMap<String, PendingQuestionKind>>,
+    pub(in crate::acp) pending_question_snapshots: Mutex<HashMap<String, PendingQuestionSnapshot>>,
+    pub(in crate::acp) read_repair: Mutex<ReadRepair>,
+    pub(in crate::acp) plan_normalizer: Mutex<UpdateStepsPlanNormalizer>,
+    pub(in crate::acp) next_id: AtomicU64,
+    pub(in crate::acp) events_tx: broadcast::Sender<AcpManagerEvent>,
 }
 
 impl std::fmt::Debug for SharedRouterState {
@@ -92,16 +92,33 @@ impl std::fmt::Debug for SharedRouterState {
 }
 
 impl SharedRouterState {
-    pub(in super::super) fn next_request_id(&self, prefix: &str) -> String {
+    pub(in crate::acp) fn new(event_bus_capacity: usize) -> Arc<Self> {
+        let (events_tx, _) = broadcast::channel(event_bus_capacity);
+        Arc::new(Self {
+            sessions: RwLock::new(HashMap::new()),
+            suppressed_sessions: std::sync::RwLock::new(HashMap::new()),
+            active_turn_sessions: std::sync::RwLock::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            pending_permission_snapshots: Mutex::new(HashMap::new()),
+            pending_questions: Mutex::new(HashMap::new()),
+            pending_question_snapshots: Mutex::new(HashMap::new()),
+            read_repair: Mutex::new(ReadRepair::new()),
+            plan_normalizer: Mutex::new(UpdateStepsPlanNormalizer::new()),
+            next_id: AtomicU64::new(0),
+            events_tx,
+        })
+    }
+
+    pub(in crate::acp) fn next_request_id(&self, prefix: &str) -> String {
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         format!("{prefix}_{n}")
     }
 
-    pub(in super::super) fn emit(&self, event: AcpManagerEvent) {
+    pub(in crate::acp) fn emit(&self, event: AcpManagerEvent) {
         let _ = self.events_tx.send(event);
     }
 
-    pub(in super::super) fn suppress_session(&self, session_id: &str) {
+    pub(in crate::acp) fn suppress_session(&self, session_id: &str) {
         let mut suppressed = self
             .suppressed_sessions
             .write()
@@ -131,14 +148,14 @@ impl SharedRouterState {
             .is_some_and(|&count| count > 0)
     }
 
-    pub(in super::super) fn clear_suppressed(&self) {
+    pub(in crate::acp) fn clear_suppressed(&self) {
         self.suppressed_sessions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
     }
 
-    pub(in super::super) fn enter_active_turn(&self, session_id: &str) -> usize {
+    pub(in crate::acp) fn enter_active_turn(&self, session_id: &str) -> usize {
         let mut active = self
             .active_turn_sessions
             .write()
@@ -173,6 +190,14 @@ impl SharedRouterState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .is_some_and(|&count| count > 0)
+    }
+
+    pub(in super::super) fn has_active_turns(&self) -> bool {
+        !self
+            .active_turn_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
 
     pub(in super::super) fn unique_active_turn_session(&self) -> ActiveTurnLookup {
@@ -217,10 +242,7 @@ impl SharedRouterState {
             .collect()
     }
 
-    pub(in super::super) async fn reemit_pending_snapshots(
-        &self,
-        session_id: Option<&str>,
-    ) -> usize {
+    pub(in crate::acp) async fn reemit_pending_snapshots(&self, session_id: Option<&str>) -> usize {
         let perms: Vec<PendingPermissionSnapshot> = self
             .pending_permission_snapshots
             .lock()
@@ -247,7 +269,7 @@ impl SharedRouterState {
         count
     }
 
-    pub(in super::super) async fn has_pending_for_session(&self, session_id: &str) -> bool {
+    pub(in crate::acp) async fn has_pending_for_session(&self, session_id: &str) -> bool {
         let has_perm = self
             .pending_permission_snapshots
             .lock()
@@ -264,7 +286,7 @@ impl SharedRouterState {
             .any(|snap| snap.session_id.as_deref() == Some(session_id))
     }
 
-    pub(in super::super) async fn clear_pending_for_session(&self, session_id: &str) -> usize {
+    pub(in crate::acp) async fn clear_pending_for_session(&self, session_id: &str) -> usize {
         let mut cleared = 0_usize;
         let perms: Vec<(String, PendingPermissionKind)> = {
             let mut lock = self.pending_permissions.lock().await;
@@ -333,7 +355,7 @@ impl SharedRouterState {
         cleared
     }
 
-    pub(in super::super) async fn clear_all_pending(&self) {
+    pub(in crate::acp) async fn clear_all_pending(&self) {
         let perms: HashMap<String, PendingPermissionKind> = {
             let mut lock = self.pending_permissions.lock().await;
             std::mem::take(&mut *lock)

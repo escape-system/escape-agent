@@ -23,6 +23,7 @@ import {
   type ComposerInteractionEvent,
 } from "../suggestions/machine"
 import { clonePrompt, isAttachment, promptLength } from "../prompt-parts"
+import { getCursorPosition, setCursorPosition } from "./dom"
 import type { ComposerQueue } from "../adapter"
 import { isCommentItem } from "../state"
 import type { ComposerQuoteAnchor } from "@escape/plugin/gui"
@@ -45,8 +46,11 @@ export type ComposerEditorView = {
   submit: {
     available?: Accessor<boolean>
     stopping: Accessor<boolean>
+    stopPhase?: Accessor<"idle" | "pending" | "timedOut" | "landed">
     /** A send pressed while agents and models load, which goes through once they do. */
     held?: Accessor<boolean>
+    heldLabel?: Accessor<string | undefined>
+    stopTimedOutLabel?: Accessor<string | undefined>
     working?: Accessor<boolean>
     queue?: ComposerQueue
     onSubmit: (options?: { alternate?: boolean }) => void
@@ -393,11 +397,13 @@ export function createComposerEditor(input: {
       return true
     }
 
+    const composing = event.isComposing || event.keyCode === 229
+
     const handled = dispatch({
       type: "key.down",
       key: event.key,
       ctrl: event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey,
-      composing: event.isComposing,
+      composing,
       ids: suggestions().map((item) => item.id),
       empty: draft.state.prompt.every((part) => !("content" in part) || part.content.length === 0),
     })
@@ -436,7 +442,7 @@ export function createComposerEditor(input: {
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
-      !event.isComposing &&
+      !composing &&
       (event.key === "ArrowUp" || event.key === "ArrowDown") &&
       (event.shiftKey
         ? event.key === "ArrowUp" && openHistory()
@@ -775,37 +781,10 @@ function canNavigateHistory(direction: "up" | "down", text: string, cursor: numb
 }
 
 function editorCursor(editor: HTMLElement) {
-  const selection = window.getSelection()
-
-  if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return editor.textContent?.length ?? 0
-  const range = selection.getRangeAt(0).cloneRange()
-  range.selectNodeContents(editor)
-  range.setEnd(selection.anchorNode!, selection.anchorOffset)
-
-  return range.toString().length
+  return getCursorPosition(editor)
 }
 
 function setEditorCursor(editor: HTMLElement | undefined, cursor: number) {
   if (!editor) return
-  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
-  let remaining = cursor
-  let node = walker.nextNode()
-
-  while (node) {
-    const length = node.textContent?.length ?? 0
-
-    if (remaining <= length) {
-      const range = document.createRange()
-      range.setStart(node, remaining)
-      range.collapse(true)
-      const selection = window.getSelection()
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-
-      return
-    }
-
-    remaining -= length
-    node = walker.nextNode()
-  }
+  setCursorPosition(editor, cursor)
 }

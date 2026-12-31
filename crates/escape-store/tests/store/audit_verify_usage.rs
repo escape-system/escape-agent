@@ -227,6 +227,84 @@ async fn audit_verify_nudges_recent_unverified_and_failed_verifications() {
     assert!(child_only.unverified.is_empty());
 }
 
+/// Verification recording hashes the repository's whole mutation ledger (every
+/// session), not just the scoped session's files: a passing verification
+/// recorded for one tree must match even when another session mutated a
+/// different file in the same repository.
+#[tokio::test]
+async fn audit_verify_matches_the_repo_wide_ledger_snapshot_hash() {
+    let store = Store::open_memory().await.expect("store");
+    create_tree(&store).await;
+    let repo = tempfile::tempdir().expect("repo");
+    std::fs::create_dir_all(repo.path().join("src")).expect("src");
+    std::fs::write(repo.path().join("src/a.rs"), "fn a() {}\n").expect("a");
+    std::fs::write(repo.path().join("src/b.rs"), "fn b() {}\n").expect("b");
+    let repo_root = repo.path().to_string_lossy().into_owned();
+
+    append(
+        &store,
+        "evt_mut_a",
+        "ses_root",
+        "mutation.recorded",
+        json!({
+            "sessionID": "ses_root",
+            "tool": "write",
+            "action": "fs.write",
+            "repoRoot": repo_root,
+            "snapshotHash": "ignored",
+            "files": ["src/a.rs"]
+        }),
+        2_000,
+    )
+    .await;
+    // A different session mutated another file of the same repository.
+    append(
+        &store,
+        "evt_mut_b",
+        "ses_other",
+        "mutation.recorded",
+        json!({
+            "sessionID": "ses_other",
+            "tool": "write",
+            "action": "fs.write",
+            "repoRoot": repo_root,
+            "snapshotHash": "ignored",
+            "files": ["src/b.rs"]
+        }),
+        2_100,
+    )
+    .await;
+
+    // The verification snapshot hash covers the whole ledger (a.rs + b.rs).
+    let repo_hash = hash_files(repo.path(), &["src/a.rs", "src/b.rs"]);
+    append(
+        &store,
+        "evt_pass",
+        "ses_root",
+        "verification.recorded",
+        verification_event("passed", &repo_root, &repo_hash, 2_200),
+        2_200,
+    )
+    .await;
+
+    let tree_ids = vec![
+        "ses_root".to_owned(),
+        "ses_child".to_owned(),
+        "ses_peer".to_owned(),
+    ];
+    let report = store
+        .audit_verify(&tree_ids, None, 3)
+        .await
+        .expect("verify");
+    assert!(
+        report.unverified.is_empty(),
+        "the passing repo-wide verification covers the tree: {:?}",
+        report.unverified
+    );
+    assert_eq!(report.recent.len(), 1);
+    assert_eq!(report.recent[0].status, "passed");
+}
+
 #[tokio::test]
 async fn audit_usage_aggregates_steps_tokens_extensions_limits_and_compactions() {
     let store = Store::open_memory().await.expect("store");

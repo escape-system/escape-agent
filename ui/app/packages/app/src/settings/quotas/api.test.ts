@@ -216,6 +216,33 @@ describe("useQuotasData", () => {
     expect(lastOptions?.enabled).toBe(true)
     expect(lastOptions?.refetchInterval).toBe(60_000)
   })
+
+  test("activateKey selects antigravity-acp profiles via path parameter with no body", async () => {
+    const calls: Array<{ url: string; method: string; body: string | undefined }> = []
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      calls.push({
+        url: new URL(request.url).pathname,
+        method: request.method,
+        body: request.body ? await request.text() : undefined,
+      })
+      return new Response("{}", { status: 200 })
+    }) as typeof globalThis.fetch
+
+    try {
+      const quotas = useQuotasData()
+      await quotas.activateKey("antigravity-acp", "work/1")
+      await quotas.activateKey("openai", "cred 2")
+
+      expect(calls).toEqual([
+        { url: "/api/antigravity/acp/profiles/work%2F1/select", method: "POST", body: undefined },
+        { url: "/api/credential/cred%202/activate", method: "POST", body: undefined },
+      ])
+    } finally {
+      globalThis.fetch = previousFetch
+    }
+  })
 })
 
 describe("parseProviderKeys", () => {

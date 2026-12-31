@@ -772,3 +772,235 @@ async fn complex_l4_mcp_bridge_exposes_core_tools_and_denies_mutations_structura
     assert!(denied[0].get("missionID").is_none());
     assert!(!denied[0].to_string().contains("null"));
 }
+
+#[tokio::test]
+async fn mcp_bridge_full_tool_set_matches_native_policy_and_root_restrictions() {
+    // Basic/full root: bridge-only definitions must exactly match the native
+    // model-facing tool list (including direct workspace tools).
+    let harness = Harness::new(
+        vec![text_script("done")],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    harness.prompt("list tools").await;
+    let native_names: Vec<String> = harness.model.requests()[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    let bridge_defs = harness
+        .runtime
+        .mcp_bridge_tool_definitions(&harness.session, true)
+        .await
+        .expect("bridge definitions");
+    let mut bridge_names: Vec<String> = bridge_defs.iter().map(|def| def.name.clone()).collect();
+    let mut expected = native_names.clone();
+    bridge_names.sort();
+    expected.sort();
+    assert_eq!(
+        bridge_names, expected,
+        "bridge-only tool set must mirror the native harness tool set"
+    );
+    for expected_tool in [
+        "read",
+        "glob",
+        "grep",
+        "code_intel",
+        "edit",
+        "patch",
+        "symbol_edit",
+        "write",
+        "shell",
+        "subagent",
+        "job",
+    ] {
+        assert!(
+            bridge_names.iter().any(|name| name == expected_tool),
+            "bridge-only mode must expose `{expected_tool}`: {bridge_names:?}"
+        );
+    }
+
+    // Complex L4 readonly root: direct mutations stay hidden from both native
+    // and bridge-only tool sets, while core read/search/shell/job remain.
+    let restricted = Harness::new(
+        vec![text_script("done")],
+        Arc::new(AllowAll),
+        json!({}),
+        None,
+    )
+    .await;
+    restricted
+        .store
+        .patch_session(
+            &restricted.session,
+            escape_store::SessionPatch {
+                metadata: Some(json!({
+                    "flags": {
+                        "complex": {"enabled": true, "level": 4},
+                        "rootTools": "readonly"
+                    }
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch L4 readonly flags");
+    restricted.prompt("list restricted tools").await;
+    let native_names: Vec<String> = restricted.model.requests()[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    let bridge_defs = restricted
+        .runtime
+        .mcp_bridge_tool_definitions(&restricted.session, true)
+        .await
+        .expect("restricted bridge definitions");
+    let mut bridge_names: Vec<String> = bridge_defs.iter().map(|def| def.name.clone()).collect();
+    let mut expected = native_names;
+    bridge_names.sort();
+    expected.sort();
+    assert_eq!(bridge_names, expected, "L4 readonly bridge/native parity");
+    for hidden in ["write", "edit", "patch", "symbol_edit"] {
+        assert!(
+            !bridge_names.iter().any(|name| name == hidden),
+            "L4 readonly bridge must hide mutation `{hidden}`: {bridge_names:?}"
+        );
+    }
+    for kept in [
+        "read",
+        "glob",
+        "grep",
+        "code_intel",
+        "shell",
+        "job",
+        "subagent",
+    ] {
+        assert!(
+            bridge_names.iter().any(|name| name == kept),
+            "L4 readonly bridge must keep core tool `{kept}`: {bridge_names:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_bridge_write_records_mutation_ledger_once() {
+    let harness = Harness::new(vec![], Arc::new(AllowAll), json!({}), None).await;
+    std::fs::create_dir_all(harness.work.join("src")).expect("src dir");
+    let result = harness
+        .runtime
+        .mcp_bridge_call_tool(
+            &harness.session,
+            true,
+            "write",
+            json!({"path": "src/lib.rs", "content": "pub fn bridged() -> u8 { 1 }\n"}),
+        )
+        .await
+        .expect("bridge result")
+        .expect("bridged write succeeds");
+    assert!(
+        result
+            .output
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+            || result.content.is_some(),
+        "bridged write must return tool output/content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.work.join("src/lib.rs")).expect("written file"),
+        "pub fn bridged() -> u8 { 1 }\n"
+    );
+    let mutations = harness.sink.data("mutation.recorded");
+    assert_eq!(
+        mutations.len(),
+        1,
+        "bridged write must record exactly one mutation.recorded event: {mutations:?}"
+    );
+    let mutation = &mutations[0];
+    assert_eq!(mutation["tool"], "write");
+    assert_eq!(mutation["action"], "fs.write");
+    assert_eq!(mutation["sessionID"], harness.session);
+    assert!(
+        mutation["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|file| file == "src/lib.rs")),
+        "mutation event must carry the written file: {mutation:?}"
+    );
+    assert!(
+        mutation["toolCallID"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("mcp_")),
+        "mutation event must carry the bridged tool call id: {mutation:?}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_bridge_ask_deny_emits_durable_policy_denied() {
+    // Ask rule + denying permission handler: exactly one denial, durable
+    // policy.denied event, no file written.
+    let ask_harness = Harness::new(
+        vec![],
+        Arc::new(DenyAll),
+        json!({"permissions": [{"action": "edit", "resource": "*", "effect": "ask"}]}),
+        None,
+    )
+    .await;
+    let err = ask_harness
+        .runtime
+        .mcp_bridge_call_tool(
+            &ask_harness.session,
+            true,
+            "write",
+            json!({"path": "ask-denied.txt", "content": "no"}),
+        )
+        .await
+        .expect("bridge result")
+        .expect_err("denied Ask must fail the tool call");
+    assert!(
+        err.metadata
+            .as_ref()
+            .is_some_and(|meta| meta["policy"]["reasonCode"] == "user_denied"),
+        "expected user_denied policy metadata: {:?}",
+        err.metadata
+    );
+    assert!(!ask_harness.work.join("ask-denied.txt").exists());
+    let denied = ask_harness.sink.data("policy.denied");
+    assert_eq!(denied.len(), 1, "expected one policy.denied: {denied:?}");
+    assert_eq!(denied[0]["tool"], "write");
+    assert_eq!(denied[0]["reasonCode"], "user_denied");
+    assert_eq!(denied[0]["action"], "edit");
+
+    // Static Deny rule: no permission prompt, durable policy.denied.
+    let deny_harness = Harness::new(
+        vec![],
+        Arc::new(AllowAll),
+        json!({"permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]}),
+        None,
+    )
+    .await;
+    let err = deny_harness
+        .runtime
+        .mcp_bridge_call_tool(
+            &deny_harness.session,
+            true,
+            "write",
+            json!({"path": "rule-denied.txt", "content": "no"}),
+        )
+        .await
+        .expect("bridge result")
+        .expect_err("deny rule must fail the tool call");
+    assert!(
+        err.metadata
+            .as_ref()
+            .is_some_and(|meta| meta["policy"]["reasonCode"] == "permission_rule_denied"),
+        "expected permission_rule_denied policy metadata: {:?}",
+        err.metadata
+    );
+    assert!(!deny_harness.work.join("rule-denied.txt").exists());
+    let denied = deny_harness.sink.data("policy.denied");
+    assert_eq!(denied.len(), 1, "expected one policy.denied: {denied:?}");
+    assert_eq!(denied[0]["tool"], "write");
+    assert_eq!(denied[0]["reasonCode"], "permission_rule_denied");
+}

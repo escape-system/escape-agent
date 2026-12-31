@@ -1,4 +1,4 @@
-import { onCleanup } from "solid-js"
+import { createSignal, onCleanup } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
 import { isConfigObject, serverMessage, useAgenticRequest } from "@/settings/agentic/config"
 import { useServerSDK } from "@/runtime/server/client"
@@ -251,6 +251,15 @@ export function useObserverStateQuery(
   const sdk = useServerSDK()
   const request = useAgenticRequest()
 
+  const [visible, setVisible] = createSignal(
+    typeof document === "undefined" || document.visibilityState === "visible",
+  )
+  if (typeof document !== "undefined") {
+    const onVisibility = () => setVisible(document.visibilityState === "visible")
+    document.addEventListener("visibilitychange", onVisibility)
+    onCleanup(() => document.removeEventListener("visibilitychange", onVisibility))
+  }
+
   const query = useQuery(() => ({
     queryKey: [sdk.scope, "agent-panels", "observer", sessionID()],
     queryFn: async ({ signal }): Promise<Fetched<ObserverState>> => {
@@ -269,8 +278,8 @@ export function useObserverStateQuery(
     enabled: !!sessionID() && sdk.connection.status() === "connected",
     refetchOnMount: true,
     // SSE invalidates immediately on `observer.repaired` and `observer.escalated`;
-    // keep a gentle background poll so sliding-window budget decay updates automatically.
-    refetchInterval: 30_000,
+    // only run the gentle decay poll while the document is visible and a session is active.
+    refetchInterval: visible() && !!sessionID() ? 30_000 : false,
     staleTime: 10_000,
     retry: false,
     placeholderData: (previous: Fetched<ObserverState> | undefined) => previous,

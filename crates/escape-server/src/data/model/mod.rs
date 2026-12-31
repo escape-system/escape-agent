@@ -136,6 +136,13 @@ pub async fn default_model(
                 && let Some(resolved) = ag.resolve_catalog_model(catalog.as_ref(), &reference)
             {
                 resolved
+            } else if let Some(resolved) = state
+                .external_agents()
+                .all()
+                .into_iter()
+                .find_map(|driver| driver.resolve_catalog_model(catalog.as_ref(), &reference))
+            {
+                resolved
             } else if let Some(acp) = state.antigravity_acp()
                 && let Some(resolved) = acp.resolve_catalog_model(catalog.as_ref(), &reference)
             {
@@ -194,10 +201,20 @@ pub async fn provider(
     let resolved =
         location::resolve_async(&state, &headers, None, params.first("location[directory]")).await;
     let available = available_provider_ids(&state, catalog.as_ref()).await;
-    let synthesized_acp = (id == escape_antigravity::acp::ACP_PROVIDER_ID
-        && available.contains(&id))
-    .then(|| state.antigravity_acp().map(|acp| acp.acp_provider_info()))
-    .flatten();
+    let synthesized_acp = available
+        .contains(&id)
+        .then(|| {
+            state
+                .external_agents()
+                .get(&id)
+                .map(|driver| driver.provider_info())
+                .or_else(|| {
+                    (id == escape_antigravity::acp::ACP_PROVIDER_ID)
+                        .then(|| state.antigravity_acp().map(|acp| acp.acp_provider_info()))
+                        .flatten()
+                })
+        })
+        .flatten();
     let provider = catalog
         .provider(&id)
         .filter(|_| available.contains(&id))

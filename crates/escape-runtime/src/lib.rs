@@ -120,11 +120,12 @@ pub use runtime::update_resume::{
 };
 pub use runtime::{
     CheckpointInfo, EditDiagnosticsHook, EventSink, HarnessAttachment, HarnessCancelToken,
-    HarnessStreamEvent, HarnessToolStatus, HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest,
-    LlmClientAdapter, MAX_STOP_HOOK_BLOCKS, ModelClient, PendingRetryView, PermissionAsk,
-    PermissionDecision, PermissionHandler, PluginHookSink, PostEditDiagnostics, Runtime,
-    RuntimeConfig, RuntimeError, ScribeError, ScribeFuture, ScribeModel, StopHookDecision,
-    ToolHookDecision, ToolHookEvent, ToolHookOutcome, ToolProvider, TreeRuntimeSnapshot,
+    HarnessPolicyNoteContext, HarnessRegistry, HarnessStreamEvent, HarnessToolStatus,
+    HarnessTurnHook, HarnessTurnOutcome, HarnessTurnRequest, LlmClientAdapter,
+    MAX_STOP_HOOK_BLOCKS, ModelClient, PendingRetryView, PermissionAsk, PermissionDecision,
+    PermissionHandler, PluginHookSink, PostEditDiagnostics, Runtime, RuntimeConfig, RuntimeError,
+    ScribeError, ScribeFuture, ScribeModel, StopHookDecision, ToolHookDecision, ToolHookEvent,
+    ToolHookOutcome, ToolProvider, TreeRuntimeSnapshot,
 };
 pub use skill::SkillTools;
 pub use subagent::SubagentTools;
@@ -139,6 +140,6 @@ pub use turn::compaction::{
 };
 pub use turn::verify::QueuedVerification;
 pub use turn::{
-    is_complex_root_restricted_tool, is_orchestrator_allowed_job_action,
+    is_complex_root_restricted_tool, is_orchestration_mcp_tool, is_orchestrator_allowed_job_action,
     is_orchestrator_blocked_tool, tool_action,
 };

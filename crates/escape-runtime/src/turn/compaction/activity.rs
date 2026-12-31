@@ -35,7 +35,7 @@ impl Runtime {
             return false;
         }
         if let Err(error) = store
-            .mark_session_busy(session, escape_types::now_millis())
+            .mark_session_compacting(session, escape_types::now_millis())
             .await
         {
             tracing::warn!(session = %session, error = %error, "could not mark the session busy for compaction");
@@ -58,19 +58,17 @@ impl Runtime {
     }
 
     /// Clears the busy state a manual/observer compaction owned.
-    pub(super) async fn end_compaction_activity(
-        &self,
-        session: &str,
-        directory: &str,
-        owns: bool,
-        outcome: &str,
-    ) {
+    ///
+    /// A compaction is not an execution: the session's durable `outcome` (the
+    /// result of the last completed execution) is preserved, never replaced by
+    /// a compaction success or failure.
+    pub(super) async fn end_compaction_activity(&self, session: &str, directory: &str, owns: bool) {
         if !owns {
             return;
         }
         let store = &self.inner.config.store;
         if let Err(error) = store
-            .mark_session_idle(session, escape_types::now_millis(), outcome)
+            .mark_session_compaction_idle(session, escape_types::now_millis())
             .await
         {
             tracing::warn!(session = %session, error = %error, "could not clear the compaction busy state");

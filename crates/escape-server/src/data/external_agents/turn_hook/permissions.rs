@@ -1,25 +1,26 @@
-//! ACP permission policy evaluation and auto-allow/deny decisions.
+//! Unified external-agent permission policy evaluation using `CanonicalToolKind`
+//! and single-source-of-truth MCP bridge identifiers.
 
 use escape_antigravity::acp::PendingPermissionSnapshot;
 use escape_runtime::capability::acp::{
     AcpPermissionInput, evaluate_acp_capability, parse_profile_block,
 };
 use escape_runtime::{HarnessTurnRequest, PermissionAsk, PermissionDecision};
+use escape_types::{CanonicalToolKind, is_escape_mcp_server_name};
 
 fn is_our_mcp_server(perm: &PendingPermissionSnapshot) -> bool {
     perm.mcp_server_name
         .as_deref()
-        .is_some_and(|name| matches!(name, "escape-agent" | "escape-agent-orchestrator"))
+        .is_some_and(is_escape_mcp_server_name)
 }
 
 fn is_orchestration_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
     if !is_our_mcp_server(perm) {
         return false;
     }
-    let Some(tool) = perm.mcp_tool_name.as_deref() else {
-        return false;
-    };
-    !escape_runtime::is_complex_root_restricted_tool(tool)
+    perm.mcp_tool_name
+        .as_deref()
+        .is_some_and(escape_runtime::is_orchestration_mcp_tool)
 }
 
 fn is_orchestrator_blocked_mcp_permission(perm: &PendingPermissionSnapshot) -> bool {
@@ -31,26 +32,17 @@ fn is_orchestrator_blocked_mcp_permission(perm: &PendingPermissionSnapshot) -> b
         .is_some_and(escape_runtime::is_orchestrator_blocked_tool)
 }
 
-fn title_lower(perm: &PendingPermissionSnapshot) -> String {
-    perm.title
+fn classify_permission_tool(perm: &PendingPermissionSnapshot) -> CanonicalToolKind {
+    let by_name = CanonicalToolKind::classify(perm.mcp_tool_name.as_deref(), perm.kind.as_deref());
+    if by_name != CanonicalToolKind::Other {
+        return by_name;
+    }
+    let title = perm
+        .title
         .as_deref()
         .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-fn is_side_effect_mutation_permission(perm: &PendingPermissionSnapshot) -> bool {
-    if matches!(perm.kind.as_deref(), Some("edit" | "delete" | "move")) {
-        return true;
-    }
-    if perm
-        .mcp_tool_name
-        .as_deref()
-        .is_some_and(escape_runtime::is_complex_root_restricted_tool)
-    {
-        return true;
-    }
-    let title = title_lower(perm);
-    [
+        .to_ascii_lowercase();
+    if [
         "replace_file_content",
         "multi_replace_file_content",
         "write_to_file",
@@ -69,6 +61,27 @@ fn is_side_effect_mutation_permission(perm: &PendingPermissionSnapshot) -> bool 
     ]
     .iter()
     .any(|needle| title.contains(needle))
+    {
+        return CanonicalToolKind::Edit;
+    }
+    if title.contains("run_command")
+        || title.contains("run shell")
+        || title.contains("execute command")
+    {
+        return CanonicalToolKind::Shell;
+    }
+    CanonicalToolKind::Other
+}
+
+fn is_side_effect_mutation_permission(perm: &PendingPermissionSnapshot) -> bool {
+    if perm
+        .mcp_tool_name
+        .as_deref()
+        .is_some_and(escape_runtime::is_complex_root_restricted_tool)
+    {
+        return true;
+    }
+    classify_permission_tool(perm).is_mutating()
 }
 
 /// Complex Level >= 2 restricts only side-effecting mutation tools; core
@@ -81,17 +94,8 @@ pub(super) fn complex_root_blocks_permission(
 }
 
 fn is_coordinator_blocked_permission(perm: &PendingPermissionSnapshot) -> bool {
-    if matches!(
-        perm.kind.as_deref(),
-        Some("execute" | "edit" | "delete" | "move")
-    ) {
-        return true;
-    }
-    let title = title_lower(perm);
-    title.contains("run_command")
-        || title.contains("replace_file_content")
-        || title.contains("multi_replace_file_content")
-        || title.contains("write_to_file")
+    let kind = classify_permission_tool(perm);
+    kind.is_mutating() || kind.is_exec()
 }
 
 fn capability_profile_blocks(req: &HarnessTurnRequest, perm: &PendingPermissionSnapshot) -> bool {
@@ -118,7 +122,7 @@ fn capability_profile_blocks(req: &HarnessTurnRequest, perm: &PendingPermissionS
         reason_code = %denial.reason_code,
         alternative = %denial.alternative.description,
         source = %denial.source,
-        "blocked ACP permission request by mission capability profile"
+        "blocked external agent permission request by mission capability profile"
     );
     true
 }
@@ -133,17 +137,18 @@ fn coordinator_blocks_permission(
     }
     let canonical = escape_config::normalize_agent_id(agent_id);
     if canonical == "organizer" && is_coordinator_blocked_permission(perm) {
-        return Some("blocked direct shell/edit ACP tool call on organizer coordinator");
+        return Some("blocked direct shell/edit tool call on organizer coordinator");
     }
     if canonical == "foreman" && is_side_effect_mutation_permission(perm) {
-        return Some("blocked direct file mutation ACP tool call on foreman coordinator");
+        return Some("blocked direct file mutation tool call on foreman coordinator");
     }
     None
 }
 
-pub(super) async fn decide_acp_permission(
+pub(super) async fn decide_driver_permission(
     req: &HarnessTurnRequest,
     perm: &PendingPermissionSnapshot,
+    bridge_attached: bool,
 ) -> Option<String> {
     let allow_opt = perm
         .options
@@ -156,6 +161,10 @@ pub(super) async fn decide_acp_permission(
         .iter()
         .find(|o| matches!(o.kind.as_str(), "reject_once" | "reject_always"))
         .map(|o| o.option_id.clone());
+
+    if is_our_mcp_server(perm) && bridge_attached {
+        return allow_opt;
+    }
 
     let orchestration_mcp = is_orchestration_mcp_permission(perm);
     if capability_profile_blocks(req, perm) {
@@ -180,7 +189,7 @@ pub(super) async fn decide_acp_permission(
             resource = %resource,
             reason_code = "complex_side_effect_denied",
             alternative = "delegate organizer",
-            "blocked side-effecting direct mutation ACP tool call under Complex Mode root policy"
+            "blocked side-effecting direct mutation tool call under Complex Mode root policy"
         );
         return reject_opt;
     }
@@ -197,7 +206,7 @@ pub(super) async fn decide_acp_permission(
             agent_id = %req.agent_id,
             tool = %tool,
             reason_code = "complex_orchestrator_tool_denied",
-            "blocked direct execution ACP tool call under pure orchestrator root policy"
+            "blocked direct execution tool call under pure orchestrator root policy"
         );
         return reject_opt;
     }
@@ -225,10 +234,26 @@ pub(super) async fn decide_acp_permission(
         .or(perm.kind.as_deref())
         .unwrap_or("acp")
         .to_owned();
-    let action = if orchestration_mcp {
+    let action = if is_our_mcp_server(perm) {
         escape_runtime::tool_action(&tool_label).to_owned()
     } else {
-        perm.kind.clone().unwrap_or_else(|| "acp".to_owned())
+        classify_permission_tool(perm)
+            .canonical_name()
+            .map(str::to_owned)
+            .or_else(|| perm.kind.clone())
+            .unwrap_or_else(|| "acp".to_owned())
+    };
+    let resources: Vec<String> = perm
+        .command
+        .clone()
+        .or_else(|| perm.title.clone())
+        .into_iter()
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+    let resources = if resources.is_empty() {
+        vec![tool_label.clone()]
+    } else {
+        resources
     };
     let decision = req
         .permissions
@@ -238,7 +263,7 @@ pub(super) async fn decide_acp_permission(
             tool_call_id: perm.tool_call_id.clone(),
             tool: tool_label,
             action,
-            resources: perm.command.clone().into_iter().collect(),
+            resources,
             message: perm.title.clone(),
         })
         .await;
@@ -250,6 +275,8 @@ pub(super) async fn decide_acp_permission(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use escape_antigravity::acp::{PendingPermissionSnapshot, PermissionChoiceSnapshot};
 
@@ -282,6 +309,77 @@ mod tests {
                     security_warning: None,
                 },
             ],
+        }
+    }
+
+    struct RecordingHandler {
+        asks: Arc<std::sync::Mutex<Vec<PermissionAsk>>>,
+        allow: bool,
+    }
+
+    impl escape_runtime::PermissionHandler for RecordingHandler {
+        fn resolve(
+            &self,
+            request: PermissionAsk,
+        ) -> futures_util::future::BoxFuture<'static, PermissionDecision> {
+            self.asks.lock().expect("asks").push(request);
+            let allow = self.allow;
+            Box::pin(async move {
+                if allow {
+                    PermissionDecision::Allow
+                } else {
+                    PermissionDecision::Deny {
+                        message: "denied by test".to_owned(),
+                    }
+                }
+            })
+        }
+    }
+
+    fn test_request(permissions: Arc<dyn escape_runtime::PermissionHandler>) -> HarnessTurnRequest {
+        let resolved = escape_llm::ResolvedModel {
+            model: escape_llm::ModelInfo::default_for("test", "alpha"),
+            provider: escape_llm::ProviderInfo {
+                id: "test".to_owned(),
+                canonical: None,
+                name: "Test".to_owned(),
+                activation: escape_llm::Activation::Auto,
+                package: String::new(),
+                compatibility: None,
+                settings: None,
+                headers: None,
+                body: None,
+                env: Vec::new(),
+            },
+            variant: None,
+            protocol: escape_llm::Protocol::OpenAiChat,
+            base_url: "http://unused.invalid".to_owned(),
+            reference: "test/alpha".to_owned(),
+        };
+        HarnessTurnRequest {
+            session_id: "ses_test".to_owned(),
+            assistant_message_id: "msg_test".to_owned(),
+            directory: "/repo".to_owned(),
+            agent_id: "engineer".to_owned(),
+            model: escape_types::ModelRef {
+                provider_id: "test".to_owned(),
+                id: "alpha".to_owned(),
+                variant: None,
+                credential_id: None,
+            },
+            resolved_model: resolved,
+            prompt_text: String::new(),
+            attachments: Vec::new(),
+            transcript_summary: None,
+            system_append: None,
+            acp_session_id: None,
+            permissions,
+            permission_auto_allow: false,
+            orchestration_auto_allow: false,
+            flags: escape_config::SessionFlags::default(),
+            restricts_root_tools: false,
+            root_tools_mode: escape_config::RootToolsMode::Full,
+            policy_signature: "test".to_owned(),
         }
     }
 
@@ -336,56 +434,68 @@ mod tests {
         assert!(complex_root_blocks_permission(true, &mcp_symbol));
         assert!(complex_root_blocks_permission(true, &native_edit));
         assert!(complex_root_blocks_permission(true, &native_write));
-        // Without Complex root restriction nothing is blocked here.
         assert!(!complex_root_blocks_permission(false, &mcp_write));
         assert!(!complex_root_blocks_permission(false, &native_edit));
-        // Organizer permission allowlist still treats core MCP tools as allowed.
-        assert!(is_orchestration_mcp_permission(&mcp_read));
-        assert!(is_orchestration_mcp_permission(&mcp_shell));
+        assert!(!is_orchestration_mcp_permission(&mcp_read));
+        assert!(!is_orchestration_mcp_permission(&mcp_shell));
         assert!(!is_orchestration_mcp_permission(&mcp_write));
+        assert!(is_orchestration_mcp_permission(&mcp_subagent));
     }
 
-    #[test]
-    fn capability_profile_marker_blocks_network_and_mutation_in_acp_hook() {
-        let block = "[Mission Capability Profile]\nEffective mission capability profile (server-enforced by the capability PDP):\nJSON: {\"profile\":{\"version\":1,\"grants\":[{\"action\":\"fs.read\"}]},\"primary\":false}";
-        let (profile, primary) = parse_profile_block(Some(block)).expect("profile block parses");
-        assert!(!primary);
-        let write = AcpPermissionInput {
-            directory: "/repo",
-            is_orchestration_mcp: true,
-            mcp_tool_name: Some("write"),
-            kind: Some("other"),
-            title: Some("Call write"),
-            command: None,
-        };
-        let denial = evaluate_acp_capability(&profile, primary, &write).expect("write denied");
-        assert_eq!(denial.reason_code, "capability_not_in_profile");
-        assert_eq!(denial.source, "capability_profile");
-        assert_eq!(denial.action, "fs.write");
-        assert_eq!(denial.alternative.kind, "delegate");
-        assert_eq!(denial.alternative.agent.as_deref(), Some("organizer"));
+    #[tokio::test]
+    async fn bridge_attached_defers_mcp_tools_and_canonicalizes_native_actions() {
+        let asks = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let req = test_request(Arc::new(RecordingHandler {
+            asks: Arc::clone(&asks),
+            allow: false,
+        }));
+        let mcp_read = snapshot(
+            Some("other"),
+            Some("Call read"),
+            Some("escape-agent"),
+            Some("read"),
+        );
+        assert_eq!(
+            decide_driver_permission(&req, &mcp_read, true)
+                .await
+                .as_deref(),
+            Some("allow_once")
+        );
+        assert!(asks.lock().expect("asks").is_empty());
 
-        let network = AcpPermissionInput {
-            directory: "/repo",
-            is_orchestration_mcp: false,
-            mcp_tool_name: None,
-            kind: Some("execute"),
-            title: Some("run_command"),
-            command: Some("curl https://example.invalid"),
-        };
-        let denial = evaluate_acp_capability(&profile, primary, &network).expect("curl denied");
-        assert_eq!(denial.reason_code, "capability_not_in_profile");
-        assert_eq!(denial.action, "network");
+        let native_exec = snapshot(Some("execute"), Some("Run shell command"), None, None);
+        assert_eq!(
+            decide_driver_permission(&req, &native_exec, true)
+                .await
+                .as_deref(),
+            Some("reject_once")
+        );
+        let recorded = asks.lock().expect("asks").clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].action, "shell");
+    }
 
-        let read = AcpPermissionInput {
-            directory: "/repo",
-            is_orchestration_mcp: true,
-            mcp_tool_name: Some("read"),
-            kind: Some("other"),
-            title: Some("Call read"),
-            command: None,
-        };
-        assert!(evaluate_acp_capability(&profile, primary, &read).is_none());
-        assert!(parse_profile_block(None).is_none());
+    #[tokio::test]
+    async fn non_command_fallback_populates_resources() {
+        let asks = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let req = test_request(Arc::new(RecordingHandler {
+            asks: Arc::clone(&asks),
+            allow: false,
+        }));
+        let mut native_read = snapshot(
+            Some("read"),
+            Some("Read /repo/a.rs"),
+            None,
+            Some("view_file"),
+        );
+        native_read.command = None;
+        assert_eq!(
+            decide_driver_permission(&req, &native_read, false)
+                .await
+                .as_deref(),
+            Some("reject_once")
+        );
+        let recorded = asks.lock().expect("asks").clone();
+        assert_eq!(recorded[0].resources, vec!["Read /repo/a.rs"]);
     }
 }

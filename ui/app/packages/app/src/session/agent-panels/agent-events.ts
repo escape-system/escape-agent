@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
+import { isServer } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
 import {
   parseStructuredEventPayload,
@@ -6,7 +7,7 @@ import {
   type StructuredFeedCategory,
 } from "@escape/session-ui/timeline/detail"
 import { isConfigObject } from "@/settings/agentic/config"
-import { authTokenFromCredentials } from "@/runtime/server/api"
+import { apiFetch } from "@/runtime/server/api-fetch"
 import { useServerSDK } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import {
@@ -163,12 +164,12 @@ export function createAgentEvents(input: {
     const touched = new Set<string>()
     touchedTickets = touched
     try {
-      const base = http.url.endsWith("/") ? http.url : `${http.url}/`
-      const headers = new Headers()
-      if (http.password) {
-        headers.set("Authorization", `Basic ${authTokenFromCredentials({ password: http.password })}`)
-      }
-      const response = await fetch(new URL("api/job", base), { headers, signal: controller.signal })
+      const response = await apiFetch(
+        http as { url: string; password?: string },
+        "/api/job",
+        { signal: controller.signal },
+        (sdk as { fetch?: typeof globalThis.fetch }).fetch ?? globalThis.fetch,
+      )
       if (!response.ok) return
       const body: unknown = await response.json()
       if (gen !== jobHydrateGen || controller.signal.aborted || input.sessionID() !== targetSessionID) return
@@ -438,73 +439,13 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
   })
   onCleanup(stop)
 
-  // A plain accessor, not `createMemo`: under the test/store mock the memo's
-  // computation ran once at creation and never re-subscribed, so live rows never
-  // reached the drawer. Reading on demand is always current; the snapshot cache
-  // below keeps repeated reads between changes O(1) while invalidating on in-place mutations.
-  let cacheKey: [string, unknown, number, string, unknown, number, string, PeerRow[]] | undefined
-  let cacheValue: PeerRow[] = []
-  let cacheThread: PeerThreadRow[] = []
-
-  const snapshot = () => {
+  const computeSnapshot = () => {
     const id = sessionID()
     if (!id) return { messages: [] as PeerRow[], thread: [] as PeerThreadRow[] }
     const session = server.ctx.data.session
     const pending = session.pending.list(id)
     const transcript = session.message.list(id)
     const liveRows = live()
-    const deliverySignature = pending
-      .map((item) =>
-        isConfigObject(item)
-          ? `${asText(item.id) ?? ""}:${asText(item.delivery) ?? ""}:${createdOf(item) ?? 0}`
-          : "",
-      )
-      .join(",")
-    const transcriptSignature = transcript
-      .map((item) => {
-        if (!isConfigObject(item)) return ""
-        const rawItem = item as Record<string, unknown>
-        const content = Array.isArray(rawItem.content) ? rawItem.content : undefined
-        const contentSig = content
-          ? content
-              .map((part) => {
-                if (!isConfigObject(part)) return ""
-                const p = part as Record<string, unknown>
-                const pType = asText(p.type) ?? ""
-                const textLen = typeof p.text === "string" ? p.text.length : 0
-                const state = isConfigObject(p.state) ? (asText(p.state.status) ?? "") : ""
-                const outLen =
-                  isConfigObject(p.state) && typeof p.state.output === "string"
-                    ? p.state.output.length
-                    : isConfigObject(p.state) && Array.isArray(p.state.content)
-                      ? p.state.content.length
-                      : 0
-                return `${pType}:${textLen}:${state}:${outLen}`
-              })
-              .join(",")
-          : ""
-        const textLen = typeof rawItem.text === "string" ? rawItem.text.length : 0
-        const time = isConfigObject(rawItem.time) ? (rawItem.time as Record<string, unknown>) : undefined
-        const streamed = time ? (asCount(time.streamed) ?? -1) : -1
-        const completed = time ? (asCount(time.completed) ?? -1) : -1
-        const cancelled = isConfigObject(rawItem.metadata) && rawItem.metadata.cancelled === true ? 1 : 0
-        const err = isConfigObject(rawItem.error) ? (asText(rawItem.error.message)?.length ?? 1) : 0
-        return `${asText(rawItem.id) ?? ""}:${createdOf(rawItem) ?? 0}:${textLen}:${contentSig}:${streamed}:${completed}:${cancelled}:${err}`
-      })
-      .join("|")
-
-    if (
-      cacheKey &&
-      cacheKey[0] === id &&
-      cacheKey[1] === pending &&
-      cacheKey[2] === pending.length &&
-      cacheKey[3] === deliverySignature &&
-      cacheKey[4] === transcript &&
-      cacheKey[5] === transcript.length &&
-      cacheKey[6] === transcriptSignature &&
-      cacheKey[7] === liveRows
-    )
-      return { messages: cacheValue, thread: cacheThread }
 
     const rows = new Map<string, PeerRow>()
     const questions = new Map<string, PeerThreadRow & { role: "question" }>()
@@ -591,26 +532,20 @@ export function createPeerFeed(sessionID: () => string | undefined): PeerFeed {
     ].sort(sortChrono)
     const pendingThread = [...questions.values()].filter((row) => pendingIDs.has(row.id)).sort(sortChrono)
 
-    cacheKey = [
-      id,
-      pending,
-      pending.length,
-      deliverySignature,
-      transcript,
-      transcript.length,
-      transcriptSignature,
-      liveRows,
-    ]
-    cacheValue = sortedMessages
-    cacheThread = [...deliveredThread, ...pendingThread]
-
-    return { messages: cacheValue, thread: cacheThread }
+    return { messages: sortedMessages, thread: [...deliveredThread, ...pendingThread] }
   }
+
+  // Browser builds rely on Solid's reactive `createMemo` for O(1) cached reads without
+  // serializing transcript/inbox payloads. Under `--conditions=solid` (SSR/unit tests),
+  // Solid's server build freezes `createMemo` after its first call, so compute on read.
+  const snapshot = isServer ? computeSnapshot : createMemo(computeSnapshot)
 
   const messages = () => snapshot().messages
   const thread = () => snapshot().thread
 
-  const queued = () => messages().filter((row) => row.status === "queued")
+  const queued = isServer
+    ? () => messages().filter((row) => row.status === "queued")
+    : createMemo(() => messages().filter((row) => row.status === "queued"))
 
   const steer = async (inboxID: string) => {
     const id = sessionID()

@@ -1,11 +1,14 @@
 import { For, Show, createMemo, createSignal, type Component } from "solid-js"
 import { Switch as ToggleSwitch } from "@escape/ui/switch"
 import { TextInput } from "@escape/ui/text-input"
+import { useLanguage } from "@/runtime/i18n/language"
+import { extractServerError } from "@/runtime/server/api-fetch"
 import { getPath, useLiveConfig, type PermissionRuleItem } from "./api"
 import "./control.css"
 
 export const SettingsPermissions: Component = () => {
   const cfg = useLiveConfig()
+  const language = useLanguage()
   const [newAction, setNewAction] = createSignal("read")
   const [newResource, setNewResource] = createSignal("*")
   const [newEffect, setNewEffect] = createSignal<"allow" | "ask" | "deny">("allow")
@@ -14,6 +17,8 @@ export const SettingsPermissions: Component = () => {
   const [testAction, setTestAction] = createSignal("shell")
   const [testResource, setTestResource] = createSignal("ls -la /tmp && find /tmp")
   const [testResult, setTestResult] = createSignal<string>()
+  const [testError, setTestError] = createSignal<string>()
+  const [testing, setTesting] = createSignal(false)
 
   const rules = createMemo<PermissionRuleItem[]>(() => {
     const raw = cfg.state()?.effective?.permissions
@@ -32,6 +37,7 @@ export const SettingsPermissions: Component = () => {
   })
 
   const saveRules = async (next: PermissionRuleItem[]) => {
+    if (cfg.saving()) return
     await cfg.patch(
       {
         permissions: next,
@@ -41,6 +47,7 @@ export const SettingsPermissions: Component = () => {
   }
 
   const addRule = () => {
+    if (cfg.saving()) return
     const action = newAction().trim()
     const resource = newResource().trim()
     if (!action || !resource) return
@@ -48,11 +55,13 @@ export const SettingsPermissions: Component = () => {
   }
 
   const removeRule = (index: number) => {
+    if (cfg.saving()) return
     const next = rules().filter((_, idx) => idx !== index)
     void saveRules(next)
   }
 
   const moveRule = (index: number, delta: number) => {
+    if (cfg.saving()) return
     const list = rules().slice()
     const target = index + delta
     if (target < 0 || target >= list.length) return
@@ -62,17 +71,34 @@ export const SettingsPermissions: Component = () => {
   }
 
   const runTest = async () => {
-    const res = await cfg.api.request("/api/config/evaluate", {
-      method: "POST",
-      body: JSON.stringify({
-        agent: testAgent().trim() || undefined,
-        action: testAction().trim(),
-        resource: testResource().trim(),
-      }),
-    })
-    if (res.ok) {
+    if (testing()) return
+    setTesting(true)
+    setTestResult(undefined)
+    setTestError(undefined)
+    try {
+      const res = await cfg.api.request("/api/config/evaluate", {
+        method: "POST",
+        body: JSON.stringify({
+          agent: testAgent().trim() || undefined,
+          action: testAction().trim(),
+          resource: testResource().trim(),
+        }),
+      })
+      if (!res.ok) {
+        setTestError(await extractServerError(res))
+        return
+      }
       const data = (await res.json()) as { effect: string; shellSearchPolicy: string }
-      setTestResult(`Result: ${data.effect.toUpperCase()} (shell search policy: ${data.shellSearchPolicy})`)
+      setTestResult(
+        language.t("settings.permissions.tester.result", {
+          effect: data.effect.toUpperCase(),
+          policy: data.shellSearchPolicy,
+        }),
+      )
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -87,10 +113,8 @@ export const SettingsPermissions: Component = () => {
   return (
     <div class="flex flex-col gap-3" data-testid="settings-permissions">
       <div class="flex flex-col gap-1">
-        <h2 class="text-18-medium">Permissions & Search Access</h2>
-        <p class="text-12-regular opacity-75">
-          All permissions default to <strong>allow</strong> and gitignored/hidden paths are readable out of the box (excluding `.git/` and protected credential stores). Every change takes effect immediately with no restart.
-        </p>
+        <h2 class="text-18-medium">{language.t("settings.permissions.title")}</h2>
+        <p class="text-12-regular opacity-75">{language.t("settings.permissions.description")}</p>
       </div>
 
       <Show when={cfg.toast()}>
@@ -106,35 +130,35 @@ export const SettingsPermissions: Component = () => {
 
       <div class="escape-ctrl-card">
         <div class="escape-ctrl-card-head">
-          <div class="text-14-medium">Global Policy & Search Defaults</div>
+          <div class="text-14-medium">{language.t("settings.permissions.global.title")}</div>
         </div>
         <div class="escape-ctrl-row">
           <div>
-            <div class="text-13-medium">Default permission effect</div>
-            <div class="text-11-regular opacity-75">Decision applied when no rule matches.</div>
+            <div class="text-13-medium">{language.t("settings.permissions.defaultEffect.title")}</div>
+            <div class="text-11-regular opacity-75">{language.t("settings.permissions.defaultEffect.description")}</div>
           </div>
           <select
             class="escape-ctrl-select"
             value={defaultEffect()}
+            disabled={cfg.saving()}
             onChange={(e) =>
               void cfg.patch({ permissions_policy: { default_effect: e.currentTarget.value } }, "default_effect")
             }
           >
-            <option value="allow">allow (open)</option>
+            <option value="allow">{language.t("settings.permissions.option.allowOpen")}</option>
             <option value="ask">ask</option>
             <option value="deny">deny</option>
           </select>
         </div>
         <div class="escape-ctrl-row">
           <div>
-            <div class="text-13-medium">Shell search command policy</div>
-            <div class="text-11-regular opacity-75">
-              Controls `ls`, `find`, `rg`, `grep`, `cat`, `head`, `tail`, `awk`, `sed` in `shell`.
-            </div>
+            <div class="text-13-medium">{language.t("settings.permissions.shellSearch.title")}</div>
+            <div class="text-11-regular opacity-75">{language.t("settings.permissions.shellSearch.description")}</div>
           </div>
           <select
             class="escape-ctrl-select"
             value={shellPolicy()}
+            disabled={cfg.saving()}
             onChange={(e) =>
               void cfg.patch(
                 { permissions_policy: { shell_search_policy: e.currentTarget.value } },
@@ -142,17 +166,15 @@ export const SettingsPermissions: Component = () => {
               )
             }
           >
-            <option value="allow">allow (all agents)</option>
-            <option value="deny_readonly">deny_readonly (explore/heavy)</option>
+            <option value="allow">{language.t("settings.permissions.option.allowAll")}</option>
+            <option value="deny_readonly">{language.t("settings.permissions.option.denyReadonly")}</option>
             <option value="deny_all">deny_all</option>
           </select>
         </div>
         <div class="escape-ctrl-row">
           <div>
-            <div class="text-13-medium">Include gitignored paths by default</div>
-            <div class="text-11-regular opacity-75">
-              Allows `glob`, `grep`, and `/api/fs/find` to traverse `node_modules/`, `target/`, `dist/`.
-            </div>
+            <div class="text-13-medium">{language.t("settings.permissions.gitignored.title")}</div>
+            <div class="text-11-regular opacity-75">{language.t("settings.permissions.gitignored.description")}</div>
           </div>
           <ToggleSwitch
             checked={includeGitignored()}
@@ -161,13 +183,13 @@ export const SettingsPermissions: Component = () => {
             }
             hideLabel
           >
-            Include gitignored
+            {language.t("settings.permissions.gitignored.title")}
           </ToggleSwitch>
         </div>
         <div class="escape-ctrl-row">
           <div>
-            <div class="text-13-medium">Include hidden files by default</div>
-            <div class="text-11-regular opacity-75">Includes dotfiles/folders (`.git/` stays excluded).</div>
+            <div class="text-13-medium">{language.t("settings.permissions.hidden.title")}</div>
+            <div class="text-11-regular opacity-75">{language.t("settings.permissions.hidden.description")}</div>
           </div>
           <ToggleSwitch
             checked={includeHidden()}
@@ -176,13 +198,13 @@ export const SettingsPermissions: Component = () => {
             }
             hideLabel
           >
-            Include hidden
+            {language.t("settings.permissions.hidden.title")}
           </ToggleSwitch>
         </div>
         <div class="escape-ctrl-row">
           <div>
-            <div class="text-13-medium">Code Intel indexes gitignored dirs</div>
-            <div class="text-11-regular opacity-75">Off by default so `node_modules`/`target` do not exhaust RAM.</div>
+            <div class="text-13-medium">{language.t("settings.permissions.codeIntel.title")}</div>
+            <div class="text-11-regular opacity-75">{language.t("settings.permissions.codeIntel.description")}</div>
           </div>
           <ToggleSwitch
             checked={codeIntelGitignored()}
@@ -194,33 +216,34 @@ export const SettingsPermissions: Component = () => {
             }
             hideLabel
           >
-            Code intel gitignored
+            {language.t("settings.permissions.codeIntel.title")}
           </ToggleSwitch>
         </div>
         <div class="escape-ctrl-row">
           <div>
-            <div class="text-13-medium">Whole-file read default</div>
-            <div class="text-11-regular opacity-75">Return full files when `offset`/`limit` are omitted.</div>
+            <div class="text-13-medium">{language.t("settings.permissions.wholeRead.title")}</div>
+            <div class="text-11-regular opacity-75">{language.t("settings.permissions.wholeRead.description")}</div>
           </div>
           <ToggleSwitch
             checked={wholeDefault()}
             onChange={(checked) => void cfg.patch({ tools: { read: { whole_default: checked } } }, "whole_default")}
             hideLabel
           >
-            Whole-file read
+            {language.t("settings.permissions.wholeRead.title")}
           </ToggleSwitch>
         </div>
       </div>
 
       <div class="escape-ctrl-card">
         <div class="escape-ctrl-card-head">
-          <div class="text-14-medium">Ordered Permission Rules (last match wins)</div>
+          <div class="text-14-medium">{language.t("settings.permissions.rules.title")}</div>
           <button
             type="button"
             class="escape-ctrl-btn"
+            disabled={cfg.saving()}
             onClick={() => void saveRules([{ action: "*", resource: "*", effect: "allow" }])}
           >
-            Reset to Allow All
+            {language.t("settings.permissions.rules.resetAll")}
           </button>
         </div>
         <For each={rules()}>
@@ -229,19 +252,34 @@ export const SettingsPermissions: Component = () => {
               <div class="flex flex-wrap items-center gap-2 text-12-regular">
                 <span class="escape-ctrl-badge">#{idx() + 1}</span>
                 <span class="escape-ctrl-badge">{rule.action}</span>
-                <span class="opacity-60">on</span>
+                <span class="opacity-60">{language.t("settings.permissions.rules.on")}</span>
                 <span class="escape-ctrl-badge">{rule.resource}</span>
                 <span class="escape-ctrl-badge">{rule.effect}</span>
               </div>
               <div class="flex items-center gap-1">
-                <button type="button" class="escape-ctrl-btn" onClick={() => moveRule(idx(), -1)}>
+                <button
+                  type="button"
+                  class="escape-ctrl-btn"
+                  disabled={cfg.saving() || idx() === 0}
+                  onClick={() => moveRule(idx(), -1)}
+                >
                   ↑
                 </button>
-                <button type="button" class="escape-ctrl-btn" onClick={() => moveRule(idx(), 1)}>
+                <button
+                  type="button"
+                  class="escape-ctrl-btn"
+                  disabled={cfg.saving() || idx() === rules().length - 1}
+                  onClick={() => moveRule(idx(), 1)}
+                >
                   ↓
                 </button>
-                <button type="button" class="escape-ctrl-btn escape-ctrl-btn-danger" onClick={() => removeRule(idx())}>
-                  Remove
+                <button
+                  type="button"
+                  class="escape-ctrl-btn escape-ctrl-btn-danger"
+                  disabled={cfg.saving()}
+                  onClick={() => removeRule(idx())}
+                >
+                  {language.t("common.remove")}
                 </button>
               </div>
             </div>
@@ -252,28 +290,34 @@ export const SettingsPermissions: Component = () => {
             <TextInput
               type="text"
               class="w-32"
-              placeholder="action (e.g. read, shell, *)"
+              placeholder={language.t("settings.permissions.rules.actionPlaceholder")}
               value={newAction()}
               onInput={(e) => setNewAction(e.currentTarget.value)}
             />
             <TextInput
               type="text"
               class="w-48"
-              placeholder="resource (e.g. *.env, *)"
+              placeholder={language.t("settings.permissions.rules.resourcePlaceholder")}
               value={newResource()}
               onInput={(e) => setNewResource(e.currentTarget.value)}
             />
             <select
               class="escape-ctrl-select"
               value={newEffect()}
+              disabled={cfg.saving()}
               onChange={(e) => setNewEffect(e.currentTarget.value as "allow" | "ask" | "deny")}
             >
               <option value="allow">allow</option>
               <option value="ask">ask</option>
               <option value="deny">deny</option>
             </select>
-            <button type="button" class="escape-ctrl-btn escape-ctrl-btn-primary" onClick={addRule}>
-              Add rule
+            <button
+              type="button"
+              class="escape-ctrl-btn escape-ctrl-btn-primary"
+              disabled={cfg.saving()}
+              onClick={addRule}
+            >
+              {language.t("settings.permissions.rules.add")}
             </button>
           </div>
         </div>
@@ -281,38 +325,50 @@ export const SettingsPermissions: Component = () => {
 
       <div class="escape-ctrl-card">
         <div class="escape-ctrl-card-head">
-          <div class="text-14-medium">Live Rule Tester</div>
+          <div class="text-14-medium">{language.t("settings.permissions.tester.title")}</div>
         </div>
         <div class="escape-ctrl-row">
           <div class="flex flex-wrap items-center gap-2">
             <TextInput
               type="text"
               class="w-28"
-              placeholder="agent"
+              placeholder={language.t("settings.permissions.tester.agent")}
               value={testAgent()}
               onInput={(e) => setTestAgent(e.currentTarget.value)}
             />
             <TextInput
               type="text"
               class="w-28"
-              placeholder="action"
+              placeholder={language.t("settings.permissions.tester.action")}
               value={testAction()}
               onInput={(e) => setTestAction(e.currentTarget.value)}
             />
             <TextInput
               type="text"
               class="w-64"
-              placeholder="resource"
+              placeholder={language.t("settings.permissions.tester.resource")}
               value={testResource()}
               onInput={(e) => setTestResource(e.currentTarget.value)}
             />
-            <button type="button" class="escape-ctrl-btn escape-ctrl-btn-primary" onClick={() => void runTest()}>
-              Evaluate
+            <button
+              type="button"
+              class="escape-ctrl-btn escape-ctrl-btn-primary"
+              disabled={testing()}
+              onClick={() => void runTest()}
+            >
+              {language.t("settings.permissions.tester.evaluate")}
             </button>
           </div>
         </div>
         <Show when={testResult()}>
           {(text) => <div class="px-4 py-2 text-12-medium">{text()}</div>}
+        </Show>
+        <Show when={testError()}>
+          {(text) => (
+            <div role="alert" class="px-4 py-2 text-12-regular text-red-400">
+              {text()}
+            </div>
+          )}
         </Show>
       </div>
     </div>

@@ -1,9 +1,14 @@
 import { For, Show, createSignal, onMount, type Component } from "solid-js"
+import { useQueryClient } from "@tanstack/solid-query"
+import { useLanguage } from "@/runtime/i18n/language"
+import { extractServerError } from "@/runtime/server/api-fetch"
 import { useConfigApi, type ConfigHistoryEntry, type ConfigStatePayload } from "./api"
 import "./control.css"
 
 export const SettingsRawConfig: Component = () => {
   const api = useConfigApi()
+  const client = useQueryClient()
+  const language = useLanguage()
   const [path, setPath] = createSignal("")
   const [revision, setRevision] = createSignal(0)
   const [content, setContent] = createSignal("{\n}\n")
@@ -12,6 +17,11 @@ export const SettingsRawConfig: Component = () => {
   const [error, setError] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
 
+  const invalidateConfig = () => {
+    void client.invalidateQueries({ queryKey: [api.scope, "escape-config-state"] })
+    void client.invalidateQueries({ queryKey: [api.scope, "settings-agentic-config"] })
+  }
+
   const loadAll = async () => {
     setError(undefined)
     try {
@@ -19,16 +29,22 @@ export const SettingsRawConfig: Component = () => {
         api.request("/api/config/raw"),
         api.request("/api/config/history"),
       ])
+      const errors: string[] = []
       if (rawRes.ok) {
         const raw = (await rawRes.json()) as { path: string; revision: number; content: string }
         setPath(raw.path)
         setRevision(raw.revision)
         setContent(raw.content)
+      } else {
+        errors.push(await extractServerError(rawRes))
       }
       if (histRes.ok) {
         const hist = (await histRes.json()) as { items: ConfigHistoryEntry[] }
         setHistory(hist.items ?? [])
+      } else {
+        errors.push(await extractServerError(histRes))
       }
+      if (errors.length > 0) setError(errors.join(" · "))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -37,6 +53,7 @@ export const SettingsRawConfig: Component = () => {
   onMount(() => void loadAll())
 
   const saveRaw = async () => {
+    if (busy()) return
     setBusy(true)
     setError(undefined)
     setStatus(undefined)
@@ -46,13 +63,13 @@ export const SettingsRawConfig: Component = () => {
         body: JSON.stringify({ content: content() }),
       })
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
-        setError(String(body.message ?? `${res.status} ${res.statusText}`))
+        setError(await extractServerError(res))
         return
       }
       const next = (await res.json()) as ConfigStatePayload
       setRevision(next.revision)
-      setStatus(`Saved & hot-reloaded live · rev #${next.revision}`)
+      setStatus(language.t("settings.raw.saved", { revision: String(next.revision) }))
+      invalidateConfig()
       await loadAll()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -62,6 +79,7 @@ export const SettingsRawConfig: Component = () => {
   }
 
   const rollback = async (id: string) => {
+    if (busy()) return
     setBusy(true)
     setError(undefined)
     setStatus(undefined)
@@ -71,12 +89,19 @@ export const SettingsRawConfig: Component = () => {
         body: JSON.stringify({ id }),
       })
       if (!res.ok) {
-        setError(`Rollback failed: ${res.status}`)
+        setError(
+          language.t("settings.raw.rollbackFailed", {
+            error: await extractServerError(res),
+          }),
+        )
         return
       }
       const next = (await res.json()) as ConfigStatePayload
-      setStatus(`Rolled back & hot-reloaded · rev #${next.revision}`)
+      setStatus(language.t("settings.raw.rolledBack", { revision: String(next.revision) }))
+      invalidateConfig()
       await loadAll()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -85,21 +110,19 @@ export const SettingsRawConfig: Component = () => {
   return (
     <div class="flex flex-col gap-3" data-testid="settings-config-raw">
       <div class="flex flex-col gap-1">
-        <h2 class="text-18-medium">Raw JSONC & History</h2>
-        <p class="text-12-regular opacity-75">
-          Edit your `escape.jsonc` directly with schema validation, rolling automatic backups, and one-click rollback — zero restart required.
-        </p>
+        <h2 class="text-18-medium">{language.t("settings.raw.title")}</h2>
+        <p class="text-12-regular opacity-75">{language.t("settings.raw.description")}</p>
       </div>
 
       <div class="escape-ctrl-status">
         <div class="flex flex-wrap items-center gap-2 text-12-regular">
           <span class="escape-ctrl-live-dot" />
           <span class="escape-ctrl-badge">{path() || "escape.jsonc"}</span>
-          <span class="escape-ctrl-badge">rev #{revision()}</span>
+          <span class="escape-ctrl-badge">{language.t("settings.control.revision", { revision: String(revision()) })}</span>
         </div>
         <div class="flex items-center gap-2">
           <button type="button" class="escape-ctrl-btn" disabled={busy()} onClick={() => void loadAll()}>
-            Refresh
+            {language.t("common.refresh")}
           </button>
           <button
             type="button"
@@ -107,7 +130,7 @@ export const SettingsRawConfig: Component = () => {
             disabled={busy()}
             onClick={() => void saveRaw()}
           >
-            Validate & Apply Live
+            {language.t("settings.raw.apply")}
           </button>
         </div>
       </div>
@@ -133,20 +156,26 @@ export const SettingsRawConfig: Component = () => {
 
       <div class="escape-ctrl-card">
         <div class="escape-ctrl-card-head">
-          <div class="text-14-medium">Backup History ({history().length})</div>
+          <div class="text-14-medium">
+            {language.t("settings.raw.history.title", { count: String(history().length) })}
+          </div>
         </div>
         <Show
           when={history().length > 0}
-          fallback={<div class="p-3 text-12-regular opacity-70">No backups recorded yet. Every save automatically snapshots the previous config.</div>}
+          fallback={<div class="p-3 text-12-regular opacity-70">{language.t("settings.raw.history.empty")}</div>}
         >
           <For each={history()}>
             {(entry) => (
               <div class="escape-ctrl-row text-12-regular">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="escape-ctrl-badge">rev #{entry.revision}</span>
+                  <span class="escape-ctrl-badge">
+                    {language.t("settings.control.revision", { revision: String(entry.revision) })}
+                  </span>
                   <span class="escape-ctrl-badge">{entry.reason}</span>
                   <span class="opacity-75">{new Date(entry.createdAt).toLocaleString()}</span>
-                  <span class="opacity-60">({entry.sizeBytes} bytes)</span>
+                  <span class="opacity-60">
+                    {language.t("settings.raw.history.bytes", { bytes: String(entry.sizeBytes) })}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -154,7 +183,7 @@ export const SettingsRawConfig: Component = () => {
                   disabled={busy()}
                   onClick={() => void rollback(entry.id)}
                 >
-                  Rollback
+                  {language.t("settings.raw.rollback")}
                 </button>
               </div>
             )}

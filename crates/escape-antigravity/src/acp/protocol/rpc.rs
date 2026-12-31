@@ -212,39 +212,84 @@ impl NewlineDecoder {
     ///
     /// An oversized frame is discarded through its newline so the stream stays
     /// usable.
-    pub fn feed(&mut self, chunk: &[u8]) -> (Vec<Vec<u8>>, Option<AcpError>) {
+    pub fn feed(&mut self, mut chunk: &[u8]) -> (Vec<Vec<u8>>, Option<AcpError>) {
         let mut frames = Vec::new();
         let mut error = None;
-        for &byte in chunk {
-            if byte == b'\n' {
+        while !chunk.is_empty() {
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                let segment = &chunk[..pos];
+                chunk = &chunk[pos + 1..];
                 if self.discarding {
                     self.discarding = false;
                     self.buffer.clear();
                     continue;
                 }
-                let mut frame = std::mem::take(&mut self.buffer);
+                if self.buffer.len().saturating_add(segment.len()) > MAX_FRAME_BYTES {
+                    self.buffer.clear();
+                    if error.is_none() {
+                        error = Some(AcpError::Protocol(
+                            "ACP frame exceeded the 16 MiB limit".to_owned(),
+                        ));
+                    }
+                    continue;
+                }
+                let mut frame = if self.buffer.is_empty() {
+                    segment.to_vec()
+                } else {
+                    self.buffer.reserve(segment.len());
+                    self.buffer.extend_from_slice(segment);
+                    std::mem::take(&mut self.buffer)
+                };
                 if frame.last() == Some(&b'\r') {
                     frame.pop();
                 }
                 if !frame.is_empty() {
                     frames.push(frame);
                 }
-                continue;
-            }
-            if self.discarding {
-                continue;
-            }
-            self.buffer.push(byte);
-            if self.buffer.len() > MAX_FRAME_BYTES {
-                self.buffer.clear();
-                self.discarding = true;
-                if error.is_none() {
-                    error = Some(AcpError::Protocol(
-                        "ACP frame exceeded the 16 MiB limit".to_owned(),
-                    ));
+            } else {
+                if !self.discarding {
+                    if self.buffer.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES {
+                        self.buffer.clear();
+                        self.discarding = true;
+                        if error.is_none() {
+                            error = Some(AcpError::Protocol(
+                                "ACP frame exceeded the 16 MiB limit".to_owned(),
+                            ));
+                        }
+                    } else {
+                        self.buffer.reserve(chunk.len());
+                        self.buffer.extend_from_slice(chunk);
+                    }
                 }
+                break;
             }
         }
         (frames, error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newline_decoder_handles_split_crlf_and_oversized_frames() {
+        let mut dec = NewlineDecoder::new();
+        let (frames, err) = dec.feed(b"{\"a\":1}\r\n\n{\"b\":");
+        assert!(err.is_none());
+        assert_eq!(frames, vec![b"{\"a\":1}".to_vec()]);
+
+        let (frames, err) = dec.feed(b"2}\n");
+        assert!(err.is_none());
+        assert_eq!(frames, vec![b"{\"b\":2}".to_vec()]);
+
+        let huge = vec![b'x'; MAX_FRAME_BYTES + 16];
+        let (frames, err) = dec.feed(&huge);
+        assert!(frames.is_empty());
+        assert!(err.is_some());
+
+        let (frames, err) = dec.feed(b"still-discarded\n{\"ok\":true}\r\n");
+        assert!(err.is_none());
+        assert_eq!(frames, vec![b"{\"ok\":true}".to_vec()]);
     }
 }

@@ -6,6 +6,7 @@ import { Icon } from "@escape/ui/icon"
 import { IconButton } from "@escape/ui/icon-button"
 import { Tooltip } from "@escape/ui/tooltip"
 import { useI18n } from "@escape/ui/context/i18n"
+import { CANONICAL_TOOL_TITLE_KEYS, canonicalToolName, classifyCanonicalTool } from "../tools/canonical-tool"
 
 export interface ToolErrorCardProps extends Omit<ComponentProps<typeof Card>, "children" | "variant"> {
   tool: string
@@ -61,42 +62,29 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
     props.onOpenChange?.(value)
   }
 
+  const canonicalTool = createMemo(() => canonicalToolName(split.tool))
+
   const name = createMemo(() => {
     if (split.title) return split.title
 
-    const map = new Map([
-      ["read", "ui.tool.read"],
-      ["list", "ui.tool.list"],
-      ["glob", "ui.tool.glob"],
-      ["grep", "ui.tool.grep"],
-      ["subagent", "ui.tool.agent.default"],
-      ["webfetch", "ui.tool.webfetch"],
-      ["websearch", "ui.tool.websearch"],
-      ["shell", "ui.tool.shell"],
-      ["execute", "ui.tool.execute"],
-      ["edit", "ui.messagePart.title.edit"],
-      ["write", "ui.messagePart.title.write"],
-      ["skill", "ui.tool.skill"],
-      ["patch", "ui.tool.patch"],
-      ["question", "ui.tool.questions"],
-    ])
+    const kind = classifyCanonicalTool(split.tool)
 
-    const key = map.get(split.tool)
+    if (kind === "other") return split.tool
 
-    if (!key) return split.tool
-
-    if (!key.includes(".")) return key
-
-    return i18n.t(key)
+    return i18n.t(CANONICAL_TOOL_TITLE_KEYS[kind])
   })
 
   const cleaned = createMemo(() => split.error.replace(/^Error:\s*/, "").trim())
 
   const tail = createMemo(() => {
     const value = cleaned()
-    const prefix = `${split.tool} `
+    const rawPrefix = `${split.tool} `
 
-    if (value.startsWith(prefix)) return value.slice(prefix.length)
+    if (value.startsWith(rawPrefix)) return value.slice(rawPrefix.length)
+
+    const canonicalPrefix = `${canonicalTool()} `
+
+    if (value.startsWith(canonicalPrefix)) return value.slice(canonicalPrefix.length)
 
     return value
   })
@@ -140,7 +128,13 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
   )
 
   return (
-    <Card {...rest} data-kind="tool-error-card" data-tool={split.tool} data-open={open() ? "true" : "false"} variant="error">
+    <Card
+      {...rest}
+      data-kind="tool-error-card"
+      data-tool={canonicalTool()}
+      data-open={open() ? "true" : "false"}
+      variant="error"
+    >
       <Collapsible class="tool-collapsible" data-open={open() ? "true" : "false"} open={open()} onOpenChange={setOpen}>
         <Collapsible.Trigger>
           <div data-component="tool-trigger">

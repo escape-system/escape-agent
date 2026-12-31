@@ -188,8 +188,14 @@ impl AppState {
     }
 
     /// Attach the ToS-safe Antigravity ACP control-plane manager (`agy acp`).
+    /// Also registers it inside [`Self::external_agents`] so unified routes and
+    /// turn hooks see Antigravity alongside every other runtime agent.
     #[must_use]
     pub fn with_antigravity_acp(mut self, antigravity_acp: Arc<AntigravityAcpManager>) -> Self {
+        self.external_agents
+            .register(Arc::new(escape_antigravity::acp::AntigravityDriver::new(
+                Arc::clone(&antigravity_acp),
+            )));
         self.antigravity_acp = Some(antigravity_acp);
         self
     }
@@ -197,6 +203,22 @@ impl AppState {
     #[must_use]
     pub fn antigravity_acp(&self) -> Option<&Arc<AntigravityAcpManager>> {
         self.antigravity_acp.as_ref()
+    }
+
+    /// Replace the unified external-agent runtime hub.
+    #[must_use]
+    pub fn with_external_agents(
+        mut self,
+        external_agents: Arc<escape_antigravity::acp::ExternalAgentHub>,
+    ) -> Self {
+        self.external_agents = external_agents;
+        self
+    }
+
+    /// Access the unified hub holding every registered external runtime agent driver.
+    #[must_use]
+    pub fn external_agents(&self) -> &Arc<escape_antigravity::acp::ExternalAgentHub> {
+        &self.external_agents
     }
 
     /// Attach the shared LLM client so HTTP rate-limit headers and connection pools

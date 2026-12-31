@@ -15,7 +15,7 @@ pub(super) async fn build_tree(
     // order/truncation in memory.
     let nodes = store.session_tree(root, MAX_TREE_ROWS * 4).await?;
     Ok(build_tree_rows(nodes, root, |id| {
-        runtime.is_waiting_permission(id)
+        runtime.is_waiting_user_input(id)
     }))
 }
 

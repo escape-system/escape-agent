@@ -1,66 +1,48 @@
 //! Permission policy evaluation, auto-mode outcomes, and snapshot assembly.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use super::super::super::normalize::{extract_command, extract_security_warning};
 use super::super::super::protocol::{RequestPermissionOutcome, RequestPermissionParams};
+use super::super::super::tool_names::{is_mutating_tool_call, is_read_only_tool_call};
 use super::super::types::{AcpSessionPolicy, PendingPermissionSnapshot, PermissionChoiceSnapshot};
 
-pub(super) fn policy_blocks_tool_call(
+pub(in super::super) fn policy_blocks_tool_call(
     policy: &AcpSessionPolicy,
     params: &RequestPermissionParams,
+    attached_mcp_servers: &BTreeSet<String>,
 ) -> bool {
-    if is_our_mcp_request(params) {
+    if is_our_mcp_request(params, attached_mcp_servers) {
         return false;
     }
     if policy.restrict_direct_tools {
         return true;
     }
     if policy.read_only_direct_tools {
-        let read_only_kind = matches!(
+        return !is_read_only_tool_call(
+            params.tool_call.name.as_deref(),
             params.tool_call.kind.as_deref(),
-            Some("read" | "search" | "think" | "fetch")
+            params.tool_call.raw_input.as_ref(),
         );
-        return !read_only_kind || is_mutating_or_exec_raw(params);
     }
     false
 }
 
-fn is_mutating_or_exec_raw(params: &RequestPermissionParams) -> bool {
-    params
-        .tool_call
-        .raw_input
-        .as_ref()
-        .and_then(Value::as_object)
-        .is_some_and(|raw| {
-            [
-                "CommandLine",
-                "command_line",
-                "commandLine",
-                "command",
-                "TargetFile",
-                "target_file",
-                "TargetContent",
-                "ReplacementContent",
-                "CodeMarkdown",
-                "CodeChunks",
-                "PatchText",
-                "patchText",
-            ]
-            .iter()
-            .any(|k| raw.contains_key(*k))
-        })
-}
-
-pub(super) fn evaluate_mode_auto_outcome(
+pub(in super::super) fn evaluate_mode_auto_outcome(
     mode_id: &str,
     params: &RequestPermissionParams,
+    attached_mcp_servers: &BTreeSet<String>,
 ) -> Option<RequestPermissionOutcome> {
     let allow = params.allow_option()?;
     let matches_auto = match mode_id {
         "yolo" => true,
-        "auto_edit" => params.tool_call.kind.as_deref() == Some("edit"),
-        "auto" => is_our_mcp_request(params),
+        "auto_edit" => is_mutating_tool_call(
+            params.tool_call.name.as_deref(),
+            params.tool_call.kind.as_deref(),
+        ),
+        "auto" => is_our_mcp_request(params, attached_mcp_servers),
         _ => false,
     };
     matches_auto.then(|| RequestPermissionOutcome::Selected {
@@ -68,14 +50,25 @@ pub(super) fn evaluate_mode_auto_outcome(
     })
 }
 
-fn is_our_mcp_request(params: &RequestPermissionParams) -> bool {
+/// Returns `true` only when `rawInput.ServerName` matches a canonical Escape
+/// Agent MCP bridge name that was actually injected into this session.
+///
+/// Trust boundary: ACP permission requests do not cryptographically attest the
+/// backing MCP server, so verifying session attachment blocks spoofing when no
+/// bridge (or a different bridge variant) was attached.
+fn is_our_mcp_request(
+    params: &RequestPermissionParams,
+    attached_mcp_servers: &BTreeSet<String>,
+) -> bool {
     let raw = params
         .tool_call
         .raw_input
         .as_ref()
         .and_then(Value::as_object);
     raw.and_then(|o| o.get("ServerName").and_then(Value::as_str))
-        .is_some_and(|name| matches!(name, "escape-agent" | "escape-agent-orchestrator"))
+        .is_some_and(|name| {
+            escape_types::is_escape_mcp_server_name(name) && attached_mcp_servers.contains(name)
+        })
 }
 
 pub(super) fn build_permission_snapshot(

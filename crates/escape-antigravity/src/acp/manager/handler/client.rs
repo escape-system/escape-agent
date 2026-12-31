@@ -1,5 +1,6 @@
 //! Manager-side `AcpClientHandler` callbacks for fs reads, permissions, and elicitations.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,8 +24,8 @@ use super::state::{
 };
 
 #[derive(Debug)]
-pub(in super::super) struct ManagerClientHandler {
-    pub(in super::super) shared: Arc<SharedRouterState>,
+pub(in crate::acp) struct ManagerClientHandler {
+    pub(in crate::acp) shared: Arc<SharedRouterState>,
 }
 
 #[async_trait]
@@ -155,24 +156,37 @@ impl AcpClientHandler for ManagerClientHandler {
             return Ok(RequestPermissionResult { outcome });
         }
 
-        let (mode_id, policy) = self
+        let (mode_id, policy, attached_mcp_servers) = self
             .shared
             .sessions
             .read()
             .await
             .get(&params.session_id)
             .map_or_else(
-                || ("default".to_owned(), AcpSessionPolicy::default()),
-                |s| (s.mode_id.clone(), s.policy.clone()),
+                || {
+                    (
+                        "default".to_owned(),
+                        AcpSessionPolicy::default(),
+                        BTreeSet::new(),
+                    )
+                },
+                |s| {
+                    (
+                        s.mode_id.clone(),
+                        s.policy.clone(),
+                        s.attached_mcp_servers.clone(),
+                    )
+                },
             );
 
-        if policy_blocks_tool_call(&policy, &params) {
+        if policy_blocks_tool_call(&policy, &params, &attached_mcp_servers) {
             return Ok(RequestPermissionResult {
                 outcome: params.reject_outcome(),
             });
         }
 
-        if let Some(outcome) = evaluate_mode_auto_outcome(&mode_id, &params) {
+        if let Some(outcome) = evaluate_mode_auto_outcome(&mode_id, &params, &attached_mcp_servers)
+        {
             return Ok(RequestPermissionResult { outcome });
         }
 

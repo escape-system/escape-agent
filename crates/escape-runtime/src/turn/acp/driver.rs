@@ -28,6 +28,7 @@ struct ActiveHarnessGuard {
 
 impl Drop for ActiveHarnessGuard {
     fn drop(&mut self) {
+        self.runtime.clear_question_waits(&self.session_id);
         self.runtime
             .inner
             .active_harness_sessions
@@ -70,7 +71,7 @@ impl Runtime {
         } else {
             None
         };
-        let system_append = build_acp_system_append(turn, info, &policy, key_health);
+        let system_append = build_acp_system_append(turn, info, &policy, key_health, hook.as_ref());
         let policy_signature = acp_policy_signature(turn, &policy);
 
         let created = escape_types::now_millis();
@@ -108,7 +109,7 @@ impl Runtime {
         let raw_acp_session_id = info
             .metadata
             .as_ref()
-            .and_then(|meta| meta.get("acpSessionID"))
+            .and_then(|meta| meta.get(escape_types::ACP_SESSION_ID_METADATA_KEY))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -116,7 +117,7 @@ impl Runtime {
         let stored_acp_policy_sig = info
             .metadata
             .as_ref()
-            .and_then(|meta| meta.get("acpPolicySignature"))
+            .and_then(|meta| meta.get(escape_types::ACP_POLICY_SIGNATURE_METADATA_KEY))
             .and_then(Value::as_str)
             .map(str::to_owned);
         let existing_acp_session_id = raw_acp_session_id
@@ -242,11 +243,11 @@ impl Runtime {
             {
                 let mut meta = info.metadata.clone().unwrap_or_default();
                 meta.insert(
-                    "acpSessionID".to_owned(),
+                    escape_types::ACP_SESSION_ID_METADATA_KEY.to_owned(),
                     Value::String(new_acp_id.to_owned()),
                 );
                 meta.insert(
-                    "acpPolicySignature".to_owned(),
+                    escape_types::ACP_POLICY_SIGNATURE_METADATA_KEY.to_owned(),
                     Value::String(policy_signature.clone()),
                 );
                 let _ = self
@@ -266,8 +267,12 @@ impl Runtime {
             && (raw_acp_session_id.is_some() || stored_acp_policy_sig.is_some())
         {
             let mut meta = info.metadata.clone().unwrap_or_default();
-            let removed_id = meta.remove("acpSessionID").is_some();
-            let removed_sig = meta.remove("acpPolicySignature").is_some();
+            let removed_id = meta
+                .remove(escape_types::ACP_SESSION_ID_METADATA_KEY)
+                .is_some();
+            let removed_sig = meta
+                .remove(escape_types::ACP_POLICY_SIGNATURE_METADATA_KEY)
+                .is_some();
             if removed_id || removed_sig {
                 let metadata = if meta.is_empty() {
                     Value::Null

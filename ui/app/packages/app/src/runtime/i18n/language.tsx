@@ -11,6 +11,7 @@ import {
   type UiI18nPluralKey,
   type UiPluralCategory,
 } from "@escape/ui/context/i18n"
+import { LEGACY_PERSISTENCE_KEYS, PERSISTENCE_KEYS, readWithLegacyFallback } from "@/runtime/persistence/keys"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import en from "@/runtime/i18n/en"
@@ -208,7 +209,7 @@ function readStoredLocale() {
   if (typeof localStorage !== "object") return
 
   try {
-    const raw = localStorage.getItem("opencode.global.dat:language")
+    const raw = readWithLegacyFallback(localStorage, PERSISTENCE_KEYS.language, LEGACY_PERSISTENCE_KEYS.language)
 
     if (!raw) return
     const next = Schema.decodeUnknownOption(Schema.fromJsonString(StoredLocaleSchema))(raw)

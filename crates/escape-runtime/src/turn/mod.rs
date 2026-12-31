@@ -34,6 +34,7 @@ mod tools;
 mod types;
 pub(crate) mod verify;
 
+pub use mcp_bridge::is_orchestration_mcp_tool;
 pub use permissions::tool_action;
 pub(crate) use pressure::ContextPressure;
 pub use session::{
@@ -269,10 +270,7 @@ pub(crate) async fn run_execution(
             .await?;
         return Ok(());
     }
-    if let Some(harness) = runtime
-        .harness_turn()
-        .filter(|hook| hook.handles(&turn.model_ref))
-    {
+    if let Some(harness) = runtime.harness_turn_hook_for_ref(&turn.model_ref) {
         return settle_harness_execution(runtime, session, &info, &turn, harness, cancel, handle)
             .await;
     }

@@ -145,7 +145,8 @@ export function createRequestQueue(input: {
       }
 
       const controller = new AbortController()
-      request.signal.addEventListener("abort", () => controller.abort(request.signal.reason), { once: true })
+      const onAbort = () => controller.abort(request.signal.reason)
+      request.signal.addEventListener("abort", onAbort, { once: true })
 
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
@@ -154,6 +155,7 @@ export function createRequestQueue(input: {
 
       return base(new Request(request, { signal: controller.signal })).finally(() => {
         clearTimeout(timer)
+        request.signal.removeEventListener("abort", onAbort)
         release(entry)
       })
     },

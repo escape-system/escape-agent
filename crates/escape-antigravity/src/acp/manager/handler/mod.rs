@@ -2,14 +2,17 @@
 //! and `SessionUpdate` serializer for the SSE/event bus.
 
 mod client;
+#[cfg(test)]
+pub(super) mod permissions;
+#[cfg(not(test))]
 mod permissions;
 mod state;
 mod update;
 
-pub(super) use client::ManagerClientHandler;
+pub(in crate::acp) use client::ManagerClientHandler;
 #[cfg(test)]
 pub(super) use state::ActiveTurnLookup;
-pub(super) use state::{
+pub(in crate::acp) use state::{
     PendingPermissionKind, PendingQuestionKind, SessionEntry, SharedRouterState,
 };
-pub(super) use update::serialize_session_update;
+pub(in crate::acp) use update::serialize_session_update;

@@ -133,14 +133,47 @@ impl AntigravityAcpManager {
         model_id: &str,
         variant: Option<&str>,
         system_append: Option<&str>,
-        policy: AcpSessionPolicy,
+        mut policy: AcpSessionPolicy,
     ) -> Result<(AcpSessionSummary, bool)> {
         let abs_cwd = tokio::fs::canonicalize(cwd)
             .await
             .unwrap_or_else(|_| cwd.to_path_buf());
         let normalized_append = system_append.map(str::trim).filter(|text| !text.is_empty());
+        let profile = self.profile();
+        let expected_agent_hash = profile.custom_agent_hash();
+        let profile_for_hash = profile.clone();
+        let expected_for_task = expected_agent_hash.clone();
+        let agent_config_changed = tokio::task::spawn_blocking(move || {
+            let file_hash = profile_for_hash.custom_agent_file_hash();
+            let recorded_hash = profile_for_hash.recorded_custom_agent_hash();
+            match (file_hash.as_deref(), recorded_hash.as_deref()) {
+                (Some(actual), _) if actual != expected_for_task.as_str() => true,
+                (_, Some(recorded)) if recorded != expected_for_task.as_str() => true,
+                (None, Some(_)) => true,
+                _ => false,
+            }
+        })
+        .await
+        .unwrap_or(true);
+        let agent_component = format!("agent={}", profile.custom_agent_signature());
+        policy.policy_key = Some(match policy.policy_key.take() {
+            Some(existing) if !existing.trim().is_empty() => {
+                if existing == agent_component || existing.ends_with(&format!("|{agent_component}"))
+                {
+                    existing
+                } else {
+                    format!("{existing}|{agent_component}")
+                }
+            }
+            _ => agent_component,
+        });
         // Connect first so a crashed/restarted child invalidates stale in-memory session handles.
         self.ensure_connected(&abs_cwd).await?;
+        let existing_acp_session_id = if agent_config_changed {
+            None
+        } else {
+            existing_acp_session_id
+        };
 
         let requested_mode = session_mode.unwrap_or("default");
         let existing_summary = if let Some(sid) = existing_acp_session_id

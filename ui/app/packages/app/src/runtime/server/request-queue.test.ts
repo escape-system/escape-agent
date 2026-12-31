@@ -273,4 +273,28 @@ describe("createRequestQueue", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(input.logs).toHaveLength(2)
   })
+
+  test("removes the abort listener from a shared caller signal after completion", async () => {
+    const input = setup()
+    const controller = new AbortController()
+    let added = 0
+    let removed = 0
+    const origAdd = controller.signal.addEventListener.bind(controller.signal)
+    const origRemove = controller.signal.removeEventListener.bind(controller.signal)
+    controller.signal.addEventListener = ((type, listener, options) => {
+      if (type === "abort") added += 1
+      return origAdd(type, listener, options)
+    }) as typeof controller.signal.addEventListener
+    controller.signal.removeEventListener = ((type, listener, options) => {
+      if (type === "abort") removed += 1
+      return origRemove(type, listener, options)
+    }) as typeof controller.signal.removeEventListener
+
+    const request = input.queue.fetch("http://server/api/session", { signal: controller.signal })
+    input.pending[0]!.resolve()
+    await request
+
+    expect(added).toBe(1)
+    expect(removed).toBe(1)
+  })
 })

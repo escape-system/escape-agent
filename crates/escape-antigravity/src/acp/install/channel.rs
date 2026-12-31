@@ -85,49 +85,57 @@ pub fn registry_target(os: &str, arch: &str, musl: bool) -> Option<String> {
 
 /// Detects whether this Linux process links against musl libc cleanly via `ldd --version`
 /// and glibc loader presence checks before falling back to `/lib/ld-musl-*`.
+///
+/// Cached once per process via [`std::sync::OnceLock`] so repeated checks never spawn `ldd`.
 #[must_use]
 pub fn host_is_musl() -> bool {
     #[cfg(target_os = "linux")]
     {
-        if cfg!(target_env = "musl") {
-            return true;
-        }
-        if let Ok(out) = std::process::Command::new("ldd").arg("--version").output() {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .to_ascii_lowercase();
-            if combined.contains("musl") {
-                return true;
-            }
-            if combined.contains("glibc") || combined.contains("gnu libc") {
-                return false;
-            }
-        }
-        let has_glibc_loader = [
-            "/lib/x86_64-linux-gnu/libc.so.6",
-            "/lib/aarch64-linux-gnu/libc.so.6",
-            "/lib64/ld-linux-x86-64.so.2",
-            "/lib/ld-linux-aarch64.so.1",
-        ]
-        .iter()
-        .any(|p| Path::new(p).exists());
-        if has_glibc_loader {
-            return false;
-        }
-        std::fs::read_dir("/lib")
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(std::result::Result::ok)
-            .any(|e| e.file_name().to_string_lossy().starts_with("ld-musl-"))
+        static IS_MUSL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_MUSL.get_or_init(detect_linux_musl)
     }
     #[cfg(not(target_os = "linux"))]
     {
         false
     }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_musl() -> bool {
+    if cfg!(target_env = "musl") {
+        return true;
+    }
+    if let Ok(out) = std::process::Command::new("ldd").arg("--version").output() {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .to_ascii_lowercase();
+        if combined.contains("musl") {
+            return true;
+        }
+        if combined.contains("glibc") || combined.contains("gnu libc") {
+            return false;
+        }
+    }
+    let has_glibc_loader = [
+        "/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib/aarch64-linux-gnu/libc.so.6",
+        "/lib64/ld-linux-x86-64.so.2",
+        "/lib/ld-linux-aarch64.so.1",
+    ]
+    .iter()
+    .any(|p| Path::new(p).exists());
+    if has_glibc_loader {
+        return false;
+    }
+    std::fs::read_dir("/lib")
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .any(|e| e.file_name().to_string_lossy().starts_with("ld-musl-"))
 }
 
 /// Validates and decodes an official Google Antigravity CLI updater manifest JSON document.

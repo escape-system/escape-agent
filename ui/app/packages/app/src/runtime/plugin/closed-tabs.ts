@@ -89,22 +89,32 @@ function memoryStore(): ClosedTabsStore {
   }
 }
 
+import { LEGACY_PERSISTENCE_KEYS, PERSISTENCE_KEYS, readWithLegacyFallback } from "@/runtime/persistence/keys"
+
 export type ClosedTabsModifier = "alt" | "shift" | "ctrl" | "meta"
 
 /**
  * Dev builds only, while the design is evaluated: the held key that turns the side panel's "+" into a "Recently closed"
- * menu, from `localStorage["opencode.dev.closedTabsModifier"]`. Off unless set.
+ * menu, from `localStorage["escape.dev.closedTabsModifier"]` (with legacy fallback). Off unless set.
  */
 export function closedTabsModifier(): ClosedTabsModifier | undefined {
   if (!import.meta.env.DEV) return
-  const value = localStorage.getItem("opencode.dev.closedTabsModifier")
+  const value = readWithLegacyFallback(
+    localStorage,
+    PERSISTENCE_KEYS.closedTabsModifier,
+    LEGACY_PERSISTENCE_KEYS.closedTabsModifier,
+  )
 
   return value === "alt" || value === "shift" || value === "ctrl" || value === "meta" ? value : undefined
 }
 
 /** Whether the swap waits for the pointer to rest on "+", or shows whenever the key is down. Hover unless the dev flag says "global". */
 export function closedTabsSwap(): "hover" | "global" {
-  return import.meta.env.DEV && localStorage.getItem("opencode.dev.closedTabsSwap") === "global" ? "global" : "hover"
+  return import.meta.env.DEV &&
+    readWithLegacyFallback(localStorage, PERSISTENCE_KEYS.closedTabsSwap, LEGACY_PERSISTENCE_KEYS.closedTabsSwap) ===
+      "global"
+    ? "global"
+    : "hover"
 }
 
 /** Whether an input event carries the modifier. */

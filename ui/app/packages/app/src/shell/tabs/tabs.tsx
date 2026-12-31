@@ -34,6 +34,7 @@ export type PendingSession = {
   message: SessionMessageUser
   selection: ComposerSelection
   composer: ComposerState
+  worktree?: boolean
 }
 
 export type TabInfo = typeof TabStorage.Info.Type
@@ -322,7 +323,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       prepareSession(
         draftID: string,
         session: Omit<SessionTab, "type">,
-        preview: { message: SessionMessageUser; selection: ComposerSelection },
+        preview: { message: SessionMessageUser; selection: ComposerSelection; worktree?: boolean },
       ) {
         // Snapshot the draft before replacing its store entry; keep its composer alive for rollback.
         const draft = { ...actions.draft(draftID) }
@@ -360,16 +361,18 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
             memory.remove(tabKey(draft))
             removeDraftPersisted(draftID)
           },
-          async rollback(worktree?: string) {
+          async rollback(worktree?: string): Promise<{ draftDirty: boolean }> {
             await ready
 
-            if (!pending[key]) return
+            if (!pending[key]) return { draftDirty: false }
             const original = memory.get<ComposerState>(tabKey(draft), "prompt")
+            const typedInPending = promptLength(composer.current()) > 0
+            const originalHasContent = original ? promptLength(original.current()) > 0 : false
+            const draftDirty = typedInPending || originalHasContent
 
-            if (original && promptLength(composer.current())) {
-              // Nothing was submitted: recover both inputs in the original draft.
-              const restored = appendPrompt(original.current(), composer.current())
-              original.set(restored, promptLength(restored))
+            if (original && typedInPending && !originalHasContent) {
+              // Preserve what the user typed during the pending screen without clobbering existing draft text.
+              original.set(composer.current(), promptLength(composer.current()))
             }
 
             await startTransition(() => {
@@ -401,9 +404,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
             memory.remove(key)
             removeInfo(key)
 
-            if (store.some((tab) => tab.type === "draft" && tab.draftID === draftID)) return
+            if (store.some((tab) => tab.type === "draft" && tab.draftID === draftID)) return { draftDirty }
             memory.remove(tabKey(draft))
             removeDraftPersisted(draftID)
+            return { draftDirty }
           },
         }
       },

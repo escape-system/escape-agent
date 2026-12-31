@@ -79,6 +79,11 @@ pub(super) struct Rule {
 /// (case-insensitive on Windows, `/`-normalized), so a `*.env` or `*` rule
 /// really covers the ask instead of only matching a literal string.
 pub(super) fn covered(rules: &[Rule], action: &str, resources: &[String]) -> bool {
+    if resources.is_empty() {
+        // Fail closed: an ask with no known resource must never be auto-allowed
+        // by vacuous coverage (even with zero saved rules).
+        return false;
+    }
     resources.iter().all(|resource| {
         rules.iter().any(|rule| {
             escape_config::wildcard_match(action, &rule.action)

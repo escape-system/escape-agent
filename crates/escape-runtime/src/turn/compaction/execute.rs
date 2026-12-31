@@ -232,6 +232,17 @@ impl Runtime {
                 );
                 continue;
             };
+            // A candidate whose provider was never connected is skipped without
+            // spending the single attempt, so a stale chain preference cannot
+            // wedge compaction on a 401 while the session's own model works.
+            if !self.compaction_candidate_connected(&model, turn).await {
+                tracing::debug!(
+                    session = %session,
+                    reference = %reference,
+                    "skipping an unconnected compaction model candidate"
+                );
+                continue;
+            }
             attempted = attempted.saturating_add(1);
             let model_ref = ModelRef {
                 id: model.model.id.clone(),

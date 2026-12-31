@@ -32,11 +32,30 @@ export function DraftRoute() {
 
 function ResolvedDraftRoute(props: { draft: DraftTab }) {
   const global = useGlobal()
+  const tabs = useTabs()
   const conn = createMemo(() => global.servers.list().find((item) => ServerConnection.key(item) === props.draft.server))
 
   return (
     <Show when={`${props.draft.server}\0${props.draft.directory}`} keyed>
-      <Show when={conn()} keyed>
+      <Show
+        when={conn()}
+        keyed
+        fallback={
+          <SessionRouteFrame padded>
+            <SessionPanelFrame raised>
+              <ServerUnavailablePanel
+                reason="unreachable"
+                onClose={() => {
+                  const index = tabs.store.findIndex(
+                    (tab) => tab.type === "draft" && tab.draftID === props.draft.draftID,
+                  )
+                  if (index !== -1) tabs.closeTab(index)
+                }}
+              />
+            </SessionPanelFrame>
+          </SessionRouteFrame>
+        }
+      >
         {(conn) => (
           <ServerProvider conn={conn}>
             <ResolvedDraftContent draft={props.draft} />

@@ -11,6 +11,11 @@ if args and args[0] == "usage":
     print(json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": []}}}))
     sys.exit(0)
 
+argv_log = os.environ.get("FAKE_ACP_ARGV_LOG")
+if argv_log:
+    with open(argv_log, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"event": "argv", "argv": args}) + "\n")
+
 selected_model = "gemini-2.5-pro"
 session_seq = 0
 
@@ -159,6 +164,8 @@ session_counter = 0
 def log_event(obj):
     with open(LOG_PATH, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(obj) + "\n")
+
+log_event({{"event": "argv", "argv": args}})
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -329,7 +336,7 @@ while True:
 pub(crate) fn fallback_script(log_path: &Path) -> String {
     format!(
         r#"#!/usr/bin/env python3
-import json, sys
+import json, sys, os
 
 args = sys.argv[1:]
 if "--version" in args:
@@ -344,6 +351,8 @@ LOG_PATH = {log_path:?}
 def log_event(obj):
     with open(LOG_PATH, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(obj) + "\n")
+
+log_event({{"event": "argv", "argv": args}})
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")

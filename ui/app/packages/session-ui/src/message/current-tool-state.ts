@@ -1,20 +1,29 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@escape/client/promise"
 import { Option, Schema } from "effect"
+import {
+  classifyCanonicalTool,
+  isReadCanonicalTool,
+  normalizeCanonicalToolInput,
+  normalizeCanonicalToolMetadata,
+} from "../tools/canonical-tool"
 
 const decodeInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const empty = {}
 
 export function currentToolInput(tool: SessionMessageAssistantTool): Record<string, unknown> {
-  if (tool.state.status !== "streaming") return tool.state.input
+  const raw =
+    tool.state.status !== "streaming"
+      ? tool.state.input
+      : Option.getOrElse(decodeInput(tool.state.input), () => empty)
 
-  return Option.getOrElse(decodeInput(tool.state.input), () => empty)
+  return normalizeCanonicalToolInput(tool.name, raw)
 }
 
 export function currentToolMetadata(tool: SessionMessageAssistantTool): Record<string, unknown> {
   if (!("metadata" in tool.state)) return empty
 
-  return tool.state.metadata ?? empty
+  return normalizeCanonicalToolMetadata(tool.name, tool.state.metadata ?? empty)
 }
 
 export function currentToolOutput(tool: SessionMessageAssistantTool) {
@@ -37,10 +46,12 @@ export function currentToolError(tool: SessionMessageAssistantTool) {
 }
 
 export function currentToolFailed(tool: SessionMessageAssistantTool) {
+  const kind = classifyCanonicalTool(tool.name)
+
   return (
     tool.state.status === "error" ||
-    (tool.name === "execute" && executeToolFailed(currentToolMetadata(tool))) ||
-    (tool.name === "shell" && tool.state.status === "completed" && shellResultFailed(currentToolMetadata(tool)))
+    (kind === "execute" && executeToolFailed(currentToolMetadata(tool))) ||
+    (kind === "shell" && tool.state.status === "completed" && shellResultFailed(currentToolMetadata(tool)))
   )
 }
 
@@ -90,7 +101,7 @@ export function executeToolSubtitle(calls: readonly ExecuteToolCall[]) {
 }
 
 export function currentToolHasLoadedFiles(tool: SessionMessageAssistantTool) {
-  if (tool.name !== "read" || tool.state.status !== "completed") return false
+  if (!isReadCanonicalTool(tool.name) || tool.state.status !== "completed") return false
   const loaded = tool.state.metadata?.loaded
 
   return Array.isArray(loaded) && loaded.some((path) => typeof path === "string")
@@ -105,7 +116,7 @@ export function readImagePath(input: Record<string, unknown>) {
 // Plain file reads render as one comma-separated row; images and loaded instructions keep their own rows.
 export function currentToolGroupedRead(tool: SessionMessageAssistantTool) {
   return (
-    tool.name === "read" &&
+    isReadCanonicalTool(tool.name) &&
     tool.state.status !== "error" &&
     !readImagePath(currentToolInput(tool)) &&
     !currentToolHasLoadedFiles(tool)
@@ -122,11 +133,13 @@ export function currentContentDefaultOpen(
   // Errored tools render the error card, which starts collapsed.
   if (content.state.status === "error") return false
 
-  if (content.name === "shell" || content.name === "execute") return shellExpanded
+  const kind = classifyCanonicalTool(content.name)
 
-  if (content.name === "patch") return editExpanded
+  if (kind === "shell" || kind === "execute") return shellExpanded
 
-  if (content.name !== "edit" && content.name !== "write") return undefined
+  if (kind === "patch") return editExpanded
+
+  if (kind !== "edit" && kind !== "write") return undefined
 
   if (!editExpanded) return false
   const files = currentToolMetadata(content).files

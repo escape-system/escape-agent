@@ -85,6 +85,8 @@ pub(super) const DISK_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const ACTIVE_FILE: &str = "active.json";
 const DOWNLOAD_MAX_ATTEMPTS: usize = 3;
 const RETRY_BACKOFF_MS: [u64; 2] = [300, 1000];
+const PROGRESS_MIN_DELTA_BYTES: u64 = 256 * 1024;
+const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(100);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -693,6 +695,8 @@ impl AntigravityInstaller {
             .await
             .map_err(|error| AttemptError::Fatal(AcpError::Io(error)))?;
         let mut downloaded: u64 = 0;
+        let mut last_reported: u64 = 0;
+        let mut last_report_at = tokio::time::Instant::now();
         loop {
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
@@ -707,7 +711,13 @@ impl AntigravityInstaller {
                     file.write_all(&chunk)
                         .await
                         .map_err(|error| AttemptError::Fatal(AcpError::Io(error)))?;
-                    self.state.write().await.bytes_downloaded = Some(downloaded);
+                    if downloaded.saturating_sub(last_reported) >= PROGRESS_MIN_DELTA_BYTES
+                        || last_report_at.elapsed() >= PROGRESS_MIN_INTERVAL
+                    {
+                        self.state.write().await.bytes_downloaded = Some(downloaded);
+                        last_reported = downloaded;
+                        last_report_at = tokio::time::Instant::now();
+                    }
                 }
                 Ok(None) => break,
                 Err(error) => {
@@ -718,6 +728,9 @@ impl AntigravityInstaller {
                     )));
                 }
             }
+        }
+        if downloaded != last_reported {
+            self.state.write().await.bytes_downloaded = Some(downloaded);
         }
         if let Some(expected) = total
             && downloaded != expected
