@@ -5,7 +5,8 @@ async fn http_413_is_not_retried_and_reports_body_size_and_media_parts() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::Router;
-    use axum::body::Body;
+    use axum::body::{Body, to_bytes};
+    use axum::extract::Request;
     use axum::http::{StatusCode, header};
     use axum::response::Response;
     use axum::routing::post;
@@ -19,9 +20,13 @@ async fn http_413_is_not_retried_and_reports_body_size_and_media_parts() {
     let hits_cb = Arc::clone(&hits);
     let app = Router::new().route(
         "/chat/completions",
-        post(move || {
+        post(move |request: Request| {
             hits_cb.fetch_add(1, Ordering::SeqCst);
             async move {
+                // Read the upload before answering. Closing while the client is
+                // still writing a multi-megabyte body turns the 413 into a
+                // transport reset on Windows, and the client then retries.
+                let _ = to_bytes(request.into_body(), 4 * 1024 * 1024).await;
                 Response::builder()
                     .status(StatusCode::PAYLOAD_TOO_LARGE)
                     .header(header::CONTENT_TYPE, "text/plain")

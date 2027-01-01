@@ -264,7 +264,7 @@ pub async fn apply_discovery_targets_skipping(
                 let message = error.to_string();
                 tracing::debug!(
                     provider = %provider_id,
-                    %message,
+                    detail = %message,
                     "provider model discovery failed"
                 );
                 reports.push(ProviderDiscoveryReport {

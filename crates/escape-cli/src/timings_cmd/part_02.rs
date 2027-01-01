@@ -354,11 +354,14 @@ mod tests {
 
         record_report(dir.path(), &r1).await.unwrap();
         let history_path = dir.path().join(".escape-agent/timings-history.jsonl");
-        let mut file = OpenOptions::new().append(true).open(&history_path).unwrap();
-        writeln!(file, "{{not valid json").unwrap();
-        writeln!(
-            file,
-            r#"{{"timestamp":1,"commit":"","total_secs":1.0,"top_crates":[]}}"#
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&history_path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"{not valid json\n").unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            b"{\"timestamp\":1,\"commit\":\"\",\"total_secs\":1.0,\"top_crates\":[]}\n",
         )
         .unwrap();
         drop(file);

@@ -356,7 +356,7 @@ async fn install_from_endpoints(
 
     let digest = ExpectedDigest::Sha256(expected_sha256);
     if let Err(err) = digest.verify_file(&part_path) {
-        let _ = fs::remove_file(&part_path);
+        let _ = tokio::fs::remove_file(&part_path).await;
         return Err(RipwireInstallError::new(
             "checksum_mismatch",
             format!(
@@ -379,7 +379,7 @@ async fn install_from_endpoints(
     let extracted = match extract_archive(&part_path, extract_dir.path(), format, exe_name) {
         Ok(paths) => paths,
         Err(err) => {
-            let _ = fs::remove_file(&part_path);
+            let _ = tokio::fs::remove_file(&part_path).await;
             return Err(RipwireInstallError::new(
                 "extract_failed",
                 format!("failed to extract {asset_name}: {err}"),
@@ -387,34 +387,34 @@ async fn install_from_endpoints(
         }
     };
 
-    let extracted_bin = find_extracted_binary(&extracted, exe_name).ok_or_else(|| {
-        let _ = fs::remove_file(&part_path);
-        RipwireInstallError::new(
+    let Some(extracted_bin) = find_extracted_binary(&extracted, exe_name) else {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(RipwireInstallError::new(
             "binary_missing",
             format!("archive {asset_name} did not contain executable `{exe_name}`"),
-        )
-    })?;
+        ));
+    };
 
     let staged_path = dest_dir.join(format!(".ripwire.staged.{}", crate::util::unique()));
     if let Err(err) = stage_executable(&extracted_bin, &staged_path) {
-        let _ = fs::remove_file(&staged_path);
-        let _ = fs::remove_file(&part_path);
+        let _ = tokio::fs::remove_file(&staged_path).await;
+        let _ = tokio::fs::remove_file(&part_path).await;
         return Err(err);
     }
     drop(extract_dir);
 
     if let Err(err) = probe_binary_version(&staged_path, cancel).await {
-        let _ = fs::remove_file(&staged_path);
-        let _ = fs::remove_file(&part_path);
+        let _ = tokio::fs::remove_file(&staged_path).await;
+        let _ = tokio::fs::remove_file(&part_path).await;
         return Err(err);
     }
 
     if let Err(err) = swap_staged_into_dest(&staged_path, dest_path) {
-        let _ = fs::remove_file(&staged_path);
+        let _ = tokio::fs::remove_file(&staged_path).await;
         return Err(err);
     }
 
-    let _ = fs::remove_file(&part_path);
+    let _ = tokio::fs::remove_file(&part_path).await;
     Ok(dest_path.to_path_buf())
 }
 

@@ -42,7 +42,7 @@ impl Store {
     /// source database's `PRAGMA user_version`. Safe against live WAL activity.
     pub async fn backup_into(&self, dest: &Path) -> Result<i64, StoreError> {
         if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = tokio::fs::create_dir_all(parent).await;
         }
         let target = dest.to_string_lossy().replace('\'', "''");
         self.write(move |connection| {

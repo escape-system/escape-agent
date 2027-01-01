@@ -130,7 +130,7 @@ impl UpdateService {
         )
         .await
         {
-            let _ = std::fs::remove_dir_all(&work_dir);
+            let _ = tokio::fs::remove_dir_all(&work_dir).await;
             self.fail_update(&err);
             return Err(err);
         }
@@ -144,7 +144,7 @@ impl UpdateService {
         ) {
             Ok(staged) => staged,
             Err(err) => {
-                let _ = std::fs::remove_dir_all(&work_dir);
+                let _ = tokio::fs::remove_dir_all(&work_dir).await;
                 self.fail_update(&err);
                 return Err(err);
             }
@@ -159,7 +159,7 @@ impl UpdateService {
         // Re-check idle state after download/verification completes so an
         // `idle_only` auto-update does not drain work that started mid-download.
         if require_idle_before_drain && !self.inner.runtime.is_idle_for_update().await {
-            let _ = std::fs::remove_dir_all(&work_dir);
+            let _ = tokio::fs::remove_dir_all(&work_dir).await;
             self.set_phase(UpdatePhase::Available, None, None);
             bail!(
                 "server became busy during download; deferring idle_only auto-update to {}",
@@ -190,7 +190,7 @@ impl UpdateService {
             permissions: perm_snap,
         };
         if let Err(err) = save_json(&snap_path, &resume_snap) {
-            let _ = std::fs::remove_dir_all(&work_dir);
+            let _ = tokio::fs::remove_dir_all(&work_dir).await;
             self.inner.runtime.resume_and_wake_after_update().await;
             self.fail_update(&err);
             return Err(err);
@@ -207,8 +207,8 @@ impl UpdateService {
                 Err(err) => {
                     let err = anyhow::anyhow!("DB backup failed before update: {err}");
                     tracing::warn!(%err, "online DB backup failed; aborting update safely");
-                    let _ = std::fs::remove_file(&snap_path);
-                    let _ = std::fs::remove_dir_all(&work_dir);
+                    let _ = tokio::fs::remove_file(&snap_path).await;
+                    let _ = tokio::fs::remove_dir_all(&work_dir).await;
                     self.inner.runtime.resume_and_wake_after_update().await;
                     self.fail_update(&err);
                     return Err(err);
@@ -222,8 +222,8 @@ impl UpdateService {
         let bin_path = match swap::resolve_target_exe() {
             Ok(path) => path,
             Err(err) => {
-                let _ = std::fs::remove_file(&snap_path);
-                let _ = std::fs::remove_dir_all(&work_dir);
+                let _ = tokio::fs::remove_file(&snap_path).await;
+                let _ = tokio::fs::remove_dir_all(&work_dir).await;
                 self.inner.runtime.resume_and_wake_after_update().await;
                 self.fail_update(&err);
                 return Err(err);
@@ -237,8 +237,8 @@ impl UpdateService {
         let backups = match swap::atomic_swap(&bin_path, web_dist_target.as_deref(), &staged, &ts) {
             Ok(b) => b,
             Err(err) => {
-                let _ = std::fs::remove_file(&snap_path);
-                let _ = std::fs::remove_dir_all(&work_dir);
+                let _ = tokio::fs::remove_file(&snap_path).await;
+                let _ = tokio::fs::remove_dir_all(&work_dir).await;
                 self.inner.runtime.resume_and_wake_after_update().await;
                 self.fail_update(&err);
                 return Err(err);
@@ -288,7 +288,7 @@ impl UpdateService {
                 );
             }
         }
-        let _ = std::fs::remove_dir_all(&work_dir);
+        let _ = tokio::fs::remove_dir_all(&work_dir).await;
 
         self.emit(
             "update.phase",

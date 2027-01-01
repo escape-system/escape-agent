@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -449,12 +448,15 @@ async fn record_report(cwd: &Path, report_path: &Path) -> anyhow::Result<History
         top_crates: sorted_top_crates(&units),
     };
     let history_file = ensure_history_path_for_write(cwd)?;
-    let mut file = OpenOptions::new()
+    let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&history_file)
+        .await
         .with_context(|| format!("open {}", history_file.display()))?;
     let line = serde_json::to_string(&record)?;
-    writeln!(file, "{line}").with_context(|| format!("write {}", history_file.display()))?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, format!("{line}\n").as_bytes())
+        .await
+        .with_context(|| format!("write {}", history_file.display()))?;
     Ok(record)
 }

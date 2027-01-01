@@ -322,7 +322,7 @@ impl UpdateService {
                     tracing::warn!(%error, "update resume replay encountered an error");
                 }
             }
-            let _ = std::fs::remove_file(snap_path);
+            let _ = tokio::fs::remove_file(snap_path).await;
         } else {
             self.inner.runtime.resume_and_wake_after_update().await;
         }
