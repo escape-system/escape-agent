@@ -20,7 +20,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use super::super::discovery::{AntigravityRuntime, RuntimeSource, RuntimeVersion, which};
 use super::super::error::{AcpError, Result};
-use super::super::manager::AcpManagerEvent;
+use super::super::manager::{AcpManagerEvent, AcpSessionPolicy};
 use super::super::process::RuntimeProcess;
 use super::registry::builtin_external_agents;
 use rpc::{CodexLive, notify_on, request_on, spawn_reader};
@@ -46,6 +46,8 @@ struct CodexSession {
     cwd: PathBuf,
     mode_id: String,
     model_id: String,
+    system_append: Option<String>,
+    policy: AcpSessionPolicy,
     active_turn: Option<String>,
 }
 

@@ -158,8 +158,8 @@ impl ExternalAgentDriver for CodexAppServerDriver {
         &self,
         cwd: &Path,
         mode_id: Option<&str>,
-        _system_append: Option<&str>,
-        _policy: AcpSessionPolicy,
+        system_append: Option<&str>,
+        policy: AcpSessionPolicy,
     ) -> Result<AcpSessionSummary> {
         let abs = tokio::fs::canonicalize(cwd)
             .await
@@ -187,6 +187,11 @@ impl ExternalAgentDriver for CodexAppServerDriver {
             cwd: abs,
             mode_id: mode,
             model_id: String::new(),
+            system_append: system_append
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            policy,
             active_turn: None,
         };
         let summary = session_summary(&session_id, &session);
@@ -198,14 +203,27 @@ impl ExternalAgentDriver for CodexAppServerDriver {
         &self,
         req: &PrepareExternalSessionRequest,
     ) -> Result<(AcpSessionSummary, bool)> {
+        let abs = tokio::fs::canonicalize(&req.cwd)
+            .await
+            .unwrap_or_else(|_| req.cwd.clone());
+        let append = req
+            .system_append
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
         if let Some(existing) = req
             .existing_session_id
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            && let Some(session) = self.sessions.lock().await.get(existing).cloned()
         {
-            return Ok((session_summary(existing, &session), false));
+            let session = self.sessions.lock().await.get(existing).cloned();
+            if let Some(session) = session {
+                if codex_reattach_matches(&session, &abs, append, &req.policy) {
+                    return Ok((session_summary(existing, &session), false));
+                }
+                self.sessions.lock().await.remove(existing);
+            }
         }
         let summary = self
             .new_session(
@@ -346,6 +364,15 @@ impl ExternalAgentDriver for CodexAppServerDriver {
     }
 }
 
+fn codex_reattach_matches(
+    session: &CodexSession,
+    cwd: &std::path::Path,
+    append: Option<&str>,
+    policy: &AcpSessionPolicy,
+) -> bool {
+    session.cwd == cwd && session.system_append.as_deref() == append && session.policy == *policy
+}
+
 fn session_summary(session_id: &str, session: &CodexSession) -> AcpSessionSummary {
     AcpSessionSummary {
         session_id: session_id.to_owned(),
@@ -384,5 +411,55 @@ async fn wait_for_turn(
             Ok(Err(broadcast::error::RecvError::Closed)) => return Err(AcpError::Closed),
             Err(_) => return Err(AcpError::Timeout(TURN_IDLE_TIMEOUT)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn session() -> CodexSession {
+        CodexSession {
+            cwd: PathBuf::from("/workspace"),
+            mode_id: "default".to_owned(),
+            model_id: String::new(),
+            system_append: Some("stay".to_owned()),
+            policy: AcpSessionPolicy::default(),
+            active_turn: None,
+        }
+    }
+
+    #[test]
+    fn reattach_requires_matching_cwd_append_and_policy() {
+        let session = session();
+        assert!(codex_reattach_matches(
+            &session,
+            PathBuf::from("/workspace").as_path(),
+            Some("stay"),
+            &AcpSessionPolicy::default(),
+        ));
+        assert!(!codex_reattach_matches(
+            &session,
+            PathBuf::from("/other").as_path(),
+            Some("stay"),
+            &AcpSessionPolicy::default(),
+        ));
+        assert!(!codex_reattach_matches(
+            &session,
+            PathBuf::from("/workspace").as_path(),
+            Some("changed"),
+            &AcpSessionPolicy::default(),
+        ));
+        let policy = AcpSessionPolicy {
+            restrict_direct_tools: true,
+            ..AcpSessionPolicy::default()
+        };
+        assert!(!codex_reattach_matches(
+            &session,
+            PathBuf::from("/workspace").as_path(),
+            Some("stay"),
+            &policy,
+        ));
     }
 }
