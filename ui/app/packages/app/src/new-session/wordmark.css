@@ -45,6 +45,14 @@
   --icon-weak-base: color-mix(in srgb, var(--icon-base) 30%, transparent);
 }
 
+/* Cream highlight disappears on the light panel; keep the wordmark in the gold ramp. */
+:root[data-color-scheme="light"] #ea-wordmark-gradient stop:nth-of-type(3) {
+  stop-color: var(--ea-gold);
+}
+:root[data-color-scheme="light"] #ea-wordmark-gradient stop:nth-of-type(4) {
+  stop-color: var(--ea-gold-deep);
+}
+
 [data-color-scheme="dark"] [data-component="new-session-wordmark"] {
   /* Preserve the previous dark highlight strength: 0.16 × 0.7 × 0.6. */
   --wordmark-shimmer-opacity: 0.0672;

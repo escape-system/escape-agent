@@ -42,9 +42,10 @@ pub use discovery::{
 pub use edit_location::{EditDiffPreview, antigravity_edit_patch, read_pre_edit_file};
 pub use error::{AcpError, Result};
 pub use external_agents::{
-    AntigravityDriver, ExternalAgentDriver, ExternalAgentHub, GenericAcpConfig, GenericAcpDriver,
-    PrepareExternalSessionRequest, antigravity_auth_methods, builtin_external_agents,
-    discover_external_agents, parse_acp_registry_descriptors, probe_external_agent,
+    AntigravityDriver, CodexAppServerDriver, ExternalAgentDriver, ExternalAgentHub,
+    GenericAcpConfig, GenericAcpDriver, PrepareExternalSessionRequest, antigravity_auth_methods,
+    builtin_external_agents, discover_external_agents, parse_acp_registry_descriptors,
+    probe_external_agent,
 };
 pub use install::{
     ANTIGRAVITY_CLI_MANIFEST_BASE, AntigravityInstaller, InstallPhase, InstallState,

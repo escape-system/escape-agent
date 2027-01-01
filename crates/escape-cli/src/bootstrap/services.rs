@@ -77,14 +77,18 @@ fn build_external_agent_hub(
     antigravity_acp: Arc<escape_antigravity::acp::AntigravityAcpManager>,
 ) -> escape_antigravity::acp::ExternalAgentHub {
     use escape_antigravity::acp::{
-        AntigravityDriver, ExternalAgentHub, GenericAcpConfig, GenericAcpDriver,
-        builtin_external_agents,
+        AntigravityDriver, CodexAppServerDriver, ExternalAgentHub, GenericAcpConfig,
+        GenericAcpDriver, builtin_external_agents,
     };
     let hub = ExternalAgentHub::new();
     hub.register(Arc::new(AntigravityDriver::new(antigravity_acp)));
     let mcp_bridge_exe = std::env::current_exe().ok();
     for descriptor in builtin_external_agents() {
         if descriptor.id == escape_types::ANTIGRAVITY_ACP_PROVIDER_ID {
+            continue;
+        }
+        if descriptor.protocol == escape_types::ExternalAgentProtocol::CodexAppServer {
+            hub.register(Arc::new(CodexAppServerDriver::new(None)));
             continue;
         }
         let cfg = GenericAcpConfig {

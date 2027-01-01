@@ -3,7 +3,8 @@ import { useDialog } from "@escape/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
-import { useAgenticRequest } from "@/settings/agentic/config"
+import { apiFetch } from "@/runtime/server/api-fetch"
+import { useSettingsSurface } from "@/settings/surface"
 import DialogThirdPartyNotices from "./notices/dialog"
 import { BRAND, EscapeMark } from "@/escape/brand"
 
@@ -30,7 +31,13 @@ export function SettingsAbout() {
   const language = useLanguage()
   const platform = usePlatform()
   const dialog = useDialog()
-  const request = useAgenticRequest()
+  const surface = useSettingsSurface()
+  // About sits outside the per-server settings scope, so it talks to the selected server directly.
+  const request = (path: string, init?: RequestInit) => {
+    const connection = surface.server()?.connection
+    if (!connection) return Promise.reject(new Error("No server is available."))
+    return apiFetch(connection.http, path, init)
+  }
   const [status, setStatus] = createSignal<UpdateStatus | undefined>()
   const [busy, setBusy] = createSignal(false)
   const [message, setMessage] = createSignal<string | undefined>()

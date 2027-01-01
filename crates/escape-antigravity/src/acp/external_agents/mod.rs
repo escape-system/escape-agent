@@ -7,11 +7,13 @@
 //! execution strictly to the official vendor CLI binary without scraping tokens.
 
 mod antigravity_driver;
+mod codex;
 mod driver;
 mod generic_acp;
 mod registry;
 
 pub use antigravity_driver::AntigravityDriver;
+pub use codex::CodexAppServerDriver;
 pub use driver::{ExternalAgentDriver, ExternalAgentHub, PrepareExternalSessionRequest};
 pub use generic_acp::{GenericAcpConfig, GenericAcpDriver};
 pub use registry::{

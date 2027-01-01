@@ -145,7 +145,9 @@ export function createNewSessionComposerAdapter(props: {
         return
       }
 
-      const mcpReady = await withPhaseTimeout(
+      // MCP toggles and session creation must not hold the composer on the draft.
+      // The prompt gate below waits for both, so the first message still lands once.
+      const mcpReady = withPhaseTimeout(
         props.mcp.prepare(sessionDirectory, mcp),
         NEW_SESSION_TIMEOUTS.mcpPrepareMs,
         "preparing_mcp",
@@ -157,12 +159,6 @@ export function createNewSessionComposerAdapter(props: {
         })
         return false
       })
-
-      if (!mcpReady) {
-        props.mcp.remember(sessionDirectory, mcp)
-        await rollback(sessionDirectory)
-        return
-      }
 
       const created = data.session.create({
         id,
@@ -215,6 +211,12 @@ export function createNewSessionComposerAdapter(props: {
       }
 
       const afterCreation = async <T>(run: () => Promise<T>) => {
+        const mcpOk = await mcpReady
+        if (!mcpOk) {
+          props.mcp.remember(sessionDirectory, mcp)
+          await rollback(sessionDirectory)
+          throw new Error(language.t("session.summary.mcp.prepareFailed"))
+        }
         const result = await creation
         if (!result.ok) throw result.error
         await flushFlagsOnce()
