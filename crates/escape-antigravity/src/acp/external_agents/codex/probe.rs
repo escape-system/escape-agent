@@ -17,6 +17,7 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct ProbeState {
     pub(super) last_attempt: Option<Instant>,
     pub(super) last_error: Option<String>,
+    pub(super) generation: u64,
 }
 
 impl CodexAppServerDriver {
@@ -26,21 +27,28 @@ impl CodexAppServerDriver {
     /// skips respawning while a live connection is healthy, and caches probe results
     /// for [`PROBE_TTL`].
     pub(super) async fn probe_if_stale(&self) -> Result<()> {
+        let current_gen = self
+            .lifecycle
+            .as_ref()
+            .map_or(0, |lc| lc.runtime_generation(&self.descriptor.id));
         let mut state = self.probe_state.lock().await;
         if self.resolve_binary().is_none() {
             self.clear_discovered_state();
             state.last_attempt = None;
             state.last_error = None;
+            state.generation = current_gen;
             return Err(self.not_installed_error());
         }
-        if self.is_live_connected().await {
+        let gen_changed = state.generation != current_gen;
+        if !gen_changed && self.is_live_connected().await {
             state.last_attempt = Some(Instant::now());
             state.last_error = None;
             return Ok(());
         }
-        if state
-            .last_attempt
-            .is_some_and(|at| at.elapsed() < PROBE_TTL)
+        if !gen_changed
+            && state
+                .last_attempt
+                .is_some_and(|at| at.elapsed() < PROBE_TTL)
         {
             if self.signed_in.load(Ordering::Acquire) {
                 return Ok(());
@@ -54,6 +62,7 @@ impl CodexAppServerDriver {
         }
 
         state.last_attempt = Some(Instant::now());
+        state.generation = current_gen;
         let probe_cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
         match self
             .ensure_live_with_timeout(&probe_cwd, PROBE_TIMEOUT)

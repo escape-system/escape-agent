@@ -11,6 +11,7 @@ import "./styles/surfaces.css"
 import "./styles/connect.css"
 import "./styles/about.css"
 import "./styles/deploy.css"
+import "./styles/agents.css"
 import "./styles/mobile.css"
 
 export function GlobalStyles() {

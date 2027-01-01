@@ -98,6 +98,8 @@ pub struct CreatePty {
     pub location: Option<PathBuf>,
     /// Extra environment; inherited from the server process otherwise.
     pub env: BTreeMap<String, String>,
+    /// Environment variable names explicitly removed from the child environment.
+    pub env_remove: Vec<String>,
     /// Viewport columns; `0` means 80.
     pub cols: u16,
     /// Viewport rows; `0` means 24.

@@ -130,20 +130,9 @@ impl ExternalAgentDriver for CodexAppServerDriver {
             let mut state = self.probe_state.lock().await;
             state.last_attempt = None;
             state.last_error = None;
-            return ExternalAgentStatus {
-                descriptor: self.descriptor.clone(),
-                availability: ExternalAgentAvailability::NotInstalled,
-                installed: false,
-                binary_path: None,
-                installed_version: None,
-                signed_in: false,
-                active_profile_id: None,
-                profile_count: 0,
-                can_install: false,
-                can_manage_profiles: false,
-                can_refresh_usage: false,
-                message: self.descriptor.install_hint.clone(),
-            };
+            let mut st = ExternalAgentStatus::not_installed(self.descriptor.clone());
+            st.can_refresh_usage = true;
+            return st;
         };
 
         let probe_result = self.probe_if_stale().await;
@@ -159,19 +148,36 @@ impl ExternalAgentDriver for CodexAppServerDriver {
             ),
             Err(err) => (ExternalAgentAvailability::Error, Some(err.to_string())),
         };
+        let managed = self
+            .lifecycle
+            .as_ref()
+            .is_some_and(|lc| lc.has_managed_install(&self.descriptor.id));
+        let managed_version = self
+            .lifecycle
+            .as_ref()
+            .and_then(|lc| {
+                lc.resolve_managed_binary(&self.descriptor.id, &self.descriptor.binary_names)
+            })
+            .and_then(|(_, ver)| ver);
         ExternalAgentStatus {
             descriptor: self.descriptor.clone(),
             availability,
             installed: !matches!(availability, ExternalAgentAvailability::NotInstalled),
             binary_path: Some(binary.display().to_string()),
-            installed_version: None,
+            installed_version: managed_version,
             signed_in,
             active_profile_id: None,
             profile_count: 0,
             can_install: false,
+            can_uninstall: managed,
+            managed_install: managed,
             can_manage_profiles: false,
-            can_refresh_usage: false,
+            can_refresh_usage: true,
             message,
+            install: None,
+            auth_flow: None,
+            usage: None,
+            profiles: Vec::new(),
         }
     }
 
@@ -399,6 +405,15 @@ impl ExternalAgentDriver for CodexAppServerDriver {
         _answers: Option<BTreeMap<String, Vec<String>>>,
     ) -> Result<()> {
         Ok(())
+    }
+
+    async fn refresh_usage(&self) -> Result<escape_types::ExternalAgentUsageSnapshot> {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        self.ensure_live(&cwd).await?;
+        let raw = self
+            .request(super::rpc::METHOD_RATE_LIMITS_READ, json!({}))
+            .await?;
+        Ok(super::usage::parse_codex_rate_limits(&raw))
     }
 
     async fn shutdown(&self) {

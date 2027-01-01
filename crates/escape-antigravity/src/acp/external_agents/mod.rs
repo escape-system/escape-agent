@@ -10,12 +10,14 @@ mod antigravity_driver;
 mod codex;
 mod driver;
 mod generic_acp;
+mod lifecycle;
 mod registry;
 
 pub use antigravity_driver::AntigravityDriver;
 pub use codex::CodexAppServerDriver;
 pub use driver::{ExternalAgentDriver, ExternalAgentHub, PrepareExternalSessionRequest};
 pub use generic_acp::{GenericAcpConfig, GenericAcpDriver};
+pub use lifecycle::{ExternalAgentLifecycleEvent, ExternalAgentLifecycleManager};
 pub use registry::{
     antigravity_auth_methods, builtin_external_agents, discover_external_agents,
     parse_acp_registry_descriptors, probe_external_agent,

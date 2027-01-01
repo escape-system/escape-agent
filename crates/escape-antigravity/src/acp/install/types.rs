@@ -25,10 +25,10 @@ pub use channel::{
     parse_cli_manifest, registry_target,
 };
 use storage::{
-    InstalledReleaseRecord, cleanup_old_releases, find_executable, lock_tree_readonly,
-    read_active_managed, unlock_tree_if_exists, validate_installed_executable, verify_asset_digest,
-    write_active_record, write_install_record,
+    InstalledReleaseRecord, cleanup_old_releases, find_executable, read_active_managed,
+    validate_installed_executable, verify_asset_digest, write_active_record, write_install_record,
 };
+pub(in crate::acp) use storage::{lock_tree_readonly, unlock_tree_if_exists};
 
 /// Official agent identification reported by `agy acp` during `initialize`.
 pub const OFFICIAL_AGENT_NAME: &str = "Antigravity ACP Server";

@@ -351,6 +351,9 @@ impl PtyManager {
             command.arg(arg);
         }
         command.cwd(&cwd);
+        for key in &req.env_remove {
+            command.env_remove(key);
+        }
         for (key, value) in &req.env {
             command.env(key, value);
         }

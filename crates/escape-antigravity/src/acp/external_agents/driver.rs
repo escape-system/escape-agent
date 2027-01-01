@@ -158,6 +158,11 @@ pub trait ExternalAgentDriver: Send + Sync + std::fmt::Debug {
         answers: Option<BTreeMap<String, Vec<String>>>,
     ) -> Result<()>;
 
+    /// Optional live quota/rate-limit refresh for runtimes that expose an official endpoint.
+    async fn refresh_usage(&self) -> Result<escape_types::ExternalAgentUsageSnapshot> {
+        Err(crate::acp::error::AcpError::Unsupported("usage reporting"))
+    }
+
     /// Cleanly terminates active sessions and underlying runtime child processes.
     async fn shutdown(&self);
 }
@@ -167,6 +172,7 @@ pub trait ExternalAgentDriver: Send + Sync + std::fmt::Debug {
 #[derive(Clone, Default)]
 pub struct ExternalAgentHub {
     drivers: Arc<RwLock<Vec<Arc<dyn ExternalAgentDriver>>>>,
+    lifecycle: Arc<RwLock<Option<Arc<super::lifecycle::ExternalAgentLifecycleManager>>>>,
 }
 
 impl std::fmt::Debug for ExternalAgentHub {
@@ -224,10 +230,45 @@ impl ExternalAgentHub {
             .clone()
     }
 
+    /// Attaches the shared managed lifecycle manager (install, profiles, official CLI login).
+    pub fn set_lifecycle(&self, lifecycle: Arc<super::lifecycle::ExternalAgentLifecycleManager>) {
+        *self
+            .lifecycle
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lifecycle);
+    }
+
+    /// Returns the attached managed lifecycle manager, if configured.
+    #[must_use]
+    pub fn lifecycle(&self) -> Option<Arc<super::lifecycle::ExternalAgentLifecycleManager>> {
+        self.lifecycle
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Enriches `status` with cached lifecycle state when a manager is attached.
+    pub fn enrich_status(&self, status: &mut ExternalAgentStatus) {
+        if status.descriptor.id == escape_types::ANTIGRAVITY_ACP_PROVIDER_ID {
+            return;
+        }
+        let Some(lc) = self.lifecycle() else {
+            return;
+        };
+        let authoritative = (status.descriptor.protocol
+            == escape_types::ExternalAgentProtocol::CodexAppServer)
+            .then_some(status.signed_in);
+        lc.apply_status_overlay(status, authoritative);
+    }
+
     /// Concurrently probes live availability for every registered driver.
     pub async fn discover_all(&self) -> Vec<ExternalAgentStatus> {
         let drivers = self.all();
-        let futures = drivers.iter().map(|driver| driver.status());
+        let futures = drivers.iter().map(|driver| async move {
+            let mut status = driver.status().await;
+            self.enrich_status(&mut status);
+            status
+        });
         join_all(futures).await
     }
 
@@ -270,8 +311,19 @@ mod tests {
             min_version: None,
             recommended_version: None,
             install_hint: Some("Install test binary".to_owned()),
+            install_command: None,
+            install_strategy: None,
+            npm_package: None,
+            companion_npm_packages: Vec::new(),
+            github_release_repo: None,
+            icon_id: None,
+            login_binary: None,
+            login_args: Vec::new(),
+            device_code_args: Vec::new(),
+            supports_device_code: false,
             login_command: None,
             docs_url: None,
+            supports_profiles: false,
             tos_safe: true,
             control_plane_route: format!("/api/agents/{id}"),
             subscription_plans: Vec::new(),

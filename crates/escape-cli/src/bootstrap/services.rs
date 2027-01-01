@@ -60,7 +60,10 @@ pub(crate) async fn open_services(
         open_legacy_antigravity(&store, &mut catalog, config.as_ref(), directory).await;
     let antigravity_acp = Arc::new(crate::antigravity_cmd::acp::build_acp_manager(directory));
     antigravity_acp.overlay_catalog(&mut catalog);
-    let external_agents = Arc::new(build_external_agent_hub(Arc::clone(&antigravity_acp)));
+    let external_agents = Arc::new(build_external_agent_hub(
+        directory,
+        Arc::clone(&antigravity_acp),
+    ));
 
     let catalog = std::sync::Arc::new(escape_llm::CatalogCell::new(catalog));
     Ok(Services {
@@ -74,13 +77,19 @@ pub(crate) async fn open_services(
 }
 
 fn build_external_agent_hub(
+    directory: &std::path::Path,
     antigravity_acp: Arc<escape_antigravity::acp::AntigravityAcpManager>,
 ) -> escape_antigravity::acp::ExternalAgentHub {
     use escape_antigravity::acp::{
-        AntigravityDriver, CodexAppServerDriver, ExternalAgentHub, GenericAcpConfig,
-        GenericAcpDriver, builtin_external_agents,
+        AntigravityDriver, CodexAppServerDriver, ExternalAgentHub, ExternalAgentLifecycleManager,
+        GenericAcpConfig, GenericAcpDriver, builtin_external_agents,
     };
+    let state_dir = crate::paths::default_db_path()
+        .parent()
+        .map_or_else(|| directory.to_path_buf(), std::path::Path::to_path_buf);
+    let lifecycle = Arc::new(ExternalAgentLifecycleManager::new(state_dir.join("agents")));
     let hub = ExternalAgentHub::new();
+    hub.set_lifecycle(Arc::clone(&lifecycle));
     hub.register(Arc::new(AntigravityDriver::new(antigravity_acp)));
     let mcp_bridge_exe = std::env::current_exe().ok();
     for descriptor in builtin_external_agents() {
@@ -88,10 +97,13 @@ fn build_external_agent_hub(
             continue;
         }
         if descriptor.protocol == escape_types::ExternalAgentProtocol::CodexAppServer {
-            hub.register(Arc::new(CodexAppServerDriver::new(None)));
+            hub.register(Arc::new(
+                CodexAppServerDriver::new(None).with_lifecycle(Arc::clone(&lifecycle)),
+            ));
             continue;
         }
         let cfg = GenericAcpConfig {
+            lifecycle: Some(Arc::clone(&lifecycle)),
             mcp_bridge_exe: mcp_bridge_exe.clone(),
             ..GenericAcpConfig::default()
         };

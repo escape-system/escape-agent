@@ -19,6 +19,11 @@ use crate::acp::outcome::TurnOutcomeClassification;
 use crate::acp::process::RuntimeProcess;
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const METHOD_INITIALIZE: &str = "initialize";
+pub(super) const METHOD_INITIALIZED: &str = "initialized";
+pub(super) const METHOD_ACCOUNT_READ: &str = "account/read";
+pub(super) const METHOD_MODEL_LIST: &str = "model/list";
+pub(super) const METHOD_RATE_LIMITS_READ: &str = "account/rateLimits/read";
 
 pub(super) struct CodexLive {
     pub(super) process: RuntimeProcess,
@@ -26,6 +31,7 @@ pub(super) struct CodexLive {
     pub(super) pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     pub(super) next_id: AtomicU64,
     pub(super) reader: JoinHandle<()>,
+    pub(super) generation: u64,
 }
 
 pub(super) fn spawn_reader(

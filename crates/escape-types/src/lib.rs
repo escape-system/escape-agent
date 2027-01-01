@@ -64,11 +64,15 @@ pub use event::{Durable, EventEnvelope};
 pub use external_agent::{
     ACP_POLICY_SIGNATURE_METADATA_KEY, ACP_SESSION_ID_METADATA_KEY, ANTIGRAVITY_ACP_PROVIDER_ID,
     CLAUDE_ACP_PROVIDER_ID, CODEX_ACP_PROVIDER_ID, COMPACTION_POLICY_SEGMENT,
-    COPILOT_ACP_PROVIDER_ID, EXTERNAL_SESSION_METADATA_KEY, ExternalAgentAuthDescriptor,
-    ExternalAgentAuthKind, ExternalAgentAvailability, ExternalAgentDescriptor, ExternalAgentKind,
-    ExternalAgentProtocol, ExternalAgentStatus, ExternalSessionBinding, GEMINI_CLI_ACP_PROVIDER_ID,
-    GOOSE_ACP_PROVIDER_ID, KIRO_ACP_PROVIDER_ID, MCP_BRIDGE_ORCHESTRATOR_SERVER_NAME,
-    MCP_BRIDGE_SERVER_NAME, acp_events, civil_from_days, is_escape_mcp_server_name, utc_date_ymd,
+    COPILOT_ACP_PROVIDER_ID, EXTERNAL_AGENT_MAX_AUTH_INPUT_BYTES, EXTERNAL_SESSION_METADATA_KEY,
+    ExternalAgentAuthDescriptor, ExternalAgentAuthFlowState, ExternalAgentAuthFlowStatus,
+    ExternalAgentAuthKind, ExternalAgentAvailability, ExternalAgentDescriptor,
+    ExternalAgentInstallKind, ExternalAgentInstallPhase, ExternalAgentInstallState,
+    ExternalAgentKind, ExternalAgentProfileSummary, ExternalAgentProtocol, ExternalAgentStatus,
+    ExternalAgentUsageSnapshot, ExternalAgentUsageWindow, ExternalSessionBinding,
+    GEMINI_CLI_ACP_PROVIDER_ID, GOOSE_ACP_PROVIDER_ID, KIRO_ACP_PROVIDER_ID,
+    MCP_BRIDGE_ORCHESTRATOR_SERVER_NAME, MCP_BRIDGE_SERVER_NAME, acp_events, civil_from_days,
+    external_agent_events, is_escape_mcp_server_name, utc_date_ymd,
 };
 pub use file::{FileDiff, FileEntry, FileKind, FileStatus};
 pub use id::{

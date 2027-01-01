@@ -419,7 +419,7 @@ fn load_extra_root_certificates(
     Ok(certs)
 }
 
-fn build_installer_http_client() -> reqwest::Client {
+pub(in crate::acp) fn build_installer_http_client() -> reqwest::Client {
     let plan = proxy::ProxyPlan::from_system();
     for warning in plan.warnings() {
         tracing::warn!("{warning}");

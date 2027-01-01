@@ -52,6 +52,7 @@ pub(super) fn create_persistent(
             cwd: cwd.clone(),
             location: Some(cwd),
             env,
+            env_remove: Vec::new(),
             cols,
             rows,
             title: Some(title),

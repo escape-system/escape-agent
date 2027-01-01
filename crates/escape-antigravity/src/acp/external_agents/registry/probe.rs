@@ -27,23 +27,12 @@ pub async fn probe_external_agent(
         .flatten();
 
     let Some(binary_path) = found_path else {
-        return ExternalAgentStatus {
-            availability: ExternalAgentAvailability::NotInstalled,
-            installed: false,
-            binary_path: None,
-            installed_version: None,
-            signed_in: false,
-            active_profile_id: None,
-            profile_count: 0,
-            can_install: false,
-            can_manage_profiles: false,
-            can_refresh_usage: false,
-            message: descriptor.install_hint.clone(),
-            descriptor,
-        };
+        return ExternalAgentStatus::not_installed(descriptor);
     };
 
-    let installed_version = probe_version_string(&binary_path, EXTERNAL_PROBE_TIMEOUT).await;
+    let installed_version = probe_version_string(&binary_path, EXTERNAL_PROBE_TIMEOUT)
+        .await
+        .map(|raw| crate::acp::external_agents::lifecycle::normalize_version_banner(&raw));
     let parsed_version = installed_version.as_deref().and_then(RuntimeVersion::parse);
     let min_version = descriptor
         .min_version
@@ -75,9 +64,15 @@ pub async fn probe_external_agent(
         active_profile_id: None,
         profile_count: 0,
         can_install: false,
+        can_uninstall: false,
+        managed_install: false,
         can_manage_profiles: false,
         can_refresh_usage: false,
         message,
+        install: None,
+        auth_flow: None,
+        usage: None,
+        profiles: Vec::new(),
     }
 }
 
@@ -132,9 +127,15 @@ pub(super) async fn probe_antigravity_from_manager(
         active_profile_id: Some(st.active_profile_id),
         profile_count: st.profiles.len(),
         can_install: st.install.supported,
+        can_uninstall: st.install.active_version.is_some(),
+        managed_install: st.install.active_version.is_some(),
         can_manage_profiles: true,
         can_refresh_usage: true,
         message,
+        install: None,
+        auth_flow: None,
+        usage: None,
+        profiles: Vec::new(),
     }
 }
 
@@ -336,8 +337,19 @@ mod tests {
                 min_version: None,
                 recommended_version: None,
                 install_hint: Some("Install it".to_owned()),
+                install_command: None,
+                install_strategy: None,
+                npm_package: None,
+                companion_npm_packages: Vec::new(),
+                github_release_repo: None,
+                icon_id: None,
+                login_binary: None,
+                login_args: Vec::new(),
+                device_code_args: Vec::new(),
+                supports_device_code: false,
                 login_command: None,
                 docs_url: None,
+                supports_profiles: false,
                 tos_safe: true,
                 control_plane_route: "/api/agents/missing-cli-test".to_owned(),
                 subscription_plans: Vec::new(),
@@ -353,6 +365,6 @@ mod tests {
         );
         assert!(!missing.installed);
         assert!(!missing.signed_in);
-        assert_eq!(missing.message.as_deref(), Some("Install it"));
+        assert_eq!(missing.message, None);
     }
 }

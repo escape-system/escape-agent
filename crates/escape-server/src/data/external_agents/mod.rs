@@ -6,6 +6,7 @@
 //! `ExternalAgentDriver` -> `ExternalAgentHub` -> `UnifiedHarnessTurnHook`
 //! -> `escape_runtime::HarnessRegistry` -> `escape_types::canonical_tool`.
 
+mod lifecycle_routes;
 mod routes;
 mod turn_hook;
 
@@ -14,9 +15,13 @@ pub use turn_hook::UnifiedHarnessTurnHook;
 
 use std::sync::Arc;
 
-use escape_antigravity::acp::{AcpError, AcpManagerEvent, ExternalAgentDriver};
+use escape_antigravity::acp::{
+    AcpError, AcpManagerEvent, ExternalAgentDriver, ExternalAgentLifecycleEvent,
+    ExternalAgentLifecycleManager,
+};
 use escape_types::{
     ANTIGRAVITY_ACP_PROVIDER_ID, ApiError, EventEnvelope, EventLocation, acp_events,
+    external_agent_events,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -45,8 +50,9 @@ pub fn spawn_bus_bridge(state: &AppState) -> Option<JoinHandle<()>> {
     }
     let bus = state.bus().clone();
     let directory = state.directory().to_string_lossy().into_owned();
+    let lifecycle = state.external_agents().lifecycle();
     Some(tokio::spawn(async move {
-        let mut handles = Vec::with_capacity(drivers.len());
+        let mut handles = Vec::with_capacity(drivers.len() + usize::from(lifecycle.is_some()));
         for driver in drivers {
             handles.push(spawn_driver_bus_bridge(
                 driver,
@@ -54,10 +60,89 @@ pub fn spawn_bus_bridge(state: &AppState) -> Option<JoinHandle<()>> {
                 directory.clone(),
             ));
         }
+        if let Some(lc) = lifecycle {
+            handles.push(spawn_lifecycle_bus_bridge(lc, bus, directory));
+        }
         for handle in handles {
             let _ = handle.await;
         }
     }))
+}
+
+fn spawn_lifecycle_bus_bridge(
+    lifecycle: Arc<ExternalAgentLifecycleManager>,
+    bus: broadcast::Sender<Arc<EventEnvelope>>,
+    directory: String,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut rx = lifecycle.subscribe();
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    let (kind, payload) = match event {
+                        ExternalAgentLifecycleEvent::InstallUpdated {
+                            agent_id,
+                            provider_id,
+                            install,
+                        } => (
+                            external_agent_events::INSTALL_UPDATED,
+                            json!({
+                                "agentID": agent_id,
+                                "providerID": provider_id,
+                                "install": install,
+                            }),
+                        ),
+                        ExternalAgentLifecycleEvent::AuthUpdated {
+                            agent_id,
+                            provider_id,
+                            auth_flow,
+                        } => (
+                            external_agent_events::AUTH_UPDATED,
+                            json!({
+                                "agentID": agent_id,
+                                "providerID": provider_id,
+                                "authFlow": auth_flow,
+                            }),
+                        ),
+                        ExternalAgentLifecycleEvent::ProfilesUpdated {
+                            agent_id,
+                            provider_id,
+                            profiles,
+                            active_profile_id,
+                        } => {
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("agentID".to_owned(), json!(agent_id));
+                            obj.insert("providerID".to_owned(), json!(provider_id));
+                            obj.insert("profiles".to_owned(), json!(profiles));
+                            if let Some(active) = active_profile_id {
+                                obj.insert("activeProfileID".to_owned(), json!(active));
+                            }
+                            (external_agent_events::PROFILES_UPDATED, Value::Object(obj))
+                        }
+                        ExternalAgentLifecycleEvent::UsageUpdated {
+                            agent_id,
+                            provider_id,
+                            usage,
+                        } => (
+                            external_agent_events::USAGE_UPDATED,
+                            json!({
+                                "agentID": agent_id,
+                                "providerID": provider_id,
+                                "usage": usage,
+                            }),
+                        ),
+                    };
+                    let mut envelope = EventEnvelope::now(kind, payload);
+                    envelope.location = Some(EventLocation {
+                        directory: directory.clone(),
+                    });
+                    let _ = bus.send(Arc::new(envelope));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
 }
 
 /// Spawns a background task forwarding normalized [`AcpManagerEvent`] frames for

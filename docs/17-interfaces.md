@@ -2757,6 +2757,33 @@ Landed surfaces for direct Fireworks AI / Nexus Auto and compatible LLM gateways
   - `packages/session-ui/src/tools/canonical-tool.ts` mirrors `escape_types::canonical_tool` 1:1 (including `VENDOR_TOOL_ALIASES`, `INPUT_ALIAS_RULES`, `CANONICAL_TOOL_TITLE_KEYS`, `CANONICAL_TOOL_ICONS`, and `normalizeCanonicalToolMetadata`). Wired into `ToolRegistry.render`, `toolTitle`, `ToolDisplay`, `current-tool-state`, `tool-error-card`, `timeline/detail`, `timeline/projection`, `session-timeline-row`, and `sources`, plus OpenCode-style renderers for `code_intel`, `symbol_edit`, `todowrite`, and `lsp`.
   - Turkish tool titles updated in `packages/ui/src/i18n/tr.ts` (`Okudu`, `Yazdı`, `Düzenledi`, `Komut`, `Listeledi`, `Dosya aradı`, `Aradı`, `Yama uyguladı`, `Web okudu`, `Web'de aradı`, `Alt ajan`, `Soru sordu`, `Yetenek`, `Kod analizi`, `Sembol düzenledi`, `Görev listesi`, `LSP`).
 
+## Managed External Agent Lifecycle, PTY Login & Codex Quota (landed)
+
+- **`escape-types::external_agent`**:
+  - Adds `external_agent_events::{INSTALL_UPDATED, AUTH_UPDATED, PROFILES_UPDATED, USAGE_UPDATED}` (`external_agent.install_updated`, `external_agent.auth_updated`, `external_agent.profiles_updated`, `external_agent.usage_updated`).
+  - Adds `ExternalAgentInstallKind` (`managed-binary | registry-archive | npm-package | manual`), `ExternalAgentInstallPhase`, `ExternalAgentInstallState`, `ExternalAgentAuthFlowStatus`, `ExternalAgentAuthFlowState` (includes `interactive`, `outputLines`), `ExternalAgentProfileSummary`, `ExternalAgentUsageWindow`, and `ExternalAgentUsageSnapshot`.
+  - Extends `ExternalAgentDescriptor` with optional `installCommand`, `installStrategy`, `npmPackage`, `companionNpmPackages`, `githubReleaseRepo`, and `supportsProfiles`; extends `ExternalAgentStatus` with optional `canUninstall`, `managedInstall`, `install`, `authFlow`, `usage`, and `profiles` (optional fields omitted, never `null`; `ExternalAgentStatus` derives `PartialEq`).
+- **`escape-antigravity::acp::external_agents::lifecycle`**:
+  - `ExternalAgentLifecycleManager` manages `<data_dir>/agents/{runtimes,profiles}/`:
+    - **ACP Registry binary archive** (HTTPS + mandatory SHA-256, prefers `{target}-musl` on musl Linux, skips unsupported `.tar.bz2`).
+    - **GitHub Release archive fallback** (`githubReleaseRepo`, e.g. `aaif-goose/goose`, selecting exact OS/arch `.tar.gz`/`.zip` excluding `vulkan`/`cuda`/`-acp-`, verifying GitHub API `sha256:` digest).
+    - **Isolated `npm install --prefix` install** (installs `npmPackage` plus `companionNpmPackages`, e.g. `claude-acp` installs `@agentclientprotocol/claude-agent-acp` + `@anthropic-ai/claude-code`, normalizing banner versions via `RuntimeVersion::parse`). Never executes `curl | sh`.
+    - **Isolated profiles & PTY login**: uses `escape-pty::PtyManager` (`HOME`/`XDG_*`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/`GEMINI_CLI_HOME`, host API keys blanked) with bounded ANSI-stripped `outputLines`, HTTPS OAuth URL & device-code extraction, interactive keystroke forwarding, and clean terminate/remove on completion/cancel/timeout. Never scrapes vendor token files.
+  - Binary resolution order across `GenericAcpDriver` and `CodexAppServerDriver`: `configured_binary` → managed dir → `PATH`.
+  - `CodexAppServerDriver::refresh_usage` calls official `account/rateLimits/read` (`primary`/`secondary` windows, `planType`). `canRefreshUsage: true` on `codex-acp` and `antigravity-acp`.
+- **`escape-server` routes (`data/external_agents/lifecycle_routes.rs`)** — `antigravity-acp` returns `400` pointing to `/api/antigravity/acp/*`:
+  - `GET /api/agents/{id}/install/status` → `DataEnvelope<ExternalAgentInstallState>`
+  - `POST /api/agents/{id}/install` → starts background managed install
+  - `POST /api/agents/{id}/install/cancel` → cancels active install
+  - `POST /api/agents/{id}/uninstall` → removes managed install
+  - `POST /api/agents/{id}/auth/start` (`{ profileId?, deviceCode? }`) → starts isolated PTY login
+  - `GET /api/agents/{id}/auth/status` → `DataEnvelope<ExternalAgentAuthFlowState>`
+  - `POST /api/agents/{id}/auth/input` (`{ data }`, max 4096 bytes) → writes keystrokes to active login PTY (`204`)
+  - `POST /api/agents/{id}/auth/cancel` → terminates active login PTY
+  - `POST /api/agents/{id}/auth/logout` (`{ profileId? }`) → wipes only the isolated profile dir (`204`)
+  - `POST /api/agents/{id}/usage/refresh` → `DataEnvelope<ExternalAgentUsageSnapshot>` (400/unsupported when driver lacks official quota API)
+  - `GET/POST /api/agents/{id}/profiles`, `POST /api/agents/{id}/profiles/{pid}/select`, `DELETE /api/agents/{id}/profiles/{pid}`
+
 ## Handoff format (every agent)
 
 Return ≤ 80 lines:

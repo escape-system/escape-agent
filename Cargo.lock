@@ -566,6 +566,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "escape-llm",
+ "escape-pty",
  "escape-store",
  "escape-tools",
  "escape-types",

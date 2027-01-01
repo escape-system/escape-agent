@@ -65,8 +65,10 @@ fn vendor_removed_env_keys(kind: ExternalAgentKind) -> &'static [&'static str] {
 /// Configuration knobs for constructing a [`GenericAcpDriver`].
 #[derive(Debug, Clone)]
 pub struct GenericAcpConfig {
-    /// Explicit executable path override (takes precedence over `PATH` discovery).
+    /// Explicit executable path override (takes precedence over managed and `PATH` discovery).
     pub configured_binary: Option<PathBuf>,
+    /// Optional shared lifecycle manager providing managed installs and isolated profiles.
+    pub lifecycle: Option<Arc<super::lifecycle::ExternalAgentLifecycleManager>>,
     /// Path to `escape-agent` binary for `escape-agent mcp` stdio bridging.
     pub mcp_bridge_exe: Option<PathBuf>,
     /// Serialize `session/prompt` calls across sessions on this driver.
@@ -87,6 +89,7 @@ impl Default for GenericAcpConfig {
     fn default() -> Self {
         Self {
             configured_binary: None,
+            lifecycle: None,
             mcp_bridge_exe: None,
             serialize_prompts: true,
             extra_env: Vec::new(),
@@ -101,6 +104,7 @@ impl Default for GenericAcpConfig {
 struct GenericLiveRuntime {
     client: Arc<AcpClient>,
     _runtime: AntigravityRuntime,
+    generation: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -205,12 +209,23 @@ impl GenericAcpDriver {
 
     async fn resolve_binary(&self) -> Option<ResolvedBinary> {
         let configured = self.config.configured_binary.clone();
+        let managed = self
+            .config
+            .lifecycle
+            .as_ref()
+            .and_then(|lc| lc.resolve_managed_binary(&self.descriptor.id, &self.descriptor.binary_names))
+            .map(|(path, _)| path);
         let names = self.descriptor.binary_names.clone();
         let found = tokio::task::spawn_blocking(move || {
             if let Some(path) = configured
                 && path.is_file()
             {
                 return Some((path, RuntimeSource::Configured));
+            }
+            if let Some(path) = managed
+                && path.is_file()
+            {
+                return Some((path, RuntimeSource::Managed));
             }
             names
                 .into_iter()
@@ -228,7 +243,8 @@ impl GenericAcpDriver {
             extra_strip,
             &self.config.extra_env,
         )
-        .await;
+        .await
+        .map(|raw| super::lifecycle::normalize_version_banner(&raw));
         let parsed_version = version_string.as_deref().and_then(RuntimeVersion::parse);
         let resolved = ResolvedBinary {
             program,
@@ -253,9 +269,15 @@ impl GenericAcpDriver {
                 "external agent uses a non-ACP protocol requiring a dedicated adapter driver",
             ));
         }
+        let current_gen = self
+            .config
+            .lifecycle
+            .as_ref()
+            .map_or(0, |lc| lc.runtime_generation(&self.descriptor.id));
         let mut live_guard = self.live.lock().await;
         if let Some(existing) = live_guard.as_ref()
             && !existing.client.is_closed()
+            && existing.generation == current_gen
         {
             return Ok(Arc::clone(&existing.client));
         }
@@ -301,11 +323,17 @@ impl GenericAcpDriver {
 
         let args = self.spawn_args();
         let extra_strip = vendor_removed_env_keys(self.descriptor.kind);
+        let mut spawn_env = self.config.extra_env.clone();
+        if let Some(lc) = &self.config.lifecycle {
+            for (k, v) in lc.active_isolated_env(&self.descriptor.id) {
+                spawn_env.push((k, v));
+            }
+        }
         let process = RuntimeProcess::spawn_with_args_and_strip(
             &runtime,
             cwd,
             &args,
-            &self.config.extra_env,
+            &spawn_env,
             extra_strip,
         )?;
         let handler = Arc::new(ManagerClientHandler {
@@ -371,6 +399,7 @@ impl GenericAcpDriver {
         *live_guard = Some(GenericLiveRuntime {
             client,
             _runtime: runtime,
+            generation: current_gen,
         });
         Ok(ret)
     }

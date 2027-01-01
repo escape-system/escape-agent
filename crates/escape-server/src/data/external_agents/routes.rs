@@ -111,6 +111,7 @@ pub fn routes() -> Router<AppState> {
             "/api/agents/{id}/questions/{rid}/reply",
             post(reply_question),
         )
+        .merge(super::lifecycle_routes::routes())
 }
 
 fn require_driver(
@@ -162,7 +163,9 @@ async fn get_agent(
     State(state): State<AppState>,
 ) -> Result<Json<DataEnvelope<ExternalAgentStatus>>, ErrorResponse> {
     if let Some(driver) = state.external_agents().get(&id) {
-        return Ok(Json(DataEnvelope::new(driver.status().await)));
+        let mut status = driver.status().await;
+        state.external_agents().enrich_status(&mut status);
+        return Ok(Json(DataEnvelope::new(status)));
     }
     let descriptor = builtin_external_agents()
         .into_iter()
@@ -173,8 +176,9 @@ async fn get_agent(
                 format!("Unknown external agent: {id}"),
             )
         })?;
-    let status =
+    let mut status =
         probe_external_agent(descriptor, state.antigravity_acp().map(Arc::as_ref), None).await;
+    state.external_agents().enrich_status(&mut status);
     Ok(Json(DataEnvelope::new(status)))
 }
 

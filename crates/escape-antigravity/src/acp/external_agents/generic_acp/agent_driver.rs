@@ -98,25 +98,23 @@ impl ExternalAgentDriver for GenericAcpDriver {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let managed_now = self
+            .config
+            .lifecycle
+            .as_ref()
+            .is_some_and(|lc| lc.has_managed_install(&self.descriptor.id));
         let resolved = match cached {
-            Some(entry) if entry.program.is_file() => Some(entry),
+            Some(entry)
+                if entry.program.is_file()
+                    && (entry.source == RuntimeSource::Configured
+                        || (entry.source == RuntimeSource::Managed) == managed_now) =>
+            {
+                Some(entry)
+            }
             _ => self.resolve_binary().await,
         };
         let Some(binary) = resolved else {
-            return ExternalAgentStatus {
-                descriptor: self.descriptor.clone(),
-                availability: ExternalAgentAvailability::NotInstalled,
-                installed: false,
-                binary_path: None,
-                installed_version: None,
-                signed_in: false,
-                active_profile_id: None,
-                profile_count: 0,
-                can_install: false,
-                can_manage_profiles: false,
-                can_refresh_usage: false,
-                message: self.descriptor.install_hint.clone(),
-            };
+            return ExternalAgentStatus::not_installed(self.descriptor.clone());
         };
 
         let min_version = self
@@ -167,9 +165,15 @@ impl ExternalAgentDriver for GenericAcpDriver {
             active_profile_id: None,
             profile_count: 0,
             can_install: false,
+            can_uninstall: false,
+            managed_install: binary.source == RuntimeSource::Managed,
             can_manage_profiles: false,
             can_refresh_usage: false,
             message,
+            install: None,
+            auth_flow: None,
+            usage: None,
+            profiles: Vec::new(),
         }
     }
 

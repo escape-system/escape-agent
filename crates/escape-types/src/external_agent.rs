@@ -96,6 +96,171 @@ pub mod acp_events {
     pub const USAGE_UPDATED: &str = "antigravity.acp.usage_updated";
 }
 
+/// Maximum UTF-8 bytes accepted per interactive auth PTY input write.
+pub const EXTERNAL_AGENT_MAX_AUTH_INPUT_BYTES: usize = 4096;
+
+/// SSE event name constants for generalized external-agent lifecycle updates.
+pub mod external_agent_events {
+    pub const INSTALL_UPDATED: &str = "external_agent.install_updated";
+    pub const AUTH_UPDATED: &str = "external_agent.auth_updated";
+    pub const PROFILES_UPDATED: &str = "external_agent.profiles_updated";
+    pub const USAGE_UPDATED: &str = "external_agent.usage_updated";
+    pub const ALL: &[&str] = &[
+        INSTALL_UPDATED,
+        AUTH_UPDATED,
+        PROFILES_UPDATED,
+        USAGE_UPDATED,
+    ];
+}
+
+/// How Escape Agent installs or guides installation of an external runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExternalAgentInstallKind {
+    ManagedBinary,
+    RegistryArchive,
+    NpmPackage,
+    Manual,
+}
+
+/// Lifecycle phase of managed external-agent installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalAgentInstallPhase {
+    Idle,
+    Checking,
+    Downloading,
+    Extracting,
+    Installing,
+    Validating,
+    Installed,
+    Failed,
+    Cancelled,
+}
+
+/// Live managed-install snapshot for an external coding agent runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAgentInstallState {
+    pub phase: ExternalAgentInstallPhase,
+    pub supported: bool,
+    pub strategy: ExternalAgentInstallKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_downloaded: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_tail: Option<String>,
+}
+
+/// Status of an official vendor CLI sign-in flow started from Escape Agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExternalAgentAuthFlowStatus {
+    Idle,
+    Starting,
+    Pending,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// Live snapshot of an in-app official CLI sign-in flow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAgentAuthFlowState {
+    pub status: ExternalAgentAuthFlowStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+}
+
+impl ExternalAgentAuthFlowState {
+    /// Returns a clean idle auth-flow snapshot with all optional fields omitted.
+    #[must_use]
+    pub const fn idle() -> Self {
+        Self {
+            status: ExternalAgentAuthFlowStatus::Idle,
+            profile_id: None,
+            auth_url: None,
+            user_code: None,
+            interactive: false,
+            output_lines: Vec::new(),
+            message: None,
+            error: None,
+            started_at: None,
+            updated_at: None,
+        }
+    }
+}
+
+/// One quota/rate-limit window returned honestly by an official runtime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAgentUsageWindow {
+    pub id: String,
+    pub label: String,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_duration_mins: Option<i64>,
+}
+
+/// Honest quota/usage snapshot from an official external agent runtime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAgentUsageSnapshot {
+    pub available: bool,
+    pub checked_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<ExternalAgentUsageWindow>,
+}
+
+/// Summary of one isolated vendor CLI profile managed by Escape Agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAgentProfileSummary {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_in: bool,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+}
+
 /// Vendor/driver family for an external subscription-backed coding agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -173,9 +338,31 @@ pub struct ExternalAgentDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_strategy: Option<ExternalAgentInstallKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npm_package: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_npm_packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_release_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_binary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_code_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_device_code: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_profiles: bool,
     pub tos_safe: bool,
     pub control_plane_route: String,
     pub subscription_plans: Vec<String>,
@@ -195,7 +382,7 @@ pub enum ExternalAgentAvailability {
 }
 
 /// Live status snapshot for one external subscription-backed agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ExternalAgentStatus {
@@ -211,10 +398,49 @@ pub struct ExternalAgentStatus {
     pub active_profile_id: Option<String>,
     pub profile_count: usize,
     pub can_install: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_uninstall: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_install: bool,
     pub can_manage_profiles: bool,
     pub can_refresh_usage: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<ExternalAgentInstallState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_flow: Option<ExternalAgentAuthFlowState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ExternalAgentUsageSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<ExternalAgentProfileSummary>,
+}
+
+impl ExternalAgentStatus {
+    /// Builds an honest `not-installed` status snapshot with no duplicate message text.
+    #[must_use]
+    pub fn not_installed(descriptor: ExternalAgentDescriptor) -> Self {
+        Self {
+            descriptor,
+            availability: ExternalAgentAvailability::NotInstalled,
+            installed: false,
+            binary_path: None,
+            installed_version: None,
+            signed_in: false,
+            active_profile_id: None,
+            profile_count: 0,
+            can_install: false,
+            can_uninstall: false,
+            managed_install: false,
+            can_manage_profiles: false,
+            can_refresh_usage: false,
+            message: None,
+            install: None,
+            auth_flow: None,
+            usage: None,
+            profiles: Vec::new(),
+        }
+    }
 }
 
 /// Typed envelope metadata persisted alongside a session bound to an external runtime.
@@ -267,8 +493,19 @@ mod tests {
                 min_version: None,
                 recommended_version: None,
                 install_hint: None,
+                install_command: None,
+                install_strategy: None,
+                npm_package: None,
+                companion_npm_packages: Vec::new(),
+                github_release_repo: None,
+                icon_id: None,
+                login_binary: None,
+                login_args: Vec::new(),
+                device_code_args: Vec::new(),
+                supports_device_code: false,
                 login_command: None,
                 docs_url: None,
+                supports_profiles: false,
                 tos_safe: true,
                 control_plane_route: "/api/agents/claude-acp".to_owned(),
                 subscription_plans: vec!["Claude Pro / Max".to_owned()],
@@ -282,9 +519,15 @@ mod tests {
             active_profile_id: None,
             profile_count: 0,
             can_install: false,
+            can_uninstall: false,
+            managed_install: false,
             can_manage_profiles: false,
             can_refresh_usage: false,
             message: None,
+            install: None,
+            auth_flow: None,
+            usage: None,
+            profiles: Vec::new(),
         };
         let encoded = serde_json::to_string(&status).expect("serialize");
         assert!(!encoded.contains("null"));

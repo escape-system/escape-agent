@@ -77,6 +77,7 @@ pub async fn create(
             cwd,
             location: Some(resolved.path()),
             env: payload.env,
+            env_remove: Vec::new(),
             cols,
             rows,
             title: payload.title,

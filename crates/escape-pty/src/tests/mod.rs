@@ -39,6 +39,7 @@ fn request(id: &str) -> CreatePty {
         cwd: std::env::current_dir().expect("cwd"),
         location: None,
         env: BTreeMap::new(),
+        env_remove: Vec::new(),
         cols: 80,
         rows: 24,
         title: None,

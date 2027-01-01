@@ -186,7 +186,7 @@ pub(super) fn cleanup_old_releases(releases_dir: &Path, keep_id: &str) {
 /// (a running `agy.exe` locks itself and is reported through uninstall/upgrade
 /// errors instead).
 #[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
-pub(super) fn lock_tree_readonly(root: &Path) -> Result<()> {
+pub(in crate::acp) fn lock_tree_readonly(root: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -211,7 +211,7 @@ pub(super) fn lock_tree_readonly(root: &Path) -> Result<()> {
 ///
 /// No-op on Windows for the same reason as [`lock_tree_readonly`].
 #[cfg_attr(not(unix), allow(unused_variables))]
-pub(super) fn unlock_tree_if_exists(root: &Path) {
+pub(in crate::acp) fn unlock_tree_if_exists(root: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

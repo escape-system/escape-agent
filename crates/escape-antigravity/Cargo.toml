@@ -17,6 +17,7 @@ futures-util.workspace = true
 http.workspace = true
 jsonc-parser.workspace = true
 escape-llm.workspace = true
+escape-pty.workspace = true
 escape-store.workspace = true
 escape-tools.workspace = true
 escape-types.workspace = true

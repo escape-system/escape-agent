@@ -11,6 +11,7 @@ mod rpc;
 mod session;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,8 @@ use super::super::process::RuntimeProcess;
 use super::registry::builtin_external_agents;
 use probe::ProbeState;
 use rpc::{
-    CodexLive, REQUEST_TIMEOUT, notify_on, request_on, request_on_with_timeout, spawn_reader,
+    CodexLive, METHOD_ACCOUNT_READ, METHOD_INITIALIZE, METHOD_INITIALIZED, METHOD_MODEL_LIST,
+    REQUEST_TIMEOUT, notify_on, request_on, request_on_with_timeout, spawn_reader,
 };
 
 const EVENT_CAPACITY: usize = 256;
@@ -42,6 +44,7 @@ const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct CodexAppServerDriver {
     descriptor: ExternalAgentDescriptor,
     configured_binary: Option<PathBuf>,
+    lifecycle: Option<Arc<super::lifecycle::ExternalAgentLifecycleManager>>,
     live: AsyncMutex<Option<CodexLive>>,
     probe_state: AsyncMutex<ProbeState>,
     sessions: AsyncMutex<HashMap<String, CodexSession>>,
@@ -99,8 +102,19 @@ impl CodexAppServerDriver {
                 min_version: None,
                 recommended_version: None,
                 install_hint: Some("Install the official OpenAI Codex CLI (`codex`).".to_owned()),
+                install_command: Some("npm install -g @openai/codex".to_owned()),
+                install_strategy: Some(escape_types::ExternalAgentInstallKind::NpmPackage),
+                npm_package: Some("@openai/codex".to_owned()),
+                companion_npm_packages: Vec::new(),
+                github_release_repo: None,
+                icon_id: Some("openai".to_owned()),
+                login_binary: Some("codex".to_owned()),
+                login_args: vec!["login".to_owned()],
+                device_code_args: vec!["login".to_owned(), "--device-auth".to_owned()],
+                supports_device_code: true,
                 login_command: Some("codex login".to_owned()),
                 docs_url: Some("https://developers.openai.com/codex".to_owned()),
+                supports_profiles: true,
                 tos_safe: true,
                 control_plane_route: format!("/api/agents/{CODEX_ACP_PROVIDER_ID}"),
                 subscription_plans: Vec::new(),
@@ -110,6 +124,7 @@ impl CodexAppServerDriver {
         Self {
             descriptor,
             configured_binary,
+            lifecycle: None,
             live: AsyncMutex::new(None),
             probe_state: AsyncMutex::new(ProbeState::default()),
             sessions: AsyncMutex::new(HashMap::new()),
@@ -122,11 +137,28 @@ impl CodexAppServerDriver {
         }
     }
 
+    /// Attaches the shared managed lifecycle manager for managed installs and isolated `CODEX_HOME`.
+    #[must_use]
+    pub fn with_lifecycle(
+        mut self,
+        lifecycle: Arc<super::lifecycle::ExternalAgentLifecycleManager>,
+    ) -> Self {
+        self.lifecycle = Some(lifecycle);
+        self
+    }
+
     fn resolve_binary(&self) -> Option<PathBuf> {
         if let Some(path) = &self.configured_binary
             && path.is_file()
         {
             return Some(path.clone());
+        }
+        if let Some(lc) = &self.lifecycle
+            && let Some((path, _)) =
+                lc.resolve_managed_binary(&self.descriptor.id, &self.descriptor.binary_names)
+            && path.is_file()
+        {
+            return Some(path);
         }
         self.descriptor
             .binary_names
@@ -147,11 +179,18 @@ impl CodexAppServerDriver {
     }
 
     async fn ensure_live_with_timeout(&self, cwd: &Path, timeout: Duration) -> Result<()> {
+        let current_gen = self
+            .lifecycle
+            .as_ref()
+            .map_or(0, |lc| lc.runtime_generation(&self.descriptor.id));
         let mut live = self.live.lock().await;
         // Reuse the live app-server across threads/cwds because `thread/start`
-        // takes the per-thread `cwd`; tearing down the process would kill other
-        // active threads.
-        if live.as_ref().is_some_and(|item| !item.reader.is_finished()) {
+        // takes the per-thread `cwd`; tear down only on exit or lifecycle
+        // generation change (install/uninstall/profile switch/logout).
+        if live
+            .as_ref()
+            .is_some_and(|item| !item.reader.is_finished() && item.generation == current_gen)
+        {
             return Ok(());
         }
         if let Some(existing) = live.take() {
@@ -159,6 +198,7 @@ impl CodexAppServerDriver {
             self.pending_permissions.lock().await.clear();
             self.sessions.lock().await.clear();
             self.last_turn_errors.lock().await.clear();
+            self.clear_discovered_state();
         }
         let program = self
             .resolve_binary()
@@ -168,8 +208,17 @@ impl CodexAppServerDriver {
             source: RuntimeSource::Path,
             version: RuntimeVersion::new(0, 0, 0),
         };
-        let mut process =
-            RuntimeProcess::spawn_with_args(&runtime, cwd, &self.descriptor.default_args, &[])?;
+        let spawn_env = self
+            .lifecycle
+            .as_ref()
+            .map(|lc| lc.active_isolated_env(&self.descriptor.id))
+            .unwrap_or_default();
+        let mut process = RuntimeProcess::spawn_with_args(
+            &runtime,
+            cwd,
+            &self.descriptor.default_args,
+            &spawn_env,
+        )?;
         let stdin = process
             .take_stdin()
             .ok_or_else(|| AcpError::Protocol("codex app-server stdin unavailable".to_owned()))?;
@@ -191,10 +240,11 @@ impl CodexAppServerDriver {
             pending,
             next_id: AtomicU64::new(1),
             reader,
+            generation: current_gen,
         };
         if let Err(err) = request_on_with_timeout(
             &connected,
-            "initialize",
+            METHOD_INITIALIZE,
             json!({
                 "clientInfo": {
                     "name": CLIENT_NAME,
@@ -210,18 +260,24 @@ impl CodexAppServerDriver {
             abort_and_shutdown(connected).await;
             return Err(err);
         }
-        if let Err(err) = notify_on(&connected, "initialized", Value::Null).await {
+        if let Err(err) = notify_on(&connected, METHOD_INITIALIZED, Value::Null).await {
             abort_and_shutdown(connected).await;
             return Err(err);
         }
-        let account =
-            match request_on_with_timeout(&connected, "account/read", json!({}), timeout).await {
-                Ok(account) => account,
-                Err(err) => {
-                    abort_and_shutdown(connected).await;
-                    return Err(err);
-                }
-            };
+        let account = match request_on_with_timeout(
+            &connected,
+            METHOD_ACCOUNT_READ,
+            json!({}),
+            timeout,
+        )
+        .await
+        {
+            Ok(account) => account,
+            Err(err) => {
+                abort_and_shutdown(connected).await;
+                return Err(err);
+            }
+        };
         let signed_in = account.get("account").is_some_and(|value| !value.is_null());
         self.signed_in.store(signed_in, Ordering::Release);
         if !signed_in && account.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true) {
@@ -235,7 +291,7 @@ impl CodexAppServerDriver {
             });
         }
         if let Ok(models) =
-            request_on_with_timeout(&connected, "model/list", json!({}), timeout).await
+            request_on_with_timeout(&connected, METHOD_MODEL_LIST, json!({}), timeout).await
         {
             *self
                 .models
