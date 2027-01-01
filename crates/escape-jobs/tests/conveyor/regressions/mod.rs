@@ -1,2 +1,2 @@
-include!("part_01.rs");
-include!("part_02.rs");
+include!("merge_and_lanes.rs");
+include!("deps_and_timers.rs");

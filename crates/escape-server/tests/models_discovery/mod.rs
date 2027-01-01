@@ -6,5 +6,5 @@
 //! port 0, the store is in-memory, and every request goes through the real
 //! router.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("catalog_visibility.rs");
+include!("credential_triggers.rs");

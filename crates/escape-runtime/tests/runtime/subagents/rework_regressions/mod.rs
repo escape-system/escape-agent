@@ -6,5 +6,5 @@
 //! - `allow_peers` `group:<name>`, asymmetric `kind="answer"` replies, `<peer>` tags,
 //!   multi-organizer isolation, dead-coordinator escalation, and `organizer` `automation` deny.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("models_and_schema_filler.rs");
+include!("peers_and_interrupt.rs");

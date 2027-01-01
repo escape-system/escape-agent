@@ -11,9 +11,9 @@ impl AntigravityInstaller {
         let _guard = self.install_lock.lock().await;
         let releases_dir = self.config.managed_dir.join("releases");
         unlock_tree_if_exists(&releases_dir);
-        if releases_dir.exists()
-            && let Err(error) = fs::remove_dir_all(&releases_dir)
-            && releases_dir.exists()
+        if tokio::fs::try_exists(&releases_dir).await.unwrap_or(false)
+            && let Err(error) = tokio::fs::remove_dir_all(&releases_dir).await
+            && tokio::fs::try_exists(&releases_dir).await.unwrap_or(false)
         {
             let message = format_tree_operation_error(
                 "remove managed Antigravity runtime files",
@@ -31,9 +31,9 @@ impl AntigravityInstaller {
             return Err(AcpError::Io(io::Error::new(error.kind(), message)));
         }
         let active_path = self.config.managed_dir.join(ACTIVE_FILE);
-        if active_path.exists()
-            && let Err(error) = fs::remove_file(&active_path)
-            && active_path.exists()
+        if tokio::fs::try_exists(&active_path).await.unwrap_or(false)
+            && let Err(error) = tokio::fs::remove_file(&active_path).await
+            && tokio::fs::try_exists(&active_path).await.unwrap_or(false)
         {
             let message = format_tree_operation_error(
                 "remove managed Antigravity active release record",

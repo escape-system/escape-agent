@@ -1,4 +1,4 @@
 //! Automation CRUD, scheduling queries, optimistic settle and bounded run history.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("sql.rs");
+include!("queries.rs");

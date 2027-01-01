@@ -6,6 +6,8 @@ mod activity;
 mod candidates;
 mod entry;
 mod execute;
+mod execute_finish;
+mod execute_run;
 mod failure;
 mod handoff;
 mod harness;

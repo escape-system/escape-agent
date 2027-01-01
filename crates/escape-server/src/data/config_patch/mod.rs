@@ -4,5 +4,5 @@
 //! atomically to the highest-precedence global config file (`escape.jsonc`
 //! preferred), and immediately hot-reload `ConfigService` with zero restart.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("handlers.rs");
+include!("file_io.rs");

@@ -20,9 +20,7 @@ pub fn parse_live(body: &str) -> Result<Catalog, LlmError> {
 /// Consume an owned published body into a compacted catalog, releasing the raw
 /// JSON allocation immediately before building the model index.
 pub fn parse_live_owned(body: String) -> Result<Catalog, LlmError> {
-    let catalog = Catalog::from_reader(std::io::Cursor::new(body.as_bytes()))?;
-    drop(body);
-    Ok(catalog)
+    Catalog::from_owned_snapshot(body)
 }
 
 /// Parse the cached published catalog from disk without holding the raw JSON.
@@ -45,6 +43,103 @@ pub fn replace_live(cell: &crate::catalog::CatalogCell, body: &str) -> Result<us
     let count = live.model_count();
     cell.replace(live);
     Ok(count)
+}
+
+/// Outcome of a conditional catalog fetch streamed straight to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveFileFetch {
+    /// Upstream answered `304 Not Modified`; the cached file stays current.
+    NotModified,
+    /// Upstream returned a fresh body written atomically to the destination.
+    Modified { etag: Option<String> },
+}
+
+/// Download the published catalog with `If-None-Match`, streaming the body to
+/// `dest` so multi-megabyte JSON never occupies a heap `String`.
+pub async fn fetch_live_conditional_to_file(
+    client: &Client,
+    url: &str,
+    etag: Option<&str>,
+    dest: &Path,
+) -> Result<LiveFileFetch, LlmError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut request = client
+        .get(url)
+        .timeout(super::FETCH_TIMEOUT)
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(etag) = etag.filter(|value| !value.is_empty()) {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let mut response = request.send().await?;
+    let status = response.status();
+    let redacted = crate::error::redact_url(url);
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(LiveFileFetch::NotModified);
+    }
+    if !status.is_success() {
+        return Err(LlmError::Http {
+            status: status.as_u16(),
+            message: format!("model catalog fetch failed for {redacted}"),
+            retry_after_ms: None,
+        });
+    }
+    let next_etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| LlmError::Catalog {
+                message: format!("create {}: {error}", parent.display()),
+            })?;
+    }
+    let temp = super::unique_cache_temp(dest);
+    let mut file = tokio::fs::File::create(&temp)
+        .await
+        .map_err(|error| LlmError::Catalog {
+            message: format!("create {}: {error}", temp.display()),
+        })?;
+    let mut written = 0_usize;
+    while let Some(chunk) = response.chunk().await? {
+        written = written.saturating_add(chunk.len());
+        if written > crate::client::MAX_CATALOG_RESPONSE_BYTES {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(LlmError::Catalog {
+                message: format!(
+                    "model catalog from {redacted} exceeded {} bytes",
+                    crate::client::MAX_CATALOG_RESPONSE_BYTES
+                ),
+            });
+        }
+        if let Err(error) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(LlmError::Catalog {
+                message: format!("write {}: {error}", temp.display()),
+            });
+        }
+    }
+    if let Err(error) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(LlmError::Catalog {
+            message: format!("flush {}: {error}", temp.display()),
+        });
+    }
+    drop(file);
+    if let Err(error) = super::install_cache_file_async(&temp, dest).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(LlmError::Catalog {
+            message: format!("replace {}: {error}", dest.display()),
+        });
+    }
+    Ok(LiveFileFetch::Modified { etag: next_etag })
 }
 
 /// Build an HTTP client for an explicit, on-demand catalog refresh.

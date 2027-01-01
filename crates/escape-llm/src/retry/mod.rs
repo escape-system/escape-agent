@@ -8,5 +8,5 @@
 //! `max(backoff, retry_after)`, so jitter can spread our own backoff but can
 //! never shorten the wait the provider asked for.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("policy.rs");
+include!("tests.rs");

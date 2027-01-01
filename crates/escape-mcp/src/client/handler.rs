@@ -169,7 +169,7 @@ impl TransportEventHandler for ClientHandler {
 
     fn on_error(&self, message: String) {
         if let Some(inner) = self.inner.upgrade() {
-            tracing::warn!(server = %inner.server, %message, "MCP transport error");
+            tracing::warn!(server = %inner.server, detail = %message, "MCP transport error");
         }
     }
 }

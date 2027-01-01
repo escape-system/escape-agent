@@ -113,6 +113,8 @@ async fn load_initial_catalog_isolated(
     let mut catalog = rx
         .await
         .map_err(|_| anyhow::anyhow!("initial catalog loader panicked"))??;
+    escape_llm::catalog::gc_interned_strings();
+    escape_alloc::purge_idle_memory();
 
     let reports = escape_server::data::model::apply_discovery_targets(
         &mut catalog,
@@ -141,29 +143,25 @@ async fn load_initial_catalog_isolated(
 }
 
 fn load_base_catalog_sync() -> anyhow::Result<escape_llm::Catalog> {
-    let cached_live =
-        match escape_llm::catalog::refresh::read_cache(&escape_llm::catalog::refresh::cache_path())
-        {
-            Some(Ok(body)) => match escape_llm::catalog::refresh::parse_live_owned(body) {
-                Ok(live) if escape_llm::catalog::refresh::is_plausible(&live) => Some(live),
-                Ok(live) => {
-                    tracing::warn!(
-                        models = live.models().len(),
-                        "cached model catalog too small; using the embedded snapshot"
-                    );
-                    None
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "cached model catalog unparseable");
-                    None
-                }
-            },
-            Some(Err(error)) => {
-                tracing::warn!(%error, "cached model catalog unreadable");
+    let cache_path = escape_llm::catalog::refresh::cache_path();
+    let cached_live = if cache_path.is_file() {
+        match escape_llm::catalog::refresh::parse_live_cache(&cache_path) {
+            Ok(live) if escape_llm::catalog::refresh::is_plausible(&live) => Some(live),
+            Ok(live) => {
+                tracing::warn!(
+                    models = live.models().len(),
+                    "cached model catalog too small; using the embedded snapshot"
+                );
                 None
             }
-            None => None,
-        };
+            Err(error) => {
+                tracing::warn!(%error, "cached model catalog unparseable");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let base = match cached_live {
         Some(live) => live,

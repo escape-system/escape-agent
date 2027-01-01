@@ -1,7 +1,6 @@
 //! JSON-RPC transport for the official `codex app-server` process.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +25,6 @@ pub(super) struct CodexLive {
     pub(super) pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     pub(super) next_id: AtomicU64,
     pub(super) reader: JoinHandle<()>,
-    pub(super) cwd: PathBuf,
 }
 
 pub(super) fn spawn_reader(
@@ -80,11 +78,23 @@ pub(super) async fn request_on(live: &CodexLive, method: &str, params: Value) ->
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(id, tx);
     let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-    write_frame(&live.stdin, &frame).await?;
+    if let Err(error) = write_frame(&live.stdin, &frame).await {
+        live.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+        return Err(error);
+    }
     match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(AcpError::Closed),
-        Err(_) => Err(AcpError::Timeout(REQUEST_TIMEOUT)),
+        Err(_) => {
+            live.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
+            Err(AcpError::Timeout(REQUEST_TIMEOUT))
+        }
     }
 }
 

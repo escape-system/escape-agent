@@ -1,5 +1,5 @@
 #[allow(clippy::too_many_lines)]
-fn schema_fields_b() -> Vec<ConfigFieldSchema> {
+fn schema_runtime_fields() -> Vec<ConfigFieldSchema> {
     vec![
         field(
             "observer.enabled",

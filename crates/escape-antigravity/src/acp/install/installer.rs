@@ -271,7 +271,7 @@ impl AntigravityInstaller {
 
     async fn run_install_asset(&self, asset: &ReleaseAsset) -> Result<InstallState> {
         self.update_phase(InstallPhase::Checking, None, None).await;
-        fs::create_dir_all(&self.config.managed_dir)?;
+        tokio::fs::create_dir_all(&self.config.managed_dir).await?;
         if let Some(free) = available_disk_bytes(&self.config.managed_dir).await
             && free < self.config.min_free_bytes
         {
@@ -283,13 +283,13 @@ impl AntigravityInstaller {
         }
 
         let releases_dir = self.config.managed_dir.join("releases");
-        fs::create_dir_all(&releases_dir)?;
+        tokio::fs::create_dir_all(&releases_dir).await?;
         let release_id = asset.release_id();
         let target_dir = releases_dir.join(&release_id);
         let staging_dir = releases_dir.join(format!("staging-{release_id}"));
         unlock_tree_if_exists(&staging_dir);
-        let _ = fs::remove_dir_all(&staging_dir);
-        fs::create_dir_all(&staging_dir)?;
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+        tokio::fs::create_dir_all(&staging_dir).await?;
 
         let archive_path = staging_dir.join("download.artifact");
         self.download_to_file(&asset.url, &archive_path).await?;

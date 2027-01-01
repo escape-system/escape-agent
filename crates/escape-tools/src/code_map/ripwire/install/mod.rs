@@ -5,6 +5,6 @@
 //! [`RIPWIRE_RELEASE_BASE_ENV`] is explicitly set or when calling
 //! [`install_ripwire_from_base`] directly (mirrors / offline tests).
 
-include!("part_01.rs");
-include!("part_02.rs");
-include!("part_03.rs");
+include!("installer.rs");
+include!("download.rs");
+include!("stage.rs");

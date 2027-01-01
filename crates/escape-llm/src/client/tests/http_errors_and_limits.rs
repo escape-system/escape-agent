@@ -250,7 +250,8 @@ async fn enriches_413_with_body_and_media_counts_without_retry() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::Router;
-    use axum::body::Body;
+    use axum::body::{Body, to_bytes};
+    use axum::extract::Request;
     use axum::http::{StatusCode, header};
     use axum::response::Response;
     use axum::routing::post;
@@ -265,9 +266,12 @@ async fn enriches_413_with_body_and_media_counts_without_retry() {
     let tl_cb = Arc::clone(&too_large_hits);
     let app = Router::new().route(
         "/too-large",
-        post(move || {
+        post(move |request: Request| {
             tl_cb.fetch_add(1, Ordering::SeqCst);
             async move {
+                // Drain the upload before answering so Windows does not reset
+                // the socket while the client is still writing.
+                let _ = to_bytes(request.into_body(), 1024 * 1024).await;
                 Response::builder()
                     .status(StatusCode::PAYLOAD_TOO_LARGE)
                     .header(header::CONTENT_TYPE, "text/plain")

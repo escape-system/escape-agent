@@ -1,42 +1,14 @@
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+
+use crate::complex_harness::ComplexHarness;
+
 #[allow(clippy::too_many_lines)]
-async fn complex_l4_rest(
-    repo: std::path::PathBuf,
-    acp: Arc<AntigravityAcpManager>,
-    acp_log: std::path::PathBuf,
-    bridge_token: String,
-    sid: String,
-    write_call: Value,
-    app: axum::Router,
+pub(crate) async fn verify_l4_reset_and_mcp_bridge(
+    harness: &ComplexHarness,
+    sid: &str,
+    write_call: &Value,
 ) {
-    let call_auth = |method: Method, path: String, body: Option<Value>, bearer: Option<String>| {
-        let app = app.clone();
-        async move {
-            let mut builder = Request::builder().method(method).uri(path);
-            if let Some(tok) = bearer {
-                builder = builder.header("authorization", format!("Bearer {tok}"));
-            } else {
-                use base64::Engine as _;
-                let encoded = base64::engine::general_purpose::STANDARD.encode("escape:secret-pass");
-                builder = builder.header("authorization", format!("Basic {encoded}"));
-            }
-            let req = match body {
-                Some(json_body) => builder
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&json_body).expect("json")))
-                    .expect("req"),
-                None => builder.body(Body::empty()).expect("req"),
-            };
-            let resp = app.oneshot(req).await.expect("oneshot");
-            let status = resp.status();
-            let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.expect("bytes");
-            let parsed = if bytes.is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-            };
-            (status, parsed)
-        }
-    };
     assert!(
         write_call["data"]["output"]
             .as_str()
@@ -57,23 +29,24 @@ async fn complex_l4_rest(
         "organizer"
     );
     assert!(
-        !repo.join("blocked-write.txt").exists(),
+        !harness.repo.join("blocked-write.txt").exists(),
         "denied L4 MCP write must not create a file"
     );
 
     // Bridge key_health receives live KeyHealthSource (surfaces antigravity-acp profile).
-    let (st, kh_call) = call_auth(
-        Method::POST,
-        "/api/experimental/mcp/tools/call".to_owned(),
-        Some(json!({
-            "sessionID": sid,
-            "directTools": false,
-            "name": "key_health",
-            "arguments": { "include_models": false }
-        })),
-        Some(bridge_token.clone()),
-    )
-    .await;
+    let (st, kh_call) = harness
+        .call_auth(
+            Method::POST,
+            "/api/experimental/mcp/tools/call".to_owned(),
+            Some(json!({
+                "sessionID": sid,
+                "directTools": false,
+                "name": "key_health",
+                "arguments": { "include_models": false }
+            })),
+            Some(harness.bridge_token.clone()),
+        )
+        .await;
     assert_eq!(st, StatusCode::OK, "{kh_call:?}");
     assert_eq!(kh_call["data"]["isError"], false, "{kh_call:?}");
     assert!(
@@ -87,25 +60,27 @@ async fn complex_l4_rest(
     // Turn 2 (Complex L4) -> must reset ACP session to sess_complex_2, include Complex L4 instructions,
     // use escape-agent-orchestrator MCP with --no-direct-tools, deny fs/read_text_file & run_command,
     // allow MCP subagent, and unwrap proxied tool name!
-    let (st, _) = call_auth(
-        Method::POST,
-        format!("/api/session/{sid}/prompt"),
-        Some(json!({ "text": "Fix candle tick volatility bug" })),
-        None,
-    )
-    .await;
+    let (st, _) = harness
+        .call_auth(
+            Method::POST,
+            format!("/api/session/{sid}/prompt"),
+            Some(json!({ "text": "Fix candle tick volatility bug" })),
+            None,
+        )
+        .await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = call_auth(
-        Method::POST,
-        format!("/api/experimental/session/{sid}/wait?timeout=10"),
-        None,
-        None,
-    )
-    .await;
+    let (st, _) = harness
+        .call_auth(
+            Method::POST,
+            format!("/api/experimental/session/{sid}/wait?timeout=10"),
+            None,
+            None,
+        )
+        .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
     // Inspect recorded ACP log
-    let log_text = std::fs::read_to_string(&acp_log).expect("read acp log");
+    let log_text = std::fs::read_to_string(&harness.acp_log).expect("read acp log");
     let events: Vec<Value> = log_text
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).expect("json line"))
@@ -142,7 +117,7 @@ async fn complex_l4_rest(
         "expected --agent escape-agent-harness in argv: {:?}",
         acp_argvs[0]
     );
-    let profile = acp.profile();
+    let profile = harness.acp.profile();
     let agent_path = profile.custom_agent_path();
     assert_eq!(
         agent_path,
@@ -181,7 +156,7 @@ async fn complex_l4_rest(
         "Wave 1 bridge-only mode must always pass --no-direct-tools when a bridge is attached: {sess2_args:?}"
     );
     assert!(sess2_args.contains(&"--session"), "{sess2_args:?}");
-    assert!(sess2_args.contains(&sid.as_str()), "{sess2_args:?}");
+    assert!(sess2_args.contains(&sid), "{sess2_args:?}");
 
     let sys2 = sess2["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
         .as_str()
@@ -247,13 +222,14 @@ async fn complex_l4_rest(
     );
 
     // Assistant transcript recorded unwrapped tool name "subagent" with organizer input
-    let (st, msgs) = call_auth(
-        Method::GET,
-        format!("/api/session/{sid}/message?order=asc"),
-        None,
-        None,
-    )
-    .await;
+    let (st, msgs) = harness
+        .call_auth(
+            Method::GET,
+            format!("/api/session/{sid}/message?order=asc"),
+            None,
+            None,
+        )
+        .await;
     assert_eq!(st, StatusCode::OK);
     let last_assistant = msgs["data"]
         .as_array()
@@ -290,5 +266,5 @@ async fn complex_l4_rest(
         "subagent"
     );
 
-    acp.shutdown().await;
+    harness.acp.shutdown().await;
 }

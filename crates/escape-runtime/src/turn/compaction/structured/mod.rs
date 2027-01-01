@@ -8,5 +8,5 @@
 //! Durable `<mission-state>` is owned strictly by the mission ledger and is
 //! never read from or overwritten by fields in a [`StructuredSummary`].
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("summary.rs");
+include!("tests.rs");

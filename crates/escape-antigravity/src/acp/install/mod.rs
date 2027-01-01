@@ -27,6 +27,6 @@
 //!   `antigravity` accepted). If downloading the manifest asset fails and the registry
 //!   points at a distinct asset, that registry asset is attempted.
 
-include!("part_01.rs");
-include!("part_02.rs");
-include!("part_03.rs");
+include!("types.rs");
+include!("installer.rs");
+include!("transfer.rs");

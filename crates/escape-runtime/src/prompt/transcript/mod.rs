@@ -1,2 +1,2 @@
-include!("part_01.rs");
-include!("part_02.rs");
+include!("convert.rs");
+include!("query_and_tests.rs");

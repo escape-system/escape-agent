@@ -9,5 +9,5 @@
 //! - `mid`: compact core summary inline + 2–3 structured `tree` context boxes.
 //! - `max`: compact executive summary inline + 5–6 modular `tree` context boxes.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("format.rs");
+include!("summarize.rs");

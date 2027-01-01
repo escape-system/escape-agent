@@ -9,5 +9,5 @@
 //! `Win32_LogicalDisk.FreeSpace`) on Windows, with bounded timeouts using only
 //! safe `std` APIs.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("probes.rs");
+include!("tests.rs");

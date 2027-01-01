@@ -1,5 +1,5 @@
 //! Experimental automation HTTP route tests, slash command expansion, SSE
 //! publication, error mapping, and `AppState::set_automations`/`automations`.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("crud_and_sse.rs");
+include!("errors_and_commands.rs");

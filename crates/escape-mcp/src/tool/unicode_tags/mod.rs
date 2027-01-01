@@ -7,5 +7,5 @@
 //! them would alter which tool or argument a call addresses. Descriptive text
 //! fields (`description`, `title`, `$comment`, `examples`) are stripped in place.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("sanitize.rs");
+include!("tests.rs");

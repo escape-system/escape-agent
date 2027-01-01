@@ -141,6 +141,6 @@ pub use wait::{
 
 #[cfg(test)]
 mod tests {
-    include!("split_mod_01.rs");
-    include!("split_mod_02.rs");
+    include!("tests_events.rs");
+    include!("tests_runtime.rs");
 }

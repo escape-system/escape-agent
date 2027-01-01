@@ -35,7 +35,7 @@ export function SettingsAbout() {
   // About sits outside the per-server settings scope, so it talks to the selected server directly.
   const request = (path: string, init?: RequestInit) => {
     const connection = surface.server()?.connection
-    if (!connection) return Promise.reject(new Error("No server is available."))
+    if (!connection) return Promise.reject(new Error(language.t("error.serverSDK.noServerAvailable")))
     return apiFetch(connection.http, path, init)
   }
   const [status, setStatus] = createSignal<UpdateStatus | undefined>()

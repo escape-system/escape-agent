@@ -1,4 +1,4 @@
 //! `glob` tool: ripgrep `--files` semantics via the `ignore` crate.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("walker.rs");
+include!("tool_and_tests.rs");

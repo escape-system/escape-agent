@@ -104,7 +104,8 @@ async fn background_handoff_visible(
             .list_messages(MessageQuery {
                 session_id: session_id.to_owned(),
                 limit: 200,
-                order: Order::Asc,
+                // Active foreground waits live near the transcript tail.
+                order: Order::Desc,
                 cursor,
                 kind: None,
             })
@@ -130,9 +131,12 @@ async fn background_handoff_visible(
                 seen[index] = true;
             }
         }
+        if seen.iter().all(|found| *found) {
+            return Ok(true);
+        }
         match page.cursor.next {
             Some(next) => cursor = Some(next),
-            None => return Ok(seen.iter().all(|found| *found)),
+            None => return Ok(false),
         }
     }
 }

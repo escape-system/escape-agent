@@ -7,5 +7,5 @@
 //! denote a protected artifact under a protected marker/directory, so bare
 //! workspace globs such as `opencode*` or `crates/escape*` stay allowed.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("matchers.rs");
+include!("tests.rs");

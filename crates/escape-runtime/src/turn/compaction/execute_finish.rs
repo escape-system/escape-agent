@@ -1,6 +1,15 @@
+use escape_types::payload::SessionCompactionEnded;
+use escape_types::{MessageId, ModelRef};
+
+use crate::runtime::{Runtime, RuntimeError};
+
+use super::super::types::ResolvedTurn;
+use super::failure::compaction_error_kind;
+use super::types::CompactionRequest;
+
 impl Runtime {
     #[allow(clippy::too_many_arguments)]
-    async fn compact_finish(
+    pub(super) async fn compact_finish(
         &self,
         session: &str,
         turn: &ResolvedTurn,

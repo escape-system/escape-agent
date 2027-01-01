@@ -7,6 +7,6 @@
 //! shared `escape-agent mcp` bridge builder). Never reads or scrapes vendor
 //! OAuth tokens from user home directories.
 
-include!("part_01.rs");
-include!("part_02.rs");
-include!("part_03.rs");
+include!("driver.rs");
+include!("agent_driver.rs");
+include!("session_controls.rs");

@@ -79,14 +79,8 @@ pub(super) fn run_catalog_refresh_with_poll(
         nous: nous_models,
         conditional,
     } = fetch;
-    let catalog_changed = matches!(
-        catalog,
-        CatalogPoll::Modified | CatalogPoll::ModifiedBody(_)
-    );
-    let live_ok = matches!(
-        catalog,
-        CatalogPoll::Modified | CatalogPoll::ModifiedBody(_) | CatalogPoll::NotModified
-    );
+    let catalog_changed = matches!(catalog, CatalogPoll::Modified);
+    let live_ok = matches!(catalog, CatalogPoll::Modified | CatalogPoll::NotModified);
     let feed_changed = go_models.is_some() || nous_models.is_some();
     let run_discovery = force_full || catalog_changed || discovery_due;
     // Fast conditional poll: 304, unchanged feeds, and discovery not due mean
@@ -105,9 +99,6 @@ pub(super) fn run_catalog_refresh_with_poll(
             ),
         ))
         .flatten(),
-        CatalogPoll::ModifiedBody(body) => {
-            validate_live_catalog(escape_llm::catalog::refresh::parse_live_owned(body))
-        }
         CatalogPoll::NotModified | CatalogPoll::Failed => None,
     };
     let had_raw_payloads = catalog_changed || go_models.is_some() || nous_models.is_some();

@@ -7,5 +7,5 @@
 //! environments disable the runtime's self-updater and pin loopback addresses
 //! in `NO_PROXY` so a local bridge is never sent through an external proxy.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("runtime.rs");
+include!("tests.rs");

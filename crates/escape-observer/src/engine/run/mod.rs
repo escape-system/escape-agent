@@ -2,5 +2,5 @@
 //! guards, wake decisions and the model call. Timer ticks and forced checks
 //! differ only by `force`.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("control.rs");
+include!("execute.rs");

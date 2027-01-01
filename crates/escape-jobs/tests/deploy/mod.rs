@@ -2,5 +2,5 @@
 //! deploy runner hook, missing-runner failure, timer/dependency promotion,
 //! restore, cancel, merge/split and coalescing exclusions.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("cases.rs");
+include!("fixtures.rs");

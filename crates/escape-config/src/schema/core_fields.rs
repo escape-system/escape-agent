@@ -1,5 +1,5 @@
 #[allow(clippy::too_many_lines)]
-fn schema_fields_a() -> Vec<ConfigFieldSchema> {
+fn schema_core_fields() -> Vec<ConfigFieldSchema> {
     vec![
         // Core
         field(

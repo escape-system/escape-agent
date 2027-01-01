@@ -11,5 +11,5 @@
 //! nothing is bound the tool returns a typed [`ToolError`] instead of inventing
 //! a healthy pool.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("tool.rs");
+include!("format.rs");

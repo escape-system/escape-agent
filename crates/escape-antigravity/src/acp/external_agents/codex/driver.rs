@@ -165,15 +165,21 @@ impl ExternalAgentDriver for CodexAppServerDriver {
             .await
             .unwrap_or_else(|_| cwd.to_path_buf());
         self.ensure_live(&abs).await?;
-        let result = self
-            .request(
-                "thread/start",
-                json!({
-                    "cwd": abs,
-                    "approvalPolicy": "on-request",
-                }),
-            )
-            .await?;
+        let append = system_append
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let mut params = json!({
+            "cwd": abs,
+            "approvalPolicy": "on-request",
+        });
+        if let Some(ref instructions) = append {
+            params["developerInstructions"] = json!(instructions);
+        }
+        if policy.restrict_direct_tools {
+            params["sandbox"] = json!("read-only");
+        }
+        let result = self.request("thread/start", params).await?;
         let session_id = result
             .pointer("/thread/id")
             .or_else(|| result.get("threadId"))
@@ -187,10 +193,7 @@ impl ExternalAgentDriver for CodexAppServerDriver {
             cwd: abs,
             mode_id: mode,
             model_id: String::new(),
-            system_append: system_append
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned),
+            system_append: append,
             policy,
             active_turn: None,
         };
@@ -270,7 +273,11 @@ impl ExternalAgentDriver for CodexAppServerDriver {
         {
             entry.active_turn = Some(turn_id.to_owned());
         }
-        wait_for_turn(session_id, &mut events).await
+        let outcome = wait_for_turn(session_id, &mut events).await;
+        if let Some(entry) = self.sessions.lock().await.get_mut(session_id) {
+            entry.active_turn = None;
+        }
+        outcome
     }
 
     async fn cancel_prompt(&self, session_id: &str) -> Result<()> {
@@ -380,7 +387,7 @@ fn session_summary(session_id: &str, session: &CodexSession) -> AcpSessionSummar
         mode_id: session.mode_id.clone(),
         config_options: Vec::new(),
         broken: false,
-        system_prompt_appended: false,
+        system_prompt_appended: session.system_append.is_some(),
     }
 }
 

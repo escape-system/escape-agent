@@ -1,2 +1,2 @@
-include!("part_01.rs");
-include!("part_02.rs");
+include!("prompt_and_shed.rs");
+include!("shorten_and_prune.rs");

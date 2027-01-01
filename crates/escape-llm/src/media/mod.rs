@@ -7,5 +7,5 @@
 //! `media_type` disagrees with the decoded image signature or when an SVG is
 //! submitted as a raster image block.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("sniff.rs");
+include!("tests.rs");

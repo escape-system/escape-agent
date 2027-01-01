@@ -394,6 +394,7 @@ pub fn write_cache_etag(cache: &Path, etag: Option<&str>) -> Result<(), String> 
 }
 
 pub use live::{
-    client, is_plausible, parse_live, parse_live_cache, parse_live_owned, refresh_now,
-    replace_live, spawn_refresh_loop, transient_client,
+    LiveFileFetch, client, fetch_live_conditional_to_file, is_plausible, parse_live,
+    parse_live_cache, parse_live_owned, refresh_now, replace_live, spawn_refresh_loop,
+    transient_client,
 };

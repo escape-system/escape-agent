@@ -213,6 +213,12 @@ export function createNewSessionComposerAdapter(props: {
       const afterCreation = async <T>(run: () => Promise<T>) => {
         const mcpOk = await mcpReady
         if (!mcpOk) {
+          handoff.dispose()
+          handoffs.delete(handoff)
+          const createdResult = await creation
+          if (createdResult.ok) {
+            await data.session.remove(created.id).catch(() => undefined)
+          }
           props.mcp.remember(sessionDirectory, mcp)
           await rollback(sessionDirectory)
           throw new Error(language.t("session.summary.mcp.prepareFailed"))

@@ -129,8 +129,8 @@ fn field(
 #[allow(clippy::too_many_lines)]
 pub fn schema() -> ConfigSchema {
     let sections = schema_sections();
-    let mut fields = schema_fields_a();
-    fields.extend(schema_fields_b());
+    let mut fields = schema_core_fields();
+    fields.extend(schema_runtime_fields());
     ConfigSchema {
         version: SCHEMA_VERSION,
         schema_url: SCHEMA_URL.to_owned(),

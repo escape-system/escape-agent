@@ -236,11 +236,13 @@ impl ShellManager {
         };
 
         let directory = std::env::temp_dir().join(SHELL_DIR);
-        std::fs::create_dir_all(&directory).map_err(|error| {
-            ApiError::internal(format!(
-                "unable to create the shell output directory: {error}"
-            ))
-        })?;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!(
+                    "unable to create the shell output directory: {error}"
+                ))
+            })?;
         let (file, capture) = create_capture(&directory, &id)?;
         let stdout = capture.try_clone().map_err(|error| {
             ApiError::internal(format!("unable to capture shell output: {error}"))
@@ -270,14 +272,17 @@ impl ShellManager {
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
 
-        let child = command.spawn().map_err(|error| {
-            let _ = std::fs::remove_file(&file);
-            ApiError::new(
-                400,
-                "InvalidRequestError",
-                format!("unable to start shell command: {error}"),
-            )
-        })?;
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&file).await;
+                return Err(ApiError::new(
+                    400,
+                    "InvalidRequestError",
+                    format!("unable to start shell command: {error}"),
+                ));
+            }
+        };
         let pid = child.id().unwrap_or(0);
 
         let shell_entry = Arc::new(Shell {

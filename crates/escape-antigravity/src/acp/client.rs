@@ -70,7 +70,7 @@ pub trait AcpClientHandler: Send + Sync + std::fmt::Debug {
 
     /// Reports a protocol or transport-level problem that is not fatal.
     fn on_error(&self, message: &str) {
-        tracing::warn!(%message, "ACP client error");
+        tracing::warn!(detail = %message, "ACP client error");
     }
 }
 

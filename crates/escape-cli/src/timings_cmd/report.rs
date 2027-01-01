@@ -458,5 +458,8 @@ async fn record_report(cwd: &Path, report_path: &Path) -> anyhow::Result<History
     tokio::io::AsyncWriteExt::write_all(&mut file, format!("{line}\n").as_bytes())
         .await
         .with_context(|| format!("write {}", history_file.display()))?;
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .with_context(|| format!("flush {}", history_file.display()))?;
     Ok(record)
 }

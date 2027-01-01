@@ -9,5 +9,5 @@
 //! SSE events, permission summaries, and the UI speak one typed canonical language
 //! while keeping the original raw tool name under `native.tool` for audit/debugging.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("normalize.rs");
+include!("metadata_and_tests.rs");

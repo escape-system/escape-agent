@@ -6,5 +6,5 @@
 //! healthy. Unknown *fields* are ignored, as allowed by
 //! `docs/08-goals-observer.md` §3.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("parse.rs");
+include!("normalize.rs");

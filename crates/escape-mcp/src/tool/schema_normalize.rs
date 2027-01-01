@@ -463,6 +463,6 @@ fn collect_used_defs(schema: &Value) -> HashSet<String> {
 
 #[cfg(test)]
 mod tests {
-    include!("split_schema_normalize_01.rs");
-    include!("split_schema_normalize_02.rs");
+    include!("schema_normalize_tests/refs_and_unions.rs");
+    include!("schema_normalize_tests/drafts_and_pruning.rs");
 }

@@ -6,5 +6,5 @@
 //! goal/mission/automation, and replays everything cleanly on the new binary
 //! with zero false `"failed"` alarms and zero crash-loop counter penalties.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("snapshot.rs");
+include!("resume.rs");

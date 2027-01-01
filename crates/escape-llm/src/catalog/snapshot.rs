@@ -1,6 +1,6 @@
 //! Snapshot parsing and provider/model aggregation into a catalog.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::sync::Arc;
@@ -257,35 +257,30 @@ impl Catalog {
         super::shared_str::gc();
     }
 
-    /// Share identical capability and variant payloads across models.
+    /// Share identical capability, variant, and cost payloads across models.
     fn intern_shared_payloads(&mut self) {
-        let mut capabilities: Vec<Arc<super::types::Capabilities>> = Vec::new();
-        let mut variants: Vec<Arc<Vec<super::types::Variant>>> = Vec::new();
-        let mut costs: Vec<Arc<Vec<super::types::Cost>>> = Vec::new();
+        let mut capabilities: HashSet<Arc<super::types::Capabilities>> = HashSet::new();
+        let mut variants: HashMap<String, Arc<Vec<super::types::Variant>>> = HashMap::new();
+        let mut costs: HashMap<String, Arc<Vec<super::types::Cost>>> = HashMap::new();
         for model in &mut self.models {
-            if let Some(existing) = capabilities
-                .iter()
-                .find(|candidate| candidate.as_ref() == model.capabilities.as_ref())
-            {
+            if let Some(existing) = capabilities.get(&model.capabilities) {
                 model.capabilities = Arc::clone(existing);
             } else {
-                capabilities.push(Arc::clone(&model.capabilities));
+                capabilities.insert(Arc::clone(&model.capabilities));
             }
-            if let Some(existing) = variants
-                .iter()
-                .find(|candidate| candidate.as_ref() == model.variants.as_ref())
-            {
-                model.variants = Arc::clone(existing);
-            } else {
-                variants.push(Arc::clone(&model.variants));
+            if let Ok(key) = serde_json::to_string(model.variants.as_ref()) {
+                if let Some(existing) = variants.get(&key) {
+                    model.variants = Arc::clone(existing);
+                } else {
+                    variants.insert(key, Arc::clone(&model.variants));
+                }
             }
-            if let Some(existing) = costs
-                .iter()
-                .find(|candidate| candidate.as_ref() == model.cost.as_ref())
-            {
-                model.cost = Arc::clone(existing);
-            } else {
-                costs.push(Arc::clone(&model.cost));
+            if let Ok(key) = serde_json::to_string(model.cost.as_ref()) {
+                if let Some(existing) = costs.get(&key) {
+                    model.cost = Arc::clone(existing);
+                } else {
+                    costs.insert(key, Arc::clone(&model.cost));
+                }
             }
         }
     }

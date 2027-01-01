@@ -7,5 +7,5 @@
 //! `foreman` conveyor availability, `heavy` subagent availability, and primary
 //! Heavy mode (whole-file untruncated reading + extended step budget).
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("types.rs");
+include!("resolution.rs");

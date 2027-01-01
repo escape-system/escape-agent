@@ -16,5 +16,5 @@
 //! matching helpers are platform-agnostic and unit-tested on every host; only the
 //! registry read itself is `cfg(windows)`.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("plan.rs");
+include!("tests.rs");

@@ -1,4 +1,4 @@
 //! Peer communication (`talk`), `roster` shape, descendant `session_write`, and `digest`.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("talk_roster_and_digest.rs");
+include!("digest_tool_detail.rs");

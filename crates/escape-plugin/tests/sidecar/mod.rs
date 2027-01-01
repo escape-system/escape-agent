@@ -4,5 +4,5 @@
 //! `escape-plugin-fake-sidecar` test double, which speaks the same newline-framed
 //! JSON-RPC 2.0 protocol.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("protocol.rs");
+include!("runtime_detection.rs");

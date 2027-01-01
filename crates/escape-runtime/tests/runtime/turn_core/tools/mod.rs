@@ -1,6 +1,6 @@
 //! Tool execution, permission policy, expectation stripping, and malformed
 //! argument handling.
 
-include!("part_01.rs");
-include!("part_02.rs");
-include!("part_03.rs");
+include!("execution_and_permissions.rs");
+include!("guards_and_mcp_bridge.rs");
+include!("mcp_bridge_ledger.rs");

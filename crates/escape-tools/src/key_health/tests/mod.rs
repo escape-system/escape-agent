@@ -1,2 +1,2 @@
-include!("part_01.rs");
-include!("part_02.rs");
+include!("core.rs");
+include!("rich_report.rs");

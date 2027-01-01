@@ -5,5 +5,5 @@
 //! stream reports a typed [`LlmEvent::ProviderError`] instead. Dropping the
 //! returned stream drops the HTTP body and cancels any in-flight read.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("client.rs");
+include!("request_helpers.rs");

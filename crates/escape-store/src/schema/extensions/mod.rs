@@ -1,2 +1,2 @@
-include!("part_01.rs");
-include!("part_02.rs");
+include!("runtime_tables.rs");
+include!("search_and_blobs.rs");

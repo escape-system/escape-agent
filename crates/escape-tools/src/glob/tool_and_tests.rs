@@ -77,7 +77,7 @@ impl Tool for GlobTool {
 
         let display = search.clone().unwrap_or_else(|| ".".to_string());
         let root = util::resolve(ctx, search.as_deref().unwrap_or("."));
-        let metadata = fs::metadata(&root).map_err(|_| {
+        let metadata = tokio::fs::metadata(&root).await.map_err(|_| {
             ToolError::new(util::missing_path_message(
                 Some(&ctx.directory),
                 &root,
@@ -163,6 +163,7 @@ impl Tool for GlobTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
 
     fn ctx(dir: &Path) -> ToolContext {

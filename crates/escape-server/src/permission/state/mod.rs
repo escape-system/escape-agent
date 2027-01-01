@@ -12,6 +12,6 @@
 //!   does not mean "nothing was written" — a partial write is possible and the
 //!   mirror only augments what committed.
 
-include!("part_01.rs");
-include!("part_02.rs");
-include!("part_03.rs");
+include!("types.rs");
+include!("replies.rs");
+include!("snapshot_and_queries.rs");

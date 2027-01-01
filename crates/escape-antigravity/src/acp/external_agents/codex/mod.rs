@@ -36,6 +36,7 @@ pub struct CodexAppServerDriver {
     live: AsyncMutex<Option<CodexLive>>,
     sessions: AsyncMutex<HashMap<String, CodexSession>>,
     pending_permissions: Arc<AsyncMutex<HashMap<String, PendingCodexPermission>>>,
+    permission_seq: Arc<AtomicU64>,
     models: RwLock<Vec<ModelInfo>>,
     signed_in: AtomicBool,
     events: broadcast::Sender<AcpManagerEvent>,
@@ -99,6 +100,7 @@ impl CodexAppServerDriver {
             live: AsyncMutex::new(None),
             sessions: AsyncMutex::new(HashMap::new()),
             pending_permissions: Arc::new(AsyncMutex::new(HashMap::new())),
+            permission_seq: Arc::new(AtomicU64::new(1)),
             models: RwLock::new(Vec::new()),
             signed_in: AtomicBool::new(false),
             events,
@@ -119,7 +121,10 @@ impl CodexAppServerDriver {
 
     async fn ensure_live(&self, cwd: &Path) -> Result<()> {
         let mut live = self.live.lock().await;
-        if live.as_ref().is_some_and(|item| item.cwd == cwd) {
+        // Reuse the live app-server across threads/cwds because `thread/start`
+        // takes the per-thread `cwd`; tearing down the process would kill other
+        // active threads.
+        if live.as_ref().is_some_and(|item| !item.reader.is_finished()) {
             return Ok(());
         }
         if let Some(existing) = live.take() {
@@ -153,7 +158,7 @@ impl CodexAppServerDriver {
             Arc::clone(&pending),
             self.events.clone(),
             Arc::clone(&self.pending_permissions),
-            Arc::new(AtomicU64::new(1)),
+            Arc::clone(&self.permission_seq),
         );
         let connected = CodexLive {
             process,
@@ -161,7 +166,6 @@ impl CodexAppServerDriver {
             pending,
             next_id: AtomicU64::new(1),
             reader,
-            cwd: cwd.to_path_buf(),
         };
         request_on(
             &connected,

@@ -1,4 +1,4 @@
 //! Offline integration tests for `AutomationService` and `AutomationTools`.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("schedule_and_prompt.rs");
+include!("shell_and_lifecycle.rs");

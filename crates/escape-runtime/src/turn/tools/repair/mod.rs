@@ -13,5 +13,5 @@
 //!   together with `sessionID`, or `"role": "worker"` + `"spawn": {"allow": false}`
 //!   when spawning `organizer`/`foreman`).
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("coerce.rs");
+include!("tests.rs");

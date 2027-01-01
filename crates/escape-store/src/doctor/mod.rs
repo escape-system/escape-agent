@@ -4,5 +4,5 @@
 //! so operators can inspect a live server safely. Mutating operations run
 //! through [`Store`] (which holds the writer thread and `<db>.lock`).
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("diagnostics.rs");
+include!("maintenance.rs");

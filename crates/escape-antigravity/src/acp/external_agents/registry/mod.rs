@@ -5,5 +5,5 @@
 //! vendor CLI binary; this module never reads, scrapes, or replays vendor OAuth
 //! tokens from user home directories.
 
-include!("part_01.rs");
-include!("part_02.rs");
+include!("catalog.rs");
+include!("probe.rs");
