@@ -9,12 +9,14 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use super::PendingCodexPermission;
 use crate::acp::manager::{AcpManagerEvent, PendingPermissionSnapshot, PermissionChoiceSnapshot};
+use crate::acp::outcome::{SessionDisposition, TurnFailureKind, TurnOutcomeClassification};
 
 pub(super) async fn project_codex_frame(
     method: &str,
     frame: &Value,
     events: &broadcast::Sender<AcpManagerEvent>,
     permissions: &Arc<AsyncMutex<HashMap<String, PendingCodexPermission>>>,
+    last_turn_errors: &Arc<AsyncMutex<HashMap<String, TurnOutcomeClassification>>>,
     permission_seq: &Arc<AtomicU64>,
 ) {
     let params = frame.get("params").cloned().unwrap_or(Value::Null);
@@ -30,7 +32,9 @@ pub(super) async fn project_codex_frame(
         }
         "item/started" | "item/completed" => emit_tool(events, thread_id, method, &params),
         "item/commandExecution/outputDelta" => emit_command_delta(events, thread_id, &params),
-        "turn/completed" => emit_turn_completed(events, thread_id, &params),
+        "turn/completed" => {
+            emit_turn_completed(events, last_turn_errors, thread_id, &params).await;
+        }
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             emit_approval(
                 method,
@@ -114,8 +118,9 @@ fn emit_command_delta(
     });
 }
 
-fn emit_turn_completed(
+async fn emit_turn_completed(
     events: &broadcast::Sender<AcpManagerEvent>,
+    last_turn_errors: &Arc<AsyncMutex<HashMap<String, TurnOutcomeClassification>>>,
     session_id: String,
     params: &Value,
 ) {
@@ -123,6 +128,18 @@ fn emit_turn_completed(
         .pointer("/turn/status")
         .and_then(Value::as_str)
         .unwrap_or("completed");
+    if status == "failed" {
+        let failure = parse_turn_failure(params);
+        last_turn_errors
+            .lock()
+            .await
+            .insert(session_id.clone(), failure.clone());
+        let _ = events.send(AcpManagerEvent::TurnFailed {
+            session_id,
+            failure,
+        });
+        return;
+    }
     let stop = if status == "interrupted" {
         "cancelled"
     } else {
@@ -132,6 +149,36 @@ fn emit_turn_completed(
         session_id,
         stop_reason: stop.to_owned(),
     });
+}
+
+fn parse_turn_failure(params: &Value) -> TurnOutcomeClassification {
+    let message = params
+        .pointer("/turn/error/message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("Codex turn failed.")
+        .to_owned();
+    let code = params
+        .pointer("/turn/error/codexErrorInfo")
+        .and_then(|info| match info {
+            Value::String(label) => {
+                let trimmed = label.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            Value::Object(map) => map.keys().next().cloned(),
+            _ => None,
+        });
+    TurnOutcomeClassification {
+        kind: TurnFailureKind::ProviderError,
+        message,
+        code,
+        retryable: false,
+        reset_at: None,
+        verification_url: None,
+        disposition: SessionDisposition::Reusable,
+        resume_with: None,
+    }
 }
 
 async fn emit_approval(
@@ -148,46 +195,46 @@ async fn emit_approval(
         .get("command")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let execute = method.contains("command");
+    let snapshot = PendingPermissionSnapshot {
+        request_id: request_id.clone(),
+        session_id: thread_id.clone(),
+        tool_call_id: params
+            .get("itemId")
+            .and_then(Value::as_str)
+            .unwrap_or("codex-approval")
+            .to_owned(),
+        title: command.clone(),
+        kind: Some(if execute { "execute" } else { "edit" }.to_owned()),
+        command,
+        mcp_server_name: None,
+        mcp_tool_name: None,
+        options: vec![
+            PermissionChoiceSnapshot {
+                option_id: "allow_once".to_owned(),
+                name: "Allow".to_owned(),
+                kind: "allow_once".to_owned(),
+                security_warning: None,
+            },
+            PermissionChoiceSnapshot {
+                option_id: "reject_once".to_owned(),
+                name: "Reject".to_owned(),
+                kind: "reject_once".to_owned(),
+                security_warning: None,
+            },
+        ],
+    };
     if let Some(rpc_id) = frame.get("id").cloned() {
         permissions.lock().await.insert(
-            request_id.clone(),
+            request_id,
             PendingCodexPermission {
                 rpc_id,
-                session_id: thread_id.clone(),
+                session_id: thread_id,
+                snapshot: snapshot.clone(),
             },
         );
     }
-    let execute = method.contains("command");
-    let _ = events.send(AcpManagerEvent::PermissionRequested {
-        request: PendingPermissionSnapshot {
-            request_id,
-            session_id: thread_id,
-            tool_call_id: params
-                .get("itemId")
-                .and_then(Value::as_str)
-                .unwrap_or("codex-approval")
-                .to_owned(),
-            title: command.clone(),
-            kind: Some(if execute { "execute" } else { "edit" }.to_owned()),
-            command,
-            mcp_server_name: None,
-            mcp_tool_name: None,
-            options: vec![
-                PermissionChoiceSnapshot {
-                    option_id: "allow_once".to_owned(),
-                    name: "Allow".to_owned(),
-                    kind: "allow_once".to_owned(),
-                    security_warning: None,
-                },
-                PermissionChoiceSnapshot {
-                    option_id: "reject_once".to_owned(),
-                    name: "Reject".to_owned(),
-                    kind: "reject_once".to_owned(),
-                    security_warning: None,
-                },
-            ],
-        },
-    });
+    let _ = events.send(AcpManagerEvent::PermissionRequested { request: snapshot });
 }
 
 fn codex_item_tool_name(kind: &str) -> &'static str {

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use serde::Deserializer;
 use serde::de::{MapAccess, Visitor};
@@ -13,18 +13,170 @@ use crate::error::LlmError;
 
 use super::Catalog;
 use super::convert::{cost_from_source, model_info};
+use super::shared_str::SharedStr;
 use super::source::{Route, SourceModel, SourceProvider, select_route};
-use super::types::{Activation, ModelInfo, ProviderInfo};
+use super::types::{
+    Activation, Capabilities, Cost, CostTierKind, ModelInfo, ProviderInfo, Variant,
+};
 use super::util::most_common;
 use super::v1::convert_provider_v1;
 use super::variants::{ReasoningSupport, variants_for};
+
+static EMPTY_VARIANTS: LazyLock<Arc<Vec<Variant>>> = LazyLock::new(|| Arc::new(Vec::new()));
+static EMPTY_COST: LazyLock<Arc<Vec<Cost>>> = LazyLock::new(|| Arc::new(Vec::new()));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct CostKey {
+    tier_kind: Option<u8>,
+    tier_size: Option<u64>,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+}
+
+impl CostKey {
+    fn from_cost(cost: &Cost) -> Self {
+        let (tier_kind, tier_size) = cost.tier.map_or((None, None), |tier| {
+            let kind = match tier.kind {
+                CostTierKind::Context => 0,
+            };
+            (Some(kind), Some(tier.size))
+        });
+        Self {
+            tier_kind,
+            tier_size,
+            input: canonical_f64_bits(cost.input),
+            output: canonical_f64_bits(cost.output),
+            cache_read: canonical_f64_bits(cost.cache.read),
+            cache_write: canonical_f64_bits(cost.cache.write),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum CostSliceKey {
+    Single(CostKey),
+    Many(Vec<CostKey>),
+}
+
+impl CostSliceKey {
+    fn from_slice(costs: &[Cost]) -> Self {
+        if let [single] = costs {
+            Self::Single(CostKey::from_cost(single))
+        } else {
+            Self::Many(costs.iter().map(CostKey::from_cost).collect())
+        }
+    }
+}
+
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        let bits = value.to_bits();
+        if bits == (-0.0_f64).to_bits() {
+            0
+        } else {
+            bits
+        }
+    }
+}
+
+/// Parse-local deduplication tables dropped as soon as snapshot loading finishes.
+#[derive(Debug, Default)]
+pub(super) struct SnapshotIntern {
+    strings: HashSet<SharedStr>,
+    settings: HashMap<String, Arc<Map<String, Value>>>,
+    capabilities: HashMap<Capabilities, Arc<Capabilities>>,
+    variants: HashMap<String, Arc<Vec<Variant>>>,
+    costs: HashMap<CostSliceKey, Arc<Vec<Cost>>>,
+}
+
+impl SnapshotIntern {
+    pub(super) fn intern_local_str(&mut self, value: &str) -> SharedStr {
+        if let Some(existing) = self.strings.get(value) {
+            return existing.clone();
+        }
+        let owned = SharedStr::uninterned(value);
+        self.strings.insert(owned.clone());
+        owned
+    }
+
+    pub(super) fn intern_settings(&mut self, slot: &mut Option<Arc<Map<String, Value>>>) {
+        let Some(current) = slot.as_ref() else {
+            return;
+        };
+        if let Ok(key) = serde_json::to_string(current.as_ref()) {
+            if let Some(shared) = self.settings.get(&key) {
+                *slot = Some(Arc::clone(shared));
+            } else {
+                self.settings.insert(key, Arc::clone(current));
+            }
+        }
+    }
+
+    pub(super) fn intern_capabilities(&mut self, value: Capabilities) -> Arc<Capabilities> {
+        if let Some(existing) = self.capabilities.get(&value) {
+            return Arc::clone(existing);
+        }
+        let shared = Arc::new(value.clone());
+        self.capabilities.insert(value, Arc::clone(&shared));
+        shared
+    }
+
+    pub(super) fn empty_variants() -> Arc<Vec<Variant>> {
+        Arc::clone(LazyLock::force(&EMPTY_VARIANTS))
+    }
+
+    pub(super) fn intern_variants(&mut self, mut value: Vec<Variant>) -> Arc<Vec<Variant>> {
+        if value.is_empty() {
+            return Arc::clone(LazyLock::force(&EMPTY_VARIANTS));
+        }
+        if let Ok(key) = serde_json::to_string(&value) {
+            if let Some(existing) = self.variants.get(&key) {
+                return Arc::clone(existing);
+            }
+            value.shrink_to_fit();
+            let shared = Arc::new(value);
+            self.variants.insert(key, Arc::clone(&shared));
+            return shared;
+        }
+        value.shrink_to_fit();
+        Arc::new(value)
+    }
+
+    pub(super) fn intern_cost(&mut self, mut value: Vec<Cost>) -> Arc<Vec<Cost>> {
+        if value.is_empty() {
+            return Arc::clone(LazyLock::force(&EMPTY_COST));
+        }
+        let key = CostSliceKey::from_slice(&value);
+        if let Some(existing) = self.costs.get(&key) {
+            return Arc::clone(existing);
+        }
+        value.shrink_to_fit();
+        let shared = Arc::new(value);
+        self.costs.insert(key, Arc::clone(&shared));
+        shared
+    }
+}
+
+fn shrink_provider(provider: &mut ProviderInfo) {
+    provider.id.shrink_to_fit();
+    if let Some(canonical) = &mut provider.canonical {
+        canonical.shrink_to_fit();
+    }
+    provider.name.shrink_to_fit();
+    provider.package.shrink_to_fit();
+    provider.env.shrink_to_fit();
+}
 
 pub(super) fn assemble_provider_models(
     provider_id: &str,
     provider_name: String,
     env: Vec<String>,
     source_models: Vec<(String, SourceModel)>,
-    intern: &mut HashMap<String, Arc<Map<String, Value>>>,
+    intern: &mut SnapshotIntern,
 ) -> Option<(ProviderInfo, Vec<ModelInfo>)> {
     let mut routes: Vec<(SourceModel, Route)> = Vec::new();
     for (model_key, model) in source_models {
@@ -74,7 +226,8 @@ pub(super) fn assemble_provider_models(
         body: None,
         env,
     };
-    intern_settings(intern, &mut provider.settings);
+    shrink_provider(&mut provider);
+    intern.intern_settings(&mut provider.settings);
 
     let mut models = Vec::with_capacity(routes.len());
     for (source_model, route) in routes {
@@ -90,6 +243,7 @@ pub(super) fn assemble_provider_models(
             &source_model,
             &route,
             base_cost,
+            intern,
         );
         let mut variants = variants_for(
             &info,
@@ -98,29 +252,13 @@ pub(super) fn assemble_provider_models(
             &ReasoningSupport::from_source(&source_model.capabilities.reasoning),
         );
         for variant in &mut variants {
-            intern_settings(intern, &mut variant.settings);
+            intern.intern_settings(&mut variant.settings);
         }
-        intern_settings(intern, &mut info.settings);
-        info.variants = Arc::new(variants);
+        intern.intern_settings(&mut info.settings);
+        info.variants = intern.intern_variants(variants);
         models.push(info);
     }
     Some((provider, models))
-}
-
-fn intern_settings(
-    intern: &mut HashMap<String, Arc<Map<String, Value>>>,
-    slot: &mut Option<Arc<Map<String, Value>>>,
-) {
-    let Some(current) = slot.as_ref() else {
-        return;
-    };
-    if let Ok(key) = serde_json::to_string(current.as_ref()) {
-        if let Some(shared) = intern.get(&key) {
-            *slot = Some(Arc::clone(shared));
-        } else {
-            intern.insert(key, Arc::clone(current));
-        }
-    }
 }
 
 fn common_base_url(routes: &[(SourceModel, Route)]) -> Option<String> {
@@ -155,7 +293,7 @@ where
         }
 
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut intern: HashMap<String, Arc<Map<String, Value>>> = HashMap::new();
+            let mut intern = SnapshotIntern::default();
             let mut catalog = Catalog {
                 providers: Vec::with_capacity(map.size_hint().unwrap_or(0)),
                 models: Vec::new(),
@@ -201,7 +339,8 @@ where
 
 fn finish_catalog(mut catalog: Catalog) -> Catalog {
     catalog.reindex();
-    catalog.shrink_to_fit();
+    catalog.shrink_vectors();
+    super::shared_str::gc();
     catalog
 }
 
@@ -226,10 +365,32 @@ impl Catalog {
 
     /// Release excess capacity in internal vectors after bulk assembly.
     pub fn shrink_to_fit(&mut self) {
+        self.shrink_vectors();
+        let mut intern = SnapshotIntern::default();
+        for provider in &mut self.providers {
+            intern.intern_settings(&mut provider.settings);
+        }
+        for model in &mut self.models {
+            intern.intern_settings(&mut model.settings);
+            if Arc::strong_count(&model.variants) == 1 {
+                for variant in Arc::make_mut(&mut model.variants) {
+                    intern.intern_settings(&mut variant.settings);
+                }
+            }
+        }
+        self.intern_shared_payloads(&mut intern);
+        drop(intern);
+        super::shared_str::gc();
+    }
+
+    fn shrink_vectors(&mut self) {
         self.providers.shrink_to_fit();
         self.models.shrink_to_fit();
         self.sorted_providers.shrink_to_fit();
         self.sorted_models.shrink_to_fit();
+        for provider in &mut self.providers {
+            shrink_provider(provider);
+        }
         for model in &mut self.models {
             if Arc::strong_count(&model.variants) == 1 {
                 Arc::make_mut(&mut model.variants).shrink_to_fit();
@@ -243,45 +404,43 @@ impl Catalog {
                 capabilities.output.shrink_to_fit();
             }
         }
-        let mut intern: HashMap<String, Arc<Map<String, Value>>> = HashMap::new();
-        for model in &mut self.models {
-            intern_settings(&mut intern, &mut model.settings);
-            if Arc::strong_count(&model.variants) == 1 {
-                for variant in Arc::make_mut(&mut model.variants) {
-                    intern_settings(&mut intern, &mut variant.settings);
-                }
-            }
-        }
-        drop(intern);
-        self.intern_shared_payloads();
-        super::shared_str::gc();
     }
 
     /// Share identical capability, variant, and cost payloads across models.
-    fn intern_shared_payloads(&mut self) {
-        let mut capabilities: HashSet<Arc<super::types::Capabilities>> = HashSet::new();
-        let mut variants: HashMap<String, Arc<Vec<super::types::Variant>>> = HashMap::new();
-        let mut costs: HashMap<String, Arc<Vec<super::types::Cost>>> = HashMap::new();
+    fn intern_shared_payloads(&mut self, intern: &mut SnapshotIntern) {
+        let mut capabilities: HashSet<Arc<Capabilities>> = HashSet::new();
         for model in &mut self.models {
             if let Some(existing) = capabilities.get(&model.capabilities) {
                 model.capabilities = Arc::clone(existing);
             } else {
                 capabilities.insert(Arc::clone(&model.capabilities));
             }
-            if let Ok(key) = serde_json::to_string(model.variants.as_ref()) {
-                if let Some(existing) = variants.get(&key) {
+            if model.variants.is_empty() {
+                let empty = LazyLock::force(&EMPTY_VARIANTS);
+                if !Arc::ptr_eq(&model.variants, empty) {
+                    model.variants = Arc::clone(empty);
+                }
+            } else if let Ok(key) = serde_json::to_string(model.variants.as_ref()) {
+                if let Some(existing) = intern.variants.get(&key) {
                     model.variants = Arc::clone(existing);
                 } else {
-                    variants.insert(key, Arc::clone(&model.variants));
+                    intern.variants.insert(key, Arc::clone(&model.variants));
                 }
             }
-            if let Ok(key) = serde_json::to_string(model.cost.as_ref()) {
-                if let Some(existing) = costs.get(&key) {
+            if model.cost.is_empty() {
+                let empty = LazyLock::force(&EMPTY_COST);
+                if !Arc::ptr_eq(&model.cost, empty) {
+                    model.cost = Arc::clone(empty);
+                }
+            } else {
+                let key = CostSliceKey::from_slice(model.cost.as_ref());
+                if let Some(existing) = intern.costs.get(&key) {
                     model.cost = Arc::clone(existing);
                 } else {
-                    costs.insert(key, Arc::clone(&model.cost));
+                    intern.costs.insert(key, Arc::clone(&model.cost));
                 }
             }
         }
+        drop(capabilities);
     }
 }

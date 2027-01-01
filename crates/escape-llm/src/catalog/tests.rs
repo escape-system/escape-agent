@@ -173,3 +173,136 @@ fn bare_year_is_a_calendar_year() {
     assert_eq!(parse_release_date("2025"), 1_735_689_600_000);
     assert_eq!(parse_release_date("1999"), parse_release_date("1999-01-01"));
 }
+
+fn assert_no_json_nulls(value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Null => panic!("unexpected null in serialized ModelInfo"),
+        serde_json::Value::Array(items) => items.iter().for_each(assert_no_json_nulls),
+        serde_json::Value::Object(map) => map.values().for_each(assert_no_json_nulls),
+        _ => {}
+    }
+}
+
+const SHARED_PAYLOAD_SNAPSHOT: &str = r#"{
+  "alpha": {
+    "id": "alpha",
+    "name": "Alpha",
+    "env": ["ALPHA_API_KEY"],
+    "models": {
+      "shared-ptr-model-id": {
+        "id": "shared-ptr-model-id",
+        "type": "chat",
+        "name": "Shared Ptr Model Name",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}},
+        "limit": {"context": 128000, "output": 8192},
+        "api": {
+          "chat-completions": {
+            "base_url": "https://shared.example.invalid/v1",
+            "sdk": {"aisdk": "@ai-sdk/openai"}
+          }
+        }
+      },
+      "shared-cost-model-id": {
+        "id": "shared-cost-model-id",
+        "type": "chat",
+        "name": "Shared Cost Model Name",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}},
+        "limit": {"context": 128000, "output": 8192},
+        "cost": {"text": {"input": {"price": 1.5}, "output": {"price": 3.0}}},
+        "api": {
+          "chat-completions": {
+            "base_url": "https://shared.example.invalid/v1",
+            "sdk": {"aisdk": "@ai-sdk/openai"}
+          }
+        }
+      }
+    }
+  },
+  "beta": {
+    "id": "beta",
+    "name": "Beta",
+    "env": ["BETA_API_KEY"],
+    "models": {
+      "shared-ptr-model-id": {
+        "id": "shared-ptr-model-id",
+        "type": "chat",
+        "name": "Shared Ptr Model Name",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}},
+        "limit": {"context": 128000, "output": 8192},
+        "api": {
+          "chat-completions": {
+            "base_url": "https://shared.example.invalid/v1",
+            "sdk": {"aisdk": "@ai-sdk/openai"}
+          }
+        }
+      },
+      "shared-cost-model-id": {
+        "id": "shared-cost-model-id",
+        "type": "chat",
+        "name": "Shared Cost Model Name",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": true}},
+        "limit": {"context": 128000, "output": 8192},
+        "cost": {"text": {"input": {"price": 1.5}, "output": {"price": 3.0}}},
+        "api": {
+          "chat-completions": {
+            "base_url": "https://shared.example.invalid/v1",
+            "sdk": {"aisdk": "@ai-sdk/openai"}
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+#[test]
+fn snapshot_shares_id_model_id_and_payloads_without_global_intern_or_nulls() {
+    let mut catalog = Catalog::from_snapshot(SHARED_PAYLOAD_SNAPSHOT).expect("snapshot parses");
+    let first = catalog
+        .model("alpha", "shared-ptr-model-id")
+        .expect("alpha model");
+    let second = catalog
+        .model("beta", "shared-ptr-model-id")
+        .expect("beta model");
+    let cost_first = catalog
+        .model("alpha", "shared-cost-model-id")
+        .expect("alpha cost model");
+    let cost_second = catalog
+        .model("beta", "shared-cost-model-id")
+        .expect("beta cost model");
+
+    assert!(first.id.ptr_eq(&first.model_id));
+    assert!(first.id.ptr_eq(&second.id));
+    assert!(first.name.ptr_eq(&second.name));
+    assert!(!shared_str::is_interned("shared-ptr-model-id"));
+    assert!(!shared_str::is_interned("Shared Ptr Model Name"));
+    assert!(!shared_str::is_interned("shared-cost-model-id"));
+    assert!(!shared_str::is_interned("Shared Cost Model Name"));
+    assert!(first.variants.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&first.variants, &second.variants));
+    assert!(first.cost.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&first.cost, &second.cost));
+    assert!(std::sync::Arc::ptr_eq(
+        &first.capabilities,
+        &second.capabilities
+    ));
+    assert!(std::sync::Arc::ptr_eq(&cost_first.cost, &cost_second.cost));
+
+    let json = serde_json::to_value(first).expect("serialize model");
+    assert_no_json_nulls(&json);
+    let round_tripped: ModelInfo = serde_json::from_value(json).expect("deserialize model");
+    let mut expected = first.clone();
+    expected.protocol = Protocol::Unsupported;
+    assert_eq!(round_tripped, expected);
+
+    catalog.shrink_to_fit();
+    let alpha = catalog.provider("alpha").expect("alpha provider");
+    let beta = catalog.provider("beta").expect("beta provider");
+    assert!(std::sync::Arc::ptr_eq(
+        alpha.settings.as_ref().expect("alpha settings"),
+        beta.settings.as_ref().expect("beta settings")
+    ));
+}

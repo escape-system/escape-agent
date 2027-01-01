@@ -8,6 +8,8 @@ use serde_json::{Map, Value};
 use crate::error::LlmError;
 
 use super::cost::count;
+use super::shared_str::SharedStr;
+use super::snapshot::SnapshotIntern;
 use super::source::{Route, SourceCachePrices, SourceCost, SourceModel, SourcePrice, SourceWhen};
 use super::time::parse_release_date;
 use super::types::{
@@ -113,6 +115,7 @@ pub(super) fn model_info(
     source: &SourceModel,
     route: &Route,
     cost: Vec<Cost>,
+    intern: &mut SnapshotIntern,
 ) -> ModelInfo {
     let mut settings = Map::new();
     if route.base_url.as_deref() != provider_base_url
@@ -128,37 +131,45 @@ pub(super) fn model_info(
     }
     let compatibility = route.compatibility.clone().map(Box::new);
     let limit = source.limit.as_ref();
+    let id = intern.intern_local_str(&source.id);
+    let canonical = source.canonical_id.as_deref().map(|canonical| {
+        if canonical == id.as_str() {
+            id.clone()
+        } else {
+            SharedStr::intern(canonical)
+        }
+    });
+    let name = if source.name == source.id {
+        id.clone()
+    } else {
+        intern.intern_local_str(&source.name)
+    };
+    let capabilities = intern.intern_capabilities(Capabilities {
+        tools: source.capabilities.tools.supported,
+        input: modalities(&source.modalities.input),
+        output: modalities(&source.modalities.output),
+        temperature: source.capabilities.temperature,
+    });
+    let cost = intern.intern_cost(cost);
     ModelInfo {
-        id: crate::catalog::SharedStr::intern(&source.id),
-        model_id: crate::catalog::SharedStr::intern(&source.id),
-        provider_id: crate::catalog::SharedStr::intern(provider_id),
-        canonical: source
-            .canonical_id
-            .as_deref()
-            .map(crate::catalog::SharedStr::intern),
-        kind: Some(crate::catalog::SharedStr::intern(&source.kind)),
-        name: crate::catalog::SharedStr::intern(&source.name),
-        family: source
-            .family
-            .as_deref()
-            .map(crate::catalog::SharedStr::intern),
+        id: id.clone(),
+        model_id: id,
+        provider_id: SharedStr::intern(provider_id),
+        canonical,
+        kind: Some(SharedStr::intern(&source.kind)),
+        name,
+        family: source.family.as_deref().map(SharedStr::intern),
         compatibility,
-        package: (route.package != provider_package)
-            .then(|| crate::catalog::SharedStr::intern(&route.package)),
+        package: (route.package != provider_package).then(|| SharedStr::intern(&route.package)),
         settings: (!settings.is_empty()).then(|| Arc::new(settings)),
         headers: None,
         body: None,
-        capabilities: Arc::new(Capabilities {
-            tools: source.capabilities.tools.supported,
-            input: modalities(&source.modalities.input),
-            output: modalities(&source.modalities.output),
-            temperature: source.capabilities.temperature,
-        }),
-        variants: Arc::new(Vec::new()),
+        capabilities,
+        variants: SnapshotIntern::empty_variants(),
         time: ModelTime {
             released: parse_release_date(&source.release_date),
         },
-        cost: Arc::new(cost),
+        cost,
         status: status_from(source.status.as_deref()),
         enabled: true,
         limit: Limit {
@@ -191,14 +202,15 @@ fn modality(value: &str) -> String {
     }
 }
 
-fn modalities(values: &[String]) -> Vec<crate::catalog::SharedStr> {
+fn modalities(values: &[String]) -> Vec<SharedStr> {
     let mut output = Vec::new();
     for value in values {
         let value = modality(value);
         if !output.iter().any(|seen| seen == &value) {
-            output.push(crate::catalog::SharedStr::intern(&value));
+            output.push(SharedStr::intern(&value));
         }
     }
+    output.shrink_to_fit();
     output
 }
 
@@ -265,6 +277,7 @@ pub(super) fn cost_from_source(input: &SourceCost) -> Vec<Cost> {
     }
     let mut output = vec![base];
     output.extend(tiers.into_values());
+    output.shrink_to_fit();
     output
 }
 
@@ -293,6 +306,7 @@ fn cost_from_v1(input: &SourceCost) -> Vec<Cost> {
             },
         });
     }
+    output.shrink_to_fit();
     output
 }
 

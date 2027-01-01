@@ -12,6 +12,8 @@ mod auth;
 mod deploy_404;
 #[path = "http/deploy_auth.rs"]
 mod deploy_auth;
+#[path = "http/deploy_history.rs"]
+mod deploy_history;
 #[path = "http/deploy_routes.rs"]
 mod deploy_routes;
 #[path = "http/info.rs"]

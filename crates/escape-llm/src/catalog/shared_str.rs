@@ -36,6 +36,22 @@ impl SharedStr {
         table.insert(Arc::clone(&owned));
         Self(owned)
     }
+
+    /// Wrap `value` without inserting it into the global intern table.
+    #[must_use]
+    pub fn uninterned(value: &str) -> Self {
+        Self(Arc::from(value))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn is_interned(value: &str) -> bool {
+    INTERN.lock().expect("catalog intern table").contains(value)
 }
 
 /// Drop intern-table entries that no catalog value still holds.
@@ -159,7 +175,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedStr, gc};
+    use super::{SharedStr, gc, is_interned};
 
     #[test]
     fn gc_drops_interned_strings_with_no_remaining_holders() {
@@ -173,5 +189,16 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&held.0, &again.0));
         let revived = SharedStr::intern("transient-catalog-token");
         assert_eq!(revived.as_str(), "transient-catalog-token");
+    }
+
+    #[test]
+    fn uninterned_does_not_insert_into_intern_table() {
+        let token = "uninterned-catalog-token-unique";
+        let first = SharedStr::uninterned(token);
+        let second = SharedStr::uninterned(token);
+        assert_eq!(first.as_str(), token);
+        assert_eq!(second.as_str(), token);
+        assert!(!std::sync::Arc::ptr_eq(&first.0, &second.0));
+        assert!(!is_interned(token));
     }
 }

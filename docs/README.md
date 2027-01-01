@@ -1,6 +1,6 @@
 # Escape Agent documentation
 
-Escape Agent 0.13.1 is a local coding-agent server (`escape-agent`) with a SolidJS web client in `ui/app`. User guides sit next to the design specs. Design docs remain the source of truth for implementation; when prose disagrees with the generated wire types, the types win and the doc is fixed.
+Escape Agent 0.15.0 is a local coding-agent server (`escape-agent`) with a SolidJS web client in `ui/app`. User guides sit next to the design specs. Design docs remain the source of truth for implementation; when prose disagrees with the generated wire types, the types win and the doc is fixed.
 
 ## User guides
 

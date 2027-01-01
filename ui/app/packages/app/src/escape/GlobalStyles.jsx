@@ -9,6 +9,8 @@ import "./styles/base.css"
 import "./styles/shell.css"
 import "./styles/surfaces.css"
 import "./styles/connect.css"
+import "./styles/about.css"
+import "./styles/deploy.css"
 import "./styles/mobile.css"
 
 export function GlobalStyles() {

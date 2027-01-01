@@ -1,4 +1,4 @@
-//! `POST /api/job/deploy` protected-layer authentication check.
+//! `/api/job/deploy` protected-layer authentication checks.
 
 use std::path::Path;
 
@@ -43,4 +43,10 @@ async fn deploy_route_is_protected_by_auth() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body:?}");
     assert_eq!(body.expect("error")["_tag"], "UnauthorizedError");
+
+    for path in ["/api/job/deploy", "/api/job/deploy/job_secret"] {
+        let (status, body) = call(&app, Method::GET, path, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} => {body:?}");
+        assert_eq!(body.expect("error")["_tag"], "UnauthorizedError");
+    }
 }
