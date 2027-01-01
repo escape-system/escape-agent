@@ -14,5 +14,5 @@ mod common;
 mod external_agents;
 #[path = "acp/manager.rs"]
 mod manager;
-#[path = "acp/recovery.rs"]
+#[path = "acp/recovery/mod.rs"]
 mod recovery;

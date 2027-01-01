@@ -13,6 +13,7 @@ mod reference;
 pub mod refresh;
 mod resolve;
 mod resolved;
+mod shared_str;
 mod snapshot;
 mod source;
 #[cfg(test)]
@@ -35,6 +36,12 @@ pub use cell::CatalogCell;
 pub use cost::calculate_cost;
 pub use reference::{ModelRef, parse_reference};
 pub use resolved::ResolvedModel;
+pub use shared_str::SharedStr;
+
+/// Drop interned catalog strings that no live catalog still holds.
+pub fn gc_interned_strings() {
+    shared_str::gc();
+}
 pub use time::parse_release_date;
 pub use types::{
     Activation, Capabilities, Compatibility, Cost, CostCache, CostTier, CostTierKind, Limit,
@@ -43,15 +50,32 @@ pub use types::{
 };
 pub use variants::ReasoningSupport;
 
-/// Bundled models.dev v2 snapshot (7.9 MB).
-pub const EMBEDDED_SNAPSHOT: &str = include_str!("../data/models-snapshot.json");
+/// Gzip-compressed models.dev snapshot. The raw JSON is about 8 MB; keeping
+/// that string resident pushes idle RSS over the process budget.
+pub const EMBEDDED_SNAPSHOT_GZ: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/models-snapshot.json.gz"));
+
+/// Decompress the bundled snapshot. Callers parse it and drop the JSON so the
+/// 8 MB string does not stay resident.
+pub fn embedded_snapshot_json() -> Result<String, LlmError> {
+    use std::io::Read;
+
+    let mut decoder = flate2::read::GzDecoder::new(EMBEDDED_SNAPSHOT_GZ);
+    let mut json = String::new();
+    decoder
+        .read_to_string(&mut json)
+        .map_err(|error| LlmError::Catalog {
+            message: format!("decompress embedded model catalog: {error}"),
+        })?;
+    Ok(json)
+}
 
 static EMBEDDED: LazyLock<Result<Catalog, String>> =
-    LazyLock::new(|| Catalog::from_snapshot(EMBEDDED_SNAPSHOT).map_err(|error| error.to_string()));
+    LazyLock::new(|| Catalog::from_embedded_snapshot().map_err(|error| error.to_string()));
 
-/// Return a cloned [`Catalog`] parsed from [`EMBEDDED_SNAPSHOT`], reusing the
+/// Return a cloned [`Catalog`] parsed from the embedded snapshot, reusing the
 /// process-wide `LazyLock` cache so callers (such as hot config reload) do not
-/// re-parse the 7.9 MB snapshot JSON.
+/// re-parse the snapshot JSON.
 pub fn embedded_catalog() -> Result<Catalog, LlmError> {
     Catalog::embedded_cached()
 }
@@ -183,7 +207,7 @@ impl Catalog {
     ) -> usize {
         let before = self.models.len();
         self.models
-            .retain(|model| model.provider_id != provider_id || keep.contains(&model.id));
+            .retain(|model| model.provider_id != provider_id || keep.contains(model.id.as_str()));
         let removed = before - self.models.len();
         if removed > 0 {
             self.reindex();

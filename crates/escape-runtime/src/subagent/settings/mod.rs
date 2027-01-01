@@ -428,9 +428,12 @@ pub(super) fn model_value(
         }
     };
     let model_ref = ModelRef {
-        id: resolved.model.id.clone(),
-        provider_id: resolved.model.provider_id.clone(),
-        variant: resolved.variant.as_ref().map(|variant| variant.id.clone()),
+        id: resolved.model.id.as_str().to_owned(),
+        provider_id: resolved.model.provider_id.as_str().to_owned(),
+        variant: resolved
+            .variant
+            .as_ref()
+            .map(|variant| variant.id.as_str().to_owned()),
         credential_id: None,
     };
     let mut value = Map::new();

@@ -402,8 +402,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   const projects = conn ? global.ensureServerCtx(conn).projects : undefined
 
                   const project =
-                    projects?.list().find((item) => item.worktree === selection.directory) ??
+                    projects?.used().find((item) => item.worktree === selection.directory) ??
                     projects?.last() ??
+                    projects?.used()[0] ??
+                    projects?.unique()[0] ??
                     projects?.list()[0]
 
                   if (conn && project) {

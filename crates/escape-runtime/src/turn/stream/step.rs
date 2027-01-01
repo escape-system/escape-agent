@@ -102,7 +102,7 @@ impl Runtime {
                     assistant_message_id: state.id.clone(),
                     step: envelope.step,
                     provider: base_request.model.provider.id.clone(),
-                    model: base_request.model.model.id.clone(),
+                    model: base_request.model.model.id.as_str().to_owned(),
                     tools: base_request
                         .tools
                         .iter()

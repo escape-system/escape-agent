@@ -175,7 +175,7 @@ pub(super) async fn build_registry(
             .pricing
             .get(&reference)
             .or_else(|| pricing_by_norm.get(&norm))
-            .map_or_else(|| info.cost.clone(), |entry| entry.cost());
+            .map_or_else(|| info.cost.as_ref().clone(), |entry| entry.cost());
         let note = parsed
             .notes
             .get(&reference)
@@ -189,13 +189,13 @@ pub(super) async fn build_registry(
         models.push(RegistryModel {
             visible: !is_hidden,
             favorite: is_favorite,
-            provider_id: info.provider_id.clone(),
-            id: info.id.clone(),
-            name: info.name.clone(),
+            provider_id: info.provider_id.as_str().to_owned(),
+            id: info.id.as_str().to_owned(),
+            name: info.name.as_str().to_owned(),
             variants: info
                 .variants
                 .iter()
-                .map(|variant| variant.id.clone())
+                .map(|variant| variant.id.as_str().to_owned())
                 .collect(),
             cost,
             limit: info.limit,

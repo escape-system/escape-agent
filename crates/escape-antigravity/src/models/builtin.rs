@@ -355,6 +355,6 @@ pub fn builtin_antigravity_models() -> BTreeMap<String, ModelInfo> {
     cat.models()
         .iter()
         .cloned()
-        .map(|m| (m.id.clone(), m))
+        .map(|m| (m.id.as_str().to_owned(), m))
         .collect()
 }

@@ -13,6 +13,15 @@ use super::types::{ModelInfo, Protocol, ProviderInfo};
 use super::util::{similar, similarity};
 
 impl Catalog {
+    /// Parse and return the embedded snapshot without keeping the cache.
+    ///
+    /// The gzip stream is decoded into the parser so the 8 MB JSON never
+    /// occupies a process-wide string.
+    pub fn from_embedded_snapshot() -> Result<Self, LlmError> {
+        let decoder = flate2::read::GzDecoder::new(super::EMBEDDED_SNAPSHOT_GZ);
+        Self::from_reader(decoder)
+    }
+
     /// Parse the embedded snapshot once and return it.
     pub fn embedded() -> Result<&'static Catalog, LlmError> {
         EMBEDDED.as_ref().map_err(|message| LlmError::Catalog {
@@ -137,7 +146,7 @@ impl Catalog {
                         available: model
                             .variants
                             .iter()
-                            .map(|variant| variant.id.clone())
+                            .map(|variant| variant.id.as_str().to_owned())
                             .collect(),
                     })
             })

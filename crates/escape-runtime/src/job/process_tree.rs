@@ -43,6 +43,7 @@ pub(crate) async fn kill_tree(pid: u32) {
     {
         let _ = tokio::process::Command::new("kill")
             .arg("-TERM")
+            .arg("--")
             .arg(format!("-{pid}"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -53,7 +54,7 @@ pub(crate) async fn kill_tree(pid: u32) {
         let mut alive = true;
         while tokio::time::Instant::now() < deadline {
             let status = tokio::process::Command::new("kill")
-                .args(["-0", &format!("-{pid}")])
+                .args(["-0", "--", &format!("-{pid}")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -68,6 +69,7 @@ pub(crate) async fn kill_tree(pid: u32) {
         if alive {
             let _ = tokio::process::Command::new("kill")
                 .arg("-KILL")
+                .arg("--")
                 .arg(format!("-{pid}"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -94,7 +96,7 @@ pub(crate) fn kill_command_args(windows: bool, pid: u32) -> Vec<String> {
             pid.to_string(),
         ]
     } else {
-        vec![format!("-{pid}")]
+        vec!["--".to_owned(), format!("-{pid}")]
     }
 }
 
@@ -112,6 +114,6 @@ mod tests {
 
     #[test]
     fn unix_signal_targets_the_process_group() {
-        assert_eq!(kill_command_args(false, 4242), vec!["-4242"]);
+        assert_eq!(kill_command_args(false, 4242), vec!["--", "-4242"]);
     }
 }

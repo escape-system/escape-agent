@@ -116,7 +116,7 @@ fn price_override_wire_shape_is_camel_case_and_omits_unset() {
 fn aliased_config_model_inherits_catalog_cost_when_cost_omitted() {
     let mut catalog = Catalog::default();
     let mut target = ModelInfo::default_for("nous", "google/gemini-4-hydrogen");
-    target.cost.push(Cost {
+    std::sync::Arc::make_mut(&mut target.cost).push(Cost {
         input: 1.5,
         output: 7.5,
         ..Cost::default()

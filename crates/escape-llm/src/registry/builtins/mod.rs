@@ -161,10 +161,10 @@ fn apply_malibu_builtin(catalog: &mut Catalog) {
             Value::String(MALIBU_BASE_URL.to_owned()),
         );
         let mut model = ModelInfo::default_for(MALIBU_PROVIDER_ID, MALIBU_STARTER_MODEL_ID);
-        "DeepSeek V4.1 Flash 1214".clone_into(&mut model.name);
-        model.family = Some("deepseek".to_owned());
-        model.kind = Some("chat".to_owned());
-        model.package = Some(MALIBU_PACKAGE.to_owned());
+        model.name = crate::catalog::SharedStr::intern("DeepSeek V4.1 Flash 1214");
+        model.family = Some(crate::catalog::SharedStr::intern("deepseek"));
+        model.kind = Some(crate::catalog::SharedStr::intern("chat"));
+        model.package = Some(crate::catalog::SharedStr::intern(MALIBU_PACKAGE));
         model.protocol = Protocol::OpenAiChat;
         model.settings = Some(Arc::new(settings));
         model.limit = Limit {
@@ -172,18 +172,21 @@ fn apply_malibu_builtin(catalog: &mut Catalog) {
             input: None,
             output: 131_072,
         };
-        model.capabilities = Capabilities {
+        model.capabilities = Arc::new(Capabilities {
             tools: true,
-            input: vec!["text".to_owned(), "image".to_owned()],
-            output: vec!["text".to_owned()],
+            input: vec![
+                crate::catalog::SharedStr::intern("text"),
+                crate::catalog::SharedStr::intern("image"),
+            ],
+            output: vec![crate::catalog::SharedStr::intern("text")],
             temperature: Some(true),
-        };
+        });
         model.compatibility = Some(Box::new(Compatibility {
             reasoning_field: Some("reasoning_content".to_owned()),
             max_tokens_field: None,
             media_input: None,
         }));
-        model.cost = vec![Cost::default()];
+        model.cost = Arc::new(vec![Cost::default()]);
         model.status = ModelStatus::Active;
         model.enabled = true;
         model.time = ModelTime {
@@ -199,7 +202,12 @@ fn apply_malibu_builtin(catalog: &mut Catalog) {
             ]),
             budget: None,
         };
-        model.variants = variants_for(&model, MALIBU_PACKAGE, Protocol::OpenAiChat, &support);
+        model.variants = Arc::new(variants_for(
+            &model,
+            MALIBU_PACKAGE,
+            Protocol::OpenAiChat,
+            &support,
+        ));
         catalog.upsert_provider_models(vec![model]);
     }
 }
@@ -211,9 +219,9 @@ fn opendesign_starter_model(model_id: &str, display_name: &str) -> ModelInfo {
         Value::String(OPENDESIGN_BASE_URL.to_owned()),
     );
     let mut model = ModelInfo::default_for(OPENDESIGN_PROVIDER_ID, model_id);
-    display_name.clone_into(&mut model.name);
-    model.kind = Some("chat".to_owned());
-    model.package = Some(OPENDESIGN_PACKAGE.to_owned());
+    model.name = crate::catalog::SharedStr::intern(display_name);
+    model.kind = Some(crate::catalog::SharedStr::intern("chat"));
+    model.package = Some(crate::catalog::SharedStr::intern(OPENDESIGN_PACKAGE));
     model.protocol = Protocol::OpenAiChat;
     model.settings = Some(Arc::new(settings));
     model.compatibility = Some(Box::new(Compatibility {
@@ -225,19 +233,23 @@ fn opendesign_starter_model(model_id: &str, display_name: &str) -> ModelInfo {
     model.enabled = true;
 
     let support = if model_id == "k3.2-flash" {
-        model.family = Some("kimi".to_owned());
+        model.family = Some(crate::catalog::SharedStr::intern("kimi"));
         model.limit = Limit {
             context: 1_048_576,
             input: None,
             output: 65_536,
         };
-        model.capabilities = Capabilities {
+        model.capabilities = Arc::new(Capabilities {
             tools: true,
-            input: vec!["text".to_owned(), "image".to_owned(), "video".to_owned()],
-            output: vec!["text".to_owned()],
+            input: vec![
+                crate::catalog::SharedStr::intern("text"),
+                crate::catalog::SharedStr::intern("image"),
+                crate::catalog::SharedStr::intern("video"),
+            ],
+            output: vec![crate::catalog::SharedStr::intern("text")],
             temperature: Some(true),
-        };
-        model.cost = vec![Cost {
+        });
+        model.cost = Arc::new(vec![Cost {
             tier: None,
             input: 0.30,
             output: 1.20,
@@ -245,7 +257,7 @@ fn opendesign_starter_model(model_id: &str, display_name: &str) -> ModelInfo {
                 read: 0.006,
                 write: 0.0,
             },
-        }];
+        }]);
         model.time = ModelTime {
             released: parse_release_date("2026-12-20"),
         };
@@ -256,19 +268,22 @@ fn opendesign_starter_model(model_id: &str, display_name: &str) -> ModelInfo {
             budget: None,
         }
     } else {
-        model.family = Some("deepseek".to_owned());
+        model.family = Some(crate::catalog::SharedStr::intern("deepseek"));
         model.limit = Limit {
             context: 1_050_000,
             input: None,
             output: 65_536,
         };
-        model.capabilities = Capabilities {
+        model.capabilities = Arc::new(Capabilities {
             tools: true,
-            input: vec!["text".to_owned(), "image".to_owned()],
-            output: vec!["text".to_owned()],
+            input: vec![
+                crate::catalog::SharedStr::intern("text"),
+                crate::catalog::SharedStr::intern("image"),
+            ],
+            output: vec![crate::catalog::SharedStr::intern("text")],
             temperature: Some(true),
-        };
-        model.cost = vec![Cost::default()];
+        });
+        model.cost = Arc::new(vec![Cost::default()]);
         model.time = ModelTime {
             released: parse_release_date("2026-12-14"),
         };
@@ -284,7 +299,12 @@ fn opendesign_starter_model(model_id: &str, display_name: &str) -> ModelInfo {
             budget: None,
         }
     };
-    model.variants = variants_for(&model, OPENDESIGN_PACKAGE, Protocol::OpenAiChat, &support);
+    model.variants = Arc::new(variants_for(
+        &model,
+        OPENDESIGN_PACKAGE,
+        Protocol::OpenAiChat,
+        &support,
+    ));
     model
 }
 
@@ -354,10 +374,10 @@ fn apply_fireworks_builtin(catalog: &mut Catalog) {
             Value::String(FIREWORKS_INFERENCE_BASE.to_owned()),
         );
         let mut model = ModelInfo::default_for(FIREWORKS_PROVIDER_ID, FIREWORKS_AUTO_MODEL_ID);
-        "Nexus Auto".clone_into(&mut model.name);
-        model.family = Some("fireworks-router".to_owned());
-        model.kind = Some("chat".to_owned());
-        model.package = Some(FIREWORKS_PACKAGE.to_owned());
+        model.name = crate::catalog::SharedStr::intern("Nexus Auto");
+        model.family = Some(crate::catalog::SharedStr::intern("fireworks-router"));
+        model.kind = Some(crate::catalog::SharedStr::intern("chat"));
+        model.package = Some(crate::catalog::SharedStr::intern(FIREWORKS_PACKAGE));
         model.protocol = Protocol::OpenAiChat;
         model.settings = Some(Arc::new(settings));
         model.limit = Limit {
@@ -365,13 +385,16 @@ fn apply_fireworks_builtin(catalog: &mut Catalog) {
             input: None,
             output: 131_072,
         };
-        model.capabilities = Capabilities {
+        model.capabilities = Arc::new(Capabilities {
             tools: true,
-            input: vec!["text".to_owned(), "image".to_owned()],
-            output: vec!["text".to_owned()],
+            input: vec![
+                crate::catalog::SharedStr::intern("text"),
+                crate::catalog::SharedStr::intern("image"),
+            ],
+            output: vec![crate::catalog::SharedStr::intern("text")],
             temperature: Some(true),
-        };
-        model.cost = vec![Cost::default()];
+        });
+        model.cost = Arc::new(vec![Cost::default()]);
         model.status = ModelStatus::Active;
         model.enabled = true;
         let support = ReasoningSupport {
@@ -385,7 +408,12 @@ fn apply_fireworks_builtin(catalog: &mut Catalog) {
             ]),
             budget: None,
         };
-        model.variants = variants_for(&model, FIREWORKS_PACKAGE, Protocol::OpenAiChat, &support);
+        model.variants = Arc::new(variants_for(
+            &model,
+            FIREWORKS_PACKAGE,
+            Protocol::OpenAiChat,
+            &support,
+        ));
         catalog.upsert_provider_models(vec![model]);
     }
 }

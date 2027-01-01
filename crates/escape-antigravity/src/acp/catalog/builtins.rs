@@ -218,42 +218,46 @@ pub fn acp_provider_info() -> ProviderInfo {
 
 fn spec_to_model_info(spec: &AcpModelSpec) -> ModelInfo {
     ModelInfo {
-        id: spec.id.to_owned(),
-        model_id: spec.id.to_owned(),
-        provider_id: ACP_PROVIDER_ID.to_owned(),
-        canonical: Some(format!("google/{}", spec.id)),
-        kind: Some("chat".to_owned()),
-        name: spec.name.to_owned(),
-        family: Some(spec.family.to_owned()),
+        id: escape_llm::SharedStr::intern(spec.id),
+        model_id: escape_llm::SharedStr::intern(spec.id),
+        provider_id: escape_llm::SharedStr::intern(ACP_PROVIDER_ID),
+        canonical: Some(escape_llm::SharedStr::intern(&format!(
+            "google/{}",
+            spec.id
+        ))),
+        kind: Some(escape_llm::SharedStr::intern("chat")),
+        name: escape_llm::SharedStr::intern(spec.name),
+        family: Some(escape_llm::SharedStr::intern(spec.family)),
         compatibility: None,
-        package: Some(ACP_PROVIDER_ID.to_owned()),
+        package: Some(escape_llm::SharedStr::intern(ACP_PROVIDER_ID)),
         settings: None,
         headers: None,
         body: None,
-        capabilities: Capabilities {
+        capabilities: std::sync::Arc::new(Capabilities {
             tools: true,
             input: vec![
-                "text".to_owned(),
-                "image/png".to_owned(),
-                "image/jpeg".to_owned(),
-                "image/webp".to_owned(),
-                "application/pdf".to_owned(),
+                escape_llm::SharedStr::intern("text"),
+                escape_llm::SharedStr::intern("image/png"),
+                escape_llm::SharedStr::intern("image/jpeg"),
+                escape_llm::SharedStr::intern("image/webp"),
+                escape_llm::SharedStr::intern("application/pdf"),
             ],
-            output: vec!["text".to_owned()],
+            output: vec![escape_llm::SharedStr::intern("text")],
             temperature: Some(true),
-        },
-        variants: spec
-            .variants
-            .iter()
-            .map(|id| Variant {
-                id: (*id).to_owned(),
-                ..Variant::default()
-            })
-            .collect(),
+        }),
+        variants: std::sync::Arc::new(
+            spec.variants
+                .iter()
+                .map(|id| Variant {
+                    id: escape_llm::SharedStr::intern(id),
+                    ..Variant::default()
+                })
+                .collect(),
+        ),
         time: ModelTime {
             released: spec.released,
         },
-        cost: vec![Cost::default()],
+        cost: std::sync::Arc::new(vec![Cost::default()]),
         status: ModelStatus::Active,
         enabled: true,
         limit: Limit {
@@ -273,23 +277,26 @@ pub fn acp_catalog_models(discovered: &[ModelInfo]) -> Vec<ModelInfo> {
     let mut by_id: BTreeMap<String, usize> = ordered
         .iter()
         .enumerate()
-        .map(|(idx, m)| (m.id.clone(), idx))
+        .map(|(idx, m)| (m.id.as_str().to_owned(), idx))
         .collect();
 
     for extra in discovered {
-        if let Some(&pos) = by_id.get(&extra.id) {
+        if let Some(&pos) = by_id.get(extra.id.as_str()) {
             if !extra.variants.is_empty() {
-                let mut seen: BTreeSet<String> =
-                    ordered[pos].variants.iter().map(|v| v.id.clone()).collect();
-                for variant in &extra.variants {
-                    if seen.insert(variant.id.clone()) {
-                        ordered[pos].variants.push(variant.clone());
+                let mut seen: BTreeSet<String> = ordered[pos]
+                    .variants
+                    .iter()
+                    .map(|v| v.id.as_str().to_owned())
+                    .collect();
+                for variant in extra.variants.iter() {
+                    if seen.insert(variant.id.as_str().to_owned()) {
+                        std::sync::Arc::make_mut(&mut ordered[pos].variants).push(variant.clone());
                     }
                 }
             }
         } else {
             let idx = ordered.len();
-            by_id.insert(extra.id.clone(), idx);
+            by_id.insert(extra.id.as_str().to_owned(), idx);
             ordered.push(extra.clone());
         }
     }

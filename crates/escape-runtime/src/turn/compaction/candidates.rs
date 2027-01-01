@@ -76,9 +76,12 @@ impl Runtime {
             return true;
         }
         let model_ref = ModelRef {
-            id: model.model.id.clone(),
-            provider_id: model.model.provider_id.clone(),
-            variant: model.variant.as_ref().map(|variant| variant.id.clone()),
+            id: model.model.id.as_str().to_owned(),
+            provider_id: model.model.provider_id.as_str().to_owned(),
+            variant: model
+                .variant
+                .as_ref()
+                .map(|variant| variant.id.as_str().to_owned()),
             credential_id: None,
         };
         if self.model_uses_harness(&model_ref) {
@@ -126,13 +129,13 @@ impl Runtime {
         attempt: &CompactionAttempt<'_>,
     ) -> CompactionOutcome {
         let model_ref = ModelRef {
-            id: attempt.model.model.id.clone(),
-            provider_id: attempt.model.model.provider_id.clone(),
+            id: attempt.model.model.id.as_str().to_owned(),
+            provider_id: attempt.model.model.provider_id.as_str().to_owned(),
             variant: attempt
                 .model
                 .variant
                 .as_ref()
-                .map(|variant| variant.id.clone()),
+                .map(|variant| variant.id.as_str().to_owned()),
             credential_id: None,
         };
         if let Some(hook) = self.harness_turn_hook_for_ref(&model_ref) {

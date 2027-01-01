@@ -290,8 +290,8 @@ mod tests {
         let catalog = Catalog::from_snapshot(&catalog_json.to_string()).expect("catalog");
         let client = SharedLlmClient::new(LlmClient::new().expect("client"));
         let mut resolved = client.resolve_model(&catalog, "test/alpha").expect("model");
-        provider.clone_into(&mut resolved.model.provider_id);
-        model_id.clone_into(&mut resolved.model.id);
+        resolved.model.provider_id = escape_llm::SharedStr::intern(provider);
+        resolved.model.id = escape_llm::SharedStr::intern(model_id);
         provider.clone_into(&mut resolved.provider.id);
         let info = sample_info();
         ResolvedTurn {

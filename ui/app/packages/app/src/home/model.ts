@@ -25,7 +25,13 @@ export function createHomeController() {
   const projects = createMemo(() => focusedServerCtx()?.projects.used() ?? [])
   const selectedProject = createMemo(() => projects().find((project) => project.worktree === selection().directory))
 
-  const newSessionProject = createMemo(() => selectedProject() ?? focusedServerCtx()?.projects.last() ?? projects()[0])
+  // A fresh client has no used projects yet, but the connected server already
+  // owns a workspace. New session must open that workspace instead of doing nothing.
+  const newSessionProject = createMemo(() => {
+    const used = selectedProject() ?? focusedServerCtx()?.projects.last() ?? projects()[0]
+    if (used) return used
+    return focusedServerCtx()?.projects.unique()[0] ?? focusedServerCtx()?.projects.list()[0]
+  })
 
   createEffect(() => {
     const list = servers.visible
@@ -128,6 +134,7 @@ export function createHomeController() {
         const project = newSessionProject()
 
         if (!conn || !project) return
+        focusedServerCtx()?.projects.touch(project.worktree)
         openProjectNewSession(conn, project.worktree)
       },
       openProjectNewSession,

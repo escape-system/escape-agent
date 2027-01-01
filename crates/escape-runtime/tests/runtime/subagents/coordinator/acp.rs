@@ -29,8 +29,8 @@ impl escape_runtime::HarnessTurnHook for CoordinatorAcpHarness {
         let client =
             escape_llm::SharedLlmClient::new(escape_llm::LlmClient::new().expect("llm client"));
         let mut resolved = client.resolve_model(catalog, "test/alpha").ok()?;
-        "antigravity-acp".clone_into(&mut resolved.model.provider_id);
-        "gemini-2.5-pro".clone_into(&mut resolved.model.id);
+        resolved.model.provider_id = escape_llm::SharedStr::intern("antigravity-acp");
+        resolved.model.id = escape_llm::SharedStr::intern("gemini-2.5-pro");
         "antigravity-acp".clone_into(&mut resolved.provider.id);
         Some(resolved)
     }

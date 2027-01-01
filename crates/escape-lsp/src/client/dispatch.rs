@@ -132,7 +132,7 @@ impl Inner {
                     .unwrap_or_default();
                 tracing::warn!(
                     server = %self.server_id,
-                    message = %message,
+                    detail = %message,
                     "language server message"
                 );
             }

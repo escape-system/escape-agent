@@ -1,0 +1,30 @@
+
+fn held_record(id: &str, kind: JobKind, state: JobState) -> JobRecord {
+    JobRecord {
+        id: id.to_owned(),
+        kind,
+        lane: "deploy".to_owned(),
+        command: "deploy api".to_owned(),
+        cwd: PathBuf::from("/repo"),
+        priority: 0,
+        owner_session: Some("ses_deploy".to_owned()),
+        notify_session_id: Some("ses_deploy".to_owned()),
+        notify_on_finish: true,
+        prompt: None,
+        reason: None,
+        label: None,
+        state,
+        depends_on: Vec::new(),
+        parent_job_id: None,
+        merged_into: None,
+        merged_from: Vec::new(),
+        schedule: None,
+        run_count: 0,
+        queued_ms: 10,
+        started_ms: None,
+        finished_ms: None,
+        output_path: None,
+        subscribers: Vec::new(),
+        metadata: None,
+    }
+}

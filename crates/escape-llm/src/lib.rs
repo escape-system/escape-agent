@@ -29,7 +29,7 @@ pub mod vertex;
 pub use catalog::{
     Activation, Capabilities, Catalog, CatalogCell, Compatibility, Cost, CostCache, CostTier,
     CostTierKind, Limit, ModelInfo, ModelRef, ModelStatus, ModelTime, Ordered, PriceOverride,
-    PriceOverrideMap, Protocol, ProviderInfo, ResolvedModel, Variant, calculate_cost,
+    PriceOverrideMap, Protocol, ProviderInfo, ResolvedModel, SharedStr, Variant, calculate_cost,
     parse_reference, parse_release_date,
 };
 pub use client::{LlmClient, SharedLlmClient};

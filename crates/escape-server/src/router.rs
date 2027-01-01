@@ -24,7 +24,7 @@ use crate::{AppState, auth, data, routes};
 /// Build the model catalog from the embedded models.dev snapshot plus the
 /// merged `providers` configuration object.
 pub fn catalog_from_config(config: &ConfigService) -> Result<Catalog, LlmError> {
-    let base = Catalog::embedded_cached()?;
+    let base = Catalog::from_embedded_snapshot()?;
     let mut pipeline =
         escape_llm::registry::CatalogPipeline::new(escape_llm::registry::builtin_registry())
             .with_base(base)

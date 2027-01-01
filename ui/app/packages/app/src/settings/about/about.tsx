@@ -3,7 +3,8 @@ import { useDialog } from "@escape/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
-import { useAgenticRequest } from "@/settings/agentic/config"
+import { apiFetch } from "@/runtime/server/api-fetch"
+import { useSettingsSurface } from "@/settings/surface"
 import DialogThirdPartyNotices from "./notices/dialog"
 import { BRAND, EscapeMark } from "@/escape/brand"
 
@@ -30,7 +31,13 @@ export function SettingsAbout() {
   const language = useLanguage()
   const platform = usePlatform()
   const dialog = useDialog()
-  const request = useAgenticRequest()
+  const surface = useSettingsSurface()
+  // About sits outside the per-server settings scope, so it talks to the selected server directly.
+  const request = (path: string, init?: RequestInit) => {
+    const connection = surface.server()?.connection
+    if (!connection) return Promise.reject(new Error(language.t("error.serverSDK.noServerAvailable")))
+    return apiFetch(connection.http, path, init)
+  }
   const [status, setStatus] = createSignal<UpdateStatus | undefined>()
   const [busy, setBusy] = createSignal(false)
   const [message, setMessage] = createSignal<string | undefined>()
@@ -65,8 +72,8 @@ export function SettingsAbout() {
       }
       setMessage(
         res.data?.updateAvailable
-          ? `Yeni sürüm bulundu: v${res.data.latestVersion ?? ""}`
-          : "Güncel sürüm çalışıyor.",
+          ? language.t("settings.about.update.found", { version: res.data.latestVersion ?? "" })
+          : language.t("settings.about.update.current"),
       )
       await loadStatus()
     } catch (err) {
@@ -89,7 +96,7 @@ export function SettingsAbout() {
         setMessage(text || `${response.status} ${response.statusText}`)
         return
       }
-      setMessage("Güncelleme başlatıldı — durum korunarak yeniden başlatılacak.")
+      setMessage(language.t("settings.about.update.started"))
       await loadStatus()
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err))
@@ -111,7 +118,7 @@ export function SettingsAbout() {
         setMessage(text || `${response.status} ${response.statusText}`)
         return
       }
-      setMessage("Önceki sürüme geri dönülüyor.")
+      setMessage(language.t("settings.about.update.rollingBack"))
       await loadStatus()
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err))
@@ -145,15 +152,21 @@ export function SettingsAbout() {
           {(st) => (
             <div class="ea-about-rows" style={{ "margin-bottom": "16px" }}>
               <div class="ea-about-row">
-                <dt>Otomatik Güncelleme</dt>
+                <dt>{language.t("settings.about.update.auto")}</dt>
                 <dd>
-                  {st().config?.auto_update ? "Açık" : "Kapalı"} ·{" "}
-                  {st().config?.apply_policy ?? "idle_or_checkpoint"} · durum: {st().phase}
+                  {st().config?.auto_update
+                    ? language.t("settings.about.update.on")
+                    : language.t("settings.about.update.off")}{" "}
+                  ·{" "}
+                  {language.t("settings.about.update.status", {
+                    policy: st().config?.apply_policy ?? "idle_or_checkpoint",
+                    phase: st().phase,
+                  })}
                 </dd>
               </div>
               <Show when={st().latestAvailable}>
                 <div class="ea-about-row">
-                  <dt>Son GitHub Sürümü</dt>
+                  <dt>{language.t("settings.about.update.latest")}</dt>
                   <dd>
                     v{st().latestAvailable}
                     <Show when={st().releaseUrl}>
@@ -162,7 +175,7 @@ export function SettingsAbout() {
                           {" "}
                           ·{" "}
                           <ExternalLink href={url()} class="ea-about-link">
-                            Sürüm notları
+                            {language.t("settings.about.update.notes")}
                           </ExternalLink>
                         </>
                       )}
@@ -171,28 +184,28 @@ export function SettingsAbout() {
                 </div>
               </Show>
               <div class="ea-about-row">
-                <dt>İşlemler</dt>
+                <dt>{language.t("settings.about.update.actions")}</dt>
                 <dd style={{ display: "flex", gap: "10px", "flex-wrap": "wrap" }}>
                   <button type="button" class="ea-about-link" disabled={busy()} onClick={() => void checkNow()}>
-                    Kontrol et
+                    {language.t("settings.about.update.check")}
                   </button>
                   <button type="button" class="ea-about-link" disabled={busy()} onClick={() => void applyNow()}>
-                    Şimdi güncelle
+                    {language.t("settings.about.update.apply")}
                   </button>
                   <button type="button" class="ea-about-link" disabled={busy()} onClick={() => void rollbackNow()}>
-                    Geri al (Rollback)
+                    {language.t("settings.about.update.rollback")}
                   </button>
                 </dd>
               </div>
               <Show when={message() || st().lastError}>
                 <div class="ea-about-row">
-                  <dt>Bilgi</dt>
+                  <dt>{language.t("settings.about.update.info")}</dt>
                   <dd>{message() ?? st().lastError}</dd>
                 </div>
               </Show>
               <Show when={(st().quarantinedVersions?.length ?? 0) > 0}>
                 <div class="ea-about-row">
-                  <dt>Karantinadaki Sürümler</dt>
+                  <dt>{language.t("settings.about.update.quarantine")}</dt>
                   <dd>
                     <For each={st().quarantinedVersions ?? []}>
                       {(item) => <div>v{item.version}: {item.reason}</div>}

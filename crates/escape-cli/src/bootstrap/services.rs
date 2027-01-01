@@ -77,14 +77,18 @@ fn build_external_agent_hub(
     antigravity_acp: Arc<escape_antigravity::acp::AntigravityAcpManager>,
 ) -> escape_antigravity::acp::ExternalAgentHub {
     use escape_antigravity::acp::{
-        AntigravityDriver, ExternalAgentHub, GenericAcpConfig, GenericAcpDriver,
-        builtin_external_agents,
+        AntigravityDriver, CodexAppServerDriver, ExternalAgentHub, GenericAcpConfig,
+        GenericAcpDriver, builtin_external_agents,
     };
     let hub = ExternalAgentHub::new();
     hub.register(Arc::new(AntigravityDriver::new(antigravity_acp)));
     let mcp_bridge_exe = std::env::current_exe().ok();
     for descriptor in builtin_external_agents() {
         if descriptor.id == escape_types::ANTIGRAVITY_ACP_PROVIDER_ID {
+            continue;
+        }
+        if descriptor.protocol == escape_types::ExternalAgentProtocol::CodexAppServer {
+            hub.register(Arc::new(CodexAppServerDriver::new(None)));
             continue;
         }
         let cfg = GenericAcpConfig {
@@ -109,6 +113,8 @@ async fn load_initial_catalog_isolated(
     let mut catalog = rx
         .await
         .map_err(|_| anyhow::anyhow!("initial catalog loader panicked"))??;
+    escape_llm::catalog::gc_interned_strings();
+    escape_alloc::purge_idle_memory();
 
     let reports = escape_server::data::model::apply_discovery_targets(
         &mut catalog,
@@ -137,33 +143,34 @@ async fn load_initial_catalog_isolated(
 }
 
 fn load_base_catalog_sync() -> anyhow::Result<escape_llm::Catalog> {
-    let cached_live =
-        match escape_llm::catalog::refresh::read_cache(&escape_llm::catalog::refresh::cache_path())
-        {
-            Some(Ok(body)) => match escape_llm::catalog::refresh::parse_live_owned(body) {
-                Ok(live) if escape_llm::catalog::refresh::is_plausible(&live) => Some(live),
-                Ok(live) => {
-                    tracing::warn!(
-                        models = live.models().len(),
-                        "cached model catalog too small; using the embedded snapshot"
-                    );
-                    None
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "cached model catalog unparseable");
-                    None
-                }
-            },
-            Some(Err(error)) => {
-                tracing::warn!(%error, "cached model catalog unreadable");
+    let cache_path = escape_llm::catalog::refresh::cache_path();
+    let cached_live = if cache_path.is_file() {
+        match escape_llm::catalog::refresh::parse_live_cache(&cache_path) {
+            Ok(live) if escape_llm::catalog::refresh::is_plausible(&live) => Some(live),
+            Ok(live) => {
+                tracing::warn!(
+                    models = live.models().len(),
+                    "cached model catalog too small; using the embedded snapshot"
+                );
                 None
             }
-            None => None,
-        };
+            Err(error) => {
+                tracing::warn!(%error, "cached model catalog unparseable");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let base = match cached_live {
         Some(live) => live,
-        None => escape_llm::Catalog::embedded_cached().context("load embedded model catalog")?,
+        // Parse the embedded snapshot into the process catalog directly.
+        // `embedded_cached` keeps a second parsed copy in a process-wide cache,
+        // and that duplicate is enough to push idle RSS over the 60 MB budget.
+        None => {
+            escape_llm::Catalog::from_embedded_snapshot().context("load embedded model catalog")?
+        }
     };
     let mut catalog =
         escape_llm::registry::CatalogPipeline::new(escape_llm::registry::builtin_registry())

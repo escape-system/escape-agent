@@ -12,5 +12,5 @@ mod ladder;
 mod liveness;
 #[path = "observer_repairs/receipts.rs"]
 mod receipts;
-#[path = "observer_repairs/support.rs"]
+#[path = "observer_repairs/support/mod.rs"]
 mod support;

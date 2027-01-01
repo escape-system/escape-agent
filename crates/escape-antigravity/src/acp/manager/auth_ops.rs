@@ -310,8 +310,11 @@ impl AntigravityAcpManager {
         }
         self.shutdown().await;
         let profile = self.profile();
-        if profile.token_path.exists() {
-            let _ = std::fs::remove_file(&profile.token_path);
+        if tokio::fs::try_exists(&profile.token_path)
+            .await
+            .unwrap_or(false)
+        {
+            let _ = tokio::fs::remove_file(&profile.token_path).await;
         }
         profile.clear_usage_token();
         let cfg_after = {

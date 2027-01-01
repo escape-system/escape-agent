@@ -77,7 +77,7 @@ fn opendesign_max_model(base_url: &str) -> escape_llm::ResolvedModel {
     let mut settings = serde_json::Map::new();
     settings.insert("reasoningEffort".to_owned(), json!("max"));
     model.variant = Some(escape_llm::Variant {
-        id: "max".to_owned(),
+        id: escape_llm::SharedStr::intern("max"),
         settings: Some(Arc::new(settings)),
         headers: None,
         body: None,

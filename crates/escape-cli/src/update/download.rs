@@ -1,8 +1,6 @@
 //! Streaming release downloader with idle-progress timeout, HTTP `Range`
 //! resume, pinned redirect validation, and SHA-256 verification.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,6 +9,8 @@ use escape_antigravity::acp::archive::ExpectedDigest;
 use futures_util::StreamExt;
 use reqwest::header::{RANGE, USER_AGENT};
 use reqwest::{Client, StatusCode, redirect};
+use tokio::fs::{self, OpenOptions};
+use tokio::io::AsyncWriteExt;
 
 use super::github::validate_download_url;
 
@@ -78,7 +78,9 @@ where
 {
     let validated = validate_download_url(url, allow_loopback)?;
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("create {}", parent.display()))?;
     }
     let part = dest.with_extension("part");
 
@@ -94,10 +96,16 @@ where
         .await
         {
             Ok(bytes) => {
-                ExpectedDigest::Sha256(expected_sha256.to_owned())
-                    .verify_file(&part)
-                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let expected = expected_sha256.to_owned();
+                let verify_path = part.clone();
+                tokio::task::spawn_blocking(move || {
+                    ExpectedDigest::Sha256(expected).verify_file(&verify_path)
+                })
+                .await
+                .context("join SHA-256 verification task")?
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
                 fs::rename(&part, dest)
+                    .await
                     .with_context(|| format!("rename {} -> {}", part.display(), dest.display()))?;
                 return Ok(bytes);
             }
@@ -110,7 +118,7 @@ where
             }
         }
     }
-    let _ = fs::remove_file(&part);
+    let _ = fs::remove_file(&part).await;
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("download failed")))
 }
 
@@ -126,7 +134,7 @@ where
 {
     let mut reset_on_416 = false;
     let (resp, existing) = loop {
-        let existing = fs::metadata(part).map_or(0, |m| m.len());
+        let existing = fs::metadata(part).await.map_or(0, |m| m.len());
         let mut req = client.get(url).header(
             USER_AGENT,
             format!("escape-agent/{}", env!("CARGO_PKG_VERSION")),
@@ -143,7 +151,7 @@ where
             .context("send release download request")?;
         if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE && existing > 0 && !reset_on_416 {
             reset_on_416 = true;
-            let _ = fs::remove_file(part);
+            let _ = fs::remove_file(part).await;
             continue;
         }
         break (resp, existing);
@@ -155,6 +163,7 @@ where
         let file = OpenOptions::new()
             .append(true)
             .open(part)
+            .await
             .with_context(|| format!("reopen {}", part.display()))?;
         (file, existing, content_len)
     } else if status.is_success() {
@@ -164,6 +173,7 @@ where
             .write(true)
             .truncate(true)
             .open(part)
+            .await
             .with_context(|| format!("create {}", part.display()))?;
         (file, 0_u64, total)
     } else {
@@ -181,6 +191,7 @@ where
         };
         let bytes = chunk.context("read release archive chunk")?;
         file.write_all(&bytes)
+            .await
             .with_context(|| format!("write {}", part.display()))?;
         downloaded = downloaded.saturating_add(bytes.len() as u64);
         if downloaded.saturating_sub(last_reported) >= 256 * 1024 {
@@ -189,6 +200,7 @@ where
         }
     }
     file.sync_all()
+        .await
         .with_context(|| format!("sync {}", part.display()))?;
     on_progress(downloaded, total);
     Ok(downloaded)

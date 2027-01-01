@@ -169,6 +169,7 @@ pub(super) async fn kill_tree(pid: u32) {
         for signal in ["-TERM", "-KILL"] {
             let _ = Command::new("kill")
                 .arg(signal)
+                .arg("--")
                 .arg(format!("-{pid}"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -205,7 +206,7 @@ pub(super) fn kill_tree_blocking(pid: u32) {
     #[cfg(unix)]
     {
         let _ = std::process::Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
+            .args(["-KILL", "--", &format!("-{pid}")])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

@@ -1,6 +1,7 @@
 import { DESKTOP_NATIVE_ENGLISH } from "./desktop-native"
 
 export const dict = {
+  ...DESKTOP_NATIVE_ENGLISH,
   "experiment.voiceCalls": "Voice calls",
   "voice.call": "Call",
   "voice.mute": "Mute",
@@ -18,7 +19,6 @@ export const dict = {
   "voice.failure.microphone": "Microphone access is required to call.",
   "voice.failure.dropped": "The call disconnected.",
   "voice.failure.connection": "Couldn’t connect the call.",
-  ...DESKTOP_NATIVE_ENGLISH,
   "session.location.unavailable": "Session location unavailable",
   "session.location.description": "Choose another directory to continue this session.",
   "session.location.choose": "Choose directory",
@@ -2135,6 +2135,22 @@ export const dict = {
   "settings.externalAgents.copied": "Copied",
   "settings.externalAgents.docs": "Docs",
   "settings.externalAgents.manage": "Manage",
+  "settings.about.update.auto": "Automatic updates",
+  "settings.about.update.on": "On",
+  "settings.about.update.off": "Off",
+  "settings.about.update.status": "{{policy}} · status: {{phase}}",
+  "settings.about.update.latest": "Latest GitHub release",
+  "settings.about.update.notes": "Release notes",
+  "settings.about.update.actions": "Actions",
+  "settings.about.update.check": "Check now",
+  "settings.about.update.apply": "Update now",
+  "settings.about.update.rollback": "Roll back",
+  "settings.about.update.info": "Status",
+  "settings.about.update.quarantine": "Quarantined versions",
+  "settings.about.update.found": "New version found: v{{version}}",
+  "settings.about.update.current": "This install is up to date.",
+  "settings.about.update.started": "Update started. The server will restart and keep its state.",
+  "settings.about.update.rollingBack": "Rolling back to the previous version.",
 }
 
 export default dict

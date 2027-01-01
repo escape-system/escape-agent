@@ -1,0 +1,95 @@
+/* ═══════════════════════════════════════════════════════════════════
+   Motion
+   ═══════════════════════════════════════════════════════════════════ */
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Avoid heavy backdrop-filter blur pyramids on mobile viewports & touch devices where GPUs re-composite on every scroll or keyboard resize. */
+@media (max-width: 767px), (hover: none), (prefers-reduced-motion: reduce) {
+  .ea-header,
+  .ea-sidebar,
+  .ea-home-hero,
+  [data-slot="titlebar-v2"],
+  [data-session-title] > div:first-child,
+  form[data-component="composer"],
+  [data-component="composer"],
+  [data-component="home-session-search-panel"],
+  [data-slot="dialog-content"],
+  [data-component="menu-v2-content"],
+  [data-component="popover-content"],
+  [data-component="context-menu"],
+  [data-component="hover-card-content"],
+  [data-component="session-tab-popover"],
+  [data-component="tooltip-v2"],
+  [data-component="dialog-v2"]::backdrop,
+  [data-component="connect-server"] .server-connect-content {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  form[data-component="composer"],
+  [data-component="composer"] {
+    background-color: rgb(14 14 14 / 0.96);
+  }
+  :root[data-color-scheme="light"] form[data-component="composer"],
+  :root[data-color-scheme="light"] [data-component="composer"] {
+    background-color: rgb(252 248 240 / 0.98);
+  }
+}
+
+/* Native-grade mobile touch feel & iOS auto-zoom prevention */
+@media (max-width: 767px), (pointer: coarse) {
+  button,
+  a,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"] {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  button:active:not(:disabled),
+  [role="button"]:active:not([aria-disabled="true"]) {
+    transform: scale(0.975);
+    transition: transform 80ms ease-out;
+  }
+  input[type="text"],
+  input[type="search"],
+  input[type="password"],
+  input[type="email"],
+  input[type="url"],
+  input[type="number"],
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+  .scroll-view__viewport {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   Mobile
+   ═══════════════════════════════════════════════════════════════════ */
+@media (max-width: 767px) {
+  /* Hide session mobile view tabs while software keyboard is open without unmounting panel state or dropping focus. */
+  :root[data-keyboard-open="true"] [data-slot="session-mobile-view-navigation"] {
+    display: none;
+  }
+  [data-slot="home-panel"],
+  [data-slot="session-chat-panel"],
+  [data-component="new-session"] {
+    border-radius: 14px;
+  }
+  .ea-connect-word .escape { font-size: 28px; }
+  .ea-connect-word .agent { font-size: 17px; }
+  [data-component="connect-server"] .server-connect-content {
+    padding: 24px 20px 22px;
+    border-radius: 18px;
+  }
+}

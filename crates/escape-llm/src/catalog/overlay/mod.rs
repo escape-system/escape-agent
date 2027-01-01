@@ -166,29 +166,29 @@ impl Catalog {
             .unwrap_or_default();
 
         if let Some(value) = object.get("modelID").and_then(Value::as_str) {
-            model.model_id = value.to_string();
+            model.model_id = crate::catalog::SharedStr::intern(value);
         }
         if let Some(value) = object.get("type").and_then(Value::as_str) {
-            model.kind = Some(value.to_string());
+            model.kind = Some(crate::catalog::SharedStr::intern(value));
         }
         if let Some(value) = object.get("family").and_then(Value::as_str) {
-            model.family = Some(value.to_string());
+            model.family = Some(crate::catalog::SharedStr::intern(value));
         }
         if let Some(value) = object.get("name").and_then(Value::as_str)
             && !value.is_empty()
         {
-            model.name = value.to_string();
+            model.name = crate::catalog::SharedStr::intern(value);
         }
         if let Some(value) = object.get("releaseDate").and_then(Value::as_str) {
             model.time.released = parse_release_date(value);
         }
         if let Some(value) = object.get("package").and_then(Value::as_str) {
-            model.package = Some(value.to_string());
+            model.package = Some(crate::catalog::SharedStr::intern(value));
         }
-        let effective_package = model
-            .package
-            .clone()
-            .unwrap_or_else(|| provider_package.clone());
+        let effective_package = model.package.as_ref().map_or_else(
+            || provider_package.clone(),
+            |package| package.as_str().to_owned(),
+        );
         if object.contains_key("package") || model.protocol == Protocol::Unsupported {
             model.protocol = protocol_for(&effective_package);
         }
@@ -217,22 +217,23 @@ impl Catalog {
             merge_map(model.body.get_or_insert_with(Default::default), value);
         }
         if let Some(value) = object.get("capabilities").and_then(Value::as_object) {
+            let capabilities = Arc::make_mut(&mut model.capabilities);
             if let Some(tools) = value.get("tools").and_then(Value::as_bool) {
-                model.capabilities.tools = tools;
+                capabilities.tools = tools;
             }
             if let Some(input) = value.get("input").and_then(Value::as_array) {
-                model.capabilities.input = strings(input);
+                capabilities.input = crate::catalog::shared_str::intern_all(strings(input));
             }
             if let Some(output) = value.get("output").and_then(Value::as_array) {
-                model.capabilities.output = strings(output);
+                capabilities.output = crate::catalog::shared_str::intern_all(strings(output));
             }
             if let Some(temperature) = value.get("temperature").and_then(Value::as_bool) {
-                model.capabilities.temperature = Some(temperature);
+                capabilities.temperature = Some(temperature);
             }
             if let Some(reasoning) = value.get("reasoning") {
                 let support = reasoning_support_from_config(reasoning);
                 let variants = variants_for(&model, &effective_package, model.protocol, &support);
-                model.variants = variants;
+                model.variants = Arc::new(variants);
             }
         }
         if let Some(value) = object.get("limit").and_then(Value::as_object) {
@@ -247,14 +248,14 @@ impl Catalog {
             }
         }
         if let Some(value) = object.get("cost") {
-            model.cost = cost_from_config(value)?;
+            model.cost = Arc::new(cost_from_config(value)?);
         } else if model.cost.is_empty()
             && !model.model_id.is_empty()
             && model.model_id != model_id
             && let Some(target) = self.model(provider_id, &model.model_id)
             && !target.cost.is_empty()
         {
-            model.cost.clone_from(&target.cost);
+            model.cost = Arc::clone(&target.cost);
         }
         if let Some(value) = object.get("variants").and_then(Value::as_array) {
             for entry in value {
@@ -267,7 +268,7 @@ impl Catalog {
                 let index = model.variants.iter().position(|variant| variant.id == id);
                 let mut variant = index.map_or_else(
                     || Variant {
-                        id: id.to_string(),
+                        id: crate::catalog::SharedStr::intern(id),
                         settings: None,
                         headers: None,
                         body: None,
@@ -291,9 +292,10 @@ impl Catalog {
                 if let Some(body) = entry.get("body").and_then(Value::as_object) {
                     merge_map(variant.body.get_or_insert_with(Default::default), body);
                 }
+                let variants = Arc::make_mut(&mut model.variants);
                 match index {
-                    Some(index) => model.variants[index] = variant,
-                    None => model.variants.push(variant),
+                    Some(index) => variants[index] = variant,
+                    None => variants.push(variant),
                 }
             }
         }
@@ -335,10 +337,11 @@ impl Catalog {
                 continue;
             };
             let model = &mut self.models[index];
-            if model.cost.is_empty() {
-                model.cost.push(Cost::default());
+            let cost = Arc::make_mut(&mut model.cost);
+            if cost.is_empty() {
+                cost.push(Cost::default());
             }
-            for band in &mut model.cost {
+            for band in cost {
                 *band = price.apply(band);
             }
         }

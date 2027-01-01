@@ -7,6 +7,10 @@
 mod chat;
 #[path = "antigravity_acp_chat/complex.rs"]
 mod complex;
+#[path = "antigravity_acp_chat/complex_harness.rs"]
+mod complex_harness;
+#[path = "antigravity_acp_chat/complex_verify.rs"]
+mod complex_verify;
 #[path = "antigravity_acp_chat/fallback.rs"]
 mod fallback;
 #[path = "antigravity_acp_chat/scripts.rs"]

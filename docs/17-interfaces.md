@@ -1617,7 +1617,7 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
 | Route / event | Phase | Contract |
 |---|---|---|
 | `GET /api/session/{sid}/waits` | P0 (shipped; `data/session/waits.rs`) | `200 {"waits":[WaitInfo...]}` active waits in creation order; `404`, `503` |
-| `POST /api/session/{sid}/background` | P0 (preserved) | `204` empty success/no-op, `404`, `503`; idempotent; detaches every backgroundable foreground wait |
+| `POST /api/session/{sid}/background` | P0 (preserved) | `204` empty success/no-op, `404`, `503`; idempotent; detaches every backgroundable foreground wait and returns only after those foreground tool parts have left `running` |
 | `session.wait.updated` (SSE, ephemeral v1) | P0 (shipped) | `{sessionID, wait: WaitInfo}` on register/detach/settle |
 | `policy.denied` (durable v1) | P0 (shipped) | `{sessionID, assistantMessageID?, toolCallID?, tool, action, resource, reasonCode, alternative, message, source, missionID?}` |
 | `verification.recorded` / `verification.nudge` (durable v1) | P0 (shipped) | payloads in `docs/34` §4.3 |
@@ -1851,7 +1851,8 @@ allow_peers,talk,write,tree,spawn/**,flags}.rs`, `subagent/roster/entries.rs`,
 
 - `POST /api/session/{sid}/background` keeps its exact contract: no body, `404`
   missing session, `503 runtime_unavailable`, `204` empty on success or no-op,
-  idempotent.
+  idempotent. A successful detach returns `204` only after each detached
+  foreground tool part has left `running`.
 - `POST /api/experimental/session/{sid}/wait`, flags routes and persisted
   `flags`/`subagentMode`/`maxDepth` metadata, permission routes/events, job
   routes/events (`/api/job/*`, legacy `/api/experimental/lane*`), and existing

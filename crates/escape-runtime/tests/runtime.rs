@@ -11,7 +11,7 @@ mod actor_error_terminal;
 mod audit_support;
 #[path = "runtime/audit_warnings.rs"]
 mod audit_warnings;
-#[path = "runtime/automations.rs"]
+#[path = "runtime/automations/mod.rs"]
 mod automations;
 #[path = "runtime/capability_delegation.rs"]
 mod capability_delegation;
@@ -77,7 +77,7 @@ mod recovery;
 mod reliability;
 #[path = "runtime/request_envelope.rs"]
 mod request_envelope;
-#[path = "runtime/session_title_and_config.rs"]
+#[path = "runtime/session_title_and_config/mod.rs"]
 mod session_title_and_config;
 #[path = "runtime/step_grants.rs"]
 mod step_grants;

@@ -398,7 +398,7 @@ fn kill_tree(pid: u32) {
     }
     let group = format!("-{pid}");
     let _ = std::process::Command::new("kill")
-        .args(["-KILL", &group])
+        .args(["-KILL", "--", &group])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

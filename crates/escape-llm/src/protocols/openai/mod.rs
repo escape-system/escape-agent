@@ -403,7 +403,7 @@ mod tests {
         )];
 
         // Some(true): temperature emitted; unset tool_choice defaults to "auto".
-        model.model.capabilities.temperature = Some(true);
+        std::sync::Arc::make_mut(&mut model.model.capabilities).temperature = Some(true);
         let wire_true = request(&LlmRequest {
             model: model.clone(),
             system: Vec::new(),
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(wire_true.body["tool_choice"], serde_json::json!("auto"));
 
         // None: temperature still emitted; explicit tool_choice preserved.
-        model.model.capabilities.temperature = None;
+        std::sync::Arc::make_mut(&mut model.model.capabilities).temperature = None;
         let wire_none = request(&LlmRequest {
             model: model.clone(),
             system: Vec::new(),
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(wire_none.body["tool_choice"], serde_json::json!("required"));
 
         // Some(false): temperature omitted cleanly.
-        model.model.capabilities.temperature = Some(false);
+        std::sync::Arc::make_mut(&mut model.model.capabilities).temperature = Some(false);
         let wire_false = request(&LlmRequest {
             model,
             system: Vec::new(),

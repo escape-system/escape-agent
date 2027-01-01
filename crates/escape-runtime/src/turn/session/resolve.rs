@@ -66,8 +66,8 @@ impl Runtime {
                     .current()
                     .first_model()
                     .map(|model| ModelRef {
-                        id: model.id.clone(),
-                        provider_id: model.provider_id.clone(),
+                        id: model.id.as_str().to_owned(),
+                        provider_id: model.provider_id.as_str().to_owned(),
                         variant: None,
                         credential_id: None,
                     })

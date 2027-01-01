@@ -6,7 +6,7 @@ mod core;
 mod helpers;
 #[path = "engine/ladder.rs"]
 mod ladder;
-#[path = "engine/regressions.rs"]
+#[path = "engine/regressions/mod.rs"]
 mod regressions;
 #[path = "engine/stop_and_clock.rs"]
 mod stop_and_clock;

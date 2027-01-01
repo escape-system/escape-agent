@@ -48,7 +48,7 @@ pub fn merged_antigravity_models(
     cat.models()
         .iter()
         .cloned()
-        .map(|m| (m.id.clone(), m))
+        .map(|m| (m.id.as_str().to_owned(), m))
         .collect()
 }
 

@@ -115,7 +115,9 @@ pub(crate) fn publish_catalog(
     catalog: Catalog,
 ) -> usize {
     let count = catalog.model_count();
-    cell.replace(catalog);
+    let previous = cell.swap(catalog);
+    drop(previous);
+    escape_llm::catalog::gc_interned_strings();
     let mut envelope = EventEnvelope::now("models-dev.refreshed", json!({}));
     envelope.location = Some(EventLocation {
         directory: state.directory().to_string_lossy().into_owned(),

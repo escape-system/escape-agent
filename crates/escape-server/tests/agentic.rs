@@ -9,7 +9,7 @@ mod goals;
 mod lane;
 #[path = "agentic/observer.rs"]
 mod observer;
-#[path = "agentic/subagents.rs"]
+#[path = "agentic/subagents/mod.rs"]
 mod subagents;
 #[path = "agentic/support.rs"]
 mod support;

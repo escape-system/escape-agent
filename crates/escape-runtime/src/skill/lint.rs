@@ -101,7 +101,8 @@ impl Tool for SkillLintTool {
             return Err(ToolError::new("skill_lint needs `path` or `id`"));
         };
 
-        let text = std::fs::read_to_string(&path)
+        let text = tokio::fs::read_to_string(&path)
+            .await
             .map_err(|error| ToolError::new(format!("cannot read {}: {error}", path.display())))?;
         let id = skill_id_from_path(&path);
         let findings = lint(config, &ctx.directory, &path, id.as_deref(), &text);
