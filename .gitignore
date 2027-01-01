@@ -27,6 +27,7 @@ test-run.log
 
 # Cloned reference repos
 /external/
+/extrnal/
 hermes-agent/
 opencode.prev
 
