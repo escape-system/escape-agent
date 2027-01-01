@@ -1,0 +1,76 @@
+[data-component="dock-prompt"][data-kind="question"]:not([data-variant="experimental"]) {
+
+  [data-slot="question-footer"] {
+    position: relative;
+    z-index: 0;
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    padding-block: 16px 8px;
+    padding-inline: 8px;
+    margin-block-start: -9px;
+    border: 0.5px solid var(--v2-border-border-base);
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    border-end-start-radius: 10px;
+    border-end-end-radius: 10px;
+    background-color: var(--v2-background-bg-layer-01);
+
+    > [data-component="button-v2"][data-variant="ghost"] {
+      color: var(--v2-text-text-muted);
+    }
+  }
+
+  [data-slot="question-footer-actions"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Keep both labels in layout so the button doesn't change width. */
+  [data-slot="question-advance-labels"] {
+    display: inline-grid;
+    place-items: center;
+  }
+
+  [data-slot="question-advance-label"] {
+    grid-area: 1 / 1;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity var(--question-feedback-duration) ease-out;
+
+    &[data-active="true"] {
+      opacity: 1;
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    [data-slot="question-progress-segment"]:hover:not(:disabled) {
+      background-color: var(--v2-overlay-simple-overlay-hover);
+    }
+
+    [data-slot="question-option"]:hover:not(:disabled):not([data-disabled="true"]):not([data-picked="true"]) {
+      background-color: var(--v2-background-bg-layer-02);
+    }
+  }
+
+  [data-component="session-question-dock"][data-keyboard="true"] &,
+  :root[data-motion="reduce"] & {
+    --question-feedback-duration: 0s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"]) & {
+      --question-feedback-duration: 0s;
+    }
+  }
+
+  :root[data-motion="reduce"] & {
+    [data-slot="question-option"],
+    .question-custom-field[data-component="text-input-v2"] {
+      transition: none;
+    }
+  }
+}

@@ -1,0 +1,64 @@
+.session-summary-move {
+  position: relative;
+  /* The first 6px sit behind the card, leaving 4px of visible space above the row. */
+  padding: 10px 2px 2px;
+  margin-top: -6px;
+  border-radius: 0 0 6px 6px;
+  background: var(--v2-background-bg-layer-02);
+}
+.session-summary-move > .session-summary-row {
+  padding-inline-end: 36px;
+}
+.session-summary-dismiss {
+  position: absolute;
+  inset-inline-end: 8px;
+  bottom: 8px;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--v2-icon-icon-muted);
+  border-radius: 4px;
+}
+.session-summary-dismiss:hover,
+.session-summary-dismiss:focus-visible {
+  background: var(--v2-overlay-simple-overlay-hover);
+  outline: none;
+}
+
+@media (max-width: 767px) {
+  [data-component="session-summary-panel"] .session-summary-row,
+  .session-service-pane .session-service-row,
+  .session-service-pane .session-service-config,
+  .session-service-pane .session-mcp-row {
+    min-height: 44px;
+  }
+}
+
+:root[data-motion="reduce"] {
+  .session-summary-popover,
+  .session-service-dot::before {
+    animation: none;
+  }
+
+  /* No travel: the flyout and its lists only fade. */
+  .session-service-flyout {
+    transition: visibility 0s linear 0.15s;
+  }
+
+  .session-service-flyout[data-open] {
+    transition: visibility 0s;
+  }
+
+  .session-service-flyout-surface {
+    transition: none;
+  }
+
+  .session-service-flyout-body,
+  .session-service-flyout[data-open] .session-service-flyout-body {
+    scale: none;
+    translate: none;
+    transition: opacity 0.15s ease-out;
+  }
+}

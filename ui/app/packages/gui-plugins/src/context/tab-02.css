@@ -1,0 +1,192 @@
+.ctx-ledger-label {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 16px;
+  letter-spacing: -0.04em;
+  color: var(--v2-text-text-strong, #ececf1);
+}
+
+.ctx-ledger-row.is-selected .ctx-ledger-label {
+  font-weight: 500;
+}
+
+.ctx-ledger-hint {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  letter-spacing: -0.02em;
+  color: var(--v2-text-text-faint, #848896);
+  opacity: 0.72;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ctx-row-track {
+  width: 68px;
+  height: 3px;
+  flex-shrink: 0;
+  border-radius: 1.5px;
+  overflow: hidden;
+  background: var(--v2-background-bg-layer-03, rgba(255, 255, 255, 0.08));
+}
+
+@container (min-width: 420px) {
+  .ctx-row-track {
+    width: 96px;
+  }
+}
+
+.ctx-row-fill {
+  height: 100%;
+  border-radius: 1.5px;
+  transition: width 160ms ease, background-color 160ms ease;
+}
+
+.ctx-row-fill-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.25) 0,
+    rgba(255, 255, 255, 0.25) 2px,
+    transparent 2px,
+    transparent 5px
+  );
+}
+
+.ctx-ledger-tok {
+  width: 42px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: -0.04em;
+  color: var(--v2-text-text-strong, #ececf1);
+  white-space: nowrap;
+}
+
+.ctx-ledger-pct {
+  width: 36px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 14px;
+  color: var(--v2-text-text-faint, #848896);
+  white-space: nowrap;
+}
+
+/* Inline drilldown rows inside expanded ledger item */
+.ctx-drilldown {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 0;
+  background: var(--v2-background-bg-layer-01, rgba(255, 255, 255, 0.03));
+  border-top: 0.5px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.06));
+}
+
+.ctx-drilldown-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 25px;
+  padding: 0 12px 0 33px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.ctx-drilldown-row:hover {
+  background: var(--v2-overlay-simple-overlay-hover, rgba(255, 255, 255, 0.05));
+}
+
+.ctx-drilldown-label {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--v2-text-text-base, #c8cbd4);
+}
+
+.ctx-drilldown-tok {
+  width: 42px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--v2-text-text-muted, #9ea2b0);
+  white-space: nowrap;
+}
+
+.ctx-media-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 25px;
+  padding: 0 12px;
+  border-top: 0.5px solid var(--v2-border-border-weak, rgba(255, 255, 255, 0.065));
+  font-size: 12px;
+  color: var(--v2-text-text-muted, #9ea2b0);
+}
+
+/* 4-option export menu inside Popover */
+.ctx-export-menu {
+  display: flex;
+  flex-direction: column;
+  width: 248px;
+  padding: 4px;
+  gap: 2px;
+}
+
+.ctx-export-heading {
+  padding: 4px 8px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--v2-text-text-faint, #848896);
+}
+
+.ctx-export-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.ctx-export-option:hover,
+.ctx-export-option:focus-visible {
+  background: var(--v2-overlay-simple-overlay-hover, rgba(255, 255, 255, 0.07));
+  outline: none;
+}
+
+.ctx-export-option-title {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--v2-text-text-strong, #ececf1);
+}
+
+.ctx-export-option-desc {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 14px;
+  color: var(--v2-text-text-muted, #9ea2b0);
+}
