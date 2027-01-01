@@ -3,7 +3,7 @@ use std::sync::Arc;
 use reqwest::Client;
 use serde_json::Value;
 
-use super::super::snapshot::assemble_provider_models;
+use super::super::snapshot::{SnapshotIntern, assemble_provider_models};
 use super::super::source::SourceModel;
 use super::super::{Catalog, ModelInfo, ModelStatus, Protocol};
 use super::frontier::{
@@ -58,7 +58,7 @@ pub fn parse_provider_models(body: &str, provider_id: &str) -> Result<Vec<ModelI
         });
     }
 
-    let mut intern = std::collections::HashMap::new();
+    let mut intern = SnapshotIntern::default();
     let Some((_, mut models)) = assemble_provider_models(
         provider_id,
         provider_id.to_owned(),

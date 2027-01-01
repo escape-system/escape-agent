@@ -92,14 +92,31 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
     })
   }
 
+  const formatBytes = (bytes: number) => {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+    if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+    return `${bytes} B`
+  }
+
+  const installPhaseLabel = (phase: string) => {
+    const key = `settings.providers.acp.installPhase.${phase}` as Parameters<typeof language.t>[0]
+    return language.t(key) ?? phase
+  }
+
+  const downloadPct = () => {
+    const ins = install()
+    if (!ins || typeof ins.bytes_downloaded !== "number" || typeof ins.bytes_total !== "number" || ins.bytes_total <= 0) {
+      return undefined
+    }
+    return Math.min(100, Math.round((ins.bytes_downloaded / ins.bytes_total) * 100))
+  }
+
   const progressText = () => {
     const ins = install()
     if (!ins || !installBusy()) return undefined
-    if (typeof ins.bytes_downloaded === "number" && typeof ins.bytes_total === "number" && ins.bytes_total > 0) {
-      const pct = Math.min(100, Math.round((ins.bytes_downloaded / ins.bytes_total) * 100))
-      return `${ins.phase} (${pct}%)`
-    }
-    return ins.phase
+    const label = installPhaseLabel(ins.phase)
+    const pct = downloadPct()
+    return pct !== undefined ? `${label} (${pct}%)` : label
   }
 
   return (
@@ -161,6 +178,42 @@ export function AntigravityAcpCard(props: { defaultDirectory?: string } = {}) {
             <span class="font-medium text-v2-text-text-base">{ext("acp.provider.setupNoticeTitle")}</span>
             <p class="text-v2-text-text-muted">{ext("acp.provider.setupNoticeBody")}</p>
           </div>
+
+          <Show when={installBusy() ? install() : undefined}>
+            {(ins) => (
+              <div class="ea-update-progress" role="status" aria-live="polite">
+                <div class="ea-update-progress-meta">
+                  <span class="ea-update-progress-label">{installPhaseLabel(ins().phase)}</span>
+                  <span class="ea-update-progress-bytes">
+                    <Show when={typeof ins().bytes_downloaded === "number"}>
+                      <span>
+                        {formatBytes(ins().bytes_downloaded ?? 0)}
+                        {typeof ins().bytes_total === "number" && (ins().bytes_total ?? 0) > 0
+                          ? ` / ${formatBytes(ins().bytes_total ?? 0)}`
+                          : ""}
+                      </span>
+                    </Show>
+                    <Show when={downloadPct() !== undefined}>
+                      <span class="ea-update-progress-pct">{downloadPct()}%</span>
+                    </Show>
+                  </span>
+                </div>
+                <div
+                  class="ea-update-progress-track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={downloadPct()}
+                >
+                  <div
+                    class="ea-update-progress-fill"
+                    data-indeterminate={downloadPct() === undefined ? "true" : undefined}
+                    style={{ width: downloadPct() !== undefined ? `${downloadPct()}%` : undefined }}
+                  />
+                </div>
+              </div>
+            )}
+          </Show>
 
           <Show when={install()?.phase === "failed" && install()?.error}>
             {(err) => <div class="text-12-regular text-v2-state-fg-danger">{err()}</div>}

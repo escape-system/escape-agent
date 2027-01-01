@@ -7,10 +7,14 @@
   flex-wrap: wrap;
   align-items: center;
   border-radius: 10px;
-  border: 0.5px solid var(--v2-border-border-muted);
-  background: color-mix(in srgb, var(--v2-background-bg-base) 94%, transparent);
-  box-shadow: var(--v2-elevation-raised);
+  border: 0.5px solid var(--ea-hairline-strong);
+  background: color-mix(in srgb, var(--v2-background-bg-base) 92%, transparent);
+  box-shadow: var(--v2-elevation-raised), var(--ea-sheen);
   overflow: hidden;
+}
+:root[data-color-scheme="light"] [data-slot="composer-status-rail"] {
+  background: rgb(255 252 245 / 0.92);
+  border-color: rgb(90 70 20 / 0.16);
 }
 [data-slot="composer-status-rail"] :is(
   [data-testid="session-flags-trigger"],
@@ -79,10 +83,18 @@ form[data-component="composer"],
 form[data-component="composer"]:focus-within,
 [data-component="composer"]:focus-within {
   box-shadow:
-    0 0 0 1px rgb(var(--ea-gold-rgb) / 0.22),
+    0 0 0 1px rgb(var(--ea-gold-rgb) / 0.24),
     0 24px 64px rgb(0 0 0 / 0.42),
-    0 0 36px rgb(var(--ea-gold-rgb) / 0.06),
+    0 0 36px rgb(var(--ea-gold-rgb) / 0.08),
     inset 0 1px 0 rgb(255 255 255 / 0.11);
+}
+:root[data-color-scheme="light"] form[data-component="composer"]:focus-within,
+:root[data-color-scheme="light"] [data-component="composer"]:focus-within {
+  box-shadow:
+    0 0 0 1px rgb(var(--ea-gold-rgb) / 0.30),
+    0 24px 60px rgb(60 46 20 / 0.15),
+    0 0 28px rgb(var(--ea-gold-rgb) / 0.08),
+    var(--ea-sheen);
 }
 
 [data-component="composer-editor"] {

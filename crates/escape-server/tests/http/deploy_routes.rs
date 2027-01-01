@@ -22,7 +22,7 @@ use crate::waits_support::call;
 pub(crate) struct Fixture {
     _root: TempDir,
     work: PathBuf,
-    store: Arc<Store>,
+    pub(crate) store: Arc<Store>,
     pub(crate) jobs: Arc<JobService>,
     state: AppState,
     pub(crate) app: axum::Router,
@@ -157,7 +157,7 @@ pub(crate) async fn new_fixture(
     }
 }
 
-fn write(fixture: &Fixture, relative: &str, content: &str) {
+pub(crate) fn write(fixture: &Fixture, relative: &str, content: &str) {
     let path = fixture.work.join(relative);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -178,7 +178,7 @@ async fn wait_job(fixture: &Fixture, id: &str) -> Job {
     }
 }
 
-async fn wait_row(fixture: &Fixture, id: &str) -> DeployRunRow {
+pub(crate) async fn wait_row(fixture: &Fixture, id: &str) -> DeployRunRow {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(row) = fixture.store.get_deploy_run(id).await.unwrap()
@@ -203,7 +203,7 @@ fn drain_deploy_events(
     out
 }
 
-fn assert_no_nulls(value: &Value) {
+pub(crate) fn assert_no_nulls(value: &Value) {
     match value {
         Value::Null => panic!("wire JSON must omit optionals: {value}"),
         Value::Array(items) => items.iter().for_each(assert_no_nulls),

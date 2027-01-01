@@ -1628,6 +1628,8 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
 | `POST /api/session/{sid}/mission/checkpoint` | P1 (shipped; `data/session/mission.rs`) | no body → `200 {"id":"chk_...","trigger":"manual","created":...}`; same `404`/`503` |
 | `GET /api/workspace` | P2 (shipped; `data/workspace.rs`) | `200` `WorkspaceManifest` summary envelope (`present`, optional `manifestPath`/`verification`, `root`, `version:1`, `repos`, `protectedPaths`, `livePaths`, `services`, `budgets`; absent -> `present:false` empty default); `500 WorkspaceManifestError` invalid manifest, `401` auth |
 | `POST /api/job/deploy` | P2 (shipped; `data/job_deploy.rs`) | body `{serviceID, repoID?, recipeID?, artifactPath?, targetPath?, version?, dryRun?, sessionID?}` plus optional `?sessionID=` query → `201 {job, subscribed:true}` (no `200` adopted-job branch); `400 SchemaError`, `404 ServiceNotFoundError`/`RepoNotFoundError`/`SessionNotFoundError`, `409 ConflictError` (invalid/unconfigured/DB/version/recipe/target/budget extras `resource`/`required`/`available`), `500 WorkspaceManifestError`, `503 ServiceUnavailableError`, `401` auth |
+| `GET /api/job/deploy` | v0.15.0 (shipped; `data/job_deploy.rs`) | optional `?serviceID=`, `?phase=` (`DeployPhase` snake_case; invalid → `400 SchemaError`), `?limit=` (default `20`, clamped `1..=100`; non-int → `400 SchemaError`) → `200 {"runs": [DeployRunView, ...]}` newest first (`jobID`, `serviceID`, `repoID`, `artifactPath`, `targetPath`, optional `artifactDigest`/`previousTargetPath`/`rollbackPath`/`error`, `phase`, `created`, `updated`; optionals omitted, never `null`); `503 ServiceUnavailableError` without store, `401` auth |
+| `GET /api/job/deploy/{id}` | v0.15.0 (shipped; `data/job_deploy.rs`) | `200 {"run": DeployRunView}`; `404 DeployRunNotFoundError` (`{"jobID": id}`), `503 ServiceUnavailableError` without store, `401` auth |
 | `deploy.phase` (ledger-only `durable=false` v1) | P2 (shipped) | `{jobID, serviceID, phase, error?}` appended to `mission_event` when session/active mission resolves (skipped otherwise); not in session event log |
 | `job.deploy.phase` (SSE, ephemeral v1) | P2 (shipped) | `{jobID, serviceID, phase, error?}` published after each persisted `deploy_run` transition (no nulls) |
 | `GET /api/session/{sid}/audit?scope=tree\|session&since=<epoch_ms>` | P2 (shipped; `data/session/audit.rs`) | `200` bare `SessionAuditReport` (default `scope=tree`, no since); `400 SchemaError` invalid scope/since, `404 SessionNotFoundError`, `503 ServiceUnavailableError` (store absent before session check; runtime absent after session check), `401` auth |
@@ -1687,11 +1689,21 @@ their event and are rebuildable. Current head: `0021_deploy_audit`.
   P2 adds `data/workspace.rs`, `data/job_deploy.rs` and
   `data/session/audit.rs` merged in `router.rs` (protected layer). New routes
   return structured errors and never an empty success. Residual/compat:
-  `POST /api/job/deploy` always returns `201`; manifest invalid fails open for
-  runtime PDP/audit (logs warn; `GET /api/workspace` returns 500); ACP
+  `POST /api/job/deploy` always returns `201`; invalid manifests fail closed
+  for mutating/exec/deploy runtime tool auth (`workspace_manifest_invalid`,
+  read-only tools remain allowed; `GET /api/workspace` returns 500); ACP
   `profile_wire_json` still carries the mission profile only (no manifest path
-  policy/service gate over the wire); no dedicated UI deploy-phase renderer
-  (deploy jobs render through existing generic job UI/notifications).
+  policy/service gate over the wire). In `v0.15.0`: `GET /api/job/deploy{,/{id}}`
+  exposes persisted `deploy_run` history paired with the interactive
+  `SessionDeployPill` / Safe Deploy stepper popover
+  (`ui/app/packages/app/src/session/agent-panels/deploy-panel.tsx`);
+  `CodexAppServerDriver` adds lazy TTL-cached pre-session `status()`/`models()`
+  discovery, `V2TurnStartParams.effort` and `model` forwarding,
+  `developerInstructions` + `read-only` sandbox on `thread/start`, `TurnFailed`
+  error propagation, and `reemit_pending` recovery; `SettingsAbout` adds
+  localized policy/phase labels (`en`/`tr`/`de`) and live download progress;
+  `escape-llm` adds `SharedStr::uninterned` and parse-local `SnapshotIntern`
+  dedup (keeping `EMPTY_VARIANTS`/`EMPTY_COST` singletons).
 
 ### Harness orchestration rules (shipped, commit 1a20e88)
 

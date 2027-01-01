@@ -15,6 +15,7 @@ use super::PendingCodexPermission;
 use super::events::project_codex_frame;
 use crate::acp::error::{AcpError, Result};
 use crate::acp::manager::AcpManagerEvent;
+use crate::acp::outcome::TurnOutcomeClassification;
 use crate::acp::process::RuntimeProcess;
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,6 +33,7 @@ pub(super) fn spawn_reader(
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     events: broadcast::Sender<AcpManagerEvent>,
     permissions: Arc<AsyncMutex<HashMap<String, PendingCodexPermission>>>,
+    last_turn_errors: Arc<AsyncMutex<HashMap<String, TurnOutcomeClassification>>>,
     permission_seq: Arc<AtomicU64>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -58,7 +60,15 @@ pub(super) fn spawn_reader(
                 continue;
             }
             if let Some(method) = value.get("method").and_then(Value::as_str) {
-                project_codex_frame(method, &value, &events, &permissions, &permission_seq).await;
+                project_codex_frame(
+                    method,
+                    &value,
+                    &events,
+                    &permissions,
+                    &last_turn_errors,
+                    &permission_seq,
+                )
+                .await;
             }
         }
         let mut pending = pending
@@ -71,6 +81,15 @@ pub(super) fn spawn_reader(
 }
 
 pub(super) async fn request_on(live: &CodexLive, method: &str, params: Value) -> Result<Value> {
+    request_on_with_timeout(live, method, params, REQUEST_TIMEOUT).await
+}
+
+pub(super) async fn request_on_with_timeout(
+    live: &CodexLive,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value> {
     let id = live.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     live.pending
@@ -85,7 +104,7 @@ pub(super) async fn request_on(live: &CodexLive, method: &str, params: Value) ->
             .remove(&id);
         return Err(error);
     }
-    match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+    match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(AcpError::Closed),
         Err(_) => {
@@ -93,13 +112,17 @@ pub(super) async fn request_on(live: &CodexLive, method: &str, params: Value) ->
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id);
-            Err(AcpError::Timeout(REQUEST_TIMEOUT))
+            Err(AcpError::Timeout(timeout))
         }
     }
 }
 
 pub(super) async fn notify_on(live: &CodexLive, method: &str, params: Value) -> Result<()> {
-    let frame = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+    let frame = if params.is_null() {
+        json!({ "jsonrpc": "2.0", "method": method })
+    } else {
+        json!({ "jsonrpc": "2.0", "method": method, "params": params })
+    };
     write_frame(&live.stdin, &frame).await
 }
 
