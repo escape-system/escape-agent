@@ -19,8 +19,10 @@ pub(super) fn validate_live_catalog(
 
 /// Result of one conditional fetch of the published catalog.
 pub(super) enum CatalogPoll {
-    /// A fresh body was received (and cached).
-    Modified(String),
+    /// A fresh body was received and written to the on-disk cache.
+    Modified,
+    /// Cache write failed; keep the body so the refresh can still parse it.
+    ModifiedBody(String),
     /// Upstream answered `304 Not Modified`; the cached body stays current.
     NotModified,
     /// Fetch, parse or HTTP status failed; keep serving the current catalog.
@@ -57,16 +59,29 @@ pub(super) async fn fetch_refresh_bodies(models_url: &str, force_full: bool) -> 
             (CatalogPoll::NotModified, Some(true))
         }
         Ok(escape_llm::catalog::refresh::LiveFetch::Modified { body, etag }) => {
-            if let Err(error) = escape_llm::catalog::refresh::write_cache(&models_cache, &body) {
-                tracing::warn!(%error, "model catalog cache write failed");
-            }
+            let cached = match escape_llm::catalog::refresh::write_cache(&models_cache, &body) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "model catalog cache write failed");
+                    false
+                }
+            };
             let supported = etag.is_some();
             if let Err(error) =
                 escape_llm::catalog::refresh::write_cache_etag(&models_cache, etag.as_deref())
             {
                 tracing::debug!(%error, "model catalog etag cache write failed");
             }
-            (CatalogPoll::Modified(body), Some(supported))
+            // Drop the 14 MB body as soon as the cache holds it. The refresh
+            // then parses the file, so the raw JSON does not sit beside the
+            // old and new catalogs.
+            let poll = if cached {
+                drop(body);
+                CatalogPoll::Modified
+            } else {
+                CatalogPoll::ModifiedBody(body)
+            };
+            (poll, Some(supported))
         }
         Err(error) => {
             tracing::debug!(%error, "model catalog refresh failed");
@@ -104,7 +119,11 @@ pub(super) async fn fetch_refresh_bodies(models_url: &str, force_full: bool) -> 
     // The `nous` feed is only meaningful on a full pass or when the published
     // catalog changed; skipping it on an unchanged fast poll keeps the 5 min
     // ETag check cheap.
-    let fetch_nous = force_full || matches!(catalog, CatalogPoll::Modified(_));
+    let fetch_nous = force_full
+        || matches!(
+            catalog,
+            CatalogPoll::Modified | CatalogPoll::ModifiedBody(_)
+        );
     let nous = if fetch_nous {
         let nous_cache = escape_llm::catalog::refresh::nous_cache_path();
         match escape_llm::catalog::refresh::fetch_nous_models_now(&client).await {

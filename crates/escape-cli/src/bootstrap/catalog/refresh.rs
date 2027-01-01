@@ -80,7 +80,7 @@ async fn refresh_catalog_once(
                 }
             }
             let _notify = DoneNotify(Some(done_tx));
-            run_catalog_refresh_sync(
+            let outcome = run_catalog_refresh_sync(
                 &cell_for_thread,
                 &models_url,
                 &credentials,
@@ -89,7 +89,9 @@ async fn refresh_catalog_once(
                 antigravity_acp.as_deref(),
                 force_full,
                 discovery_due,
-            )
+            );
+            escape_alloc::purge_idle_memory();
+            outcome
         })
     else {
         return RefreshOutcome::default();
@@ -100,6 +102,7 @@ async fn refresh_catalog_once(
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     let outcome = handle.join().ok().unwrap_or_default();
+    escape_llm::catalog::gc_interned_strings();
     escape_alloc::purge_idle_memory();
     if outcome.published {
         state.publish(escape_types::EventEnvelope::now(

@@ -91,7 +91,7 @@ async fn openrouter_mandatory_reasoning_retries_once_with_low_and_parses_retry_a
     let mut settings = serde_json::Map::new();
     settings.insert("reasoning".to_owned(), json!({"enabled": false}));
     model.variant = Some(crate::Variant {
-        id: "none".to_owned(),
+        id: crate::catalog::SharedStr::intern("none"),
         settings: Some(Arc::new(settings)),
         headers: None,
         body: None,

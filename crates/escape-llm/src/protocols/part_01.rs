@@ -29,7 +29,7 @@ pub(crate) fn build(request: &LlmRequest, protocol: Protocol) -> Result<WireRequ
         Protocol::GeminiInteractions => interactions::request(request),
         Protocol::Unsupported => Err(LlmError::UnsupportedProtocol {
             provider: request.model.provider.id.clone(),
-            model: request.model.model.id.clone(),
+            model: request.model.model.id.as_str().to_owned(),
             protocol: "selected".to_string(),
         }),
     }

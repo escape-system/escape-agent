@@ -159,9 +159,12 @@ impl HarnessRegistry {
 
 pub(crate) fn model_ref_from_resolved(model: &ResolvedModel) -> ModelRef {
     ModelRef {
-        id: model.model.id.clone(),
-        provider_id: model.model.provider_id.clone(),
-        variant: model.variant.as_ref().map(|variant| variant.id.clone()),
+        id: model.model.id.as_str().to_owned(),
+        provider_id: model.model.provider_id.as_str().to_owned(),
+        variant: model
+            .variant
+            .as_ref()
+            .map(|variant| variant.id.as_str().to_owned()),
         credential_id: None,
     }
 }
@@ -193,8 +196,8 @@ mod tests {
             }
             let client = SharedLlmClient::new(LlmClient::new().expect("client"));
             let mut resolved = client.resolve_model(catalog, "test/alpha").ok()?;
-            resolved.model.provider_id = parsed.provider.clone();
-            resolved.model.id = parsed.id;
+            resolved.model.provider_id = escape_llm::SharedStr::intern(&parsed.provider);
+            resolved.model.id = escape_llm::SharedStr::intern(&parsed.id);
             resolved.provider.id = parsed.provider;
             Some(resolved)
         }

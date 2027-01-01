@@ -129,29 +129,36 @@ pub(super) fn model_info(
     let compatibility = route.compatibility.clone().map(Box::new);
     let limit = source.limit.as_ref();
     ModelInfo {
-        id: source.id.clone(),
-        model_id: source.id.clone(),
-        provider_id: provider_id.to_string(),
-        canonical: source.canonical_id.clone(),
-        kind: Some(source.kind.clone()),
-        name: source.name.clone(),
-        family: source.family.clone(),
+        id: crate::catalog::SharedStr::intern(&source.id),
+        model_id: crate::catalog::SharedStr::intern(&source.id),
+        provider_id: crate::catalog::SharedStr::intern(provider_id),
+        canonical: source
+            .canonical_id
+            .as_deref()
+            .map(crate::catalog::SharedStr::intern),
+        kind: Some(crate::catalog::SharedStr::intern(&source.kind)),
+        name: crate::catalog::SharedStr::intern(&source.name),
+        family: source
+            .family
+            .as_deref()
+            .map(crate::catalog::SharedStr::intern),
         compatibility,
-        package: (route.package != provider_package).then(|| route.package.clone()),
+        package: (route.package != provider_package)
+            .then(|| crate::catalog::SharedStr::intern(&route.package)),
         settings: (!settings.is_empty()).then(|| Arc::new(settings)),
         headers: None,
         body: None,
-        capabilities: Capabilities {
+        capabilities: Arc::new(Capabilities {
             tools: source.capabilities.tools.supported,
             input: modalities(&source.modalities.input),
             output: modalities(&source.modalities.output),
             temperature: source.capabilities.temperature,
-        },
-        variants: Vec::new(),
+        }),
+        variants: Arc::new(Vec::new()),
         time: ModelTime {
             released: parse_release_date(&source.release_date),
         },
-        cost,
+        cost: Arc::new(cost),
         status: status_from(source.status.as_deref()),
         enabled: true,
         limit: Limit {
@@ -184,12 +191,12 @@ fn modality(value: &str) -> String {
     }
 }
 
-fn modalities(values: &[String]) -> Vec<String> {
+fn modalities(values: &[String]) -> Vec<crate::catalog::SharedStr> {
     let mut output = Vec::new();
     for value in values {
         let value = modality(value);
-        if !output.contains(&value) {
-            output.push(value);
+        if !output.iter().any(|seen| seen == &value) {
+            output.push(crate::catalog::SharedStr::intern(&value));
         }
     }
     output

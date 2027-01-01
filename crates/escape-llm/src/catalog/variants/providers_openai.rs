@@ -301,7 +301,7 @@ pub(super) fn baseten_variants(model: &ModelInfo, support: SupportKind<'_>) -> V
                         );
                     }
                     Variant {
-                        id: effort.clone(),
+                        id: crate::catalog::SharedStr::intern(&effort),
                         settings: Some(Arc::new(Map::from_iter([(
                             "reasoningEffort".to_string(),
                             Value::String(effort),

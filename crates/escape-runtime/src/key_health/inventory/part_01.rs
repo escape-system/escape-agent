@@ -156,7 +156,7 @@ fn is_selectable_model(
 ) -> bool {
     let is_chat = model.kind.as_deref().is_none_or(|kind| kind == "chat");
     let harness_served = harness.handles(&escape_types::ModelRef::new(
-        model.provider_id.clone(),
+        model.provider_id.as_str().to_owned(),
         model.id.clone(),
     ));
     is_chat
@@ -415,13 +415,17 @@ fn build_key_health_model(
         .filter(|pct| *pct > 0);
     let first_cost = model.cost.first();
     KeyHealthModel {
-        model_id: model.id.clone(),
+        model_id: model.id.as_str().to_owned(),
         reference,
-        name: model.name.clone(),
+        name: model.name.as_str().to_owned(),
         context_limit: Some(model.limit.context),
         output_limit: Some(model.limit.output),
         tools: model.capabilities.tools,
-        variants: model.variants.iter().map(|v| v.id.clone()).collect(),
+        variants: model
+            .variants
+            .iter()
+            .map(|v| v.id.as_str().to_owned())
+            .collect(),
         cost_input_usd: first_cost.map(|c| c.input),
         cost_output_usd: first_cost.map(|c| c.output),
         favorite: favorites.contains(norm),

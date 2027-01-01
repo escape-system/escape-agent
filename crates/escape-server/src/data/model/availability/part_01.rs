@@ -424,7 +424,7 @@ pub(crate) fn filtered_catalog_models(
     }
 
     let mut models = catalog.models();
-    models.retain(|model| available.contains(&model.provider_id));
+    models.retain(|model| available.contains(model.provider_id.as_str()));
     if available.contains("google") && state.antigravity().is_some() {
         if !direct_google {
             models.retain(|m| m.provider_id != "google");

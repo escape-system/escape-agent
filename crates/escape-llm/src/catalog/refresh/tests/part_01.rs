@@ -388,10 +388,10 @@ fn catalog_with_opencode_provider() -> Catalog {
 
 fn bridged_feed_row() -> ModelInfo {
     let mut row = ModelInfo::default_for(OPENCODE_PROVIDER_ID, "muse-ember-1.1-free");
-    row.name = "Muse Ember 1.1 Free".to_owned();
+    row.name = crate::catalog::SharedStr::intern("Muse Ember 1.1 Free");
     row.protocol = Protocol::OpenAiResponses;
-    row.capabilities.tools = true;
-    row.kind = Some("chat".to_owned());
+    Arc::make_mut(&mut row.capabilities).tools = true;
+    row.kind = Some(crate::catalog::SharedStr::intern("chat"));
     let mut settings = Map::new();
     settings.insert(
         "baseURL".to_owned(),
@@ -437,8 +437,8 @@ fn feed_bridge_rehomes_the_listed_free_row_under_opencode_go() {
 fn feed_bridge_never_rehomes_an_unlisted_paid_row() {
     let mut catalog = catalog_with_opencode_provider();
     let mut paid = bridged_feed_row();
-    paid.id = "muse-ember-1.0".to_owned();
-    paid.model_id = "muse-ember-1.0".to_owned();
+    paid.id = crate::catalog::SharedStr::intern("muse-ember-1.0");
+    paid.model_id = crate::catalog::SharedStr::intern("muse-ember-1.0");
     catalog.upsert_provider_models(vec![paid]);
     let feed = feed_models(&["muse-spark-1.2-contributor", "muse-spark-1.3-contributor"]);
     apply_provider_models(&mut catalog, OPENCODE_GO_PROVIDER_ID, feed);

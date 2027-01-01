@@ -76,13 +76,13 @@ impl CatalogOverlay for AcmeOverlay {
     fn apply(&self, catalog: &mut Catalog) {
         let mut m = ModelInfo::default_for("acme", "acme-reasoner");
         m.protocol = Protocol::OpenAiChat;
-        m.package = Some("@acme/ai".to_owned());
-        m.variants = vec![Variant {
-            id: "turbo".to_owned(),
+        m.package = Some(escape_llm::SharedStr::intern("@acme/ai"));
+        m.variants = std::sync::Arc::new(vec![Variant {
+            id: escape_llm::SharedStr::intern("turbo"),
             settings: None,
             headers: None,
             body: None,
-        }];
+        }]));
         catalog.upsert_provider(escape_llm::ProviderInfo {
             id: "acme".to_owned(),
             canonical: None,

@@ -7,6 +7,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::shared_str::SharedStr;
+
 mod arc_map_serde {
     use std::sync::Arc;
 
@@ -82,11 +84,11 @@ impl Compatibility {
 }
 
 /// Broad modality capabilities used by the UI and runtime.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Capabilities {
     pub tools: bool,
-    pub input: Vec<String>,
-    pub output: Vec<String>,
+    pub input: Vec<SharedStr>,
+    pub output: Vec<SharedStr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<bool>,
 }
@@ -96,8 +98,8 @@ impl Capabilities {
     pub fn default_capabilities() -> Self {
         Self {
             tools: true,
-            input: vec!["text".to_string(), "image".to_string()],
-            output: vec!["text".to_string()],
+            input: vec![SharedStr::intern("text"), SharedStr::intern("image")],
+            output: vec![SharedStr::intern("text")],
             temperature: None,
         }
     }
@@ -197,7 +199,7 @@ pub type PriceOverrideMap = BTreeMap<String, PriceOverride>;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Variant {
-    pub id: String,
+    pub id: SharedStr,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -214,22 +216,22 @@ pub struct Variant {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
-    pub id: String,
+    pub id: SharedStr,
     #[serde(rename = "modelID")]
-    pub model_id: String,
+    pub model_id: SharedStr,
     #[serde(rename = "providerID")]
-    pub provider_id: String,
+    pub provider_id: SharedStr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canonical: Option<String>,
+    pub canonical: Option<SharedStr>,
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    pub name: String,
+    pub kind: Option<SharedStr>,
+    pub name: SharedStr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub family: Option<String>,
+    pub family: Option<SharedStr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<Box<Compatibility>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<String>,
+    pub package: Option<SharedStr>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -240,10 +242,13 @@ pub struct ModelInfo {
     pub headers: Option<Box<BTreeMap<String, String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Box<Map<String, Value>>>,
-    pub capabilities: Capabilities,
-    pub variants: Vec<Variant>,
+    #[serde(with = "arc_payload::capabilities")]
+    pub capabilities: Arc<Capabilities>,
+    #[serde(with = "arc_payload::variants")]
+    pub variants: Arc<Vec<Variant>>,
     pub time: ModelTime,
-    pub cost: Vec<Cost>,
+    #[serde(with = "arc_payload::cost")]
+    pub cost: Arc<Vec<Cost>>,
     pub status: ModelStatus,
     pub enabled: bool,
     pub limit: Limit,
@@ -262,22 +267,22 @@ impl ModelInfo {
     #[must_use]
     pub fn default_for(provider_id: &str, id: &str) -> Self {
         Self {
-            id: id.to_string(),
-            model_id: id.to_string(),
-            provider_id: provider_id.to_string(),
+            id: SharedStr::intern(id),
+            model_id: SharedStr::intern(id),
+            provider_id: SharedStr::intern(provider_id),
             canonical: None,
-            kind: Some("chat".to_string()),
-            name: id.to_string(),
+            kind: Some(SharedStr::intern("chat")),
+            name: SharedStr::intern(id),
             family: None,
             compatibility: None,
             package: None,
             settings: None,
             headers: None,
             body: None,
-            capabilities: Capabilities::default(),
-            variants: Vec::new(),
+            capabilities: Arc::new(Capabilities::default()),
+            variants: Arc::new(Vec::new()),
             time: ModelTime::default(),
-            cost: Vec::new(),
+            cost: Arc::new(Vec::new()),
             status: ModelStatus::Active,
             enabled: true,
             limit: Limit::default(),
@@ -344,5 +349,65 @@ impl Protocol {
 impl fmt::Display for Protocol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+mod arc_payload {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Capabilities, Variant};
+
+    pub(super) mod capabilities {
+        use super::{Arc, Capabilities, Deserialize, Deserializer, Serialize, Serializer};
+
+        pub(in crate::catalog::types) fn serialize<S: Serializer>(
+            value: &Arc<Capabilities>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            value.as_ref().serialize(serializer)
+        }
+
+        pub(in crate::catalog::types) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Arc<Capabilities>, D::Error> {
+            Capabilities::deserialize(deserializer).map(Arc::new)
+        }
+    }
+
+    pub(super) mod variants {
+        use super::{Arc, Deserialize, Deserializer, Serialize, Serializer, Variant};
+
+        pub(in crate::catalog::types) fn serialize<S: Serializer>(
+            value: &Arc<Vec<Variant>>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            value.as_ref().serialize(serializer)
+        }
+
+        pub(in crate::catalog::types) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Arc<Vec<Variant>>, D::Error> {
+            Vec::<Variant>::deserialize(deserializer).map(Arc::new)
+        }
+    }
+
+    pub(super) mod cost {
+        use super::{Arc, Deserialize, Deserializer, Serialize, Serializer};
+        use crate::catalog::types::Cost;
+
+        pub(in crate::catalog::types) fn serialize<S: Serializer>(
+            value: &Arc<Vec<Cost>>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            value.as_ref().serialize(serializer)
+        }
+
+        pub(in crate::catalog::types) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Arc<Vec<Cost>>, D::Error> {
+            Vec::<Cost>::deserialize(deserializer).map(Arc::new)
+        }
     }
 }

@@ -63,9 +63,9 @@ pub(super) fn parse_anthropic(
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
         {
-            name.clone_into(&mut model.name);
+            model.name = crate::catalog::SharedStr::intern(name);
         }
-        model.package = Some(package.to_owned());
+        model.package = Some(crate::catalog::SharedStr::intern(package));
         model.protocol = Protocol::AnthropicMessages;
         model.time.released = created_at_ms(row.get("created_at"));
         set_base_url(&mut model, &base_url);
@@ -140,9 +140,9 @@ pub(super) fn parse_gemini(
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
         {
-            name.clone_into(&mut model.name);
+            model.name = crate::catalog::SharedStr::intern(name);
         }
-        model.package = Some(package.to_owned());
+        model.package = Some(crate::catalog::SharedStr::intern(package));
         model.protocol = Protocol::Gemini;
         if let Some(context) = row
             .get("inputTokenLimit")

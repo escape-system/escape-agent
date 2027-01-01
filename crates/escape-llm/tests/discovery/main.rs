@@ -156,31 +156,31 @@ async fn existing_ids_are_never_downgraded() {
     // The feed entry carries a route, a price band and a variant; the discovered
     // row is bare. Applying discovery must leave the rich entry alone.
     let rich = ModelInfo {
-        id: "p/m".to_owned(),
-        model_id: "p/m".to_owned(),
-        provider_id: "p".to_owned(),
-        canonical: Some("p/canonical".to_owned()),
-        kind: Some("chat".to_owned()),
-        name: "Rich Model".to_owned(),
+        id: escape_llm::SharedStr::intern("p/m"),
+        model_id: escape_llm::SharedStr::intern("p/m"),
+        provider_id: escape_llm::SharedStr::intern("p"),
+        canonical: Some(escape_llm::SharedStr::intern("p/canonical")),
+        kind: Some(escape_llm::SharedStr::intern("chat")),
+        name: escape_llm::SharedStr::intern("Rich Model"),
         family: None,
         compatibility: None,
-        package: Some("@ai-sdk/anthropic".to_owned()),
+        package: Some(escape_llm::SharedStr::intern("@ai-sdk/anthropic")),
         settings: None,
         headers: None,
         body: None,
-        capabilities: escape_llm::Capabilities::default(),
-        variants: vec![escape_llm::Variant {
-            id: "high".to_owned(),
+        capabilities: std::sync::Arc::new(escape_llm::Capabilities::default()),
+        variants: std::sync::Arc::new(vec![escape_llm::Variant {
+            id: escape_llm::SharedStr::intern("high"),
             settings: None,
             headers: None,
             body: None,
-        }],
+        }]),
         time: escape_llm::ModelTime::default(),
-        cost: vec![escape_llm::Cost {
+        cost: std::sync::Arc::new(vec![escape_llm::Cost {
             input: 3.0,
             output: 15.0,
             ..escape_llm::Cost::default()
-        }],
+        }]),
         status: escape_llm::ModelStatus::Active,
         enabled: true,
         limit: escape_llm::Limit::default(),

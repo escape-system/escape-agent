@@ -39,13 +39,6 @@ pub(super) fn convert_provider_v1(
     )
 }
 
-pub(super) fn to_v2(providers: Vec<(String, SourceProvider)>) -> Vec<(String, SourceProvider)> {
-    providers
-        .into_iter()
-        .map(|(key, provider)| convert_provider_v1(key, provider))
-        .collect()
-}
-
 fn convert_model_v1(
     id: String,
     model: SourceModel,

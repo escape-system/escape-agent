@@ -224,7 +224,7 @@ fn parse_codex_models(payload: &Value) -> Vec<ModelInfo> {
             }
             let mut info = ModelInfo::default_for(CODEX_ACP_PROVIDER_ID, id);
             if let Some(name) = row.get("displayName").and_then(Value::as_str) {
-                name.clone_into(&mut info.name);
+                info.name = escape_llm::SharedStr::intern(name);
             }
             Some(info)
         })

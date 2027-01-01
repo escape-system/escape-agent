@@ -122,9 +122,12 @@ pub(super) fn parse_and_validate_model(
 /// canonical `provider/id#variant` rather than the raw parsed input.
 fn model_ref_from_resolved(resolved: &escape_llm::ResolvedModel) -> ModelRef {
     ModelRef {
-        id: resolved.model.id.clone(),
+        id: resolved.model.id.as_str().to_owned(),
         provider_id: resolved.provider.id.clone(),
-        variant: resolved.variant.as_ref().map(|variant| variant.id.clone()),
+        variant: resolved
+            .variant
+            .as_ref()
+            .map(|variant| variant.id.as_str().to_owned()),
         credential_id: None,
     }
 }

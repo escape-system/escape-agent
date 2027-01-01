@@ -194,9 +194,12 @@
             }
             attempted = attempted.saturating_add(1);
             let model_ref = ModelRef {
-                id: model.model.id.clone(),
-                provider_id: model.model.provider_id.clone(),
-                variant: model.variant.as_ref().map(|variant| variant.id.clone()),
+                id: model.model.id.as_str().to_owned(),
+                provider_id: model.model.provider_id.as_str().to_owned(),
+                variant: model
+                    .variant
+                    .as_ref()
+                    .map(|variant| variant.id.as_str().to_owned()),
                 credential_id: (turn.model_ref.provider_id == model.model.provider_id)
                     .then(|| turn.model_ref.credential_id.clone())
                     .flatten(),

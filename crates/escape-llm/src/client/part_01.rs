@@ -205,11 +205,12 @@ impl LlmClient {
         if model.protocol == Protocol::Unsupported {
             return Err(LlmError::UnsupportedProtocol {
                 provider: model.provider.id.clone(),
-                model: model.model.id.clone(),
+                model: model.model.id.as_str().to_owned(),
                 protocol: model
                     .model
                     .package
-                    .clone()
+                    .as_ref()
+                    .map(|package| package.as_str().to_owned())
                     .or_else(|| Some(model.provider.package.clone()))
                     .filter(|package| !package.is_empty())
                     .unwrap_or_else(|| "unknown".to_string()),

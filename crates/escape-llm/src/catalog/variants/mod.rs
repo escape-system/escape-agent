@@ -270,7 +270,7 @@ fn resolve_for_package(
 
 pub(super) fn settings_variant(id: &str, settings: &Value) -> Variant {
     Variant {
-        id: id.to_string(),
+        id: crate::catalog::SharedStr::intern(id),
         settings: settings.as_object().map(|map| Arc::new(map.clone())),
         headers: None,
         body: None,
@@ -279,7 +279,7 @@ pub(super) fn settings_variant(id: &str, settings: &Value) -> Variant {
 
 pub(super) fn body_variant(id: &str, body: &Value) -> Variant {
     Variant {
-        id: id.to_string(),
+        id: crate::catalog::SharedStr::intern(id),
         settings: None,
         headers: None,
         body: body.as_object().map(|map| Box::new(map.clone())),
@@ -292,7 +292,7 @@ pub(super) fn with_settings(id: &str, inner: Map<String, Value>) -> Variant {
 
 pub(super) fn with_settings_and_body(id: &str, settings: &Value, body: &Value) -> Variant {
     Variant {
-        id: id.to_string(),
+        id: crate::catalog::SharedStr::intern(id),
         settings: settings.as_object().map(|map| Arc::new(map.clone())),
         headers: None,
         body: body.as_object().map(|map| Box::new(map.clone())),

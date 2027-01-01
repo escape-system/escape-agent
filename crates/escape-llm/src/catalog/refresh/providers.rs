@@ -84,7 +84,10 @@ pub fn is_plausible_provider_list(fetched: usize, served: usize) -> bool {
 /// [`Catalog::retain_provider_models`].
 #[must_use]
 pub fn provider_membership(models: &[ModelInfo]) -> std::collections::HashSet<String> {
-    models.iter().map(|model| model.id.clone()).collect()
+    models
+        .iter()
+        .map(|model| model.id.as_str().to_owned())
+        .collect()
 }
 
 /// Fetch the live `opencode-go` model list and parse it into catalog models.
@@ -131,11 +134,11 @@ pub fn apply_provider_models(
     let bridged: Vec<ModelInfo> = if plausible && provider_id == OPENCODE_GO_PROVIDER_ID {
         let mut rows = bridge_opencode_feed_rows_into_go_membership(catalog);
         for model in &rows {
-            membership.insert(model.id.clone());
+            membership.insert(model.id.as_str().to_owned());
         }
         rows.drain(..)
             .map(|mut model| {
-                provider_id.clone_into(&mut model.provider_id);
+                model.provider_id = crate::catalog::SharedStr::intern(provider_id);
                 model
             })
             .collect()
@@ -185,7 +188,7 @@ fn bridge_opencode_feed_rows_into_go_membership(catalog: &Catalog) -> Vec<ModelI
             continue;
         }
         let mut mirror = feed_row.clone();
-        OPENCODE_GO_PROVIDER_ID.clone_into(&mut mirror.provider_id);
+        mirror.provider_id = crate::catalog::SharedStr::intern(OPENCODE_GO_PROVIDER_ID);
         let settings = mirror.settings.get_or_insert_with(Default::default);
         Arc::make_mut(settings).insert(
             "baseURL".to_owned(),

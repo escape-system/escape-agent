@@ -83,7 +83,7 @@ fn parse_openrouter_shaped_row(context: &OpenRouterShape<'_>, row: &Value) -> Op
     model.canonical = row
         .get("canonical_slug")
         .and_then(Value::as_str)
-        .map(str::to_owned);
+        .map(crate::catalog::SharedStr::intern);
     if let Some(created) = row.get("created").and_then(Value::as_i64) {
         model.time.released = created.saturating_mul(1000);
     }
@@ -91,7 +91,7 @@ fn parse_openrouter_shaped_row(context: &OpenRouterShape<'_>, row: &Value) -> Op
     if let Some(pricing) = row.get("pricing").and_then(Value::as_object)
         && let Some(cost) = parse_openrouter_cost(pricing)
     {
-        model.cost = vec![cost];
+        model.cost = Arc::new(vec![cost]);
     }
     Some(model)
 }
@@ -103,8 +103,8 @@ fn base_openrouter_shaped_model(context: &OpenRouterShape<'_>, id: &str, name: &
         Value::String(context.base_url.to_owned()),
     );
     let mut model = ModelInfo::default_for(context.provider_id, id);
-    name.clone_into(&mut model.name);
-    model.package = Some(context.package.to_owned());
+    model.name = crate::catalog::SharedStr::intern(name);
+    model.package = Some(crate::catalog::SharedStr::intern(context.package));
     model.protocol = context.protocol;
     model.settings = Some(Arc::new(settings));
     model
@@ -122,7 +122,7 @@ fn apply_openrouter_shaped_capabilities(
         .and_then(Value::as_str)
         .is_some_and(|modality| modality.contains("->embeddings"))
     {
-        model.kind = Some("embedding".to_owned());
+        model.kind = Some(crate::catalog::SharedStr::intern("embedding"));
     }
     if let Some(inputs) = arch
         .and_then(|a| a.get("input_modalities"))
@@ -130,7 +130,7 @@ fn apply_openrouter_shaped_capabilities(
     {
         let parsed = normalize_openrouter_modalities(inputs);
         if !parsed.is_empty() {
-            model.capabilities.input = parsed;
+            Arc::make_mut(&mut model.capabilities).input = parsed;
         }
     }
     if let Some(outputs) = arch
@@ -139,7 +139,7 @@ fn apply_openrouter_shaped_capabilities(
     {
         let parsed = normalize_openrouter_modalities(outputs);
         if !parsed.is_empty() {
-            model.capabilities.output = parsed;
+            Arc::make_mut(&mut model.capabilities).output = parsed;
         }
     }
     let top = row.get("top_provider");
@@ -161,7 +161,7 @@ fn apply_openrouter_shaped_capabilities(
     }
     if let Some(params) = row.get("supported_parameters").and_then(Value::as_array) {
         let param_names: Vec<&str> = params.iter().filter_map(Value::as_str).collect();
-        model.capabilities.tools =
+        Arc::make_mut(&mut model.capabilities).tools =
             param_names.contains(&"tools") || param_names.contains(&"tool_choice");
         if param_names.contains(&"reasoning") || param_names.contains(&"reasoning_effort") {
             let efforts = if id.contains("gemini") || id.contains("claude") {
@@ -175,12 +175,17 @@ fn apply_openrouter_shaped_capabilities(
                 effort: Some(efforts.into_iter().map(str::to_owned).collect()),
                 budget: None,
             };
-            model.variants = variants_for(model, context.package, context.protocol, &support);
+            model.variants = Arc::new(variants_for(
+                model,
+                context.package,
+                context.protocol,
+                &support,
+            ));
         }
     }
 }
 
-fn normalize_openrouter_modalities(entries: &[Value]) -> Vec<String> {
+fn normalize_openrouter_modalities(entries: &[Value]) -> Vec<crate::catalog::SharedStr> {
     let mut out = Vec::new();
     for entry in entries.iter().filter_map(Value::as_str) {
         let normalized = match entry {
@@ -188,7 +193,7 @@ fn normalize_openrouter_modalities(entries: &[Value]) -> Vec<String> {
             other => other,
         };
         if !normalized.is_empty() && !out.iter().any(|seen| seen == normalized) {
-            out.push(normalized.to_owned());
+            out.push(crate::catalog::SharedStr::intern(normalized));
         }
     }
     out

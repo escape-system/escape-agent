@@ -57,12 +57,15 @@ pub(super) fn parse_openai_compatible(
     } else {
         refresh::parse_provider_models(body, &target.provider_id)?
     };
-    let mut seen: BTreeSet<String> = models.iter().map(|model| model.id.clone()).collect();
+    let mut seen: BTreeSet<String> = models
+        .iter()
+        .map(|model| model.id.as_str().to_owned())
+        .collect();
     for mut row in parse_bare_rows(body, target)? {
-        if !seen.insert(row.model.id.clone()) {
+        if !seen.insert(row.model.id.as_str().to_owned()) {
             continue;
         }
-        if !routed_ids.contains(&row.model.id) && target.package.is_some() {
+        if !routed_ids.contains(row.model.id.as_str()) && target.package.is_some() {
             synthesize_bare_route(&mut row, target);
         }
         models.push(row.model);
@@ -178,7 +181,7 @@ fn synthesize_bare_route(row: &mut BareRow, target: &DiscoveryTarget) {
         return;
     };
     let model = &mut row.model;
-    model.package = Some(package.to_owned());
+    model.package = Some(crate::catalog::SharedStr::intern(package));
     model.protocol = protocol_for(package);
     if model.name.is_empty() {
         model.id.clone_into(&mut model.name);
@@ -192,9 +195,9 @@ fn synthesize_bare_route(row: &mut BareRow, target: &DiscoveryTarget) {
         model.limit.output = defaults.output;
     }
     if let Some(tools) = row.explicit_tools {
-        model.capabilities.tools = tools;
+        Arc::make_mut(&mut model.capabilities).tools = tools;
     } else {
-        model.capabilities.tools = true;
+        Arc::make_mut(&mut model.capabilities).tools = true;
     }
     let registry = crate::registry::builtin_registry();
     if let Some(efforts) = row.explicit_efforts.take() {
@@ -206,7 +209,7 @@ fn synthesize_bare_route(row: &mut BareRow, target: &DiscoveryTarget) {
         };
         let variants = registry.synthesize_variants(model, package, model.protocol, &support);
         if !variants.is_empty() {
-            model.variants = variants;
+            model.variants = Arc::new(variants);
         }
     } else {
         registry.infer_and_synthesize_variants(model, Some(package));
@@ -286,17 +289,17 @@ fn parse_bare_rows(body: &str, target: &DiscoveryTarget) -> Result<Vec<BareRow>,
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
         {
-            name.clone_into(&mut model.name);
+            model.name = crate::catalog::SharedStr::intern(name);
         }
         model.kind = object
             .get("type")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| Some("chat".to_owned()));
+            .map(crate::catalog::SharedStr::intern)
+            .or_else(|| Some(crate::catalog::SharedStr::intern("chat")));
         model.canonical = object
             .get("canonical_id")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(crate::catalog::SharedStr::intern);
         model.time.released = object
             .get("release_date")
             .and_then(Value::as_str)
@@ -386,7 +389,7 @@ fn apply_bare_row_metadata(
             })
         })
     {
-        model.capabilities.tools = tools;
+        Arc::make_mut(&mut model.capabilities).tools = tools;
     }
     apply_bare_row_modalities(model, caps, meta_caps, meta_cap_list, arch);
     if let Some(field) = caps
@@ -421,7 +424,7 @@ fn apply_bare_row_modalities(
     {
         let parsed = normalize_modalities(inputs);
         if !parsed.is_empty() {
-            model.capabilities.input = parsed;
+            Arc::make_mut(&mut model.capabilities).input = parsed;
         }
     }
     if let Some(outputs) = arch
@@ -430,7 +433,7 @@ fn apply_bare_row_modalities(
     {
         let parsed = normalize_modalities(outputs);
         if !parsed.is_empty() {
-            model.capabilities.output = parsed;
+            Arc::make_mut(&mut model.capabilities).output = parsed;
         }
     }
     if let Some(vision) = caps
@@ -451,20 +454,21 @@ fn apply_bare_row_modalities(
             })
         })
     {
+        let capabilities = Arc::make_mut(&mut model.capabilities);
         if vision {
-            if !model.capabilities.input.iter().any(|item| item == "image") {
-                model.capabilities.input.push("image".to_owned());
+            if !capabilities.input.iter().any(|item| item == "image") {
+                capabilities.input.push(crate::catalog::SharedStr::intern("image"));
             }
         } else {
-            model.capabilities.input.retain(|item| item != "image");
-            if model.capabilities.input.is_empty() {
-                model.capabilities.input.push("text".to_owned());
+            capabilities.input.retain(|item| item != "image");
+            if capabilities.input.is_empty() {
+                capabilities.input.push(crate::catalog::SharedStr::intern("text"));
             }
         }
     }
 }
 
-fn normalize_modalities(entries: &[Value]) -> Vec<String> {
+fn normalize_modalities(entries: &[Value]) -> Vec<crate::catalog::SharedStr> {
     let mut out = Vec::new();
     for entry in entries.iter().filter_map(Value::as_str) {
         let normalized = match entry.trim() {
@@ -472,7 +476,7 @@ fn normalize_modalities(entries: &[Value]) -> Vec<String> {
             other => other,
         };
         if !normalized.is_empty() && !out.iter().any(|seen| seen == normalized) {
-            out.push(normalized.to_owned());
+            out.push(crate::catalog::SharedStr::intern(normalized));
         }
     }
     out

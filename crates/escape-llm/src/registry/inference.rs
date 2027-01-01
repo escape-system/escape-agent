@@ -256,6 +256,6 @@ pub fn infer_discovered_variants(
         });
     let variants = registry.synthesize_variants(model, package, model.protocol, &support);
     if !variants.is_empty() {
-        model.variants = variants;
+        model.variants = std::sync::Arc::new(variants);
     }
 }

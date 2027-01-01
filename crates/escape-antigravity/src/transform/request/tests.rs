@@ -253,7 +253,7 @@ fn builds_helium_and_dynamic_gemini4_envelopes_with_tier_sync_and_cli_strip() {
     let mut dyn_resolved = cat
         .resolve("google/antigravity-gemini-4-helium#xhigh")
         .expect("helium");
-    dyn_resolved.model.id = "antigravity-gemini-4-krypton".to_owned();
+    dyn_resolved.model.id = escape_llm::SharedStr::intern("antigravity-gemini-4-krypton");
     let mut dyn_req = LlmRequest::new(dyn_resolved);
     dyn_req.messages = vec![LlmMessage::user("hi")];
     let out_k = build_cloud_code_request(&dyn_req, "proj", "ses", &cfg, None, None, false, 1);
@@ -275,7 +275,7 @@ fn builds_helium_and_dynamic_gemini4_envelopes_with_tier_sync_and_cli_strip() {
     let mut exp_resolved = cat
         .resolve("google/antigravity-gemini-4-helium")
         .expect("base");
-    exp_resolved.model.id = "antigravity-gemini-4-exp".to_owned();
+    exp_resolved.model.id = escape_llm::SharedStr::intern("antigravity-gemini-4-exp");
     exp_resolved.variant = None;
     let mut exp_req = LlmRequest::new(exp_resolved.clone());
     exp_req.messages = vec![LlmMessage::user("hi")];
@@ -294,7 +294,7 @@ fn builds_helium_and_dynamic_gemini4_envelopes_with_tier_sync_and_cli_strip() {
     let mut settings = Map::new();
     settings.insert("thinkingLevel".to_owned(), json!("medium"));
     exp_resolved.variant = Some(escape_llm::Variant {
-        id: "default".to_owned(),
+        id: escape_llm::SharedStr::intern("default"),
         settings: Some(Arc::new(settings)),
         ..escape_llm::Variant::default()
     });

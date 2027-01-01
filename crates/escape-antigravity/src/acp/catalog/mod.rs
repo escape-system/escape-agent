@@ -190,11 +190,12 @@ pub fn parse_acp_config_models_for(
                     .unwrap_or(TIER_ORDER.len())
             });
             let mut info = ModelInfo::default_for(provider_id, &id);
-            info.name = name;
-            info.canonical = canonical_vendor.map(|vendor| format!("{vendor}/{id}"));
-            info.package = Some(provider_id.to_owned());
-            info.family = infer_family(&id);
-            info.cost = vec![Cost::default()];
+            info.name = escape_llm::SharedStr::intern(&name);
+            info.canonical = canonical_vendor
+                .map(|vendor| escape_llm::SharedStr::intern(&format!("{vendor}/{id}")));
+            info.package = Some(escape_llm::SharedStr::intern(provider_id));
+            info.family = infer_family(&id).map(|family| escape_llm::SharedStr::intern(&family));
+            info.cost = std::sync::Arc::new(vec![Cost::default()]);
             info.limit = Limit {
                 context: 1_048_576,
                 input: None,
@@ -208,13 +209,15 @@ pub fn parse_acp_config_models_for(
                     65_536
                 },
             };
-            info.variants = variants
-                .into_iter()
-                .map(|v| Variant {
-                    id: v,
-                    ..Variant::default()
-                })
-                .collect();
+            info.variants = std::sync::Arc::new(
+                variants
+                    .into_iter()
+                    .map(|v| Variant {
+                        id: escape_llm::SharedStr::from(v),
+                        ..Variant::default()
+                    })
+                    .collect(),
+            );
             Some(info)
         })
         .collect()
@@ -475,7 +478,7 @@ pub fn provider_fallback_resolved_model(
         provider,
         model: info,
         variant: variant.map(|id| Variant {
-            id: id.to_owned(),
+            id: escape_llm::SharedStr::intern(id),
             ..Variant::default()
         }),
         protocol: Protocol::Unsupported,

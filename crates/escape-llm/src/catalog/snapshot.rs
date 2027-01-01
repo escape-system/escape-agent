@@ -2,21 +2,21 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Read;
 use std::sync::Arc;
 
 use serde::Deserializer;
-use serde::de::{Error as _, MapAccess, Visitor};
+use serde::de::{MapAccess, Visitor};
 use serde_json::{Map, Value};
 
 use crate::error::LlmError;
 
 use super::Catalog;
-use super::Ordered;
 use super::convert::{cost_from_source, model_info};
 use super::source::{Route, SourceModel, SourceProvider, select_route};
 use super::types::{Activation, ModelInfo, ProviderInfo};
 use super::util::most_common;
-use super::v1::{convert_provider_v1, to_v2};
+use super::v1::convert_provider_v1;
 use super::variants::{ReasoningSupport, variants_for};
 
 pub(super) fn assemble_provider_models(
@@ -101,7 +101,7 @@ pub(super) fn assemble_provider_models(
             intern_settings(intern, &mut variant.settings);
         }
         intern_settings(intern, &mut info.settings);
-        info.variants = variants;
+        info.variants = Arc::new(variants);
         models.push(info);
     }
     Some((provider, models))
@@ -131,9 +131,20 @@ fn common_base_url(routes: &[(SourceModel, Route)]) -> Option<String> {
     most_common(&urls).map(str::to_string)
 }
 
-const V1_FALLBACK_MARKER: &str = "__oc_v1_streaming_fallback__";
-
 fn parse_streaming(json: &str) -> Result<Catalog, LlmError> {
+    parse_deserializer(serde_json::Deserializer::from_str(json))
+}
+
+fn parse_reader(reader: impl Read) -> Result<Catalog, LlmError> {
+    parse_deserializer(serde_json::Deserializer::from_reader(reader))
+}
+
+fn parse_deserializer<'de, R>(
+    mut deserializer: serde_json::Deserializer<R>,
+) -> Result<Catalog, LlmError>
+where
+    R: serde_json::de::Read<'de>,
+{
     struct StreamingCatalogVisitor;
 
     impl<'de> Visitor<'de> for StreamingCatalogVisitor {
@@ -151,20 +162,9 @@ fn parse_streaming(json: &str) -> Result<Catalog, LlmError> {
                 sorted_providers: Vec::new(),
                 sorted_models: Vec::new(),
             };
-            let mut seen_without_npm = false;
-            let mut force_v1 = false;
 
             while let Some((key, source)) = map.next_entry::<String, SourceProvider>()? {
-                if source.npm.is_some() {
-                    if seen_without_npm && !force_v1 {
-                        return Err(M::Error::custom(V1_FALLBACK_MARKER));
-                    }
-                    force_v1 = true;
-                } else if !force_v1 {
-                    seen_without_npm = true;
-                }
-
-                let (key, source) = if force_v1 {
+                let (key, source) = if source.npm.is_some() {
                     convert_provider_v1(key, source)
                 } else {
                     (key, source)
@@ -186,20 +186,12 @@ fn parse_streaming(json: &str) -> Result<Catalog, LlmError> {
         }
     }
 
-    let mut deserializer = serde_json::Deserializer::from_str(json);
     match deserializer.deserialize_map(StreamingCatalogVisitor) {
         Ok(catalog) => {
             deserializer.end().map_err(|error| LlmError::Catalog {
                 message: error.to_string(),
             })?;
             Ok(catalog)
-        }
-        Err(error) if error.to_string().contains(V1_FALLBACK_MARKER) => {
-            let parsed: Ordered<SourceProvider> =
-                serde_json::from_str(json).map_err(|err| LlmError::Catalog {
-                    message: err.to_string(),
-                })?;
-            Ok(build_from_parsed_unindexed(parsed))
         }
         Err(error) => Err(LlmError::Catalog {
             message: error.to_string(),
@@ -210,37 +202,6 @@ fn parse_streaming(json: &str) -> Result<Catalog, LlmError> {
 fn finish_catalog(mut catalog: Catalog) -> Catalog {
     catalog.reindex();
     catalog.shrink_to_fit();
-    catalog
-}
-
-fn build_from_parsed_unindexed(parsed: Ordered<SourceProvider>) -> Catalog {
-    let providers = if parsed.0.iter().any(|(_, provider)| provider.npm.is_some()) {
-        to_v2(parsed.0)
-    } else {
-        parsed.0
-    };
-
-    let mut intern: HashMap<String, Arc<Map<String, Value>>> = HashMap::new();
-    let mut catalog = Catalog {
-        providers: Vec::with_capacity(providers.len()),
-        models: Vec::new(),
-        sorted_providers: Vec::new(),
-        sorted_models: Vec::new(),
-    };
-
-    for (key, source) in providers {
-        let provider_id = if source.id.is_empty() { key } else { source.id };
-        if let Some((provider, models)) = assemble_provider_models(
-            &provider_id,
-            source.name,
-            source.env,
-            source.models.0,
-            &mut intern,
-        ) {
-            catalog.models.extend(models);
-            catalog.providers.push(provider);
-        }
-    }
     catalog
 }
 
@@ -258,6 +219,11 @@ impl Catalog {
         Ok(finish_catalog(catalog))
     }
 
+    /// Parse a models.dev snapshot from a reader without retaining the raw JSON.
+    pub fn from_reader(reader: impl Read) -> Result<Self, LlmError> {
+        parse_reader(reader).map(finish_catalog)
+    }
+
     /// Release excess capacity in internal vectors after bulk assembly.
     pub fn shrink_to_fit(&mut self) {
         self.providers.shrink_to_fit();
@@ -265,10 +231,62 @@ impl Catalog {
         self.sorted_providers.shrink_to_fit();
         self.sorted_models.shrink_to_fit();
         for model in &mut self.models {
-            model.variants.shrink_to_fit();
-            model.cost.shrink_to_fit();
-            model.capabilities.input.shrink_to_fit();
-            model.capabilities.output.shrink_to_fit();
+            if Arc::strong_count(&model.variants) == 1 {
+                Arc::make_mut(&mut model.variants).shrink_to_fit();
+            }
+            if Arc::strong_count(&model.cost) == 1 {
+                Arc::make_mut(&mut model.cost).shrink_to_fit();
+            }
+            if Arc::strong_count(&model.capabilities) == 1 {
+                let capabilities = Arc::make_mut(&mut model.capabilities);
+                capabilities.input.shrink_to_fit();
+                capabilities.output.shrink_to_fit();
+            }
+        }
+        let mut intern: HashMap<String, Arc<Map<String, Value>>> = HashMap::new();
+        for model in &mut self.models {
+            intern_settings(&mut intern, &mut model.settings);
+            if Arc::strong_count(&model.variants) == 1 {
+                for variant in Arc::make_mut(&mut model.variants) {
+                    intern_settings(&mut intern, &mut variant.settings);
+                }
+            }
+        }
+        drop(intern);
+        self.intern_shared_payloads();
+        super::shared_str::gc();
+    }
+
+    /// Share identical capability and variant payloads across models.
+    fn intern_shared_payloads(&mut self) {
+        let mut capabilities: Vec<Arc<super::types::Capabilities>> = Vec::new();
+        let mut variants: Vec<Arc<Vec<super::types::Variant>>> = Vec::new();
+        let mut costs: Vec<Arc<Vec<super::types::Cost>>> = Vec::new();
+        for model in &mut self.models {
+            if let Some(existing) = capabilities
+                .iter()
+                .find(|candidate| candidate.as_ref() == model.capabilities.as_ref())
+            {
+                model.capabilities = Arc::clone(existing);
+            } else {
+                capabilities.push(Arc::clone(&model.capabilities));
+            }
+            if let Some(existing) = variants
+                .iter()
+                .find(|candidate| candidate.as_ref() == model.variants.as_ref())
+            {
+                model.variants = Arc::clone(existing);
+            } else {
+                variants.push(Arc::clone(&model.variants));
+            }
+            if let Some(existing) = costs
+                .iter()
+                .find(|candidate| candidate.as_ref() == model.cost.as_ref())
+            {
+                model.cost = Arc::clone(existing);
+            } else {
+                costs.push(Arc::clone(&model.cost));
+            }
         }
     }
 }

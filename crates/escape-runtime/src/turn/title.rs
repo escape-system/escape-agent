@@ -88,9 +88,9 @@ impl Runtime {
             (Some(_), None) => true,
             (Some(_), Some((_, model, _))) => {
                 let resolved_title_ref = ModelRef {
-                    id: model.model.id.clone(),
+                    id: model.model.id.as_str().to_owned(),
                     provider_id: model.provider.id.clone(),
-                    variant: model.variant.as_ref().map(|v| v.id.clone()),
+                    variant: model.variant.as_ref().map(|v| v.id.as_str().to_owned()),
                     credential_id: None,
                 };
                 self.model_uses_harness(&resolved_title_ref)
@@ -432,7 +432,7 @@ fn select_minimal_same_model(
             .variants
             .iter()
             .find(|variant| variant.id == *candidate)
-            .map(|variant| variant.id.clone())
+            .map(|variant| variant.id.as_str().to_owned())
     }) else {
         return turn_model.clone();
     };

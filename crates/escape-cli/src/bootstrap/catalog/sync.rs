@@ -79,8 +79,14 @@ pub(super) fn run_catalog_refresh_with_poll(
         nous: nous_models,
         conditional,
     } = fetch;
-    let catalog_changed = matches!(catalog, CatalogPoll::Modified(_));
-    let live_ok = matches!(catalog, CatalogPoll::Modified(_) | CatalogPoll::NotModified);
+    let catalog_changed = matches!(
+        catalog,
+        CatalogPoll::Modified | CatalogPoll::ModifiedBody(_)
+    );
+    let live_ok = matches!(
+        catalog,
+        CatalogPoll::Modified | CatalogPoll::ModifiedBody(_) | CatalogPoll::NotModified
+    );
     let feed_changed = go_models.is_some() || nous_models.is_some();
     let run_discovery = force_full || catalog_changed || discovery_due;
     // Fast conditional poll: 304, unchanged feeds, and discovery not due mean
@@ -92,15 +98,19 @@ pub(super) fn run_catalog_refresh_with_poll(
             ran_discovery: false,
         };
     }
-    let live_body = match catalog {
-        CatalogPoll::Modified(body) => Some(body),
+    let live_catalog = match catalog {
+        CatalogPoll::Modified => Some(validate_live_catalog(
+            escape_llm::catalog::refresh::parse_live_cache(
+                &escape_llm::catalog::refresh::cache_path(),
+            ),
+        ))
+        .flatten(),
+        CatalogPoll::ModifiedBody(body) => {
+            validate_live_catalog(escape_llm::catalog::refresh::parse_live_owned(body))
+        }
         CatalogPoll::NotModified | CatalogPoll::Failed => None,
     };
-    let had_raw_payloads = live_body.is_some() || go_models.is_some() || nous_models.is_some();
-
-    let live_catalog = live_body.and_then(|body| {
-        validate_live_catalog(escape_llm::catalog::refresh::parse_live_owned(body))
-    });
+    let had_raw_payloads = catalog_changed || go_models.is_some() || nous_models.is_some();
     let had_payloads = live_catalog.is_some() || go_models.is_some() || nous_models.is_some();
     if !had_raw_payloads && !live_ok && credentials.is_empty() && config.is_none() {
         return RefreshOutcome {
@@ -199,6 +209,7 @@ pub(super) fn run_catalog_refresh_with_poll(
     next.shrink_to_fit();
     let previous = cell.swap(next);
     drop(previous);
+    escape_llm::catalog::gc_interned_strings();
     RefreshOutcome {
         published: true,
         conditional,

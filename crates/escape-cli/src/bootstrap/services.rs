@@ -167,7 +167,12 @@ fn load_base_catalog_sync() -> anyhow::Result<escape_llm::Catalog> {
 
     let base = match cached_live {
         Some(live) => live,
-        None => escape_llm::Catalog::embedded_cached().context("load embedded model catalog")?,
+        // Parse the embedded snapshot into the process catalog directly.
+        // `embedded_cached` keeps a second parsed copy in a process-wide cache,
+        // and that duplicate is enough to push idle RSS over the 60 MB budget.
+        None => {
+            escape_llm::Catalog::from_embedded_snapshot().context("load embedded model catalog")?
+        }
     };
     let mut catalog =
         escape_llm::registry::CatalogPipeline::new(escape_llm::registry::builtin_registry())

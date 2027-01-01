@@ -150,8 +150,10 @@ fn base_nous_model(id: &str, name: &str) -> ModelInfo {
         Value::String(NOUS_BASE_URL.to_owned()),
     );
     let mut model = ModelInfo::default_for(NOUS_PROVIDER_ID, id);
-    name.clone_into(&mut model.name);
-    model.package = Some("@ai-sdk/openai-compatible".to_owned());
+    model.name = crate::catalog::SharedStr::intern(name);
+    model.package = Some(crate::catalog::SharedStr::intern(
+        "@ai-sdk/openai-compatible",
+    ));
     model.protocol = Protocol::OpenAiChat;
     model.settings = Some(Arc::new(settings));
     model
@@ -161,14 +163,15 @@ fn starter_nous_model(spec: &StarterNousModel<'_>) -> ModelInfo {
     let mut model = base_nous_model(spec.id, spec.name);
     model.limit.context = spec.context;
     model.limit.output = spec.output;
-    model.capabilities.input = spec
+    let capabilities = Arc::make_mut(&mut model.capabilities);
+    capabilities.input = spec
         .input_modalities
         .iter()
-        .map(|entry| (*entry).to_owned())
+        .map(|entry| crate::catalog::SharedStr::intern(entry))
         .collect();
-    model.capabilities.output = vec!["text".to_owned()];
-    model.capabilities.tools = true;
-    model.cost = vec![spec.cost];
+    capabilities.output = vec![crate::catalog::SharedStr::intern("text")];
+    capabilities.tools = true;
+    model.cost = Arc::new(vec![spec.cost]);
     let support = ReasoningSupport {
         supported: true,
         toggle: false,
@@ -184,7 +187,12 @@ fn starter_nous_model(spec: &StarterNousModel<'_>) -> ModelInfo {
         .package
         .as_deref()
         .unwrap_or("@ai-sdk/openai-compatible");
-    model.variants = variants_for(&model, package, Protocol::OpenAiChat, &support);
+    model.variants = Arc::new(variants_for(
+        &model,
+        package,
+        Protocol::OpenAiChat,
+        &support,
+    ));
     model
 }
 
@@ -209,7 +217,7 @@ pub(super) fn default_google_frontier_models() -> Vec<ModelInfo> {
         },
         &["low", "medium", "high", "xhigh"],
     );
-    neon.family = Some("gemini".to_owned());
+    neon.family = Some(crate::catalog::SharedStr::intern("gemini"));
 
     let carbon = gemini_frontier_model(
         "google",
@@ -284,7 +292,7 @@ fn helium_frontier_model(provider_id: &str, name: &str, base_url: &str) -> Model
         Cost::default(),
         &["low", "medium", "high", "xhigh"],
     );
-    helium.family = Some("gemini".to_owned());
+    helium.family = Some(crate::catalog::SharedStr::intern("gemini"));
     helium.time.released = parse_release_date("2026-12-01");
     helium
 }
@@ -379,18 +387,22 @@ fn gemini_frontier_model(
         settings.insert("vertex".to_owned(), Value::Bool(true));
     }
     let mut model = ModelInfo::default_for(provider_id, id);
-    name.clone_into(&mut model.name);
+    model.name = crate::catalog::SharedStr::intern(name);
     model.protocol = protocol;
-    model.package = Some(match protocol {
-        Protocol::AnthropicMessages => "@ai-sdk/google-vertex/anthropic".to_owned(),
-        _ => "@ai-sdk/google".to_owned(),
-    });
+    model.package = Some(crate::catalog::SharedStr::intern(match protocol {
+        Protocol::AnthropicMessages => "@ai-sdk/google-vertex/anthropic",
+        _ => "@ai-sdk/google",
+    }));
     model.limit.context = 1_048_576;
     model.limit.output = output_limit;
-    model.capabilities.tools = true;
-    model.capabilities.input = input_modalities.iter().map(|m| (*m).to_owned()).collect();
-    model.capabilities.output = vec!["text".to_owned()];
-    model.cost = vec![cost];
+    let capabilities = Arc::make_mut(&mut model.capabilities);
+    capabilities.tools = true;
+    capabilities.input = input_modalities
+        .iter()
+        .map(|m| crate::catalog::SharedStr::intern(m))
+        .collect();
+    capabilities.output = vec![crate::catalog::SharedStr::intern("text")];
+    model.cost = Arc::new(vec![cost]);
     model.settings = Some(Arc::new(settings));
     let support = ReasoningSupport {
         supported: true,
@@ -399,7 +411,7 @@ fn gemini_frontier_model(
         budget: None,
     };
     let package = model.package.as_deref().unwrap_or("@ai-sdk/google");
-    model.variants = variants_for(&model, package, protocol, &support);
+    model.variants = Arc::new(variants_for(&model, package, protocol, &support));
     model
 }
 

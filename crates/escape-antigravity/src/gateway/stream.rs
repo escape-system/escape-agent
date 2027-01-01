@@ -40,12 +40,10 @@ pub(super) async fn send_stream_once(
         .filter(|s| !s.is_empty())
         .map_or_else(
             || {
-                request
-                    .model
-                    .model
-                    .id
-                    .split_once('#')
-                    .map_or_else(|| request.model.model.id.clone(), |(a, _)| a.to_owned())
+                request.model.model.id.split_once('#').map_or_else(
+                    || request.model.model.id.as_str().to_owned(),
+                    |(a, _)| a.to_owned(),
+                )
             },
             str::to_owned,
         );

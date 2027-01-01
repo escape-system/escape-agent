@@ -27,8 +27,8 @@ impl escape_runtime::HarnessTurnHook for MockAcpHarness {
     ) -> Option<escape_llm::ResolvedModel> {
         let client = SharedLlmClient::new(LlmClient::new().expect("client"));
         let mut resolved = client.resolve_model(catalog, "test/alpha").ok()?;
-        "antigravity-acp".clone_into(&mut resolved.model.provider_id);
-        "gemini-2.5-pro".clone_into(&mut resolved.model.id);
+        resolved.model.provider_id = escape_llm::SharedStr::intern("antigravity-acp");
+        resolved.model.id = escape_llm::SharedStr::intern("gemini-2.5-pro");
         "antigravity-acp".clone_into(&mut resolved.provider.id);
         Some(resolved)
     }
@@ -165,8 +165,8 @@ async fn cancelled_compaction_harness_task_is_aborted_when_cancel_is_ignored() {
         ) -> Option<escape_llm::ResolvedModel> {
             let client = SharedLlmClient::new(LlmClient::new().expect("client"));
             let mut resolved = client.resolve_model(catalog, "test/alpha").ok()?;
-            "antigravity-acp".clone_into(&mut resolved.model.provider_id);
-            "gemini-2.5-pro".clone_into(&mut resolved.model.id);
+            resolved.model.provider_id = escape_llm::SharedStr::intern("antigravity-acp");
+            resolved.model.id = escape_llm::SharedStr::intern("gemini-2.5-pro");
             "antigravity-acp".clone_into(&mut resolved.provider.id);
             Some(resolved)
         }

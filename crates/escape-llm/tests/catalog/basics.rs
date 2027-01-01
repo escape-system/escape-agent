@@ -182,7 +182,7 @@ fn v1_catalog_is_converted() {
 #[test]
 fn embedded_snapshot_parses_within_a_second() {
     let start = Instant::now();
-    let catalog = Catalog::from_snapshot(escape_llm::catalog::EMBEDDED_SNAPSHOT).unwrap();
+    let catalog = Catalog::from_embedded_snapshot().unwrap();
     let elapsed = start.elapsed();
     let budget_ms = if cfg!(debug_assertions) { 2_500 } else { 1_000 };
     assert!(
@@ -206,7 +206,7 @@ fn embedded_snapshot_parses_within_a_second() {
 /// only usable if `LlmClient` talks `chat-completions` to it.
 #[test]
 fn embedded_snapshot_exposes_hy4_flash_free() {
-    let catalog = Catalog::from_snapshot(escape_llm::catalog::EMBEDDED_SNAPSHOT).unwrap();
+    let catalog = Catalog::from_embedded_snapshot().unwrap();
     let model = catalog.resolve("opencode-go/hy4-flash-free").unwrap();
     assert_eq!(model.protocol, Protocol::OpenAiChat);
     assert_eq!(model.base_url, "https://opencode.ai/inference/go/openai/v1");
@@ -233,7 +233,7 @@ fn embedded_snapshot_exposes_hy4_flash_free() {
 /// not silently keep serving the stale 1017 metadata before the first fetch.
 #[test]
 fn embedded_snapshot_exposes_deepseek_v41_flash_1214() {
-    let catalog = Catalog::from_snapshot(escape_llm::catalog::EMBEDDED_SNAPSHOT).unwrap();
+    let catalog = Catalog::from_embedded_snapshot().unwrap();
 
     let go = catalog.resolve("opencode-go/deepseek-v4.1-flash").unwrap();
     assert_eq!(go.protocol, Protocol::OpenAiChat);
