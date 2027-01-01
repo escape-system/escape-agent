@@ -1,0 +1,429 @@
+[data-component="text-part"] {
+  width: 100%;
+  margin-top: 24px;
+
+  [data-slot="text-part-body"] {
+    margin-top: 0;
+  }
+
+  [data-slot="text-part-copy-wrapper"] {
+    height: 20px;
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+
+    /* Hover actions show and hide at once, without a fade. */
+    @media (hover: hover) {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    [data-component="tooltip-v2-trigger"] {
+      display: inline-flex;
+      flex: none;
+      width: fit-content;
+    }
+  }
+
+  [data-slot="text-part-meta"] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-family: var(--v2-font-family-sans);
+    font-size: 12px;
+    font-weight: 440;
+    line-height: var(--line-height-compact);
+    letter-spacing: 0.05px;
+    color: var(--v2-text-text-faint);
+    cursor: default;
+    user-select: none;
+  }
+
+  [data-slot="text-part-meta-item"] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    &[data-variant] {
+      flex: none;
+      opacity: 0.66;
+    }
+  }
+
+  [data-slot="text-part-meta-separator"] {
+    flex: none;
+    opacity: 0.66;
+  }
+
+  [data-slot="text-part-copy-wrapper"][data-interrupted] {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  [data-slot="text-part-speed-bar"] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 20px;
+
+    > [data-slot="text-part-copy-wrapper"] {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  [data-slot="text-part-speed"] {
+    flex: none;
+    margin-top: 4px;
+    margin-left: auto;
+    font-family: var(--v2-font-family-sans);
+    font-size: 12px;
+    font-weight: 440;
+    font-variant-numeric: tabular-nums;
+    line-height: var(--line-height-compact);
+    letter-spacing: 0.03px;
+    color: var(--v2-text-text-faint);
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+  }
+
+  [data-slot="text-part-footer"] > [data-slot="text-part-speed"] {
+    margin-top: 0;
+  }
+
+  :root[data-motion="reduce"] & [data-slot="text-part-copy-wrapper"] {
+    transition: none;
+  }
+
+  &:hover [data-slot="text-part-copy-wrapper"],
+  &:focus-within [data-slot="text-part-copy-wrapper"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+[data-timeline-row="AssistantPart"][data-timeline-spacing="content"] [data-component="text-part"] {
+  margin-top: 0;
+}
+
+[data-component="reasoning-part"] {
+  width: 100%;
+  color: var(--v2-text-text-muted);
+  line-height: var(--line-height-normal);
+
+  > [data-component="collapsible"].tool-collapsible {
+    --tool-content-gap: 6px;
+    gap: 0px;
+
+    > [data-slot="collapsible-trigger"][aria-expanded="true"] {
+      position: sticky;
+      top: var(--sticky-accordion-top, 0px);
+      /* Sit cleanly below an enclosing collapsed-tool-group header (z-index: 21). */
+      z-index: 20;
+      height: calc(28px + var(--tool-content-gap));
+      padding-bottom: var(--tool-content-gap);
+      background-color: var(--v2-background-bg-base);
+      content-visibility: visible;
+
+      [data-component="tool-trigger"] {
+        content-visibility: visible;
+      }
+    }
+
+    > [data-slot="collapsible-content"] {
+      padding-top: 2px;
+      --sticky-code-offset: calc(28px + var(--tool-content-gap));
+    }
+  }
+
+  [data-component="markdown"] {
+    margin-top: 0;
+    font-style: normal;
+    font-size: 13px;
+    line-height: var(--line-height-base);
+    color: var(--v2-text-text-muted);
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      font-size: inherit;
+      font-weight: inherit;
+      color: inherit;
+    }
+
+    strong,
+    b {
+      color: var(--v2-text-text-muted);
+    }
+
+    p:has(strong) {
+      margin-top: 24px;
+      margin-bottom: 0;
+
+      &:first-child {
+        margin-top: 0;
+      }
+    }
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-component="reasoning-part"] [data-component="markdown"] :not(pre) > code {
+    opacity: 0.6;
+  }
+}
+
+[data-component="tool-output"] {
+  white-space: pre;
+  padding: 0;
+  margin-bottom: 0px;
+  height: fit-content;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+
+  [data-component="markdown"] {
+    width: 100%;
+    min-width: 0;
+
+    pre {
+      margin: 0;
+      padding: 0;
+      background-color: transparent !important;
+      border: none !important;
+    }
+  }
+
+  pre {
+    margin: 0;
+    padding: 0;
+    background: none;
+  }
+
+  &[data-scrollable] {
+    height: auto;
+    max-height: 240px;
+    overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    [data-component="markdown"] {
+      overflow: visible;
+    }
+  }
+}
+
+[data-component="read-image"] {
+  min-width: 0;
+
+  img {
+    cursor: zoom-in;
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 4px;
+  }
+}
+
+[data-slot="linked-text-link"] {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, currentColor 40%, transparent);
+  text-underline-offset: 2px;
+
+  &:hover {
+    color: var(--v2-text-text-base);
+    text-decoration-color: currentColor;
+  }
+}
+
+[data-component="bash-output"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+  width: 100%;
+  border: 0.5px solid var(--v2-border-border-base);
+  border-radius: 6px;
+  background: transparent;
+  position: relative;
+  overflow: hidden;
+
+  [data-slot="bash-copy"] {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    transition: opacity 0.15s ease;
+
+    @media (hover: hover) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  &:hover [data-slot="bash-copy"],
+  &:focus-within [data-slot="bash-copy"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-slot="bash-scroll"] {
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    max-height: 240px;
+
+    scrollbar-width: none;
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  [data-slot="bash-pre"] {
+    margin: 0;
+    padding: 12px;
+  }
+
+  [data-slot="bash-pre"] code {
+    font-family: var(--font-family-mono);
+    font-feature-settings: var(--font-family-mono--font-feature-settings);
+    font-size: 13px;
+    line-height: var(--line-height-large);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  &[data-variant="shell"] {
+    background: var(--v2-background-bg-base);
+
+    [data-slot="bash-pre"] code {
+      display: block;
+      font-family: var(--v2-font-family-code);
+      font-weight: 440;
+      line-height: var(--line-height-base);
+      letter-spacing: -0.04px;
+    }
+
+    /* Each section stacks its copy button over its text in one grid cell, so the sticky button stays in view
+       while that section scrolls and never leaves its own section. */
+    [data-slot="bash-command"],
+    [data-slot="bash-result"] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    [data-slot="bash-pre"],
+    [data-slot="bash-copy"] {
+      grid-area: 1 / 1;
+    }
+
+    [data-slot="bash-copy"] {
+      position: sticky;
+      top: 4px;
+      z-index: 1;
+      justify-self: end;
+      align-self: start;
+      margin: 4px;
+    }
+
+    /* The ghost button is transparent, so paint the section's background behind it. It fades out to the left, top
+       and bottom so text at its edges softens instead of being cut, and runs to the card edge on the right. It is
+       solid only across the button's height and never takes pointer events, so there is no gutter and the lines
+       below keep the full width. The top stops at the section edge, so it never covers the border above the output. */
+    [data-slot="bash-copy"]::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: -4px -4px -8px -24px;
+      background: var(--bash-section-background);
+      mask-image:
+        linear-gradient(to right, transparent, #000 24px),
+        linear-gradient(transparent, #000 8px, #000 calc(100% - 8px), transparent);
+      mask-composite: intersect;
+      pointer-events: none;
+    }
+
+    [data-slot="bash-result"] {
+      --bash-section-background: var(--v2-background-bg-layer-01);
+      border-block-start: 0.5px solid var(--v2-border-border-base);
+      background: var(--bash-section-background);
+      color: var(--v2-text-text-muted);
+    }
+
+    /* Code Mode results have no command line above them. */
+    [data-slot="bash-result"]:first-child {
+      border-block-start: 0;
+    }
+
+    [data-slot="bash-command"] {
+      --bash-section-background: var(--v2-background-bg-base);
+      color: var(--v2-text-text-base);
+    }
+  }
+}
+
+/* Only a shell's own card; an Execute output card opens inside the content and must not move the rows above it. */
+[data-component="collapsible"].tool-collapsible:has(
+    > [data-slot="collapsible-content"] > [data-component="bash-output"][data-variant="shell"]
+  ) {
+  --tool-content-gap: 8px;
+}
+
+[data-component="edit-content"] {
+  border-radius: inherit;
+  border-top: 0.5px solid var(--v2-border-border-muted);
+  overflow-x: hidden;
+  overflow-y: visible;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  [data-component="diff"] {
+    border-radius: inherit;
+    overflow: hidden;
+  }
+}
+
+[data-component="write-content"] {
+  border-radius: inherit;
+  border-top: 0.5px solid var(--v2-border-border-muted);
+  overflow-x: hidden;
+  overflow-y: visible;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+
+  [data-component="code"] {
+    padding-bottom: 0 !important;
+    border-radius: inherit;
+    overflow: hidden;
+  }
+
+  /* Hide scrollbar */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+

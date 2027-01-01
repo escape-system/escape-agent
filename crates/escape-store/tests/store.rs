@@ -9,7 +9,7 @@ mod audit_jobs;
 mod audit_queries;
 #[path = "store/audit_verify_usage.rs"]
 mod audit_verify_usage;
-#[path = "store/automation.rs"]
+#[path = "store/automation/mod.rs"]
 mod automation;
 #[path = "store/deploy_run.rs"]
 mod deploy_run;

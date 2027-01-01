@@ -1,0 +1,57 @@
+[data-slot="context-tool-group-item"] > [data-component="read-tool-group"] {
+  --read-tool-group-height: 28px;
+}
+
+:root body [data-component="user-message"] {
+  font-weight: 440;
+
+  [data-slot="user-message-text"] {
+    background: var(--v2-background-bg-layer-02);
+    color: var(--v2-text-text-base);
+  }
+
+  [data-slot="user-message-comments"] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    width: min(320px, 82%);
+    margin-left: auto;
+
+    &[data-bounded] {
+      width: 318px;
+      max-width: 100%;
+      margin-top: 8px;
+    }
+
+    [data-component="tooltip-v2-trigger"] {
+      width: 100%;
+    }
+
+    [data-component="button-v2"] {
+      font-family: var(--v2-font-family-sans, "Inter", sans-serif);
+      font-weight: 530;
+      font-variation-settings:
+        "wght" 530,
+        "slnt" 0;
+    }
+  }
+
+  [data-slot="user-message-attachments"] + [data-slot="user-message-body"],
+  [data-slot="user-message-attachments"] + [data-slot="user-message-comments"] {
+    margin-top: 8px;
+  }
+
+  [data-slot="user-message-text"][data-comments] {
+    width: 342px;
+    padding-bottom: 12px;
+  }
+}
+
+/* Only delivery animates. A steer can render once before its admission marks it pending, and must not fade from the
+   delivered color. */
+:root body [data-component="user-message"][data-pending] [data-slot="user-message-text"] {
+  background: var(--v2-background-bg-layer-01);
+  color: var(--v2-text-text-muted);
+  transition: none;
+}

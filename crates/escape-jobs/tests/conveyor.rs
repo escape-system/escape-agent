@@ -7,7 +7,7 @@ mod backoff;
 mod dependencies;
 #[path = "conveyor/merge_split.rs"]
 mod merge_split;
-#[path = "conveyor/regressions.rs"]
+#[path = "conveyor/regressions/mod.rs"]
 mod regressions;
 #[path = "conveyor/restart.rs"]
 mod restart;

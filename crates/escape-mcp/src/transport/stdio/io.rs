@@ -256,6 +256,7 @@ pub(super) fn kill_tree(child: &mut Child) {
         // Negative pid signals the process group created at spawn.
         let _ = std::process::Command::new("kill")
             .arg("-TERM")
+            .arg("--")
             .arg(format!("-{pid}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())

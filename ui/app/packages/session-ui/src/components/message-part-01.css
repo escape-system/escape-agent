@@ -1,0 +1,496 @@
+[data-component="assistant-message"] {
+  content-visibility: auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+[data-component="user-message"] {
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-base);
+  font-style: normal;
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-large);
+  letter-spacing: var(--letter-spacing-normal);
+  color: var(--v2-text-text-base);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  align-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  gap: 0;
+
+  [data-slot="user-message-attachments"] {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    width: fit-content;
+    max-width: min(82%, 64ch);
+    margin-inline-start: auto;
+  }
+
+  [data-slot="user-message-attachment"] {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--v2-background-bg-layer-02);
+    border: 0.5px solid var(--v2-border-border-base);
+    cursor: default;
+    transition:
+      border-color 0.15s ease,
+      opacity 0.3s ease;
+
+    &:hover {
+      border-color: var(--v2-border-border-strong);
+    }
+
+    &[data-clickable] {
+      cursor: pointer;
+    }
+
+    &[data-type="image"] {
+      position: relative;
+      width: 58px;
+      height: 46px;
+      border: none;
+
+      /* inset box-shadows do not paint over <img> content, so the hairline is an overlay */
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        box-shadow: inset 0 0 0 0.5px var(--v2-border-border-base);
+        pointer-events: none;
+      }
+    }
+
+    &[data-type="file"] {
+      width: min(220px, 100%);
+      height: 48px;
+      padding: 0 10px;
+    }
+  }
+
+  [data-slot="user-message-attachment-image"] {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  [data-slot="user-message-attachment-icon"] {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--icon-weak);
+
+    [data-slot="icon-svg"] {
+      width: 20px;
+      height: 20px;
+    }
+  }
+
+  [data-slot="user-message-attachment-file"] {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+
+    [data-component="file-icon"] {
+      width: 20px;
+      height: 20px;
+      flex: none;
+    }
+  }
+
+  [data-slot="user-message-attachment-name"] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--v2-text-text-muted);
+    font-size: var(--font-size-small);
+    line-height: var(--line-height-large);
+  }
+
+  [data-slot="user-message-body"] {
+    width: fit-content;
+    max-width: min(82%, 64ch);
+    margin-inline-start: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  /* Like the iOS app's Voice badge: on the bubble's top leading corner, ringed in the page background. */
+  [data-slot="user-message-body"][data-voice="true"] {
+    position: relative;
+    margin-top: 8px;
+  }
+
+  [data-slot="user-message-voice"] {
+    position: absolute;
+    top: -8px;
+    inset-inline-start: -8px;
+    z-index: 1;
+    width: 20px;
+    height: 20px;
+    border-radius: 9999px;
+    background: var(--v2-background-bg-layer-03);
+    box-shadow: 0 0 0 2px var(--v2-background-bg-base);
+
+    [data-component="tooltip-v2-trigger"] {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    [data-slot="icon-svg"] {
+      width: 14px;
+      height: 14px;
+    }
+  }
+
+  [data-slot="user-message-voice"] {
+    color: var(--v2-icon-icon-muted);
+  }
+
+  [data-slot="user-message-pending"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 14px;
+    height: 16px;
+    color: var(--v2-icon-icon-faint);
+  }
+
+  [data-slot="user-message-text"] {
+    display: inline-block;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow: hidden;
+    unicode-bidi: plaintext;
+    background: var(--v2-background-bg-layer-02);
+    border: none;
+    padding: 8px 12px;
+    border-radius: 10px;
+    /* Where two bubbles of a run meet, their trailing corners tighten to 4px. */
+    border-start-end-radius: calc(10px - 6px * var(--user-run-top, 0));
+    border-end-end-radius: calc(10px - 6px * var(--user-run-bottom, 0));
+    transition:
+      background-color 150ms ease-out,
+      color 150ms ease-out;
+
+    :root[data-motion="reduce"] & {
+      transition: none;
+    }
+
+    [data-highlight="file"],
+    [data-highlight="agent"] {
+      color: var(--v2-text-text-accent);
+      font-weight: 440;
+      direction: ltr;
+      unicode-bidi: isolate;
+    }
+
+    [data-slot="user-message-mention-prefix"] {
+      color: var(--v2-text-text-accent);
+    }
+
+    [data-slot="user-message-link"] {
+      color: inherit;
+      text-decoration: underline;
+      text-decoration-color: color-mix(in oklch, currentColor 40%, transparent);
+      text-underline-offset: 2px;
+      cursor: pointer;
+
+      &:hover {
+        text-decoration-color: currentColor;
+      }
+    }
+
+    max-width: 100%;
+  }
+
+  /* A folded message is laid out whole and clipped, so copy, select-all and assistive tech still get all of it. Its
+     last lines fade out (a mask, not a crop) into the toggle. Opening and closing are instant. */
+  [data-slot="user-message-fold"] {
+    overflow: hidden;
+
+    /* unicode-bidi isn't inherited, and each paragraph of mixed LTR and RTL text takes its own direction. */
+    > div {
+      unicode-bidi: plaintext;
+    }
+
+    &[data-folded] {
+      mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
+    }
+  }
+
+  [data-slot="user-message-fold-toggle"] {
+    display: flex;
+    width: fit-content;
+    align-items: center;
+    gap: 2px;
+    height: 24px;
+    margin-top: 2px;
+    padding: 0;
+    border: none;
+    background: none;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: var(--line-height-compact);
+    font-weight: 530;
+    color: var(--v2-text-text-muted);
+
+    [data-slot="icon-svg"] {
+      color: var(--v2-icon-icon-muted);
+    }
+
+    &[aria-expanded="true"] [data-slot="icon-svg"] {
+      transform: rotate(180deg);
+    }
+
+    &:hover {
+      color: var(--v2-text-text-base);
+    }
+
+    &:focus-visible {
+      outline: 1px solid var(--v2-text-text-accent);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+  }
+
+  [data-slot="user-message-copy-wrapper"] {
+    height: calc(20px * var(--user-run-meta, 1));
+    margin-top: calc(4px * var(--user-run-meta, 1));
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    width: 100%;
+
+    /* Hover actions show and hide at once, without a fade. */
+    @media (hover: hover) {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    [data-component="tooltip-v2-trigger"] {
+      display: inline-flex;
+      width: fit-content;
+    }
+  }
+
+  [data-slot="user-message-meta"] {
+    --user-message-transition-gap: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    user-select: none;
+    text-align: end;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  [data-slot="user-message-meta-label"] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  [data-slot="user-message-meta-item"] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    /* The variant reads as a qualifier of the model before it, so it is dimmer and never the part that truncates. */
+    &[data-variant] {
+      flex: none;
+      opacity: 0.66;
+    }
+  }
+
+  [data-slot="user-message-meta-separator"] {
+    flex: none;
+    opacity: 0.66;
+  }
+
+  [data-slot="user-message-meta-wrap"],
+  [data-slot="user-message-meta-tail"] {
+    font-family: var(--v2-font-family-sans);
+    font-size: 12px;
+    font-weight: 440;
+    line-height: var(--line-height-compact);
+    letter-spacing: 0.05px;
+    color: var(--v2-text-text-faint);
+    cursor: default;
+  }
+
+  [data-slot="user-message-meta-wrap"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    overflow: hidden;
+    gap: 0;
+  }
+
+  [data-slot="user-message-meta-tail"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    user-select: none;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    text-align: end;
+
+    @media (hover: hover) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  [data-slot="user-message-actions"] {
+    --user-message-transition-gap: 6px;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+  }
+
+  [data-slot="user-message-transition"] {
+    display: inline-grid;
+    grid-template-columns: 0fr;
+    flex: none;
+    min-width: 0;
+    opacity: 0;
+    visibility: hidden;
+    margin-inline-end: calc(-1 * var(--user-message-transition-gap));
+
+    /* Labels and actions slide in as they arrive and leave at once, like the Pending label on delivery. Active ones
+       inherit visibility, so a folded message's hidden footer also hides them. */
+    &[data-active="true"] {
+      grid-template-columns: 1fr;
+      margin-inline-end: 0;
+      opacity: 1;
+      visibility: inherit;
+      transition:
+        grid-template-columns 200ms ease-out,
+        margin-inline-end 200ms ease-out,
+        opacity 200ms ease-out;
+    }
+  }
+
+  [data-slot="user-message-transition-inner"] {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--user-message-transition-gap);
+    min-width: 0;
+    overflow: clip;
+    white-space: nowrap;
+  }
+
+  [data-slot="user-message-transition"][data-active="true"]:focus-within [data-slot="user-message-transition-inner"] {
+    overflow: visible;
+  }
+
+  /* Delivery swaps Pending for the time at once, and a growing row settles its labels in place: its pending status
+     can land a few frames after it appears. */
+  :root[data-motion="reduce"] &,
+  &[data-delivering],
+  [data-timeline-grow] & {
+    [data-slot="user-message-transition"] {
+      transition: none;
+    }
+  }
+
+  &:hover [data-slot="user-message-copy-wrapper"],
+  &:focus-within [data-slot="user-message-copy-wrapper"],
+  [data-slot="user-message-copy-wrapper"]:has([data-expanded]),
+  &:hover [data-slot="user-message-meta-tail"],
+  &:focus-within [data-slot="user-message-meta-tail"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* A pending steer keeps its Pending label and actions in view. */
+  &[data-pending] [data-slot="user-message-copy-wrapper"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-slot="user-message-copy-wrapper"] > * {
+    opacity: var(--user-run-meta, 1);
+  }
+
+  /* The last message of a run carries the meta line; the others fold theirs away and offer their actions beside
+     the bubble. */
+  &[data-run-folded] {
+    [data-slot="user-message-body"] {
+      position: relative;
+    }
+
+    [data-slot="user-message-copy-wrapper"] {
+      overflow: clip;
+      pointer-events: none;
+    }
+  }
+
+  &[data-run-meta-hidden] [data-slot="user-message-copy-wrapper"] {
+    visibility: hidden;
+  }
+
+  [data-slot="user-message-run-actions"] {
+    position: absolute;
+    /* Centered on the bubble's last line. */
+    bottom: calc(8px + (1lh - 20px) / 2);
+    inset-inline-end: calc(100% + 4px);
+    display: flex;
+    align-items: center;
+
+    @media (hover: hover) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  &:hover [data-slot="user-message-run-actions"],
+  &:focus-within [data-slot="user-message-run-actions"],
+  [data-slot="user-message-run-actions"]:has([data-expanded]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .text-text-strong {
+    color: var(--v2-text-text-base);
+  }
+
+  .font-medium {
+    font-weight: var(--font-weight-medium);
+  }
+}
+

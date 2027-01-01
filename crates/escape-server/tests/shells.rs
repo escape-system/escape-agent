@@ -8,7 +8,7 @@
 mod persistent_pty;
 #[path = "shells/pipelines.rs"]
 mod pipelines;
-#[path = "shells/round_trip.rs"]
+#[path = "shells/round_trip/mod.rs"]
 mod round_trip;
 #[path = "shells/session.rs"]
 mod session;
